@@ -2,12 +2,14 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
+import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
+import { disableFrontendPerformancePilot } from "./frontendPerformancePolicy";
 import { OtlpTransport } from "./otelTransport";
 import { startPerformanceCapture } from "./performanceCapture";
 import { setUiTelemetryBusy } from "./uiTelemetry";
 import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { ServicesProvider, createPerformanceMonitor } from "./services";
+import { ServicesProvider, createPerformanceMonitor, useServices } from "./services";
 import { requestPickSession } from "./sessionPickRequest";
 import { SurfaceScope } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -172,6 +174,11 @@ async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Prom
   }
 }
 
+function PerformancePilotProbe(): React.JSX.Element {
+  const { performanceMonitor } = useServices();
+  return <span hidden data-performance-pilot={String(performanceMonitor.enabled)} />;
+}
+
 export async function runDesktopViewportBrowserConformance(
   keepFixture = false,
   mobile = false,
@@ -248,6 +255,7 @@ export async function runDesktopViewportBrowserConformance(
     if (path === "/api/auth/status") {
       return Response.json({
         setup_required: false,
+        frontend_performance_pilot: true,
         registration: { enabled: false, mode: "disabled", accepts_registration: false },
         providers: [],
         host_plugins: [],
@@ -310,6 +318,9 @@ export async function runDesktopViewportBrowserConformance(
             ? { kind: "mobile", input: "touch", touchCapable: true, finePointer: false, hover: false }
             : { kind: "desktop", input: "keyboard-pointer", touchCapable: false, finePointer: true, hover: true }}>
             <ProductAuthGate>
+              <FrontendPerformancePilot surface={mobile ? "mobile" : "desktop"}>
+                <PerformancePilotProbe />
+              </FrontendPerformancePilot>
               <ServicesProvider services={{ performanceMonitor: monitor }}>
                 <DesktopWorkspaceProvider>
                   <DesktopCommandProvider>
@@ -343,6 +354,15 @@ export async function runDesktopViewportBrowserConformance(
       sample.milestones.history_committed === undefined) {
       throw new Error(`Unexpected session switch samples: ${JSON.stringify(batch)}`);
     }
+    const probe = await waitFor(
+      () => container.querySelector<HTMLElement>('[data-performance-pilot="true"]'),
+      "verified server status enables the performance pilot",
+    );
+    disableFrontendPerformancePilot();
+    await waitFor(
+      () => probe.isConnected && probe.dataset.performancePilot === "false",
+      "disabling the pilot keeps its children mounted",
+    );
     const monitoringResult = "Session selection records exactly one completed performance sample";
     const captureResult = await verifyIdlePerformanceCapture(mobile ? "mobile" : "desktop");
     if (mobile) return [monitoringResult, captureResult];

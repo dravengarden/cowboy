@@ -19,6 +19,7 @@ interface CaptureOptions {
   scheduleCheck?: (check: () => void) => () => void;
   transport?: OtlpTransport;
   interactionBusy?: () => boolean;
+  onRefused?: () => void;
 }
 
 /** An explicitly enabled collector owns its own transport. The ordinary
@@ -27,7 +28,8 @@ export function startPerformanceCapture({
   monitor,
   surface,
   platform,
-  transport = new OtlpTransport(),
+  transport: suppliedTransport,
+  onRefused,
   interactionBusy = isUiTelemetryBusy,
   scheduleCheck = periodicCheck,
 }: CaptureOptions): { stop(): void; readonly droppedSamples: number } {
@@ -35,6 +37,14 @@ export function startPerformanceCapture({
     typeof cancelIdleCallback !== "function") {
     return { stop() {}, droppedSamples: 0 };
   }
+  const transport = suppliedTransport ?? new OtlpTransport(async (url, init) => {
+    const response = await globalThis.fetch(url, init);
+    if (response.status === 403 && !init?.signal?.aborted) {
+      stop();
+      onRefused?.();
+    }
+    return response;
+  });
   let client: ReturnType<typeof createClientOtel> | undefined;
   let idle: number | undefined;
   let stopped = false;

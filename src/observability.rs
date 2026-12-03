@@ -378,6 +378,17 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
     ) -> Result<(), &'static str> {
+        self.submit_browser_otlp(principal, signal, batch_id, body, false)
+    }
+
+    pub fn submit_browser_otlp(
+        &self,
+        principal: &str,
+        signal: crate::otlp::Signal,
+        batch_id: &str,
+        body: &[u8],
+        performance_pilot: bool,
+    ) -> Result<(), &'static str> {
         if !valid_token(batch_id, 128) {
             return Err("invalid OTLP batch identity");
         }
@@ -386,7 +397,14 @@ impl Observability {
         request
             .sanitize(principal)
             .map_err(|_| "invalid OTLP data")?;
-        self.admit_otlp(principal, signal, batch_id, body, request)
+        self.admit_otlp(
+            principal,
+            signal,
+            batch_id,
+            body,
+            request,
+            performance_pilot,
+        )
     }
 
     pub fn begin_command_trace(text: &str) -> Option<crate::runtime_trace::SpanTimer> {
@@ -493,6 +511,7 @@ impl Observability {
             record.context.span_id(),
             export.protobuf.as_bytes(),
             request,
+            false,
         );
     }
 
@@ -503,10 +522,14 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
         mut request: crate::otlp::Request,
+        performance_pilot: bool,
     ) -> Result<(), &'static str> {
         let local_only = request
             .local_only()
             .map_err(|_| "mixed OTLP destinations")?;
+        if local_only && !performance_pilot {
+            return Err("frontend performance pilot disabled");
+        }
         let key = scoped_identity(principal, &format!("otlp:{signal:?}"), batch_id);
         let digest = format!("{:x}", Sha256::digest(body));
         let mut admission = self.admission.lock();
@@ -1629,8 +1652,14 @@ mod tests {
             .metrics
             .retain(|metric| metric.name == crate::otlp::SESSION_SWITCH_DURATION);
         let local = request.export().decode().unwrap().0;
+        assert_eq!(
+            writer.submit_otlp("owner", signal, "batch-1", &local),
+            Err("frontend performance pilot disabled"),
+        );
         for id in ["batch-1", "batch-1", "batch-2"] {
-            writer.submit_otlp("owner", signal, id, &local).unwrap();
+            writer
+                .submit_browser_otlp("owner", signal, id, &local, true)
+                .unwrap();
         }
         writer
             .submit_otlp("owner", signal, "ordinary", &fixture)

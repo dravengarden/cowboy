@@ -370,6 +370,7 @@ async fn serve_axum(
     }
     let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
     let auth_state = ProductAuthState {
+        service_config: state.service_config.clone(),
         hub: state.hub.clone(),
         store: state.store.clone(),
         rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),

@@ -166,6 +166,7 @@ export interface AuthStatus {
   capacity?: ProductCapacityServerPolicy;
   logout?: ProductLogoutServerPolicy;
   automation?: ProductAutomationServerPolicy;
+  frontend_performance_pilot?: boolean;
   providers?: ProductOidcProvider[];
   host_plugins?: AuthHostPlugin[];
   me?: ProductMe;
@@ -321,6 +322,7 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
     capacity?: Partial<ProductCapacityServerPolicy>;
     logout?: Partial<ProductLogoutServerPolicy>;
     automation?: Partial<ProductAutomationServerPolicy>;
+    frontend_performance_pilot?: unknown;
     providers?: unknown;
     host_plugins?: unknown;
     me?: Partial<ProductMe>;
@@ -389,6 +391,9 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
     typeof logout.backchannel_logout === "boolean"
   ) {
     status.logout = logout as ProductLogoutServerPolicy;
+  }
+  if (typeof record.frontend_performance_pilot === "boolean") {
+    status.frontend_performance_pilot = record.frontend_performance_pilot;
   }
   const automation = record.automation;
   if (

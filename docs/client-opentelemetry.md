@@ -22,7 +22,12 @@ record completed batches through the client's existing OTLP adapter. The
 Controller validates the session-switch histogram, stores its delta buckets
 through the existing local evidence writer, and excludes it from Plugin
 export. A request mixing local-only and exportable instruments is rejected.
-The production pilot is inert by default. An explicitly started capture owns
+The production pilot is inert by default. On a test Controller, set
+`telemetry.frontend_performance_pilot = true` in the Service configuration and
+reload the client. Only live signed-in status can opt the browser in. Disabling
+the setting immediately refuses subsequent pilot batches, and a refusal stops
+that page's collector. Browsers without idle scheduling keep the no-op port.
+An explicitly started capture owns
 a separate transport and checks for work every five minutes. It processes at
 most 16 samples during a browser idle callback, while visible, online and
 outside scroll or IME activity. There is no forced idle timeout or exit beacon.

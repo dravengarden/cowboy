@@ -29,6 +29,9 @@ fn auth_state(hub: Hub, store: Option<Store>) -> ProductAuthState {
         );
     }
     ProductAuthState {
+        service_config: cowboy::config::Handle::new(cowboy::config::Config::defaults(
+            cowboy::config::Scope::Service,
+        )),
         hub,
         store,
         rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),
@@ -52,6 +55,30 @@ fn auth_state(hub: Hub, store: Option<Store>) -> ProductAuthState {
         device_access: Arc::new(crate::client_auth::DeviceAccessSessions::default()),
         capacity_runtime: Arc::new(ActiveCapacityRuntime::default()),
     }
+}
+
+#[tokio::test]
+async fn frontend_performance_pilot_auth_status_is_opt_in_and_reloads_live() {
+    let mut state = auth_state(Hub::default(), None);
+    state.product_auth_enabled = false;
+    let read = |state: ProductAuthState| async move {
+        let response = api_auth_status(State(state), HeaderMap::new()).await;
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+    assert_eq!(
+        read(state.clone()).await["frontend_performance_pilot"],
+        false
+    );
+    let report = cowboy::config::check_text(
+        cowboy::config::Scope::Service,
+        "schema = 1\n[telemetry]\nfrontend_performance_pilot = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    assert_eq!(read(state).await["frontend_performance_pilot"], true);
 }
 
 #[test]

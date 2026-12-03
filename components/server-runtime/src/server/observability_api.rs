@@ -171,11 +171,14 @@ pub async fn api_otlp(
     {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
-    match state.observability.submit_otlp(
+    match state.observability.submit_browser_otlp(
         &authenticated.principal.user_id,
         signal,
         &query.batch_id,
         &body,
+        state
+            .service_config
+            .get(&crate::config::schema::TELEMETRY_FRONTEND_PERFORMANCE_PILOT),
     ) {
         // All three standard Export*ServiceResponse messages encode a complete
         // success as empty protobuf. Acknowledgement means bounded admission,
@@ -186,6 +189,7 @@ pub async fn api_otlp(
             Vec::<u8>::new(),
         )
             .into_response(),
+        Err("frontend performance pilot disabled") => StatusCode::FORBIDDEN.into_response(),
         Err("observability queue full" | "observability unavailable") => {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         }
