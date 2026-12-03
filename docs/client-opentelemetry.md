@@ -17,9 +17,13 @@ They do not measure a composited frame or the end of a Mobile drawer gesture.
 Superseded, cancelled, failed and timed-out operations are separate outcomes.
 
 The default port is inert. Browser fixtures inject a memory-only collector
-with bounded active operations and completed samples. It does not persist or
-send samples. The hot path must remain free of DOM measurements, serialization,
-storage access and transport work. Before any runtime enablement, compare
+with bounded active operations and completed samples. An opt-in collector can
+record completed batches through the client's existing OTLP adapter. The
+Controller validates the session-switch histogram, stores its delta buckets
+through the existing local evidence writer, and excludes it from Plugin
+export. A request mixing local-only and exportable instruments is rejected.
+The pilot has no scheduled upload. The hot path must remain free of DOM
+measurements, serialization, storage access and transport work. Before any runtime enablement, compare
 instrumentation on and off on the same build, including native WebKit on an
 iPhone for mobile gesture and IME behavior.
 

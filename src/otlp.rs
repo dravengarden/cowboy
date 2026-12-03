@@ -70,6 +70,7 @@ mod controller {
         .to_owned();
         let surface = match value_text(attrs, "cowboy.surface") {
             Some("mobile") => "mobile",
+            Some("tablet") => "tablet",
             Some("desktop") => "desktop",
             _ => "other",
         }
@@ -190,6 +191,26 @@ mod controller {
         *attrs = result;
     }
 
+    pub const SESSION_SWITCH_DURATION: &str = "cowboy.client.performance.session_switch.duration";
+
+    fn session_switch_attributes(attrs: &mut Vec<KeyValue>, platform: &str, surface: &str) {
+        let mut result = vec![text("platform", platform), text("surface", surface)];
+        for (key, allowed) in [
+            ("milestone", &["shell", "history", "end"][..]),
+            (
+                "outcome",
+                &["completed", "superseded", "failed", "cancelled", "timeout"][..],
+            ),
+        ] {
+            if let Some(value) = value_text(attrs, key)
+                && allowed.contains(&value)
+            {
+                result.push(text(key, value));
+            }
+        }
+        *attrs = result;
+    }
+
     /// Closed instruments prevent unbounded state even for an authenticated client.
     fn instrument(metric: &metrics::Metric) -> Result<bool> {
         let counter = matches!(
@@ -204,6 +225,7 @@ mod controller {
                 | "cowboy.client.navigation.duration"
                 | "cowboy.client.command.duration"
                 | "cowboy.client.first_output.duration"
+                | SESSION_SWITCH_DURATION
         );
         ensure!(
             (counter && metric.unit == "{event}") || (histogram && metric.unit == "s"),
@@ -216,6 +238,7 @@ mod controller {
     pub trait RequestControllerExt {
         fn sanitize(&mut self, principal: &str) -> Result<()>;
         fn records(&self) -> String;
+        fn local_only(&self) -> Result<bool>;
     }
 
     impl RequestControllerExt for Request {
@@ -426,11 +449,19 @@ mod controller {
                                                     .min(p.time_unix_nano);
                                             p.exemplars.clear();
                                             p.flags = 0;
-                                            finite_metric_attributes(
-                                                &mut p.attributes,
-                                                &platform,
-                                                &surface,
-                                            );
+                                            if m.name == SESSION_SWITCH_DURATION {
+                                                session_switch_attributes(
+                                                    &mut p.attributes,
+                                                    &platform,
+                                                    &surface,
+                                                );
+                                            } else {
+                                                finite_metric_attributes(
+                                                    &mut p.attributes,
+                                                    &platform,
+                                                    &surface,
+                                                );
+                                            }
                                         }
                                     }
                                     _ => anyhow::bail!("unsupported client metric aggregation"),
@@ -441,6 +472,28 @@ mod controller {
                 }
             }
             Ok(())
+        }
+
+        /// The disposition is derived from the closed instrument registry.
+        /// Reject mixed requests so a local instrument cannot ride an exportable batch.
+        fn local_only(&self) -> Result<bool> {
+            let Self::Metrics(request) = self else {
+                return Ok(false);
+            };
+            let mut instruments = request
+                .resource_metrics
+                .iter()
+                .flat_map(|resource| &resource.scope_metrics)
+                .flat_map(|scope| &scope.metrics);
+            let Some(first) = instruments.next() else {
+                return Ok(false);
+            };
+            let local = first.name == SESSION_SWITCH_DURATION;
+            ensure!(
+                instruments.all(|metric| (metric.name == SESSION_SWITCH_DURATION) == local),
+                "local-only and exportable OTLP instruments must be submitted separately"
+            );
+            Ok(local)
         }
 
         fn records(&self) -> String {
@@ -667,8 +720,10 @@ mod controller {
     }
 }
 
+#[cfg(all(test, feature = "full"))]
+pub(crate) use controller::text as test_otlp_text;
 #[cfg(feature = "full")]
-pub use controller::{Aggregator, RequestControllerExt};
+pub use controller::{Aggregator, RequestControllerExt, SESSION_SWITCH_DURATION};
 
 #[cfg(feature = "full")]
 pub fn runtime_span(owner: &str, record: &crate::runtime_trace::SpanRecord) -> Request {

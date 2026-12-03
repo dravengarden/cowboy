@@ -221,7 +221,7 @@ enum PendingData {
     Legacy(Box<TelemetryBatch>),
     Otlp {
         records: String,
-        export: crate::otlp::Export,
+        export: Option<crate::otlp::Export>,
     },
 }
 
@@ -504,6 +504,9 @@ impl Observability {
         body: &[u8],
         mut request: crate::otlp::Request,
     ) -> Result<(), &'static str> {
+        let local_only = request
+            .local_only()
+            .map_err(|_| "mixed OTLP destinations")?;
         let key = scoped_identity(principal, &format!("otlp:{signal:?}"), batch_id);
         let digest = format!("{:x}", Sha256::digest(body));
         let mut admission = self.admission.lock();
@@ -523,7 +526,9 @@ impl Observability {
             self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
             "observability queue full"
         })?;
-        let candidate = if signal == crate::otlp::Signal::Metrics {
+        // Local analysis sums delta buckets by window. It does not consume
+        // the exporter’s process-lifetime cumulative series.
+        let candidate = if signal == crate::otlp::Signal::Metrics && !local_only {
             let mut candidate = admission.metrics.clone();
             candidate
                 .aggregate(&mut request)
@@ -533,10 +538,12 @@ impl Observability {
             None
         };
         let records = request.records();
-        let export = request.export();
+        let export = (!local_only).then(|| request.export());
         // Protobuf -> JSON can expand; account for actual retained bytes and
         // enforce an individual-record ceiling below the smallest file segment.
-        let bytes = records.len().saturating_add(export.protobuf.len());
+        let bytes = records
+            .len()
+            .saturating_add(export.as_ref().map_or(0, |export| export.protobuf.len()));
         if bytes > 1024 * 1024 || records.lines().any(|line| line.len() > 32 * 1024) {
             return Err("OTLP records too large");
         }
@@ -883,11 +890,11 @@ async fn run_writer(
         let (records, export) = match batch {
             PendingData::Otlp { records, export } => (
                 records,
-                ExportBatch {
+                export.map(|export| ExportBatch {
                     logs: String::new(),
                     metrics: String::new(),
                     otlp: Some(export),
-                },
+                }),
             ),
             PendingData::Legacy(batch) => {
                 let batch = *batch;
@@ -911,11 +918,11 @@ async fn run_writer(
                 };
                 (
                     records,
-                    ExportBatch {
+                    Some(ExportBatch {
                         logs,
                         metrics: metrics_payload(&batch),
                         otlp: None,
-                    },
+                    }),
                 )
             }
         };
@@ -935,6 +942,7 @@ async fn run_writer(
             );
         }
         if let Some(tx) = export_tx.as_ref()
+            && let Some(export) = export
             && tx
                 .try_send(ExportItem {
                     batch: export,
@@ -1545,6 +1553,117 @@ mod tests {
             .collect();
         assert_eq!(points.len(), 2);
         assert_eq!(points[1]["point"]["sum"]["asDouble"], 2.0);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_switch_histograms_remain_local_and_delta_with_an_exporter() {
+        use opentelemetry_proto::tonic::metrics::v1::{
+            Histogram, HistogramDataPoint, Metric, metric,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        let (path, file) = local_file();
+        let delivery_count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&delivery_count);
+        let exporter: TelemetryExporter = Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { ExportReceipt::default() })
+        });
+        let sqlite_path = path.join("logs");
+        let sqlite = crate::logs::SqliteStore::open(sqlite_path.clone(), true).unwrap();
+        let writer = Observability::start(
+            None,
+            crate::logs::Fanout(vec![Box::new(file), Box::new(sqlite)]),
+            Some(exporter),
+        );
+        let signal = crate::otlp::Signal::Metrics;
+        let (_, fixture) = crate::otlp::client_fixtures()
+            .into_iter()
+            .find(|(kind, _)| *kind == signal)
+            .unwrap();
+        let mut request = crate::otlp::Request::decode(signal, &fixture).unwrap();
+        let crate::otlp::Request::Metrics(metrics) = &mut request else {
+            panic!("metrics fixture");
+        };
+        let bounds = crate::metrics_egress::CLIENT_HISTOGRAM_BOUNDS;
+        let mut bucket_counts = vec![0; bounds.len() + 1];
+        bucket_counts[bounds.partition_point(|bound| *bound < 0.12)] = 1;
+        metrics.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .push(Metric {
+                name: crate::otlp::SESSION_SWITCH_DURATION.into(),
+                unit: "s".into(),
+                data: Some(metric::Data::Histogram(Histogram {
+                    aggregation_temporality: 1,
+                    data_points: vec![HistogramDataPoint {
+                        count: 1,
+                        sum: Some(0.12),
+                        explicit_bounds: bounds.to_vec(),
+                        bucket_counts,
+                        attributes: vec![
+                            crate::otlp::test_otlp_text("milestone", "history"),
+                            crate::otlp::test_otlp_text("session_id", "fixture-private"),
+                        ],
+                        ..Default::default()
+                    }],
+                })),
+                ..Default::default()
+            });
+        let mixed = crate::otlp::Request::Metrics(metrics.clone())
+            .export()
+            .decode()
+            .unwrap()
+            .0;
+        let mut decoded = crate::otlp::Request::decode(signal, &mixed).unwrap();
+        decoded.sanitize("owner").unwrap();
+        assert_eq!(
+            writer.submit_otlp("owner", signal, "mixed", &mixed),
+            Err("mixed OTLP destinations"),
+        );
+        metrics.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .retain(|metric| metric.name == crate::otlp::SESSION_SWITCH_DURATION);
+        let local = request.export().decode().unwrap().0;
+        for id in ["batch-1", "batch-1", "batch-2"] {
+            writer.submit_otlp("owner", signal, id, &local).unwrap();
+        }
+        writer
+            .submit_otlp("owner", signal, "ordinary", &fixture)
+            .unwrap();
+        writer.drain().await;
+        assert_eq!(delivery_count.load(Ordering::Relaxed), 1);
+        assert_eq!(writer.health().duplicate_batches(), 1);
+        let data = std::fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
+        assert!(!data.contains("fixture-private"));
+        assert!(data.contains("history"));
+        let points: Vec<serde_json::Value> = data
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|record| record["name"] == crate::otlp::SESSION_SWITCH_DURATION)
+            .collect();
+        assert_eq!(points.len(), 2);
+        assert!(points.iter().all(|record| {
+            let count = &record["point"]["histogram"]["count"];
+            record["point"]["aggregation_temporality"] == 1
+                && (count.as_u64() == Some(1) || count.as_str() == Some("1"))
+        }));
+        let store = crate::logs::SqliteStore::open(sqlite_path, false).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let query = serde_json::from_value(serde_json::json!({
+            "from_ms": now - 60_000,
+            "to_ms": now + 1_000,
+            "event": crate::otlp::SESSION_SWITCH_DURATION,
+            "limit": 10,
+            "include_protobuf": true,
+        }))
+        .unwrap();
+        let page = store.query(&query).unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert!(page.items.iter().all(|entry| {
+            let request = crate::otlp::Request::decode(signal, &entry.protobuf).unwrap();
+            request.records().contains("\"aggregation_temporality\":1")
+        }));
         std::fs::remove_dir_all(path).unwrap();
     }
 

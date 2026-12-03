@@ -1,5 +1,7 @@
 import {
   type Attributes,
+  type Histogram,
+  type Meter,
   type Context,
   ROOT_CONTEXT,
   SpanKind,
@@ -39,6 +41,7 @@ import {
   type OtlpSignal,
   OtlpTransport,
 } from "./otelTransport.ts";
+import type { PerformanceSample } from "./services/performanceMonitor";
 import {
   cleanTelemetryAttributes,
   cleanTelemetryMessage,
@@ -105,6 +108,41 @@ function labels(input: Record<string, string>): Attributes {
       [key, value],
     ) => [key, allowed[key]?.includes(value) ? value : "other"]),
   );
+}
+
+function recordPerformanceSample(
+  sample: PerformanceSample,
+  surface: string,
+  stopped: boolean,
+  getHistogram: () => Histogram,
+): void {
+  if (stopped || sample.surface !== surface || sample.operation !== "session.switch") return;
+  const points = [
+    ["end", sample.durationMs],
+    ["shell", sample.milestones.transcript_shell_committed],
+    ["history", sample.milestones.history_committed],
+  ] as const;
+  for (const [milestone, ms] of points) {
+    if (ms !== undefined && Number.isFinite(ms) && ms >= 0 && ms <= 1_800_000) {
+      getHistogram().record(ms / 1000, { milestone, outcome: sample.outcome });
+    }
+  }
+}
+
+function sessionSwitchHistogram(meter: Meter): () => Histogram {
+  let histogram: Histogram | undefined;
+  return () => histogram ??= meter.createHistogram(
+    "cowboy.client.performance.session_switch.duration",
+    { unit: "s" },
+  );
+}
+
+function durationRecorder(durations: Record<Duration, Histogram>, stopped: () => boolean) {
+  return (name: Duration, milliseconds: number, dimensions: Record<string, string> = {}): void => {
+    if (!stopped() && Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 1_800_000) {
+      durations[name].record(milliseconds / 1000, labels(dimensions));
+    }
+  };
 }
 
 /** Explicit, instance-owned providers; no global context/DOM/console patches,
@@ -262,23 +300,17 @@ export function createClientOtel(
       meter.createHistogram(`cowboy.client.${name}.duration`, { unit: "s" }),
     ]),
   ) as Record<Duration, ReturnType<typeof meter.createHistogram>>;
+  const getSessionSwitchHistogram = sessionSwitchHistogram(meter);
   const logger = loggerProvider.getLogger("cowboy.web", "1");
   const tracer = tracerProvider.getTracer("cowboy.web", "1");
   const propagator = new W3CTraceContextPropagator();
   const spans = new Map<ClientSpan, number>();
-  const duration = (
-    name: Duration,
-    milliseconds: number,
-    dimensions: Record<string, string> = {},
-  ) => {
-    if (
-      !stopped && Number.isFinite(milliseconds) && milliseconds >= 0 &&
-      milliseconds <= 1_800_000
-    ) durations[name].record(milliseconds / 1000, labels(dimensions));
-  };
+  const duration = durationRecorder(durations, () => stopped);
   return {
     transport,
     duration,
+    recordPerformanceSample: (sample: PerformanceSample) =>
+      recordPerformanceSample(sample, identity.surface, stopped, getSessionSwitchHistogram),
     metric(
       name: string,
       value: number,

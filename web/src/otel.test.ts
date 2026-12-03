@@ -46,3 +46,32 @@ test("unsampled traces do not suppress logs or metrics; stopping clears exports"
   await client.collect();
   assertEquals(transport.pendingItems, 0);
 });
+
+test("opt-in session switch samples produce a separate OTLP metric batch", async () => {
+  const payloads: string[] = [];
+  const transport = new OtlpTransport(async (_url, init) => {
+    const body = init?.body as Uint8Array;
+    payloads.push(new TextDecoder().decode(body));
+    return new Response(new Uint8Array(), {
+      headers: { "content-type": "application/x-protobuf" },
+    });
+  });
+  const client = createClientOtel(transport, { platform: "ios", surface: "tablet" });
+  client.metric("long_task_count", 1);
+  client.recordPerformanceSample({
+    version: 1,
+    operation: "session.switch",
+    surface: "tablet",
+    outcome: "completed",
+    durationMs: 123,
+    milestones: { transcript_shell_committed: 30, history_committed: 123 },
+  });
+  await client.collect();
+  await transport.flush();
+  assertEquals(payloads.length, 2);
+  const perf = payloads.find((body) => body.includes("cowboy.client.performance.session_switch.duration"));
+  assert(perf?.includes("milestone"));
+  assert(perf?.includes("tablet"));
+  assert(!perf?.includes("cowboy.client.long_tasks"));
+  await client.stop();
+});
