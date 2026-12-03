@@ -83,6 +83,15 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.60 changes only its Plugin source on component release
+3.179.0: an `orchestrator-neon` preset (model `gemini-pro-orchestrator-neon`,
+which advertises no thinking level) is the Create picker's default, and
+`default_preferences` follow it as the preset contract requires. Managed calls
+route by model family and Swarm members take models from the coordinator's
+confirmed catalog, so neither moves to Orchestrator. Child subagents under
+Orchestrator still need the account's `accounts.antigravity_orchestrator_grants`
+entry for the bundled `agy` build.
+
 Codex 3.6.61 changes only its Plugin source on component release 3.178.0: the
 `cowboy-prompt-suggestions` codex-acp delta offers a per-session
 `prompt-suggestions` option, so the predicted next prompt and its extra
