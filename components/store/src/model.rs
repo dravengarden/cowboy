@@ -345,6 +345,20 @@ pub struct SessionMeta {
     /// Persisted via `session_swarm_policy:<id>` and stripped in `for_client()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_policy: Option<crate::runtime_wire::SwarmLaunchPolicy>,
+    /// Stage 4 Target-hosted workflow child agent identity fields (workflow child
+    /// sessions ONLY; parent sessions NEVER carry these fields). Persisted via
+    /// `session_workflow_agent_identity:<id>` so sidebar filtering and fail-closed
+    /// launch checks survive Controller restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_id: Option<String>,
+    /// Controller-internal trusted launch policy for a Stage 4 workflow child agent.
+    /// Persisted via `session_workflow_agent_policy:<id>` and stripped in `for_client()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_policy: Option<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
     /// Context-window usage the agent reports over ACP `usage_update`:
     /// `context_used` tokens of a `context_size`-token window (so the UI shows a
     /// "context X% full" ring — see the composer). `0`/`0` = not yet reported.
@@ -602,15 +616,18 @@ impl SessionMeta {
         self.provider_behavior = None;
         self.subagent_policy = None;
         self.swarm_policy = None;
+        self.workflow_agent_policy = None;
         self
     }
 
-    /// True when this session is an orchestrated child (either a Stage 2
-    /// durable Tier B subagent or a Stage 3 Cowboy-hosted Swarm worker).
-    /// Coordinator sessions NEVER carry `swarm_member_id` and return `false`.
+    /// True when this session is an orchestrated child (Stage 2 durable Tier B
+    /// subagent, Stage 3 Cowboy-hosted Swarm worker, or Stage 4 workflow child
+    /// agent). Root/coordinator sessions NEVER carry these fields.
     #[must_use]
     pub fn is_orchestrated_child(&self) -> bool {
-        self.subagent_parent_id.is_some() || self.swarm_member_id.is_some()
+        self.subagent_parent_id.is_some()
+            || self.swarm_member_id.is_some()
+            || self.workflow_agent_id.is_some()
     }
 
     /// Whether the context reading predates a completed compaction: the

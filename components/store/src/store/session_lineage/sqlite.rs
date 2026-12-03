@@ -652,6 +652,12 @@ pub(in crate::store) async fn purge_deleted_sqlite(
              WHERE sm.session_id = sessions.id \
              AND (sw.state <> 'closed' \
                  OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
+         AND NOT EXISTS (SELECT 1 FROM workflows AS wf \
+             WHERE wf.parent_session_id = sessions.id \
+             AND (wf.state IN ('starting', 'running', 'cancelling') OR wf.cleanup_state <> 'confirmed')) \
+         AND NOT EXISTS (SELECT 1 FROM workflow_agents AS wa \
+             WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
+             AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
          AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
              WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
              AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))",
@@ -728,6 +734,12 @@ pub(in crate::store) async fn purge_deleted_sqlite(
                  WHERE sm.session_id = sessions.id \
                  AND (sw.state <> 'closed' \
                      OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
+             AND NOT EXISTS (SELECT 1 FROM workflows AS wf \
+                 WHERE wf.parent_session_id = sessions.id \
+                 AND (wf.state IN ('starting', 'running', 'cancelling') OR wf.cleanup_state <> 'confirmed')) \
+             AND NOT EXISTS (SELECT 1 FROM workflow_agents AS wa \
+                 WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
+                 AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
                  WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \

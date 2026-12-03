@@ -155,7 +155,9 @@ pub(crate) fn is_notice_final_settled(state: NoticeDeliveryState, reason: Option
     match state {
         NoticeDeliveryState::Consumed => true,
         NoticeDeliveryState::Unknown => !is_in_doubt_unknown_reason(reason),
-        NoticeDeliveryState::Enqueued | NoticeDeliveryState::Accepted => false,
+        NoticeDeliveryState::Enqueued
+        | NoticeDeliveryState::PendingSync
+        | NoticeDeliveryState::Accepted => false,
     }
 }
 
@@ -539,7 +541,7 @@ async fn recover_unsettled_notices(state: &Arc<AppState>) {
                 | NoticeDeliveryState::Unknown => {
                     reconcile_in_flight_notice(state, notice).await;
                 }
-                NoticeDeliveryState::Consumed => {}
+                NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync => {}
             }
         }
         if i64::try_from(page.len()).unwrap_or(0) < NOTICE_PAGE_SIZE {

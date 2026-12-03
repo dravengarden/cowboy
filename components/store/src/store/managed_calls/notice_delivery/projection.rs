@@ -4,11 +4,12 @@ use super::{Result, is_completed_turn_stop_reason, notice_table};
 use crate::agent_model::{Event, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
 
-const NOTICE_TABLES: [&str; 4] = [
+const NOTICE_TABLES: [&str; 5] = [
     "managed_call_notices",
     "background_command_notices",
     "subagent_notices",
     "swarm_notices",
+    "workflow_notices",
 ];
 
 /// Archive old Calls on transcript clear while keeping visible any Call whose

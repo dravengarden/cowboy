@@ -30,6 +30,7 @@ pub mod telemetry_binding;
 pub mod telemetry_export;
 pub mod telemetry_recovery;
 pub mod telemetry_recovery_audit;
+pub mod workflow;
 
 mod challenge_proof;
 mod convergence;
@@ -66,7 +67,13 @@ pub const SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION: u16 = 58;
 /// Stage 3 Swarm worker launch policy down into the worker and execution
 /// descriptor (`docs/antigravity-stage3-swarm-design.md` §5).
 pub const SWARM_LAUNCH_POLICY_PROTOCOL_VERSION: u16 = 59;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 59;
+/// Machines speaking Machine 60+ accept Controller-owned Target-hosted
+/// `MachineCommand::Workflow` RPCs, emit `WorkflowResponse`/`WorkflowRpc`/
+/// `WorkflowTerminal`/`WorkflowCapability`, and accept
+/// `StartSession::workflow_agent_policy` verified against `--workflow-agent-policy`
+/// (`docs/antigravity-stage4-run-workflow-design.md`).
+pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 60;
+pub const MACHINE_PROTOCOL_VERSION: u16 = 60;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -884,6 +891,11 @@ pub enum MachineCommand {
         request_id: String,
         request: Box<background_command::Command>,
     },
+    /// Controller-owned Target Machine workflow RPC (Machine 60+).
+    Workflow {
+        request_id: String,
+        request: Box<workflow::Command>,
+    },
     PrepareNativeBinding {
         request_id: String,
         binding: Box<crate::provider_account::PreparedBinding>,
@@ -1339,6 +1351,27 @@ pub enum MachineEvent {
     /// Capability update emitted when background-command self-probe converges.
     BackgroundCommandCapability {
         capability: background_command::Capability,
+        observed_at_ms: i64,
+    },
+    /// Reply to `MachineCommand::Workflow` (Machine 60+).
+    WorkflowResponse {
+        request_id: String,
+        response: Box<workflow::Response>,
+    },
+    /// Target-initiated RPC from a running Python workflow over its local bridge.
+    WorkflowRpc {
+        workflow_id: String,
+        run_incarnation: String,
+        rpc_id: String,
+        request: Box<workflow::RpcRequest>,
+    },
+    /// Unsolicited terminal report when a workflow exits, expires, or stops.
+    WorkflowTerminal {
+        report: Box<workflow::TerminalReport>,
+    },
+    /// Capability update emitted when Target workflow containment self-probe converges.
+    WorkflowCapability {
+        capability: workflow::Capability,
         observed_at_ms: i64,
     },
     NativeBindingPrepared {

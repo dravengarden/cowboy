@@ -1160,6 +1160,13 @@ pub enum Outbound {
         session_id: String,
         swarm_id: String,
     },
+    /// Lightweight invalidation telling viewers of a parent session that one of
+    /// its Stage 4 workflows changed state, phase, logs, or child agents.
+    WorkflowUpdated {
+        session_id: String,
+        workflow_id: String,
+        state: String,
+    },
     /// An error to surface to the user (bad command, unknown session, ...).
     /// Broadcast to every connected client — cowboy's "one shared progress"
     /// design means any window watching the same session should see why a
@@ -3031,6 +3038,10 @@ impl Hub {
             swarm_member_id: None,
             swarm_member_name: None,
             swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

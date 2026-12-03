@@ -126,6 +126,20 @@ impl Hub {
         });
     }
 
+    /// Notify viewers of `parent_session_id` that a Stage 4 workflow changed.
+    pub fn broadcast_workflow_updated(
+        &self,
+        parent_session_id: &str,
+        workflow_id: &str,
+        state: &str,
+    ) {
+        self.fanout(super::Outbound::WorkflowUpdated {
+            session_id: parent_session_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            state: state.to_owned(),
+        });
+    }
+
     #[must_use]
     pub fn is_swarm_worker(&self, session_id: &str) -> bool {
         self.inner

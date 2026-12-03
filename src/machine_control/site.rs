@@ -70,6 +70,7 @@ fn claimed_site(command: &MachineCommand) -> Option<ClaimedSite<'_>> {
         | MachineCommand::AccountSandboxRemove { .. }
         | MachineCommand::PurgeNativeConversation { .. }
         | MachineCommand::BackgroundCommand { .. }
+        | MachineCommand::Workflow { .. }
         | MachineCommand::PrepareNativeBinding { .. }
         | MachineCommand::CancelLogin { .. }
         | MachineCommand::CancelLoginRequest { .. }

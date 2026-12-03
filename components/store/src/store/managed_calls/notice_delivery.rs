@@ -29,6 +29,7 @@ pub const INSERT_ENQUEUED: &str = "INSERT INTO managed_call_notices \
 #[serde(rename_all = "snake_case")]
 pub enum NoticeDeliveryState {
     Enqueued,
+    PendingSync,
     Accepted,
     Consumed,
     Unknown,
@@ -39,15 +40,17 @@ impl NoticeDeliveryState {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Enqueued => "enqueued",
+            Self::PendingSync => "pending_sync",
             Self::Accepted => "accepted",
             Self::Consumed => "consumed",
             Self::Unknown => "unknown",
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "enqueued" => Ok(Self::Enqueued),
+            "pending_sync" => Ok(Self::PendingSync),
             "accepted" => Ok(Self::Accepted),
             "consumed" => Ok(Self::Consumed),
             "unknown" => Ok(Self::Unknown),
@@ -194,16 +197,16 @@ impl NoticeRow {
 const SELECT_COLS: &str = "completion_id, call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
 const BG_SELECT_COLS: &str = "completion_id, command_id AS call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
 const SUBAGENT_SELECT_COLS: &str = "completion_id, subagent_id AS call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
 const SWARM_SELECT_COLS: &str = "completion_id, target_participant_id AS call_id, parent_session_id, state, \
+    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
+    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
+const WORKFLOW_SELECT_COLS: &str = "completion_id, workflow_id AS call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
 
@@ -217,6 +220,7 @@ fn notice_table(completion_id: &str) -> &'static str {
         NoticeKind::BackgroundCommand => "background_command_notices",
         NoticeKind::Subagent => "subagent_notices",
         NoticeKind::Swarm => "swarm_notices",
+        NoticeKind::Workflow => "workflow_notices",
     }
 }
 
@@ -226,6 +230,7 @@ fn notice_select_cols(completion_id: &str) -> &'static str {
         NoticeKind::BackgroundCommand => BG_SELECT_COLS,
         NoticeKind::Subagent => SUBAGENT_SELECT_COLS,
         NoticeKind::Swarm => SWARM_SELECT_COLS,
+        NoticeKind::Workflow => WORKFLOW_SELECT_COLS,
     }
 }
 
@@ -233,18 +238,16 @@ fn notice_echo_like(completion_id: &str) -> &'static str {
     notice_kind_or_call(completion_id).echo_like()
 }
 
-fn notice_echo_table<'a>(
-    completion_id: &str,
-    call_tbl: &'a str,
-    bg_tbl: &'a str,
-    subagent_tbl: &'a str,
-    swarm_tbl: &'a str,
-) -> &'a str {
+fn notice_echo_table(completion_id: &str, is_pg: bool) -> &'static str {
+    if is_pg {
+        return "events AS e";
+    }
     match notice_kind_or_call(completion_id) {
-        NoticeKind::Call => call_tbl,
-        NoticeKind::BackgroundCommand => bg_tbl,
-        NoticeKind::Subagent => subagent_tbl,
-        NoticeKind::Swarm => swarm_tbl,
+        NoticeKind::Call => "events AS e INDEXED BY events_call_notice_echo_idx",
+        NoticeKind::BackgroundCommand => "events AS e INDEXED BY events_bg_command_notice_echo_idx",
+        NoticeKind::Subagent => "events AS e INDEXED BY events_subagent_notice_echo_idx",
+        NoticeKind::Swarm => "events AS e INDEXED BY events_swarm_notice_echo_idx",
+        NoticeKind::Workflow => "events AS e INDEXED BY events_workflow_notice_echo_idx",
     }
 }
 
@@ -663,10 +666,6 @@ macro_rules! notice_impl {
         $p_update:literal,
         $p_delivery:literal,
         $stop_reason:literal,
-        $echo_table:literal,
-        $echo_table_bg:literal,
-        $echo_table_subagent:literal,
-        $echo_table_swarm:literal,
         $advance_swarm_delivered_fn:path,
         $null_eq:literal,
         $max_fn:literal,
@@ -1236,13 +1235,7 @@ macro_rules! notice_impl {
                 parent: &str,
                 completion_id: &str,
             ) -> Result<NoticeEchoEvidence> {
-                let echo_table = notice_echo_table(
-                    completion_id,
-                    $echo_table,
-                    $echo_table_bg,
-                    $echo_table_subagent,
-                    $echo_table_swarm,
-                );
+                let echo_table = notice_echo_table(completion_id, $is_pg);
                 let like = notice_echo_like(completion_id);
                 let echo_sql = format!(
                     "SELECT MIN(e.seq) FROM {echo_table} \
@@ -1338,13 +1331,7 @@ macro_rules! notice_impl {
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
-                    let echo_table = notice_echo_table(
-                        &release.completion_id,
-                        $echo_table,
-                        $echo_table_bg,
-                        $echo_table_subagent,
-                        $echo_table_swarm,
-                    );
+                    let echo_table = notice_echo_table(&release.completion_id, $is_pg);
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
                         let reconcile_sql = build_reconcile_only_sql(
@@ -1451,10 +1438,6 @@ notice_impl!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "(e.payload ->> 'stop_reason')",
-    "events AS e",
-    "events AS e",
-    "events AS e",
-    "events AS e",
     crate::store::swarms::advance_delivered_seq_from_covered_pg,
     "IS NOT DISTINCT FROM",
     "GREATEST",
@@ -1477,10 +1460,6 @@ notice_impl!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "json_extract(e.payload, '$.stop_reason')",
-    "events AS e INDEXED BY events_call_notice_echo_idx",
-    "events AS e INDEXED BY events_bg_command_notice_echo_idx",
-    "events AS e INDEXED BY events_subagent_notice_echo_idx",
-    "events AS e INDEXED BY events_swarm_notice_echo_idx",
     crate::store::swarms::advance_delivered_seq_from_covered_sqlite,
     "IS",
     "MAX",

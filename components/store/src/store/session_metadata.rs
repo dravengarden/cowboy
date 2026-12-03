@@ -44,6 +44,10 @@ impl SessionRow {
             swarm_member_id: None,
             swarm_member_name: None,
             swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             // Transient — the manual pause is in-memory only (not persisted), so a
             // restored session always comes back un-paused.
             paused: false,
@@ -279,6 +283,7 @@ impl PostgresStorage {
             background_commands::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
             subagents::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
             swarms::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
+            workflows::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(

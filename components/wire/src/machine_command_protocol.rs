@@ -12,6 +12,7 @@ impl MachineCommand {
         match self {
             Self::McpTransport { .. } | Self::Browser { .. } => self.relay_protocol(),
             Self::BackgroundCommand { .. } => BACKGROUND_COMMANDS_PROTOCOL_VERSION,
+            Self::Workflow { .. } => WORKFLOWS_PROTOCOL_VERSION,
             Self::CollectNativeUsage { .. }
             | Self::ConsumeNativeReset { .. }
             | Self::CollectPortableUsage { .. }

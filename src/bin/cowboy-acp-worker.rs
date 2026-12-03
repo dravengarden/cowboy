@@ -49,6 +49,8 @@ struct Args {
     subagent_policy: Option<String>,
     #[arg(long)]
     swarm_policy: Option<String>,
+    #[arg(long)]
+    workflow_agent_policy: Option<String>,
 }
 
 /// Ask this exact worker build whether it can read a Provider package. The
@@ -125,9 +127,23 @@ async fn main() -> anyhow::Result<()> {
             },
         )
         .transpose()?;
+    let workflow_agent_policy = args
+        .workflow_agent_policy
+        .map(
+            |value| -> anyhow::Result<cowboy::runtime_wire::WorkflowAgentLaunchPolicy> {
+                let policy: cowboy::runtime_wire::WorkflowAgentLaunchPolicy =
+                    serde_json::from_str(&value)?;
+                policy.validate().map_err(anyhow::Error::msg)?;
+                Ok(policy)
+            },
+        )
+        .transpose()?;
+    let active_policies = usize::from(subagent_policy.is_some())
+        + usize::from(swarm_policy.is_some())
+        + usize::from(workflow_agent_policy.is_some());
     anyhow::ensure!(
-        !(subagent_policy.is_some() && swarm_policy.is_some()),
-        "worker cannot carry both --subagent-policy and --swarm-policy"
+        active_policies <= 1,
+        "worker cannot carry more than one of --subagent-policy, --swarm-policy, and --workflow-agent-policy"
     );
     logs.finish(
         cowboy::worker::run_until_terminated(WorkerArgs {
@@ -137,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
                 .transpose()?,
             subagent_policy,
             swarm_policy,
+            workflow_agent_policy,
             socket: args.socket,
             session_id: args.session_id,
             provider: args.provider,

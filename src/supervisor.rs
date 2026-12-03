@@ -539,6 +539,7 @@ impl Supervisor {
             native_fork,
             subagent_policy: meta.subagent_policy,
             swarm_policy: meta.swarm_policy.map(Box::new),
+            workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
         });
         Ok(())
     }
@@ -1054,6 +1055,7 @@ impl Supervisor {
             native_fork,
             subagent_policy: meta.subagent_policy,
             swarm_policy: meta.swarm_policy.map(Box::new),
+            workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
         })
     }
 
@@ -1549,6 +1551,7 @@ mod tests {
                 native_fork: None,
                 subagent_policy: None,
                 swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),

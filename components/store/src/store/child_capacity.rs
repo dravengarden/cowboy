@@ -43,6 +43,90 @@ pub async fn lock_runtime_machine_cap_pg(
     Ok(())
 }
 
+/// Acquire the per-`target_machine_id` advisory transaction lock on PostgreSQL
+/// for `workflows.start` admission (step 1 of the total lock order; never nested
+/// with `lock_runtime_machine_cap_pg` and never taken by Clear/Trash/Revocation/Stop).
+pub async fn lock_target_workflow_cap_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target_machine_id: &str,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("cowboy_target_workflow_cap:{target_machine_id}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
+pub async fn lock_target_workflow_cap_sqlite(
+    _tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    _target_machine_id: &str,
+) -> Result<()> {
+    Ok(())
+}
+
+/// Returns `true` if ANY durable child across `subagent_sessions`, `swarm_members`,
+/// or `workflow_agents` on `runtime_machine_id` is currently making progress
+/// (`starting`, `running`/`working`, or `stopping` with `cleanup_state <> 'confirmed'`).
+pub async fn has_progressing_children_pg(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    runtime_machine_id: &str,
+) -> Result<bool> {
+    let progressing: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM subagent_sessions \
+             WHERE runtime_machine_id = $1 \
+               AND (state IN ('starting', 'running') \
+                    OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+         ) OR EXISTS ( \
+             SELECT 1 FROM swarm_members \
+             WHERE runtime_machine_id = $1 \
+               AND (state IN ('starting', 'working') \
+                    OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+         ) OR EXISTS ( \
+             SELECT 1 FROM workflow_agents \
+             WHERE runtime_machine_id = $1 \
+               AND (state IN ('starting', 'running') \
+                    OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+         )",
+    )
+    .bind(runtime_machine_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(progressing)
+}
+
+/// SQLite counterpart to [`has_progressing_children_pg`].
+pub async fn has_progressing_children_sqlite(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    runtime_machine_id: &str,
+) -> Result<bool> {
+    let progressing: i64 = sqlx::query_scalar(
+        "SELECT ( \
+             EXISTS ( \
+                 SELECT 1 FROM subagent_sessions \
+                 WHERE runtime_machine_id = ?1 \
+                   AND (state IN ('starting', 'running') \
+                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+             ) OR EXISTS ( \
+                 SELECT 1 FROM swarm_members \
+                 WHERE runtime_machine_id = ?1 \
+                   AND (state IN ('starting', 'working') \
+                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+             ) OR EXISTS ( \
+                 SELECT 1 FROM workflow_agents \
+                 WHERE runtime_machine_id = ?1 \
+                   AND (state IN ('starting', 'running') \
+                        OR (state = 'stopping' AND cleanup_state <> 'confirmed')) \
+             ) \
+         )",
+    )
+    .bind(runtime_machine_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(progressing != 0)
+}
+
 /// No-op on SQLite (`BEGIN IMMEDIATE` already serializes write transactions).
 pub async fn lock_runtime_machine_cap_sqlite(
     _tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -169,7 +253,16 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        if sub_active + swarm_active + additional_active > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+        let wf_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workflow_agents \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_active + swarm_active + wf_active + additional_active
+            > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE
+        {
             return Ok(Some(MachineChildCapRejection::ActiveLimit));
         }
     }
@@ -190,7 +283,17 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        if sub_total + swarm_total + additional_total > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
+        let wf_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workflow_agents \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_total + swarm_total + wf_total + additional_total
+            > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE
+        {
             return Ok(Some(MachineChildCapRejection::TotalLimit));
         }
     }
@@ -220,7 +323,16 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        if sub_active + swarm_active + additional_active > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+        let wf_active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workflow_agents \
+             WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_active + swarm_active + wf_active + additional_active
+            > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE
+        {
             return Ok(Some(MachineChildCapRejection::ActiveLimit));
         }
     }
@@ -241,7 +353,17 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        if sub_total + swarm_total + additional_total > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
+        let wf_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workflow_agents \
+             WHERE runtime_machine_id = $1 \
+               AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+        )
+        .bind(runtime_machine_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if sub_total + swarm_total + wf_total + additional_total
+            > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE
+        {
             return Ok(Some(MachineChildCapRejection::TotalLimit));
         }
     }

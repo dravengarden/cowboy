@@ -261,6 +261,7 @@ fn fallback_denied_session(
                 native_fork: None,
                 subagent_policy: None,
                 swarm_policy: None,
+                workflow_agent_policy: None,
             }),
     }
 }

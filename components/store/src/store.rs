@@ -60,6 +60,7 @@ pub mod prompt_dispatches;
 mod provider_reload;
 pub mod subagents;
 pub mod swarms;
+pub mod workflows;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,

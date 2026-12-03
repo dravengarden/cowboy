@@ -602,15 +602,23 @@ pub struct StartSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_policy: Option<SubagentLaunchPolicy>,
     /// Trusted Stage 3 Cowboy-hosted Swarm worker launch policy (Machine
-    /// protocol 59+). Mutually exclusive with `subagent_policy`; delivered
-    /// through worker CLI args -> 0600 execution descriptor, never optional
-    /// Cowboy MCP, so read-only, depth, and MCP restrictions fail closed.
+    /// protocol 59+). Mutually exclusive with `subagent_policy` and
+    /// `workflow_agent_policy`; delivered through worker CLI args -> 0600
+    /// execution descriptor, never optional Cowboy MCP, so read-only, depth,
+    /// and MCP restrictions fail closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_policy: Option<Box<SwarmLaunchPolicy>>,
+    /// Trusted Stage 4 Target-hosted workflow child agent launch policy
+    /// (Machine protocol 60+). Mutually exclusive with `subagent_policy` and
+    /// `swarm_policy`; delivered through worker CLI args -> 0600 execution
+    /// descriptor so read-only, Finish, and MCP restrictions fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_policy: Option<Box<WorkflowAgentLaunchPolicy>>,
 }
 
 pub use crate::launch_policy::{
-    SubagentLaunchPolicy, SwarmLaunchPolicy, is_valid_swarm_member_name,
+    SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy,
+    is_valid_swarm_member_name,
 };
 
 /// Source of a native fork. Both identities belong to the same account and

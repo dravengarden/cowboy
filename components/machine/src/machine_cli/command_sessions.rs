@@ -166,6 +166,18 @@ pub(super) fn handle(
             request_id,
             *request,
         ),
+        MachineCommand::Workflow {
+            request_id,
+            request: _,
+        } => {
+            let _ = events.send(MachineEvent::WorkflowResponse {
+                request_id,
+                response: Box::new(cowboy::machine_protocol::workflow::Response::Refused {
+                    code: "workflows_not_wired".to_owned(),
+                    message: "workflow runner not yet wired".to_owned(),
+                }),
+            });
+        }
         MachineCommand::AdapterRequest {
             request_id,
             adapter,

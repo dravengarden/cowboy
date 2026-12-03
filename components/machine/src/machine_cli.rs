@@ -2545,6 +2545,7 @@ fn handle_machine_command(
         | MachineCommand::AccountSandboxRemove { .. }
         | MachineCommand::PurgeNativeConversation { .. }
         | MachineCommand::BackgroundCommand { .. }
+        | MachineCommand::Workflow { .. }
         | MachineCommand::AdapterRequest { .. }
         | MachineCommand::InvokePluginHost { .. }
         | MachineCommand::Reconcile { .. }) => {
@@ -4700,6 +4701,7 @@ mod tests {
                     native_fork: None,
                     subagent_policy: None,
                     swarm_policy: None,
+                    workflow_agent_policy: None,
                 },
             },
         };

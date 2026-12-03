@@ -597,6 +597,19 @@ pub(super) async fn canonical_notice_payload(
             let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
             Ok(Some((notice.notice_text, content)))
         }
+        Some(NoticeKind::Workflow) => {
+            let Some(notice) = store.workflow_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if matches!(
+                notice.state,
+                NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync
+            ) {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
+        }
         Some(NoticeKind::Call) => {
             let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
                 return Ok(None);

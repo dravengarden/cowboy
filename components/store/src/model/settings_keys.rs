@@ -131,6 +131,10 @@ pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
 pub const SESSION_SWARM_IDENTITY_PREFIX: &str = "session_swarm_identity:";
 /// Trusted launch policy JSON of a Stage 3 Swarm worker; the worker session id follows.
 pub const SESSION_SWARM_POLICY_PREFIX: &str = "session_swarm_policy:";
+/// Immutable identity JSON of a Stage 4 Workflow child agent; the child session id follows.
+pub const SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX: &str = "session_workflow_agent_identity:";
+/// Trusted launch policy JSON of a Stage 4 Workflow child agent; the child session id follows.
+pub const SESSION_WORKFLOW_AGENT_POLICY_PREFIX: &str = "session_workflow_agent_policy:";
 /// Durable failure/refusal hold surviving repeated clean-exit snapshots and
 /// Controller restarts; cleared only when a new attempt starts (`Starting`/`Busy`).
 pub const SESSION_FAILURE_HOLD_PREFIX: &str = "session_failure_hold:";
@@ -188,6 +192,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_SUBAGENT_POLICY_PREFIX,
     SESSION_SWARM_IDENTITY_PREFIX,
     SESSION_SWARM_POLICY_PREFIX,
+    SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
+    SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
     SESSION_FAILURE_HOLD_PREFIX,
     SESSION_IN_FLIGHT_PROMPTS_PREFIX,
 ];
@@ -240,6 +246,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_SUBAGENT_POLICY_PREFIX,
             SESSION_SWARM_IDENTITY_PREFIX,
             SESSION_SWARM_POLICY_PREFIX,
+            SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
+            SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ]
@@ -299,6 +307,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
         format!("{SESSION_SWARM_IDENTITY_PREFIX}sess-1"),
         format!("{SESSION_SWARM_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX}sess-1"),
+        format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}sess-1"),
         format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
         format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
     ]
