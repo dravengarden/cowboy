@@ -678,15 +678,19 @@ impl StartSession {
     }
 }
 
+pub use crate::experiment_wire::ExperimentExtensionOverrides;
+
 /// Per-session switches for session-extension Plugins. Which memory backend
 /// and call profiles serve them is resolved by the runtime Machine from its
 /// own installed, active Plugins; no endpoint or credential travels here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionExtensions {
     pub schema: u16,
     pub memory_tools: bool,
     pub memory_recall: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<Box<ExperimentExtensionOverrides>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -280,6 +280,13 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::ProductOperator
         };
     }
+    if path == "/api/experiments" || path.starts_with("/api/experiments/") {
+        return if matches!(*method, Method::GET | Method::HEAD) {
+            RouteAuth::Product
+        } else {
+            RouteAuth::ProductOperator
+        };
+    }
     if matches!(
         path,
         "/api/usage"

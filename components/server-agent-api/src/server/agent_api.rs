@@ -26,6 +26,7 @@ use crate::managed_calls::service::Ledger;
 #[cfg(test)]
 use crate::agent_api::MAX_REPLY_BYTES;
 
+mod experiments_runtime;
 mod sandbox;
 use sandbox::Sandbox;
 mod account_actions;
@@ -130,6 +131,12 @@ pub(super) async fn read(
     ledger: &Ledger,
     mut program: Program,
 ) -> Value {
+    let started = tokio::time::Instant::now();
+    let (cowboy_mcp_profile, active_assignment) =
+        match experiments_runtime::resolve_cowboy_mcp_context(state, meta).await {
+            Ok(ctx) => ctx,
+            Err(code) => return error(code),
+        };
     let admission = &*admission::ADMISSION;
     let wait = admission::Admission::wait_budget(program.timeout_ms);
     let _slot = match admission.acquire(&meta.id, wait).await {
@@ -161,6 +168,10 @@ pub(super) async fn read(
         grant,
         meta,
         ledger,
+        cowboy_mcp_profile,
+        observed_ops: parking_lot::Mutex::new(Vec::new()),
+        observed_help_topic: parking_lot::Mutex::new(None),
+        observed_paginated: std::sync::atomic::AtomicBool::new(false),
         reserved_relays: parking_lot::Mutex::new(Vec::new()),
         unresolved_notice_settlements: parking_lot::Mutex::new(Vec::new()),
     };
@@ -174,6 +185,20 @@ pub(super) async fn read(
             json!(unresolved),
         );
     }
+    let observed_ops = host.observed_ops.lock().clone();
+    let observed_help_topic = host.observed_help_topic.lock().clone();
+    experiments_runtime::record_cowboy_read_telemetry(
+        state,
+        meta,
+        observed_ops,
+        observed_help_topic,
+        host.observed_paginated
+            .load(std::sync::atomic::Ordering::Relaxed),
+        active_assignment.as_ref(),
+        &value,
+        started.elapsed(),
+    )
+    .await;
     value
 }
 
@@ -223,6 +248,10 @@ struct SessionHost<'a> {
     grant: &'a Grant,
     meta: &'a SessionMeta,
     ledger: &'a Ledger,
+    cowboy_mcp_profile: String,
+    observed_ops: parking_lot::Mutex<Vec<String>>,
+    observed_help_topic: parking_lot::Mutex<Option<String>>,
+    observed_paginated: std::sync::atomic::AtomicBool,
     reserved_relays: parking_lot::Mutex<Vec<String>>,
     unresolved_notice_settlements: parking_lot::Mutex<Vec<String>>,
 }
@@ -296,7 +325,7 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
-fn help(args: &Value) -> Result<Value, String> {
+fn help(args: &Value, profile: &str) -> Result<Value, String> {
     only_keys(args, &["topic"])?;
     let topic = arg_str(args, "topic")?;
     // Model evidence ships with the Controller, not the shared SDK crate.
@@ -306,7 +335,7 @@ fn help(args: &Value) -> Result<Value, String> {
     if matches!(topic, "blitz" | "manifest") {
         return Ok(manifest::blitz_help());
     }
-    let mut value = crate::agent_api::help(topic).ok_or("invalid_help")?;
+    let mut value = crate::agent_api::help_for_profile(topic, profile).ok_or("invalid_help")?;
     if topic == "index"
         && let Some(topics) = value["help"].as_array_mut()
     {
@@ -741,15 +770,27 @@ impl SessionHost<'_> {
         args: &Value,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
-        only_keys(args, &["call_id", "offset", "chars"])?;
+        only_keys(args, &["call_id", "offset", "chars", "compact"])?;
+        self.observed_ops.lock().push("calls.result".to_owned());
+        if args.get("offset").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            self.observed_paginated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let mut effective_args = args.clone();
+        if self.cowboy_mcp_profile == "v2_compact"
+            && effective_args.get("compact").is_none()
+            && let Some(obj) = effective_args.as_object_mut()
+        {
+            obj.insert("compact".to_owned(), Value::Bool(true));
+        }
         super::managed_calls::prepare_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, args),
+            |result| result_window(result, &effective_args),
         )
         .await
     }
@@ -759,15 +800,27 @@ impl SessionHost<'_> {
         args: &Value,
         budget: Option<&cowboy_codeact_runtime::CallBudget<'_>>,
     ) -> Result<Value, String> {
-        only_keys(args, &["call_id", "offset", "chars"])?;
+        only_keys(args, &["call_id", "offset", "chars", "compact"])?;
+        self.observed_ops.lock().push("calls.result".to_owned());
+        if args.get("offset").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            self.observed_paginated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let mut effective_args = args.clone();
+        if self.cowboy_mcp_profile == "v2_compact"
+            && effective_args.get("compact").is_none()
+            && let Some(obj) = effective_args.as_object_mut()
+        {
+            obj.insert("compact".to_owned(), Value::Bool(true));
+        }
         super::managed_calls::read_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, args),
+            |result| result_window(result, &effective_args),
         )
         .await
     }
@@ -780,6 +833,7 @@ impl SessionHost<'_> {
         {
             return Err("superagent_scope_denied".into());
         }
+        self.observed_ops.lock().push(op.to_owned());
         Ok(Some(match op {
             "superagent.catalog" | "superagent.document" | "superagent.context" => {
                 super::superagent::read(self.state, self.meta, op, args.clone()).await?
@@ -792,7 +846,12 @@ impl SessionHost<'_> {
             | "configuration.schema"
             | "configuration.read"
             | "usage.diagnostics" => observations::read(self.state, self.meta, op, args).await?,
-            "api.help" => help(args)?,
+            "api.help" => {
+                if let Some(topic) = args.get("topic").and_then(Value::as_str) {
+                    *self.observed_help_topic.lock() = Some(topic.to_owned());
+                }
+                help(args, &self.cowboy_mcp_profile)?
+            }
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
             }

@@ -99,6 +99,29 @@ pub struct Wiring {
     schema: u16,
     socket: PathBuf,
     capability: String,
+    #[serde(default)]
+    cowboy_mcp_profile: Option<String>,
+    #[serde(default)]
+    catalog_digest: Option<String>,
+    #[serde(default)]
+    min_shim_version: Option<String>,
+}
+
+impl Wiring {
+    #[must_use]
+    pub fn cowboy_mcp_profile(&self) -> Option<&str> {
+        self.cowboy_mcp_profile.as_deref()
+    }
+
+    #[must_use]
+    pub fn catalog_digest(&self) -> Option<&str> {
+        self.catalog_digest.as_deref()
+    }
+
+    #[must_use]
+    pub fn min_shim_version(&self) -> Option<&str> {
+        self.min_shim_version.as_deref()
+    }
 }
 
 fn error(code: &str, admission: &str) -> Value {
@@ -753,6 +776,9 @@ mod tests {
             schema: 1,
             socket,
             capability: "a".repeat(64),
+            cowboy_mcp_profile: None,
+            catalog_digest: None,
+            min_shim_version: None,
         };
         (dir, wiring, seen)
     }

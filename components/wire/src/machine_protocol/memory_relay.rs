@@ -33,10 +33,10 @@ pub struct Request {
 }
 
 impl Request {
-    /// Whether this request targets an MCP JSON-RPC endpoint (`/mcp` or `/mcp/blitz`).
+    /// Whether this request targets an MCP JSON-RPC endpoint (`/mcp`, `/mcp/direct`, or `/mcp/blitz`).
     #[must_use]
     pub fn is_mcp_path(&self) -> bool {
-        matches!(self.path.as_str(), "/mcp" | "/mcp/blitz")
+        matches!(self.path.as_str(), "/mcp" | "/mcp/direct" | "/mcp/blitz")
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -75,6 +75,9 @@ pub struct Identity {
     /// The Machine that executes the session's tools.
     pub machine: String,
     pub workspace: Option<String>,
+    /// Optional validated Matrix surface identifier assigned to this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,10 +121,10 @@ mod tests {
 
     #[test]
     fn only_backend_routes_are_relayed() {
-        for path in ["/mcp", "/v1/context", "/v1/observe"] {
+        for path in ["/mcp", "/mcp/direct", "/mcp/blitz", "/v1/context", "/v1/observe"] {
             request(path).validate().unwrap();
         }
-        for path in ["/", "/v1/", "/v1/../x", "/v1/a/b", "/healthz", "/mcp/x"] {
+        for path in ["/", "/v1/", "/v1/../x", "/v1/a/b", "/healthz", "/mcp/x", "/mcp/direct/extra"] {
             assert!(request(path).validate().is_err(), "{path}");
         }
     }

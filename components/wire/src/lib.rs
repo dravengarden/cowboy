@@ -7,6 +7,7 @@
 pub mod agent_api;
 pub mod execution_environment;
 pub mod execution_protocol;
+pub mod experiment_wire;
 pub mod launch_policy;
 pub mod machine_auth;
 mod machine_command_protocol;

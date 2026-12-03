@@ -12,6 +12,7 @@ pub const RECEIPT: &str = "cowboy.wait.receipt";
 pub const NOTICE: &str = "cowboy.wait.notice";
 pub const RECONCILIATION: &str = "cowboy.wait.reconciliation";
 pub const COVERAGE: &str = "cowboy.provider.request_coverage";
+pub const MCP_CALL: &str = "cowboy.mcp.call";
 pub(super) const LOSS: &str = "cowboy.wait_cache.local_loss";
 pub const DAY_MS: i64 = 86_400_000;
 
@@ -237,6 +238,55 @@ pub fn record_notice_receipt(session: &str, turn_id: &str, stop_reason: &str) {
             .string("cowboy.session.id", session)
             .string("call_id", call_id)
             .string("outcome", outcome),
+    );
+}
+
+/// Content-free closed-vocabulary local OTel observation for one MCP invocation.
+/// Never carries prompts, tool arguments, memory contents, or arbitrary strings;
+/// high-cardinality fields stay strictly in the local OTel SQLite lane.
+#[cfg(feature = "full")]
+pub fn record_mcp_call(fact: &crate::store::experiments::ExperimentMcpCallFact) {
+    let clean = fact.clone().sanitized();
+    let mut fields = Fields::default()
+        .string("cowboy.session.id", &clean.session_id)
+        .string("producer_kind", clean.producer_kind.as_str())
+        .string("event_id", &clean.event_id)
+        .string("provider", &clean.provider)
+        .string("model_bucket", &clean.model_bucket)
+        .string("server", clean.server.as_str())
+        .string("tool_name", &clean.tool_name)
+        .string("mode", clean.mode.as_str())
+        .string("inner_op", &clean.inner_op)
+        .string("inner_call_bucket", &clean.inner_call_bucket)
+        .boolean("is_repeat_help", clean.is_repeat_help)
+        .boolean("is_paginated", clean.is_paginated)
+        .string("status", clean.status.as_str())
+        .boolean("truncated", clean.truncated)
+        .integer(
+            "response_bytes",
+            u64::try_from(clean.response_bytes.max(0)).ok(),
+        )
+        .integer("duration_ms", u64::try_from(clean.duration_ms.max(0)).ok());
+    if let Some(sub) = clean.subagent_id.as_deref() {
+        fields = fields.string("subagent_id", sub);
+    }
+    if let Some(topic) = clean.help_topic.as_deref() {
+        fields = fields.string("help_topic", topic);
+    }
+    if let Some(source) = clean.discovery_source {
+        fields = fields.string("discovery_source", source.as_str());
+    }
+    if let Some(code) = clean.error_code.as_deref() {
+        fields = fields.string("error_code", code);
+    }
+    if let Some(flag) = clean.safety_flag {
+        fields = fields.string("safety_flag", flag.as_str());
+    }
+    record(
+        MCP_CALL,
+        &[&clean.session_id, clean.producer_kind.as_str(), &clean.event_id],
+        Some(clean.occurred_at_ms),
+        fields,
     );
 }
 

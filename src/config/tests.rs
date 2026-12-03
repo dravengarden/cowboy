@@ -61,6 +61,13 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_RECLAIM_ON_CAPACITY);
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
+    assert_key(&schema::EXPERIMENTS_ENABLED);
+    assert_key(&schema::EXPERIMENTS_MAX_ACTIVE);
+    assert_key(&schema::EXPERIMENTS_AI_CONTROL_POLICY);
+    assert_key(&schema::EXPERIMENTS_FACTS_RETENTION_DAYS);
+    assert_key(&schema::EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM);
+    assert_key(&schema::EXPERIMENTS_HARD_MIN_DAYS);
+    assert_key(&schema::EXPERIMENTS_HARD_SRM_ALPHA);
     assert_key(&schema::DEVICE_MAX_SESSIONS);
     assert_key(&schema::DEVICE_DRAINING);
     assert_key(&schema::DEVICE_BROWSER_IPV4_ONLY);
@@ -619,4 +626,60 @@ fn device_execution_user_mcp_defaults_and_allowlist_grammar() {
         None,
     );
     assert!(!too_many.is_valid());
+}
+
+#[test]
+fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cowboy-service.toml");
+    // Host-level install (`cowboy config apply --scope service`) succeeds for valid [experiments].
+    let initial = "schema = 1\n\n[experiments]\nenabled = true\nai_control_policy = \"read_only\"\nhard_min_sessions_per_arm = 30\n";
+    let report = install(Scope::Service, &path, initial).unwrap();
+    assert!(report.is_valid(), "{:?}", codes(&report));
+    let cfg = report.config.unwrap();
+    assert_eq!(cfg.get(&schema::EXPERIMENTS_AI_CONTROL_POLICY), "read_only");
+    assert_eq!(cfg.get(&schema::EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM), 30);
+
+    let rev = editable(Scope::Service, &path).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Agent/MCP patch_checked must reject value mutations on any experiments.* key.
+    let err_write = patch_checked(
+        Scope::Service,
+        &path,
+        &rev,
+        &serde_json::json!({"experiments.ai_control_policy": "draft_and_pause"}),
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err_write.to_string(), "operator_only_setting");
+
+    // Agent/MCP patch_checked must ALSO reject null resets-to-default on experiments.* keys.
+    let err_reset = patch_checked(
+        Scope::Service,
+        &path,
+        &rev,
+        &serde_json::json!({"experiments.hard_min_sessions_per_arm": null}),
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err_reset.to_string(), "operator_only_setting");
+
+    // Confirm file stayed untouched.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+
+    // Schema metadata exposes write_class = "operator_host_only" for experiments.* keys.
+    let schema = json_schema(Scope::Service);
+    let fields = schema["fields"].as_array().unwrap();
+    for field in fields {
+        let key = field["key"].as_str().unwrap();
+        let expected_class = if key.starts_with("experiments.") {
+            "operator_host_only"
+        } else {
+            "standard"
+        };
+        assert_eq!(field["write_class"], expected_class, "key={key}");
+    }
 }

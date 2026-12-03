@@ -18,14 +18,19 @@
 )]
 
 pub mod cli;
+mod experiments_spec;
 pub mod file_buffers;
+mod handle;
 pub mod schema;
+#[cfg(feature = "full")]
+pub use experiments_spec::parse_experiment_spec_document;
+pub use experiments_spec::ConfigWriteClass;
+pub use handle::Handle;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -299,6 +304,15 @@ impl FromValue for Vec<String> {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Patterns(values) => Some(values.iter().map(ToString::to_string).collect()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for String {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Choice(choice) => Some((*choice).to_owned()),
             _ => None,
         }
     }
@@ -1192,6 +1206,7 @@ pub fn json_schema(scope: Scope) -> serde_json::Value {
                 "accepts": field.kind.describe(),
                 "default": field.default.to_json(),
                 "reload": field.reload,
+                "write_class": field.write_class(),
                 "description": field.doc,
             });
             if let Kind::Choice(options) = field.kind {
@@ -1307,10 +1322,12 @@ pub fn patch_checked(
         .ok_or_else(|| anyhow::anyhow!("invalid changes"))?;
     let mut document: toml::Table = toml::from_str(text.as_deref().unwrap_or("schema = 1\n"))?;
     for (key, value) in changes {
-        anyhow::ensure!(
-            scope.fields().iter().any(|field| field.key == key),
-            "unknown configuration field"
-        );
+        let Some(field) = scope.fields().iter().find(|field| field.key == key) else {
+            anyhow::bail!("unknown configuration field");
+        };
+        if field.write_class() == ConfigWriteClass::OperatorHostOnly {
+            anyhow::bail!("operator_only_setting");
+        }
         let parts: Vec<_> = key.split('.').collect();
         let mut table = &mut document;
         for part in &parts[..parts.len() - 1] {
@@ -1402,96 +1419,6 @@ fn prune_history(history: &Path, scope: Scope) -> std::io::Result<()> {
         std::fs::remove_file(path)?;
     }
     Ok(())
-}
-
-/// The running process's view of its configuration. Live fields follow valid
-/// file edits; restart fields keep their startup values; an invalid edit is
-/// logged and ignored so a typo never changes running behaviour.
-#[derive(Clone)]
-pub struct Handle {
-    current: Arc<parking_lot::RwLock<Arc<Config>>>,
-}
-
-impl Handle {
-    #[must_use]
-    pub fn new(config: Config) -> Self {
-        Self {
-            current: Arc::new(parking_lot::RwLock::new(Arc::new(config))),
-        }
-    }
-
-    #[must_use]
-    pub fn current(&self) -> Arc<Config> {
-        Arc::clone(&self.current.read())
-    }
-
-    #[must_use]
-    pub fn get<T: FromValue>(&self, key: &Key<T>) -> T {
-        self.current.read().get(key)
-    }
-
-    /// Apply a newly read file's report. Returns the changes that were applied
-    /// live and those that wait for a restart.
-    pub fn reload(&self, report: &Report) -> Option<(Vec<Change>, Vec<Change>)> {
-        let Some(next) = &report.config else {
-            tracing::error!(
-                scope = report.scope.as_str(),
-                diagnostics = %report.render_text(),
-                "ignoring invalid configuration edit; the running values are unchanged"
-            );
-            return None;
-        };
-        let mut guard = self.current.write();
-        let changes = guard.changes(next);
-        let (live, restart): (Vec<_>, Vec<_>) = changes
-            .into_iter()
-            .partition(|change| change.reload == Reload::Live);
-        *guard = Arc::new(guard.with_live_fields_from(next));
-        drop(guard);
-        for change in &live {
-            tracing::info!(scope = report.scope.as_str(), key = change.key,
-                before = %change.before, after = %change.after, "configuration applied live");
-        }
-        for change in &restart {
-            tracing::warn!(scope = report.scope.as_str(), key = change.key,
-                after = %change.after, "configuration change waits for the next restart");
-        }
-        Some((live, restart))
-    }
-
-    /// Poll the file and apply valid changes. Polling, not inotify, keeps one
-    /// behaviour on Linux and macOS Devices and survives atomic renames.
-    #[must_use]
-    pub fn watch(&self, scope: Scope, path: PathBuf) -> tokio::task::JoinHandle<()> {
-        let handle = self.clone();
-        tokio::spawn(async move {
-            let mut last = fingerprint(&path);
-            let mut tick = tokio::time::interval(RELOAD_POLL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let now = fingerprint(&path);
-                if now == last {
-                    continue;
-                }
-                last = now;
-                let report = check_file(scope, &path);
-                handle.reload(&report);
-            }
-        })
-    }
-}
-
-fn fingerprint(path: &Path) -> Option<(u64, u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::symlink_metadata(path).ok().map(|metadata| {
-        (
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-        )
-    })
 }
 
 #[cfg(test)]

@@ -157,3 +157,39 @@ schema = 1
 # Owner delivery.
 # boolean (true or false); applies live.
 # wrap_up_steering = true
+
+[experiments]
+# Enable session-open A/B experiment enrollment on the Controller.
+# Operator-only host setting; never editable via configuration.service_set.
+# boolean (true or false); applies live.
+# enabled = true
+# Maximum concurrent running experiments allowed across all layers for one owner.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 0 to 32; applies live.
+# max_active_experiments = 8
+# AI control-plane authority over experiments: read_only permits reads only;
+# draft_and_pause also allows creating/updating drafts, proposing transitions,
+# creating debug sessions, and pausing active experiments. Live activations
+# always require explicit human operator approval.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "read_only", "draft_and_pause"; applies live.
+# ai_control_policy = "draft_and_pause"
+# Retention window in days for raw deduplicated experiment_mcp_call_facts rows.
+# Immutable aggregate decision snapshots are retained independently.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 365; applies live.
+# facts_retention_days = 90
+# Hard lower bound on randomized sessions per arm before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 10 to 1000; applies live.
+# hard_min_sessions_per_arm = 20
+# Hard lower bound on experiment horizon days before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 90; applies live.
+# hard_min_days = 3
+# Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "0.0001", "0.0005", "0.001", "0.005", "0.01"; applies live.
+# hard_srm_alpha = "0.001"

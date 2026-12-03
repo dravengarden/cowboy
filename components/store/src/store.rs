@@ -48,6 +48,7 @@ mod context_start;
 mod copy;
 mod core_security;
 pub mod draft_documents;
+pub mod experiments;
 pub mod in_flight_prompts;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
@@ -1615,6 +1616,14 @@ impl Store {
 
     pub async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
         dispatch_storage!(self, insert_session(meta))
+    }
+
+    pub async fn insert_session_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<experiments::SessionExperimentAssignmentRecord>> {
+        dispatch_storage!(self, insert_session_with_enrollment(meta, enrollment))
     }
 
     pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
@@ -3823,6 +3832,15 @@ impl PostgresStorage {
     /// If the row already exists or the INSERT fails.
     pub async fn insert_session(&self, m: &SessionMeta) -> Result<()> {
         self.insert_session_idempotent(m).await
+    }
+
+    pub async fn insert_session_with_enrollment(
+        &self,
+        m: &SessionMeta,
+        enrollment: Option<&experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<experiments::SessionExperimentAssignmentRecord>> {
+        self.insert_session_idempotent_with_enrollment(m, enrollment)
+            .await
     }
 }
 

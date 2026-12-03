@@ -54,6 +54,28 @@ struct Persisted {
     secret: String,
 }
 
+/// Collision-free cache key components for `McpDiscovery`, ensuring two
+/// Matrix instances or capability generations serving the same path never
+/// alias each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveryScope {
+    pub home_instance_id: String,
+    pub serving_version_digest: String,
+    pub surface_id: String,
+    pub capability_scope_digest: String,
+}
+
+impl Default for DiscoveryScope {
+    fn default() -> Self {
+        Self {
+            home_instance_id: "default".to_owned(),
+            serving_version_digest: "default".to_owned(),
+            surface_id: "legacy_hybrid".to_owned(),
+            capability_scope_digest: "default".to_owned(),
+        }
+    }
+}
+
 /// The backend's latest discovery answers. An MCP client gives up on a server
 /// that fails while it starts, for the rest of its session; answering discovery
 /// here means a session started during an outage gets its tools when the
@@ -62,7 +84,7 @@ struct Persisted {
 #[serde(transparent)]
 struct McpDiscovery(HashMap<String, Value>);
 
-fn discovery_key(path: &str, message: &Value) -> Option<String> {
+fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> Option<String> {
     let base = match message["method"].as_str()? {
         "initialize" => format!(
             "initialize:{}",
@@ -71,17 +93,42 @@ fn discovery_key(path: &str, message: &Value) -> Option<String> {
         method @ ("tools/list" | "resources/list" | "server/discover") => method.to_owned(),
         _ => return None,
     };
-    if path == "/mcp" {
+    let is_default_scope = scope.home_instance_id == "default"
+        && scope.serving_version_digest == "default"
+        && scope.capability_scope_digest == "default";
+    if is_default_scope && path == "/mcp" && scope.surface_id == "legacy_hybrid" {
         Some(base)
+    } else if is_default_scope {
+        Some(format!("{path}:{}:{base}", scope.surface_id))
     } else {
-        Some(format!("{path}:{base}"))
+        Some(format!(
+            "v2:{}:{}:{}:{}:{base}",
+            scope.home_instance_id,
+            scope.serving_version_digest,
+            scope.surface_id,
+            scope.capability_scope_digest
+        ))
+    }
+}
+
+fn surface_from_path(path: &str) -> &'static str {
+    match path {
+        "/mcp/direct" => "direct_v1",
+        "/mcp/blitz" => "blitz_lean",
+        _ => "legacy_hybrid",
     }
 }
 
 impl McpDiscovery {
     /// Keep a successful answer; report whether it changed.
-    fn learn(&mut self, path: &str, request: &Value, reply: &str) -> bool {
-        let Some(key) = discovery_key(path, request) else {
+    fn learn_scoped(
+        &mut self,
+        path: &str,
+        scope: &DiscoveryScope,
+        request: &Value,
+        reply: &str,
+    ) -> bool {
+        let Some(key) = discovery_key_scoped(path, scope, request) else {
             return false;
         };
         let Ok(reply) = serde_json::from_str::<Value>(reply) else {
@@ -95,8 +142,21 @@ impl McpDiscovery {
         true
     }
 
+    fn learn(&mut self, path: &str, request: &Value, reply: &str) -> bool {
+        let scope = DiscoveryScope {
+            surface_id: surface_from_path(path).to_owned(),
+            ..DiscoveryScope::default()
+        };
+        self.learn_scoped(path, &scope, request, reply)
+    }
+
     /// Stand in for an unavailable backend during client startup.
-    fn answer(&self, path: &str, request: &Value) -> Option<Response> {
+    fn answer_scoped(
+        &self,
+        path: &str,
+        scope: &DiscoveryScope,
+        request: &Value,
+    ) -> Option<Response> {
         let id = &request["id"];
         let method = request["method"].as_str()?;
         if method.starts_with("notifications/") {
@@ -105,7 +165,7 @@ impl McpDiscovery {
                 body: String::new(),
             });
         }
-        if let Some(key) = discovery_key(path, request)
+        if let Some(key) = discovery_key_scoped(path, scope, request)
             && let Some(result) = self.0.get(&key)
         {
             return Some(Response {
@@ -126,6 +186,20 @@ impl McpDiscovery {
             });
         }
         None
+    }
+
+    fn answer(&self, path: &str, request: &Value) -> Option<Response> {
+        let scope = DiscoveryScope {
+            surface_id: surface_from_path(path).to_owned(),
+            ..DiscoveryScope::default()
+        };
+        self.answer_scoped(path, &scope, request)
+    }
+
+    /// Immediately evict all cached discovery entries (e.g., on capability
+    /// revocation, serving version digest rotation, or active safety fence).
+    fn invalidate_all(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -300,8 +374,20 @@ impl MemoryRelay {
         }
     }
 
+    /// Evict cached discovery entries (e.g., on capability revocation, instance
+    /// digest change, or active safety fence).
+    pub fn invalidate_discovery(&self) {
+        self.discovery.lock().invalidate_all();
+    }
+
     /// One MCP request: discovery survives an unavailable backend.
-    async fn forward_mcp(&self, session_id: String, request: Request) -> Response {
+    /// Returns `(response, discovery_source)` where `discovery_source` is
+    /// `"live"` or `"cached_outage_fallback"`.
+    async fn forward_mcp_with_source(
+        &self,
+        session_id: String,
+        request: Request,
+    ) -> (Response, &'static str) {
         let path = request.path.clone();
         let message: Value = serde_json::from_str(&request.body).unwrap_or_default();
         let response = self.forward(session_id, request).await;
@@ -317,14 +403,20 @@ impl MemoryRelay {
                     let _ = std::fs::write(path, bytes);
                 });
             }
-            return response;
+            return (response, "live");
         }
         if response.status == UNAVAILABLE
             && let Some(answer) = self.discovery.lock().answer(&path, &message)
         {
-            return answer;
+            return (answer, "cached_outage_fallback");
         }
-        response
+        (response, "live")
+    }
+
+    /// One MCP request: discovery survives an unavailable backend.
+    #[cfg(test)]
+    async fn forward_mcp(&self, session_id: String, request: Request) -> Response {
+        self.forward_mcp_with_source(session_id, request).await.0
     }
 
     async fn forward(&self, session_id: String, request: Request) -> Response {
@@ -405,14 +497,20 @@ async fn serve(
     if request.validate().is_err() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let response = if request.is_mcp_path() {
-        relay.forward_mcp(session, request).await
+    let (response, discovery_source) = if request.is_mcp_path() {
+        relay.forward_mcp_with_source(session, request).await
     } else {
-        relay.forward(session, request).await
+        (relay.forward(session, request).await, "live")
     };
     (
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-        [(header::CONTENT_TYPE, "application/json")],
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                header::HeaderName::from_static("x-cowboy-discovery-source"),
+                discovery_source,
+            ),
+        ],
         response.body,
     )
         .into_response()
@@ -560,6 +658,24 @@ fn bind_body(request: &Request, binding: &Value) -> Result<String> {
 
 async fn home_request(identity: &Identity, request: &Request) -> Result<Response> {
     request.validate()?;
+    // Home Machine fail-closed surface verification (H6): if Controller pinned
+    // an experiment surface_id on Identity, enforce exact path match before forwarding.
+    if request.is_mcp_path()
+        && let Some(surface_id) = identity.surface_id.as_deref()
+    {
+        let expected_path = match surface_id {
+            "legacy_hybrid" => "/mcp",
+            "direct_v1" => "/mcp/direct",
+            "blitz_lean" => "/mcp/blitz",
+            other => bail!("unsupported memory surface_id: {other}"),
+        };
+        ensure!(
+            request.path == expected_path,
+            "surface_binding_mismatch: path {} does not match surface {}",
+            request.path,
+            surface_id
+        );
+    }
     let config = config_home().context("no configuration directory")?;
     let binding = home_binding(&config, &identity.provider)?;
     let selected = backend_binding(identity, project_for(&binding, identity)?);
@@ -647,6 +763,7 @@ mod tests {
             session: "sess-1".to_owned(),
             machine: machine.to_owned(),
             workspace: workspace.map(str::to_owned),
+            surface_id: None,
         }
     }
 
@@ -895,5 +1012,58 @@ mod tests {
         assert_eq!(blitz_resp.status, 200);
         assert!(blitz_resp.body.contains(r#""name":"status""#));
         assert!(!blitz_resp.body.contains("memory_search"));
+    }
+
+    #[tokio::test]
+    async fn direct_mcp_surface_and_same_path_scoped_discovery_cache_are_isolated() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = MemoryRelay::start(root.path()).await.unwrap();
+        relay.discovery.lock().learn(
+            "/mcp",
+            &json!({"method": "tools/list"}),
+            r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_read"}]}}"#,
+        );
+        relay.discovery.lock().learn(
+            "/mcp/direct",
+            &json!({"method": "tools/list"}),
+            r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
+        );
+        let direct_req = Request {
+            path: "/mcp/direct".to_owned(),
+            body: r#"{"id":11,"method":"tools/list"}"#.to_owned(),
+            headers: Vec::new(),
+        };
+        direct_req.validate().unwrap();
+        let (resp, source) = relay.forward_mcp_with_source("s-direct".to_owned(), direct_req).await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(source, "cached_outage_fallback");
+        assert!(resp.body.contains("memory_get"));
+        assert!(!resp.body.contains("memory_read"));
+
+        // Same path `/mcp` with two different serving digests/instances never collides!
+        let scope_v1 = DiscoveryScope {
+            home_instance_id: "inst-a".to_owned(),
+            serving_version_digest: "sha256:aaa".to_owned(),
+            surface_id: "legacy_hybrid".to_owned(),
+            capability_scope_digest: "sha256:cap1".to_owned(),
+        };
+        let scope_v2 = DiscoveryScope {
+            home_instance_id: "inst-a".to_owned(),
+            serving_version_digest: "sha256:bbb".to_owned(),
+            surface_id: "legacy_hybrid".to_owned(),
+            capability_scope_digest: "sha256:cap1".to_owned(),
+        };
+        let req_msg = json!({"id": 12, "method": "tools/list"});
+        {
+            let mut disc = relay.discovery.lock();
+            assert!(disc.learn_scoped("/mcp", &scope_v1, &req_msg, r#"{"result":{"tools":[{"name":"t_v1"}]}}"#));
+            assert!(disc.learn_scoped("/mcp", &scope_v2, &req_msg, r#"{"result":{"tools":[{"name":"t_v2"}]}}"#));
+            let a1 = disc.answer_scoped("/mcp", &scope_v1, &req_msg).unwrap();
+            let a2 = disc.answer_scoped("/mcp", &scope_v2, &req_msg).unwrap();
+            assert!(a1.body.contains("t_v1") && !a1.body.contains("t_v2"));
+            assert!(a2.body.contains("t_v2") && !a2.body.contains("t_v1"));
+        }
+        relay.invalidate_discovery();
+        assert!(relay.discovery.lock().answer_scoped("/mcp", &scope_v1, &req_msg).is_none());
     }
 }

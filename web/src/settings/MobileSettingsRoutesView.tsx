@@ -14,6 +14,7 @@ import { AgentToolsSettings } from "../AgentToolsPanel";
 import { AppIconSettings } from "../AppIconSettings";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
+import { ExperimentsPanel } from "../ExperimentsPanel";
 import { UsageLogs } from "../UsageLogs";
 import { ProductAccountMenu } from "../auth/ProductAccountMenu";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
@@ -365,6 +366,16 @@ function MobileSettingsSecondaryRoutes({
           <ProductDevicesPanel hideWhenEmpty />
           <ProductAccountMenu />
         </Stack>
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="experiments"
+        title="Experiments"
+        description="A/B rollouts, approval queue, and telemetry verdicts"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <ExperimentsPanel compact />
       </MobileSettingsRoute>
     </>
   );
