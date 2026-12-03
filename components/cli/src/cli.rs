@@ -416,41 +416,41 @@ impl Cli {
             Command::Composition {
                 command: CompositionCommand::Check { file },
             } => crate::composition::check_file(&file),
-            Command::Identity(args) => {
-                let state_dirs = crate::machine_install::identity_state_dirs(args.state_dir)?;
-                anyhow::ensure!(
-                    !state_dirs.is_empty(),
-                    "this computer has no Machine key yet; run cowboy register first"
-                );
-                for (index, state_dir) in state_dirs.iter().enumerate() {
-                    let identity = crate::machine_auth::MachineIdentity::load_or_create(state_dir)?;
-                    let fingerprint = crate::machine_auth::fingerprint(identity.public_key())?;
-                    if index > 0 {
-                        println!();
-                    }
-                    if let Some(service_id) = state_dir.file_name().and_then(|name| name.to_str())
-                        && crate::service_identity::valid_service_id(service_id)
-                    {
-                        println!("Service id:      {service_id}");
-                    }
-                    let origin = std::fs::read_to_string(state_dir.join("service-origin"))
-                        .ok()
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty());
-                    if let Some(origin) = origin {
-                        println!("Service origin:  {origin}");
-                    }
-                    println!("Fingerprint:     {fingerprint}");
-                    println!("Private key:     {}", identity.private_key_path().display());
-                    println!("State:           {}", state_dir.display());
-                }
-                println!(
-                    "Keep the private key on this computer. Cowboy Service stores only the public key."
-                );
-                Ok(())
-            }
+            Command::Identity(args) => show_machine_identity(args),
         }
     }
+}
+
+fn show_machine_identity(args: IdentityArgs) -> anyhow::Result<()> {
+    let state_dirs = crate::machine_install::identity_state_dirs(args.state_dir)?;
+    anyhow::ensure!(
+        !state_dirs.is_empty(),
+        "this computer has no Machine key yet; run cowboy register first"
+    );
+    for (index, state_dir) in state_dirs.iter().enumerate() {
+        let identity = crate::machine_auth::MachineIdentity::load_or_create(state_dir)?;
+        let fingerprint = crate::machine_auth::fingerprint(identity.public_key())?;
+        if index > 0 {
+            println!();
+        }
+        if let Some(service_id) = state_dir.file_name().and_then(|name| name.to_str())
+            && crate::service_identity::valid_service_id(service_id)
+        {
+            println!("Service id:      {service_id}");
+        }
+        let origin = std::fs::read_to_string(state_dir.join("service-origin"))
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(origin) = origin {
+            println!("Service origin:  {origin}");
+        }
+        println!("Fingerprint:     {fingerprint}");
+        println!("Private key:     {}", identity.private_key_path().display());
+        println!("State:           {}", state_dir.display());
+    }
+    println!("Keep the private key on this computer. Cowboy Service stores only the public key.");
+    Ok(())
 }
 
 #[cfg(feature = "full")]

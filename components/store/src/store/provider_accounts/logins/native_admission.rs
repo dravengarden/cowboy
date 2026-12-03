@@ -1,8 +1,5 @@
 //! Current binding checks under the same locks as cancellation and revocation.
 use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
-use crate::store::experiments::{
-    enroll_session_in_tx_pg as enroll_pg, enroll_session_in_tx_sqlite as enroll_sq,
-};
 use crate::store::native_conversation_purges::writers::{
     track_agent_session_id_change_pg as track_pg, track_agent_session_id_change_sqlite as track_sq,
 };
@@ -34,6 +31,26 @@ enum BindingUse<'a> {
 type BoxedUnitFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 type BoxedAsyncAction<'a> = Box<dyn FnOnce() -> BoxedUnitFuture<'a> + Send + 'a>;
+
+// Postgres and SQLite insert the same record and enroll it under the caller's
+// existing native-binding transaction.
+macro_rules! insert_enrolled_native_session {
+    ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path) => {
+        if let BindingUse::Insert(m, enrollment) = $usage {
+            sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
+                .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
+                .bind(i64::try_from($profile.generation)?)
+                .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
+                .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
+                .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
+                .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
+                .bind(m.system).bind(m.owner_user_id.as_deref())
+                .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
+                .bind(m.provider_account_id.as_str()).execute(&mut *$tx).await?;
+            let _ = $enroll_fn(&mut $tx, m, enrollment).await?;
+        }
+    };
+}
 
 impl Store {
     /// Call only after the exact Broker readmission ACK. The callback checks
@@ -522,26 +539,28 @@ impl Store {
                         .execute(&mut *tx).await?;
                 }
             }
-            if let BindingUse::Insert(m, enrollment) = usage {
-                sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
-                    .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
-                    .bind(i64::try_from(profile.generation)?)
-                    .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-                    .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
-                    .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
-                    .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
-                    .bind(m.system).bind(m.owner_user_id.as_deref())
-                    .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-                    .bind(m.provider_account_id.as_str()).execute(&mut *tx).await?;
-                let _ = $enroll_fn(&mut tx, m, enrollment).await?;
-            }
+            insert_enrolled_native_session!(usage, profile, tx, $enroll_fn);
             let result = action().await?;
             tx.commit().await?;
             result
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => admit!(db, "revoked_at", track_pg, enroll_pg),
-            StorageBackend::Sqlite(db) => admit!(db, "revoked_at_ms", track_sq, enroll_sq),
+            StorageBackend::Postgres(db) => {
+                admit!(
+                    db,
+                    "revoked_at",
+                    track_pg,
+                    crate::store::experiments::enroll_session_in_tx_pg
+                );
+            }
+            StorageBackend::Sqlite(db) => {
+                admit!(
+                    db,
+                    "revoked_at_ms",
+                    track_sq,
+                    crate::store::experiments::enroll_session_in_tx_sqlite
+                );
+            }
         }
         Ok(())
     }

@@ -19,7 +19,7 @@
     "packages"
   ],
   "peerDependencies": {
-    "@cowboy/memory-client": "0.2.3"
+    "@cowboy/memory-client": "0.2.2"
   },
   "publishConfig": {
     "access": "public"

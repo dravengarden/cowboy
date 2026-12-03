@@ -346,12 +346,19 @@ impl Broker {
             Some(root) => {
                 let store = Arc::clone(&self.args.provider_store);
                 let session_id = session.session_id.clone();
+                let bound_mcp_path = switches
+                    .experiment
+                    .as_deref()
+                    .and_then(|exp| exp.memory_mcp_path.as_deref());
                 let memory_access = self
                     .args
                     .memory_relay
                     .as_ref()
                     .filter(|_| !session.system)
-                    .map(|relay| relay.session_access(&session.session_id));
+                    .map(|relay| {
+                        relay.register_session_mcp_path(&session.session_id, bound_mcp_path);
+                        relay.session_access(&session.session_id)
+                    });
                 let mcp_plan = session.mcp_plan.clone();
                 tokio::task::spawn_blocking(move || {
                     store.write_session_extensions(

@@ -1,14 +1,8 @@
 {
   "name": "@cowboy/memory-client",
-  "version": "0.2.3",
+  "version": "0.2.2",
   "type": "module",
-  "exports": {
-    ".": "./index.mjs"
-  },
-  "files": [
-    "index.mjs"
-  ],
-  "publishConfig": {
-    "access": "public"
-  }
+  "exports": { ".": "./index.mjs" },
+  "files": ["index.mjs"],
+  "publishConfig": { "access": "public" }
 }

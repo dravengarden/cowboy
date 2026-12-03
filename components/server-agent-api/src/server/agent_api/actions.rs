@@ -276,18 +276,13 @@ fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
     if let Some(map) = args.as_object() {
         for key in map.keys() {
             if !CALL_INPUT_KEYS.contains(&key.as_str()) {
-                let safe_key: String = key
-                    .chars()
-                    .take(40)
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                    .collect();
                 let hint = if key == "agent" {
                     " (use 'provider' instead of 'agent')"
                 } else {
                     ""
                 };
                 return Err(refuse_owned(format!(
-                    "unknown argument key '{safe_key}'{hint}; accepted keys: {}; see cowboy_read({{help:\"actions\"}})",
+                    "unknown argument key{hint}; accepted keys: {}. See cowboy_read({{help:\"actions\"}})",
                     CALL_INPUT_KEYS.join(", ")
                 )));
             }
@@ -1802,7 +1797,10 @@ mod tests {
             message("calls.start", json!({"instruction":"x","base":"a"})).contains("review.start")
         );
         let unknown = message("calls.start", json!({"instruction":"secret","nope":1}));
-        assert!(unknown.contains("help"), "{unknown}");
+        assert!(
+            unknown.contains("help") && !unknown.contains("nope"),
+            "{unknown}"
+        );
         let refusal = call_action(
             "calls.start",
             json!({"instruction":"x","capability":"video"}),

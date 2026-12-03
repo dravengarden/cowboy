@@ -206,6 +206,8 @@ impl McpDiscovery {
 pub struct MemoryRelay {
     discovery: Mutex<McpDiscovery>,
     discovery_path: PathBuf,
+    sessions_dir: PathBuf,
+    session_mcp_paths: Mutex<HashMap<String, Option<String>>>,
     endpoint: String,
     secret: String,
     outbox: PathBuf,
@@ -309,6 +311,8 @@ impl MemoryRelay {
         let relay = Arc::new(Self {
             discovery: Mutex::new(discovery),
             discovery_path,
+            sessions_dir: directory.join("sessions"),
+            session_mcp_paths: Mutex::new(HashMap::new()),
             endpoint: format!("http://127.0.0.1:{}", persisted.port),
             secret: persisted.secret,
             outbox: directory.join("memory-outbox"),
@@ -355,6 +359,47 @@ impl MemoryRelay {
             "token": self.token(session),
             "state_dir": self.outbox.join(session),
         })
+    }
+
+    /// Bind a session's authoritative Matrix MCP surface path (e.g., `/mcp/direct`)
+    /// so signed provider adapters posting to `/mcp` route and cache on the bound surface.
+    pub fn register_session_mcp_path(&self, session: &str, mcp_path: Option<&str>) {
+        let bound = mcp_path
+            .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
+            .map(str::to_owned);
+        self.session_mcp_paths
+            .lock()
+            .insert(session.to_owned(), bound);
+    }
+
+    fn bound_mcp_path(&self, session: &str) -> Option<String> {
+        if let Some(cached) = self.session_mcp_paths.lock().get(session) {
+            return cached.clone();
+        }
+        if session.is_empty()
+            || session.contains('/')
+            || session.contains('\\')
+            || session.contains("..")
+        {
+            return None;
+        }
+        let descriptor = self.sessions_dir.join(format!("{session}.json"));
+        let resolved = std::fs::read(&descriptor)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|doc| {
+                doc.get("memory")?
+                    .get("mcp_path")?
+                    .as_str()
+                    .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
+                    .map(str::to_owned)
+            });
+        if descriptor.exists() {
+            self.session_mcp_paths
+                .lock()
+                .insert(session.to_owned(), resolved.clone());
+        }
+        resolved
     }
 
     pub fn attach(self: &Arc<Self>, events: mpsc::UnboundedSender<MachineEvent>) -> Uplink {
@@ -483,8 +528,16 @@ async fn serve(
     let Ok(text) = String::from_utf8(body.to_vec()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let raw_path = uri.path();
+    let effective_path = if raw_path == "/mcp" {
+        relay
+            .bound_mcp_path(&session)
+            .unwrap_or_else(|| raw_path.to_owned())
+    } else {
+        raw_path.to_owned()
+    };
     let request = Request {
-        path: uri.path().to_owned(),
+        path: effective_path,
         body: text,
         headers: MCP_HEADERS
             .iter()
@@ -1083,5 +1136,72 @@ mod tests {
                 .answer_scoped("/mcp", &scope_v1, &req_msg)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn bound_session_rewrites_generic_mcp_path_and_reloads_from_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = MemoryRelay::start(root.path()).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _uplink = relay.attach(tx);
+
+        // 1. Registered in-memory surface binding routes POST /mcp -> /mcp/direct.
+        relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
+        let token_mem = relay.token("sess-mem");
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let endpoint = relay.endpoint.clone();
+        let relay_reply = Arc::clone(&relay);
+        let responder = tokio::spawn(async move {
+            let mut seen_paths = Vec::new();
+            for _ in 0..2 {
+                if let Some(MachineEvent::MemoryRelayRequest {
+                    request_id,
+                    request,
+                    ..
+                }) = rx.recv().await
+                {
+                    seen_paths.push(request.path);
+                    relay_reply.reply(
+                        &request_id,
+                        Response {
+                            status: 200,
+                            body: r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"memory_search"}]}}"#.to_owned(),
+                        },
+                    );
+                }
+            }
+            seen_paths
+        });
+
+        let resp1 = client
+            .post(format!("{endpoint}/mcp"))
+            .bearer_auth(&token_mem)
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), 200);
+
+        // 2. Retained session without in-memory registration reloads mcp_path from disk descriptor.
+        let sessions_dir = root.path().join("extensions").join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::write(
+            sessions_dir.join("sess-disk.json"),
+            r#"{"schema":1,"memory":{"mcp_path":"/mcp/direct","surface_id":"direct_v1"}}"#,
+        )
+        .unwrap();
+        let token_disk = relay.token("sess-disk");
+        let resp2 = client
+            .post(format!("{endpoint}/mcp"))
+            .bearer_auth(&token_disk)
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), 200);
+
+        let seen_paths = responder.await.unwrap();
+        assert_eq!(seen_paths, vec!["/mcp/direct", "/mcp/direct"]);
     }
 }

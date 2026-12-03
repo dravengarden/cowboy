@@ -108,15 +108,14 @@ pub async fn handle(
 ) -> Response {
     let started = std::time::Instant::now();
     let req_is_mcp = request.is_mcp_path();
-    let req_path = request.path.clone();
     let req_body = request.body.clone();
     match relay(state, machine_id, session_id, request).await {
-        Ok((response, bound_assignment)) => {
+        Ok((response, bound_assignment, effective_path)) => {
             if req_is_mcp {
                 record_matrix_relay_telemetry(
                     state,
                     session_id,
-                    &req_path,
+                    &effective_path,
                     &req_body,
                     &response,
                     bound_assignment.as_ref(),
@@ -289,11 +288,12 @@ async fn relay(
     state: &Arc<AppState>,
     machine_id: &str,
     session_id: &str,
-    request: Request,
+    mut request: Request,
 ) -> Result<
     (
         Response,
         Option<crate::store::experiments::SessionExperimentAssignmentRecord>,
+        String,
     ),
     &'static str,
 > {
@@ -314,7 +314,9 @@ async fn relay(
         {
             return Err("capability_fenced_safety");
         }
-        // Session-bound surface enforcement (H6): reject mismatched MCP paths fail-closed.
+        // Session-bound surface enforcement (H6): authoritatively route generic `/mcp`
+        // requests from signed adapters to the session's bound surface, while rejecting
+        // explicit cross-surface paths fail-closed.
         if let Ok(assignments) = store.list_session_experiment_assignments(session_id).await
             && let Some(assign) = assignments.into_iter().find(|a| {
                 a.layer == crate::store::experiments::ExperimentLayer::MatrixMcp
@@ -326,9 +328,12 @@ async fn relay(
             {
                 if let Some(expected_path) =
                     target.get("mcp_path").and_then(serde_json::Value::as_str)
-                    && request.path != expected_path
                 {
-                    return Err("surface_binding_mismatch");
+                    if request.path == "/mcp" {
+                        request.path = expected_path.to_owned();
+                    } else if request.path != expected_path {
+                        return Err("surface_binding_mismatch");
+                    }
                 }
                 if let Some(sid) = target.get("surface_id").and_then(serde_json::Value::as_str) {
                     identity.surface_id = Some(sid.to_owned());
@@ -337,6 +342,7 @@ async fn relay(
             bound_assignment = Some(assign);
         }
     }
+    let effective_path = request.path.clone();
     let home = state
         .service_config
         .get(&crate::config::schema::MEMORY_HOME_MACHINES)
@@ -381,5 +387,5 @@ async fn relay(
     };
     state.extensions.memory.pending.lock().remove(&request_id);
     let response = response.ok_or("the memory home Machine did not answer")?;
-    Ok((response, bound_assignment))
+    Ok((response, bound_assignment, effective_path))
 }
