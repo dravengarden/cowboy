@@ -457,7 +457,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   const stream: PerfApi["stream"] = async (ms, opts = {}) => {
     const chunkMs = opts.chunkMs ?? 30;
     const churnMs = opts.churnMs ?? 1000;
-    const opened = localStorage.getItem("cowboy:active") ?? sessions[0]!.id;
+    const opened = container.querySelector<HTMLElement>("[data-desktop-transcript-scroller][data-transcript-session]")
+      ?.dataset.transcriptSession ?? sessions[0]!.id;
     const socket = FixtureSocket.current;
     const words = PROSE.split(/(?<= )/);
     const end = performance.now() + ms;

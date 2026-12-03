@@ -57,7 +57,7 @@ async function keyboard(page: FixturePage): Promise<number> {
     cowboyPerf.checkCapture();
     return true;
   })()`);
-  for (const key of "synthetic sample") {
+  for (const key of "synthetic prompt edit text") {
     await page.send("Input.dispatchKeyEvent", {
       type: "keyDown",
       key,
@@ -68,14 +68,13 @@ async function keyboard(page: FixturePage): Promise<number> {
     await Bun.sleep(25);
   }
   const samples = await page.evaluate<number[]>("fixtureInputDelays");
-  if (samples.length < 12) throw new Error(`Prompt accepted only ${samples.length} trusted events`);
+  if (samples.length < 20) throw new Error(`Prompt accepted only ${samples.length} trusted events`);
   return quantile(samples, 0.5);
 }
 
 async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
   await page.evaluate(`(cowboyPerf.setPilot(true), cowboyPerf.observeUploadInstruments(), true)`);
   await page.evaluate("cowboyPerf.switchSessions(1)");
-  await page.evaluate(`globalThis.fixtureStream = cowboyPerf.stream(4500); true`);
   await keyboard(page);
   await page.evaluate(`(document.addEventListener("keydown", () => {
     const end = performance.now() + 65;
@@ -87,10 +86,11 @@ async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
     await page.send("Input.insertText", { text: "x" });
     await Bun.sleep(45);
   }
-  await page.evaluate("fixtureStream");
-  await page.evaluate("cowboyPerf.checkCapture()");
+  await page.evaluate("cowboyPerf.stream(4500)");
   let instruments: string[] = [];
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    await page.evaluate("cowboyPerf.checkCapture()");
+    await Bun.sleep(125);
     instruments = await page.evaluate<string[]>("cowboyPerf.uploadInstruments()");
     if (
       ["prompt_input", "prompt_long_input", "transcript_stream"].every((name) =>
@@ -98,7 +98,6 @@ async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
       )
     )
       return instruments;
-    await Bun.sleep(50);
   }
   throw new Error(`Prompt/stream fixture omitted instruments: ${instruments.join(", ")}`);
 }
