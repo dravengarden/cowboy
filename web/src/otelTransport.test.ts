@@ -145,3 +145,27 @@ test("OTLP sign-out aborts and late failures cannot resurrect another account's 
   assertEquals(transport.pendingItems, 0);
   assertEquals(transport.enqueue("metrics", new Uint8Array(), 1), false);
 });
+
+test("an explicitly gated flush yields between requests and keeps the next batch", async () => {
+  let allowed = true;
+  let requests = 0;
+  const transport = new OtlpTransport(async (_url, init) => {
+    requests++;
+    assertEquals(init?.keepalive, false);
+    assertEquals((init as RequestInit & { priority?: string })?.priority, "low");
+    allowed = false;
+    return success();
+  });
+  transport.enqueue("metrics", new Uint8Array([10, 0]), 1);
+  transport.enqueue("metrics", new Uint8Array([10, 0]), 1);
+  const options = { canSend: () => allowed, keepalive: false, priority: "low" as const };
+  await transport.flush(options);
+  assertEquals(requests, 1);
+  assertEquals(transport.pendingItems, 1);
+  await transport.flush(options);
+  assertEquals(requests, 1);
+  allowed = true;
+  await transport.flush(options);
+  assertEquals(requests, 2);
+  assertEquals(transport.pendingItems, 0);
+});

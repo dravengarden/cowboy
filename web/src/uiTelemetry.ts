@@ -254,6 +254,10 @@ export class UiTelemetryClient {
       this.rate.richtext.dropped;
   }
 
+  get interactionBusy(): boolean {
+    return this.busy.scroll || this.busy.ime;
+  }
+
   setBusy(channel: "scroll" | "ime", active: boolean): void {
     const wasBusy = this.busy.scroll || this.busy.ime;
     this.busy[channel] = active;
@@ -507,6 +511,10 @@ export function installUiTelemetry(): void {
       void singleton.flush(true);
     }
   });
+}
+
+export function isUiTelemetryBusy(): boolean {
+  return singleton.interactionBusy;
 }
 
 export function setUiTelemetryBusy(

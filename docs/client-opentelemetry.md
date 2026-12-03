@@ -22,8 +22,13 @@ record completed batches through the client's existing OTLP adapter. The
 Controller validates the session-switch histogram, stores its delta buckets
 through the existing local evidence writer, and excludes it from Plugin
 export. A request mixing local-only and exportable instruments is rejected.
-The pilot has no scheduled upload. The hot path must remain free of DOM
-measurements, serialization, storage access and transport work. Before any runtime enablement, compare
+The production pilot is inert by default. An explicitly started capture owns
+a separate transport and checks for work every five minutes. It processes at
+most 16 samples during a browser idle callback, while visible, online and
+outside scroll or IME activity. There is no forced idle timeout or exit beacon.
+If the browser has no idle callback, automatic capture stays off. The hot path
+must remain free of DOM measurements, serialization, storage access and
+transport work. Before any runtime enablement, compare
 instrumentation on and off on the same build, including native WebKit on an
 iPhone for mobile gesture and IME behavior.
 

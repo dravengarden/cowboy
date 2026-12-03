@@ -1556,11 +1556,36 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
-    #[tokio::test]
-    async fn session_switch_histograms_remain_local_and_delta_with_an_exporter() {
+    fn session_switch_fixture_histogram() -> opentelemetry_proto::tonic::metrics::v1::Metric {
         use opentelemetry_proto::tonic::metrics::v1::{
             Histogram, HistogramDataPoint, Metric, metric,
         };
+        let bounds = crate::metrics_egress::CLIENT_HISTOGRAM_BOUNDS;
+        let mut bucket_counts = vec![0; bounds.len() + 1];
+        bucket_counts[bounds.partition_point(|bound| *bound < 0.12)] = 1;
+        Metric {
+            name: crate::otlp::SESSION_SWITCH_DURATION.into(),
+            unit: "s".into(),
+            data: Some(metric::Data::Histogram(Histogram {
+                aggregation_temporality: 1,
+                data_points: vec![HistogramDataPoint {
+                    count: 1,
+                    sum: Some(0.12),
+                    explicit_bounds: bounds.to_vec(),
+                    bucket_counts,
+                    attributes: vec![
+                        crate::otlp::test_otlp_text("milestone", "history"),
+                        crate::otlp::test_otlp_text("session_id", "fixture-private"),
+                    ],
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn session_switch_histograms_remain_local_and_delta_with_an_exporter() {
         use std::sync::atomic::AtomicUsize;
 
         let (path, file) = local_file();
@@ -1586,30 +1611,9 @@ mod tests {
         let crate::otlp::Request::Metrics(metrics) = &mut request else {
             panic!("metrics fixture");
         };
-        let bounds = crate::metrics_egress::CLIENT_HISTOGRAM_BOUNDS;
-        let mut bucket_counts = vec![0; bounds.len() + 1];
-        bucket_counts[bounds.partition_point(|bound| *bound < 0.12)] = 1;
         metrics.resource_metrics[0].scope_metrics[0]
             .metrics
-            .push(Metric {
-                name: crate::otlp::SESSION_SWITCH_DURATION.into(),
-                unit: "s".into(),
-                data: Some(metric::Data::Histogram(Histogram {
-                    aggregation_temporality: 1,
-                    data_points: vec![HistogramDataPoint {
-                        count: 1,
-                        sum: Some(0.12),
-                        explicit_bounds: bounds.to_vec(),
-                        bucket_counts,
-                        attributes: vec![
-                            crate::otlp::test_otlp_text("milestone", "history"),
-                            crate::otlp::test_otlp_text("session_id", "fixture-private"),
-                        ],
-                        ..Default::default()
-                    }],
-                })),
-                ..Default::default()
-            });
+            .push(session_switch_fixture_histogram());
         let mixed = crate::otlp::Request::Metrics(metrics.clone())
             .export()
             .decode()

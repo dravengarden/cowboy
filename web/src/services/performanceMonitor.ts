@@ -35,9 +35,12 @@ export const noopPerformanceMonitor: PerformanceMonitor = {
 };
 
 /** The pilot is deliberately memory-only. Read and drain it off the interaction path. */
-export function createPerformanceMonitor(now = () => performance.now()): PerformanceMonitor & {
-  drain(): { samples: PerformanceSample[]; dropped: number };
-} {
+export interface BufferedPerformanceMonitor extends PerformanceMonitor {
+  readonly pending: number;
+  drain(limit?: number): { samples: PerformanceSample[]; dropped: number };
+}
+
+export function createPerformanceMonitor(now = () => performance.now()): BufferedPerformanceMonitor {
   const active = new Map<PerformanceHandle, {
     operation: PerformanceOperation;
     surface: PerformanceSurface;
@@ -48,6 +51,7 @@ export function createPerformanceMonitor(now = () => performance.now()): Perform
   let dropped = 0;
   return {
     enabled: true,
+    get pending() { return samples.length; },
     begin(operation, surface) {
       if (active.size >= 32) {
         dropped++;
@@ -84,8 +88,8 @@ export function createPerformanceMonitor(now = () => performance.now()): Perform
       samples.length = 0;
       dropped = 0;
     },
-    drain() {
-      const batch = { samples: samples.splice(0), dropped };
+    drain(limit = samples.length) {
+      const batch = { samples: samples.splice(0, limit), dropped };
       dropped = 0;
       return batch;
     },

@@ -2,6 +2,9 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
+import { OtlpTransport } from "./otelTransport";
+import { startPerformanceCapture } from "./performanceCapture";
+import { setUiTelemetryBusy } from "./uiTelemetry";
 import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { ServicesProvider, createPerformanceMonitor } from "./services";
@@ -102,6 +105,71 @@ async function verifyDetachedScroll(
     "Reader-owned scroll persists an exact anchor only on settle",
     "Switching sessions mid-scroll restores the outgoing reading position",
   ];
+}
+
+async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Promise<string> {
+  const monitor = createPerformanceMonitor();
+  const requests: { url: string; keepalive: boolean | undefined }[] = [];
+  const requestCount = (): number => requests.length;
+  const pendingSamples = (): number => monitor.pending;
+  const transport = new OtlpTransport((url, init) => {
+    requests.push({ url: String(url), keepalive: init?.keepalive });
+    return Promise.resolve(new Response(null, {
+      headers: { "content-type": "application/x-protobuf" },
+    }));
+  });
+  let check: (() => void) | undefined;
+  const capture = startPerformanceCapture({
+    monitor,
+    surface,
+    platform: "web",
+    transport,
+    scheduleCheck(callback) {
+      check = callback;
+      return () => { check = undefined; };
+    },
+  });
+  try {
+    if (!check) throw new Error("Idle scheduling is unavailable in the Chrome fixture");
+    const pick = monitor.begin("session.switch", surface)!;
+    monitor.end(pick, "completed");
+    setUiTelemetryBusy("ime", true);
+    check();
+    setUiTelemetryBusy("scroll", true);
+    setUiTelemetryBusy("ime", false);
+    check();
+    await delay(50);
+    if (requestCount() !== 0 || pendingSamples() !== 1) {
+      throw new Error("Performance telemetry ran during IME or scroll");
+    }
+    setUiTelemetryBusy("scroll", false);
+    window.dispatchEvent(new Event("pagehide"));
+    check();
+    await delay(50);
+    if (requestCount() !== 0 || pendingSamples() !== 1) {
+      throw new Error("Performance telemetry attempted a page-exit upload");
+    }
+    window.dispatchEvent(new Event("pageshow"));
+    await waitFor(() => {
+      check?.();
+      return requestCount() > 0;
+    }, "idle OTLP upload");
+    if (requestCount() !== 1 || !requests[0]?.url.includes("/api/telemetry/v1/metrics?") ||
+      requests[0].keepalive !== false) {
+      throw new Error("The capture must send one ordinary OTLP metrics request");
+    }
+    const abandoned = monitor.begin("session.switch", surface)!;
+    monitor.end(abandoned, "completed");
+    capture.stop();
+    if (pendingSamples() !== 0 || check !== undefined || transport.pendingItems !== 0) {
+      throw new Error("Stopping the collector left samples or a scheduled check");
+    }
+    return "Performance upload yields to IME and scrolling and clears its queue on stop";
+  } finally {
+    capture.stop();
+    setUiTelemetryBusy("ime", false);
+    setUiTelemetryBusy("scroll", false);
+  }
 }
 
 export async function runDesktopViewportBrowserConformance(
@@ -276,8 +344,9 @@ export async function runDesktopViewportBrowserConformance(
       throw new Error(`Unexpected session switch samples: ${JSON.stringify(batch)}`);
     }
     const monitoringResult = "Session selection records exactly one completed performance sample";
-    if (mobile) return [monitoringResult];
-    results.push(monitoringResult);
+    const captureResult = await verifyIdlePerformanceCapture(mobile ? "mobile" : "desktop");
+    if (mobile) return [monitoringResult, captureResult];
+    results.push(monitoringResult, captureResult);
     for (
       let i = 0;
       i < 200 && !container.querySelector("[data-desktop-session-row]");

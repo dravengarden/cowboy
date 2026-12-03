@@ -20,6 +20,12 @@ interface Batch {
   attempts: number;
 }
 
+interface FlushOptions {
+  canSend?: () => boolean;
+  keepalive?: boolean;
+  priority?: "low";
+}
+
 /** One owner of network retries. SDK exporters acknowledge bounded admission,
  * not remote persistence. Retried bodies and IDs are immutable. */
 export class OtlpTransport {
@@ -86,15 +92,15 @@ export class OtlpTransport {
     }`;
   }
 
-  flush(): Promise<void> {
-    return this.flushing ??= this.run().finally(() => {
+  flush(options: FlushOptions = {}): Promise<void> {
+    return this.flushing ??= this.run(options).finally(() => {
       this.flushing = undefined;
     });
   }
 
-  private async run(): Promise<void> {
+  private async run({ canSend, keepalive = true, priority }: FlushOptions): Promise<void> {
     const deadline = this.now() + 8000;
-    while (!this.stopped && this.now() < deadline) {
+    while (!this.stopped && this.now() < deadline && (canSend?.() ?? true)) {
       this.prune();
       const batch = this.queue.find((b) => b.next <= this.now());
       if (!batch) return;
@@ -108,15 +114,17 @@ export class OtlpTransport {
       let retry = false;
       let responded = false;
       try {
-        const response = await this.request(this.url(batch), {
+        const init: RequestInit & { priority?: "low" } = {
           method: "POST",
           credentials: "same-origin",
           redirect: "error",
           headers: { "content-type": "application/x-protobuf" },
           body: batch.body,
           signal: controller.signal,
-          keepalive: true,
-        });
+          keepalive,
+          ...(priority ? { priority } : {}),
+        };
+        const response = await this.request(this.url(batch), init);
         responded = true;
         if (response.status === 200) {
           // A 200 (even partial/warning-only) must never be retried. Do not
