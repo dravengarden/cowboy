@@ -120,11 +120,14 @@ def main():
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=True,
         )
         now = time.time_ns() // 1_000_000
+        fixture_page = document(["--directory", str(performance_logs), "query", "--from", "1h", "--limit", "1"])
+        from_ms = fixture_page["results"][0]["result"]["coverage"]["oldest_observed_ms"]
+        assert isinstance(from_ms, int)
         for operation, milestone in [("session.switch", "history"), ("transcript.scrollback", "mount_wait")]:
             report = subprocess.check_output([
                 "bun", str(Path(__file__).with_name("frontend-performance-report.ts")),
                 "--cowboy", str(binary), "--directory", str(performance_logs),
-                "--from-ms", str(now - 60_000), "--to-ms", str(now), "--operation", operation,
+                "--from-ms", str(from_ms), "--to-ms", str(now), "--operation", operation,
             ], timeout=30, text=True)
             coverage, *histograms = [json.loads(row) for row in report.splitlines()]
             histogram = next(row for row in histograms if row["fields"]["milestone"] == milestone)
