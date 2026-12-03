@@ -5771,7 +5771,7 @@ impl SqliteStorage {
                 .cmp(&left.occurred_at_ms)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        summaries.truncate(usize::try_from(filter.limit.clamp(1, 200)).unwrap_or(200));
+        summaries.truncate(usize::try_from(filter.limit.clamp(1, 100)).unwrap_or(100) + 1);
         Ok(summaries)
     }
 

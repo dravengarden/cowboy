@@ -2164,6 +2164,61 @@ async fn assert_restore_hot_tail_is_byte_bounded(store: &Store, session_id: &str
 }
 
 #[tokio::test]
+async fn sqlite_diagnostic_logs_lookahead_preserves_same_timestamp_cursor() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let occurred_at_ms = 1_900_000_000_000;
+    for id in ["older-id", "upper-id"] {
+        store
+            .upsert_runtime_incident(&RuntimeIncidentWrite {
+                id: id.to_owned(),
+                occurred_at_ms,
+                source: "controller".to_owned(),
+                classification: "session_command_error".to_owned(),
+                severity: "error".to_owned(),
+                state: "failed".to_owned(),
+                summary: "test error".to_owned(),
+                fingerprint: id.to_owned(),
+                session_id: None,
+                client_id: None,
+                machine_id: None,
+                trace_id: None,
+                build: None,
+                evidence_start_ms: occurred_at_ms,
+                evidence_end_ms: occurred_at_ms,
+                detail: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+    }
+    let mut filter = DiagnosticLogFilter {
+        since_ms: occurred_at_ms - 1,
+        until_ms: occurred_at_ms + 1,
+        kinds: vec!["session_error".to_owned()],
+        severities: vec!["error".to_owned()],
+        states: Vec::new(),
+        agents: Vec::new(),
+        session_ref: None,
+        cursor_ms: None,
+        cursor_id: None,
+        limit: 1,
+    };
+    let first_page = store.diagnostic_logs(&filter).await.unwrap();
+    assert_eq!(first_page.len(), 2);
+    assert_eq!(first_page[0].id, "runtime:upper-id");
+    assert_eq!(first_page[1].id, "runtime:older-id");
+
+    filter.cursor_ms = Some(first_page[0].occurred_at_ms);
+    filter.cursor_id = Some(first_page[0].id.clone());
+    let last_page = store.diagnostic_logs(&filter).await.unwrap();
+    assert_eq!(last_page.len(), 1);
+    assert_eq!(last_page[0].id, "runtime:older-id");
+}
+
+#[tokio::test]
 async fn sqlite_implements_storage_contract() {
     let root = std::env::temp_dir().join(format!(
         "cowboy-sqlite-contract-{}-{}",
