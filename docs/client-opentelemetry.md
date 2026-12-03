@@ -136,7 +136,9 @@ compiles and other browser tests finish before timing. Use sixteen off/off
 pairs to measure the noise of the paired median estimator and twenty-four
 alternating off/on pairs. Each arm switches eight times. Use no CPU
 profiler. Each enabled run needs a real idle upload, and at least half of
-the enabled runs must upload during the switch measurement. Compare the
+the enabled runs must upload during the switch measurement. Each arm also
+types in the Prompt while a visible session streams for 4.4 seconds.
+Compare the
 median of paired trial differences and its 95% bootstrap interval.
 Take the larger absolute off/off interval bound as the noise estimate.
 Keep the same fixed limits in both comparisons.
@@ -147,6 +149,8 @@ Keep the same fixed limits in both comparisons.
 | Frame gap p95 | 17 ms |
 | Long tasks per trial | 1 task |
 | Trusted Prompt input dispatch delay median | 4 ms |
+| Streaming frame gap p95 | 17 ms |
+| Long tasks per streaming trial | 1 task |
 
 The receipt retains trial data, the observed noise and uncertainty. Keep
 the flag off if the baseline is too noisy or the added cost crosses a

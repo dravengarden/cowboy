@@ -1735,9 +1735,15 @@ mod tests {
         ];
     }
 
-    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 2] = [
+    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 5] = [
         (crate::otlp::SESSION_SWITCH_DURATION, "history"),
         (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
+        ("cowboy.client.performance.prompt_input.duration", "typing_frame"),
+        ("cowboy.client.performance.prompt_long_input.duration", "event_timing"),
+        (
+            "cowboy.client.performance.transcript_stream.duration",
+            "peak_long_animation_frame",
+        ),
     ];
 
     #[test]
@@ -1842,7 +1848,10 @@ mod tests {
             .unwrap();
         writer.drain().await;
         assert_eq!(delivery_count.load(Ordering::Relaxed), 1);
-        assert_eq!(writer.health().duplicate_batches(), 2);
+        assert_eq!(
+            writer.health().duplicate_batches(),
+            FRONTEND_FIXTURE_INSTRUMENTS.len() as u64
+        );
         let data = std::fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
         assert!(!data.contains("cowboy.client.performance."));
         let store = crate::logs::SqliteStore::open(sqlite_path, false).unwrap();

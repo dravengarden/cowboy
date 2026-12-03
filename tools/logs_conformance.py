@@ -123,7 +123,14 @@ def main():
         fixture_page = document(["--directory", str(performance_logs), "query", "--from", "1h", "--limit", "1"])
         from_ms = fixture_page["results"][0]["result"]["coverage"]["oldest_observed_ms"]
         assert isinstance(from_ms, int)
-        for operation, milestone in [("session.switch", "history"), ("transcript.scrollback", "mount_wait")]:
+        instruments = [
+            ("session.switch", "history"),
+            ("transcript.scrollback", "mount_wait"),
+            ("prompt.input", "typing_frame"),
+            ("prompt.long_input", "event_timing"),
+            ("transcript.stream", "peak_long_animation_frame"),
+        ]
+        for operation, milestone in instruments:
             report = subprocess.check_output([
                 "bun", str(Path(__file__).with_name("frontend-performance-report.ts")),
                 "--cowboy", str(binary), "--directory", str(performance_logs),
