@@ -22,6 +22,15 @@ record completed batches through the client's existing OTLP adapter. The
 Controller validates the session-switch histogram, stores its delta buckets
 through the existing local evidence writer, and excludes it from Plugin
 export. A request mixing local-only and exportable instruments is rejected.
+
+Use browser performance entries for passive signals when the API is available.
+Keep those signals separate from milestones that need an explicit product
+hook. A main-thread stall, a React commit and a displayed frame are different
+measurements. Treat Mobile gesture and IME smoothness as lab measurements on
+the iPhone's native WKWebView, with recorded frame timing and a repeatable
+input sequence in an isolated build. Frontend timers and Chromium fixtures
+cannot establish that result.
+
 The production pilot is inert by default. On a test Controller, set
 `telemetry.frontend_performance_pilot = true` in the Service configuration and
 reload the client. Only live signed-in status can opt the browser in. Disabling
@@ -36,6 +45,55 @@ must remain free of DOM measurements, serialization, storage access and
 transport work. Before any runtime enablement, compare
 instrumentation on and off on the same build, including native WebKit on an
 iPhone for mobile gesture and IME behavior.
+
+### Local Clio report
+
+`bun tools/frontend-performance-report.ts --directory /absolute/cowboy/logs`
+reads one closed UTC day of the local store by default. It emits bounded Clio
+NDJSON rows with sample counts, merged delta buckets, and a p95 bucket upper
+bound when there are at least 20 samples and the local window is covered.
+Explicit Unix-millisecond `--from-ms` and `--to-ms` can select a shorter closed
+window. Filtered reads stop after 2,048 histogram records or a 20-second timeout.
+Narrow the window if the report reaches a read limit. The first row carries
+local coverage and the reasons that can suppress p95. Browser delivery coverage
+remains unknown. Compare only like-for-like groups and merge bucket counts when
+combining time windows. Build and browser-engine attribution are follow-up work.
+
+Run the read-only report on the Controller host under the existing log owner.
+For a daily run, a host scheduler can query this dedicated Clio sources file:
+
+```json
+{
+  "version": 1,
+  "sources": [{
+    "name": "cowboy-frontend-performance",
+    "kind": "command",
+    "command": ["/absolute/bin/bun", "/absolute/cowboy/tools/frontend-performance-report.ts",
+                "--cowboy", "/absolute/bin/cowboy", "--directory", "/absolute/cowboy/logs"]
+  }]
+}
+```
+
+```sh
+clio query --sources /absolute/frontend-performance-sources.json --from 2d \
+  --service cowboy-frontend-performance --limit 256 --json
+```
+
+With Clio's command source, expect `coverage: unverified` and exit 3. Use the
+report's `local_query_complete`, `issues`, and `client_coverage` fields in the
+returned rows. The source queries Cowboy in place and adds no parallel raw log
+copy. Use `cowboy logs configure` to change host-local retention and its shared
+store budget, which defaults to seven days and 128 MiB. Pilot data is memory-only
+on iOS. The existing browser metrics pipeline keeps its separately configured
+egress policy.
+
+On Hawk, a synthetic 125.95 MiB store with 140 matching histogram records and
+unrelated telemetry took a median of 86 ms across seven Clio 0.3.0 command-source
+queries. The JSON response was 1.5 KiB. `cowboy logs maintain` evicted one
+segment after the fixture grew to 133.82 MiB, returning it to 125.95 MiB without
+losing matching records. This measures filtered local querying and capacity
+cleanup. Separate device acceptance and high-density collection limits still
+apply.
 
 ## Design
 

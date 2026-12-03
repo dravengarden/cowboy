@@ -1246,6 +1246,8 @@ logs-conformance:
     cowboy="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy" and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' <<<"$artifacts")"
     test -x "$fixture"
     test -x "$cowboy"
+    bun x --no-install biome format tools/frontend-performance-report.ts tools/frontend-performance-report_test.ts
+    bun test tools/frontend-performance-report_test.ts
     python3 tools/logs_conformance.py --cowboy "$cowboy" --test-executable "$fixture" --receipt target/logs-conformance.json
 
 # The shared test graph's executable for binary NAME. Recipes run it instead of

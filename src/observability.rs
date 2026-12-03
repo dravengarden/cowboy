@@ -1598,6 +1598,7 @@ mod tests {
                     bucket_counts,
                     attributes: vec![
                         crate::otlp::test_otlp_text("milestone", "history"),
+                        crate::otlp::test_otlp_text("outcome", "completed"),
                         crate::otlp::test_otlp_text("session_id", "fixture-private"),
                     ],
                     ..Default::default()
@@ -1605,6 +1606,31 @@ mod tests {
             })),
             ..Default::default()
         }
+    }
+
+    #[test]
+    #[ignore = "local report fixture; invoked by logs-conformance"]
+    fn session_switch_report_fixture() {
+        use crate::logs::EvidenceSink as _;
+
+        let directory = std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").expect("fixture directory");
+        let mut store = crate::logs::SqliteStore::open(directory.into(), true).unwrap();
+        let (_, bytes) = crate::otlp::client_fixtures()
+            .into_iter()
+            .find(|(kind, _)| *kind == crate::otlp::Signal::Metrics)
+            .unwrap();
+        let mut request =
+            crate::otlp::Request::decode(crate::otlp::Signal::Metrics, &bytes).unwrap();
+        let crate::otlp::Request::Metrics(metrics) = &mut request else {
+            unreachable!();
+        };
+        metrics.resource_metrics[0].scope_metrics[0].metrics =
+            vec![session_switch_fixture_histogram()];
+        request.sanitize("fixture").unwrap();
+        let records = request.records();
+        let now = crate::logs::now_ms();
+        store.write(&records, now - 120_000).unwrap();
+        store.write(&records.repeat(140), now - 1000).unwrap();
     }
 
     #[tokio::test]

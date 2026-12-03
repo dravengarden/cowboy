@@ -50,6 +50,8 @@
     "tools/check-worktree-dependencies_test.ts",
     "tools/composition-link-conformance.ts",
     "tools/execution_environment_lifetime_probe.ts",
+    "tools/frontend-performance-report.ts",
+    "tools/frontend-performance-report_test.ts",
     "tools/generate-composition-contract.ts",
     "tools/generate-protocol-fixtures.ts",
     "tools/idb-browser-conformance.ts",
