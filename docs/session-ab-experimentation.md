@@ -146,11 +146,14 @@ and the `cowboy-experiments` agent skill.
 
 ### Cowboy MCP (`control.*` `experiments.*`)
 Registered in `components/server-runtime/src/agent_api/control.rs` and covered
-by `contracts/agent-api-coverage.json`:
-`experiments.list`, `experiments.get`, `experiments.metrics`,
-`experiments.assignments`, `experiments.proposals`, `experiments.session`,
-`experiments.draft_create`, `experiments.draft_update`, `experiments.propose`,
-`experiments.pause`, `experiments.debug_session`.
+by `contracts/agent-api-coverage.json` (invoke reads via `cowboy.control.read`
+and writes via `cowboy_execute({action: "control.apply", operation, arguments: {name, input}})`):
+- Reads: `experiments.list`, `experiments.read`, `experiments.metrics`,
+  `experiments.assignments`, `experiments.proposals`,
+  `experiments.session_assignments`
+- Writes (`draft_and_pause` only): `experiments.create`,
+  `experiments.update_draft`, `experiments.propose_transition`,
+  `experiments.pause`, `experiments.create_debug_session`
 
 ### Web UI (Desktop & Mobile)
 - **Desktop**: Control Center tab **Experiments** (shortcut `8`) —
