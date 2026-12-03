@@ -74,6 +74,8 @@ export interface TranscriptProps {
   suppressTasksInspector?: boolean;
 }
 
+// Callers key the Transcript by session/page so scroll ownership and any
+// paused timeline leave with that viewport, even during an active gesture.
 export function Transcript({
   sessionId,
   timeline,

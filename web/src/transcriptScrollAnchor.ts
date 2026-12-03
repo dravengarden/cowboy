@@ -20,10 +20,9 @@ export function createFreezeAnchor(): FreezeAnchor {
   return { attr: "data-key", key: null, top: 0, self: false };
 }
 
-/** Return true only when `nonce` increased for the SAME session. Because App
- *  reuses one `<Transcript>` instance across sessions, a session switch changes
- *  `sessionId` and must seed the ref without replaying the new session's older
- *  nonce against its restored viewport. */
+/** Return true only when `nonce` increased for the same session. If the
+ *  session changes, seed the ref without replaying its older nonce against
+ *  the restored viewport. */
 export function shouldTriggerSessionNonce(
   previous: { sessionId: string; nonce: number },
   sessionId: string,

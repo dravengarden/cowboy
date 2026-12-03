@@ -10,11 +10,12 @@ import {
 import {
   trackAnchorRestore,
   transcriptScrollTracker,
+  type ScrollGeometry,
   type TranscriptScrollContext,
   type TranscriptScrollTrigger,
 } from "../transcriptScrollTelemetry";
 import { transcriptScrollSettleDecision } from "../transcriptViewport";
-import { saveTranscriptViewport } from "../transcriptViewportStore";
+import { createTranscriptViewportCheckpoint } from "../transcriptViewportStore";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export interface ScrollMutableState {
@@ -29,19 +30,21 @@ export interface ScrollMutableState {
   lastMousePoint: { x: number; y: number } | null;
 }
 
+interface TranscriptScrollGeometry extends ScrollGeometry {
+  fromBottom: number;
+}
+
+function magneticThreshold(clientHeight: number): number {
+  return Math.min(72, Math.max(44, clientHeight * 0.08));
+}
+
 function scheduleNativeScrollSettle(args: {
   el: HTMLDivElement;
   refs: TranscriptSharedRefs;
   state: ScrollMutableState;
-  magneticThreshold: () => number;
   tracker: ReturnType<typeof transcriptScrollTracker>;
   sCtx: () => TranscriptScrollContext;
-  sGeom: () => {
-    scrollTop: number;
-    scrollHeight: number;
-    clientHeight: number;
-    fromBottom: number;
-  };
+  sGeom: () => TranscriptScrollGeometry;
   clearDirectManipWatchdog: () => void;
   captureAnchor: () => void;
   saveViewport: () => void;
@@ -51,7 +54,6 @@ function scheduleNativeScrollSettle(args: {
     el,
     refs,
     state,
-    magneticThreshold,
     tracker,
     sCtx,
     sGeom,
@@ -71,14 +73,14 @@ function scheduleNativeScrollSettle(args: {
     scheduleHistoryRelease,
   } = refs;
   state.nativeScrollSettleTimer = globalThis.setTimeout(() => {
-    const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
+    const geom = sGeom();
     const settleDecision = transcriptScrollSettleDecision({
       history: managesScrollHistoryRef.current,
       working: workingRef.current,
       detached: !stick.current,
       touching: state.touching || state.pointerScrolling,
-      fromBottom,
-      threshold: magneticThreshold(),
+      fromBottom: geom.fromBottom,
+      threshold: magneticThreshold(geom.clientHeight),
     });
     if (settleDecision === "defer") {
       state.nativeScrollSettleTimer = undefined;
@@ -90,7 +92,7 @@ function scheduleNativeScrollSettle(args: {
       setFollowingLive(true);
       setSticky(sessionIdRef.current, true);
       freezeRef.current.key = null;
-      if (!was) tracker.onFollowChanged(true, "settle_magnetic", sGeom(), sCtx());
+      if (!was) tracker.onFollowChanged(true, "settle_magnetic", geom, sCtx());
       el.scrollTo({
         top: 0,
         behavior: globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -143,7 +145,6 @@ export function createScrollCoreHelpers(
     viewportRestoreActiveRef,
     setMaskingViewportRestore,
     sessionIdRef,
-    pageIdRef,
     workingRef,
     managesScrollHistoryRef,
     renderPausedRef,
@@ -151,6 +152,12 @@ export function createScrollCoreHelpers(
     setDrawerCatchupStep,
     cancelHistoryRelease,
   } = refs;
+  const history = managesScrollHistoryRef.current;
+  const checkpoint = createTranscriptViewportCheckpoint({
+    sessionId: sessionIdRef.current,
+    mode: history ? "history" : "page",
+    pageId: history ? null : (refs.pageIdRef.current ?? null),
+  });
   const cancelDriftRepin = (): void => {
     if (state.driftRepinRaf !== 0) {
       cancelAnimationFrame(state.driftRepinRaf);
@@ -163,7 +170,6 @@ export function createScrollCoreHelpers(
       state.directManipWatchdogTimer = undefined;
     }
   };
-  const magneticThreshold = (): number => Math.min(72, Math.max(44, el.clientHeight * 0.08));
   const tracker = transcriptScrollTracker(el);
   const sCtx = (): TranscriptScrollContext => ({
     sessionId: sessionIdRef.current,
@@ -172,36 +178,37 @@ export function createScrollCoreHelpers(
     windowLive: false,
     itemsCount: 0,
   });
-  const sGeom = () => ({
-    scrollTop: el.scrollTop,
-    scrollHeight: el.scrollHeight,
-    clientHeight: el.clientHeight,
-    fromBottom: columnReverseDistanceFromLatest(el.scrollTop),
-  });
-  const detach = (trigger?: TranscriptScrollTrigger): void => {
-    const was = stick.current;
-    stick.current = false;
+  let lastGeometry: TranscriptScrollGeometry = {
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
+    fromBottom: 0,
+  };
+  const sGeom = (): TranscriptScrollGeometry => {
+    const scrollTop = el.scrollTop;
+    lastGeometry = {
+      scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      fromBottom: columnReverseDistanceFromLatest(scrollTop),
+    };
+    return lastGeometry;
+  };
+  const detach = (trigger: TranscriptScrollTrigger, geom?: TranscriptScrollGeometry): void => {
     state.directManipulationShouldFollow = false;
+    cancelHistoryRelease();
+    if (!stick.current) return;
+    stick.current = false;
+    if (trigger === "wheel" || trigger === "touch") refs.expandRecycledRowsRef.current(false);
     setFollowingLive(false);
     setSticky(sessionIdRef.current, false);
-    if (was && trigger) tracker.onFollowChanged(false, trigger, sGeom(), sCtx());
-    cancelHistoryRelease();
+    tracker.onFollowChanged(false, trigger, geom ?? sGeom(), sCtx());
   };
   const captureAnchor = (): void => {
     captureFreezeAnchor(el, freezeRef.current);
   };
   const saveViewport = (): void => {
-    const mode = managesScrollHistoryRef.current ? "history" : "page";
-    saveTranscriptViewport({
-      sessionId: sessionIdRef.current,
-      mode,
-      pageId: mode === "page" ? (pageIdRef.current ?? null) : null,
-      anchorAttr: freezeRef.current.attr,
-      anchorKey: stick.current ? null : freezeRef.current.key,
-      anchorOffset: freezeRef.current.top,
-      scrollOffset: el.scrollTop,
-      following: stick.current,
-    });
+    checkpoint.save(el.scrollTop, stick.current, freezeRef.current);
   };
   const restoreAnchor = (): void => {
     const top0 = el.scrollTop;
@@ -216,15 +223,20 @@ export function createScrollCoreHelpers(
       setDrawerCatchupStep((step) => step + 1);
     });
   };
-  const markNativeScrollActive = (trigger: TranscriptScrollTrigger = "unknown"): void => {
+  const markNativeScrollActive = (
+    trigger: TranscriptScrollTrigger,
+    geom?: TranscriptScrollGeometry,
+  ): void => {
     cancelDriftRepin();
-    viewportRestoreActiveRef.current = false;
-    setMaskingViewportRestore(false);
+    if (viewportRestoreActiveRef.current) {
+      viewportRestoreActiveRef.current = false;
+      setMaskingViewportRestore(false);
+    }
     cancelHistoryRelease();
     markTranscriptScrollActivity();
     nativeScrollActiveRef.current = true;
     renderPausedRef.current = true;
-    tracker.onGestureActivity(trigger, sGeom(), stick.current, true, sCtx());
+    tracker.onGestureActivity(trigger, geom ?? sGeom(), stick.current, true, sCtx());
     freezeRef.current.self = false;
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
@@ -233,7 +245,6 @@ export function createScrollCoreHelpers(
       el,
       refs,
       state,
-      magneticThreshold,
       tracker,
       sCtx,
       sGeom,
@@ -251,6 +262,8 @@ export function createScrollCoreHelpers(
     tracker,
     sCtx,
     sGeom,
+    lastGeometry: () => lastGeometry,
+    checkpoint,
     detach,
     captureAnchor,
     saveViewport,

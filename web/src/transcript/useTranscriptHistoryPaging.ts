@@ -170,7 +170,15 @@ function createOlderPageRequester(args: {
   const { parentRef, managesScrollHistoryRef, sessionIdRef } = refs;
   return () => {
     const el = parentRef.current;
-    if (!managesScrollHistoryRef.current || !el || scrollbackFillActiveRef.current) return;
+    const paging = pagingRef.current;
+    if (
+      !managesScrollHistoryRef.current ||
+      !el ||
+      scrollbackFillActiveRef.current ||
+      !paging ||
+      paging.reachedStart ||
+      paging.beforeSeq === null
+    ) return;
     refs.scrollbackBoundaryRef.current.requested = true;
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;

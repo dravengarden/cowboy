@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applySubagentAuthority, useSessionAuthority } from "../backgroundTasks";
 import {
   conversationClearEnterMs,
@@ -147,6 +147,9 @@ function useOptimisticTranscriptMessages(
   return { pendingMessages, optimisticMsgs, optimisticCmids };
 }
 
+const DETACH_ROWS_PER_FRAME = 8;
+const RECYCLED_SPACER_LOOKAHEAD_PX = 120;
+
 function useLiveTranscriptWindow(
   sessionId: string,
   items: RenderItem[],
@@ -154,29 +157,78 @@ function useLiveTranscriptWindow(
   locatedToolKey: string | null,
   refs: TranscriptSharedRefs,
 ) {
-  const { parentRef, followingLive, transcriptOverflowing, rowHeightsRef } = refs;
+  const {
+    parentRef,
+    followingLive,
+    transcriptOverflowing,
+    rowHeightsRef,
+    expandRecycledRowsRef,
+    nativeScrollActiveRef,
+    drawerCatchupStep,
+  } = refs;
   const [liveMountedRows, setLiveMountedRows] = useState(TRANSCRIPT_LIVE_MOUNTED_ROWS);
+  const [expandingRows, setExpandingRows] = useState<number | null>(null);
+  const mountedRows = followingLive ? liveMountedRows : (expandingRows ?? items.length);
   const windowLive =
     shouldWindowLiveTranscript({
-      following: followingLive,
+      following: followingLive || expandingRows !== null,
       rowCount: items.length,
       overflowing: transcriptOverflowing,
-      mountedRows: liveMountedRows,
+      mountedRows,
     }) &&
     selectedToolKey === null &&
     locatedToolKey === null;
-  const typicalRowHeight = typicalTranscriptRowHeight(rowHeightsRef.current);
-  const liveWindow = liveTranscriptWindow(items.length, liveMountedRows);
+  const liveWindow = liveTranscriptWindow(items.length, mountedRows);
   const mountedItems = windowLive ? items.slice(-liveWindow.mounted) : items;
-  const recycledItemKeys = windowLive
-    ? items.slice(0, liveWindow.recycled).map((item) => item.key)
-    : [];
-  const recycledHeight = recycledTranscriptHeight(
-    recycledItemKeys,
-    rowHeightsRef.current,
-    typicalRowHeight,
-  );
+  const recycledHeight = windowLive
+    ? recycledTranscriptHeight(
+        items.slice(0, liveWindow.recycled).map((item) => item.key),
+        rowHeightsRef.current,
+        typicalTranscriptRowHeight(rowHeightsRef.current),
+      )
+    : 0;
   const mountedItemKeySignature = mountedItems.map((item) => item.key).join("\u001f");
+  const expanding = !followingLive && windowLive && expandingRows !== null;
+  useLayoutEffect(() => {
+    expandRecycledRowsRef.current = (immediate): void => {
+      if (immediate) {
+        if (expandingRows !== null) setExpandingRows(null);
+      } else if (followingLive && windowLive) {
+        setExpandingRows(mountedRows);
+      }
+    };
+    if (expandingRows === null) return undefined;
+    if (!expanding) {
+      setExpandingRows(null);
+      return undefined;
+    }
+    // Changing the scroll extent during a wheel/touch sequence can interrupt
+    // the browser's native motion. Fill the retained rows in batches once
+    // scroll ownership settles, until the whole detached history is mounted.
+    if (nativeScrollActiveRef.current) return undefined;
+    const frame = requestAnimationFrame(() => {
+      if (nativeScrollActiveRef.current) return;
+      const next = expandingRows + DETACH_ROWS_PER_FRAME;
+      setExpandingRows(next >= items.length ? null : next);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [followingLive, windowLive, expanding, expandingRows, mountedRows, items.length, drawerCatchupStep]);
+  useLayoutEffect(() => {
+    if (!expanding) return undefined;
+    const root = parentRef.current;
+    const spacer = root?.querySelector("[data-transcript-recycled-spacer]");
+    if (!root || !spacer) return undefined;
+    // A fast pan may need the retained history before native scrolling has
+    // settled. Materialize it when the reading viewport approaches the spacer.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) setExpandingRows(null);
+      },
+      { root, rootMargin: `${RECYCLED_SPACER_LOOKAHEAD_PX}px 0px 0px` },
+    );
+    observer.observe(spacer);
+    return () => observer.disconnect();
+  }, [expanding]);
   useEffect(() => {
     // Page View often has only a few semantic rows even when one answer is a
     // very large Markdown document. There is nothing to recycle in that case,
@@ -193,7 +245,7 @@ function useLiveTranscriptWindow(
         viewportHeight,
         typicalTranscriptRowHeight(rowHeightsRef.current),
       );
-      setLiveMountedRows((current) => (current === nextMounted ? current : nextMounted));
+      if (nextMounted !== liveMountedRows) setLiveMountedRows(nextMounted);
     };
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -222,7 +274,7 @@ function useLiveTranscriptWindow(
     };
     // Text streamed into an existing row keeps the same signature and is
     // handled asynchronously by ResizeObserver instead of re-binding here.
-  }, [items.length, mountedItemKeySignature, sessionId]);
+  }, [items.length, mountedItemKeySignature, sessionId, liveMountedRows]);
   return { windowLive, mountedItems, recycledHeight };
 }
 
@@ -359,9 +411,12 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const working = connected && busy && liveTail;
   refs.workingRef.current = working;
   const isLive = status === "starting" || status === "running" || status === "busy";
-  const desktopForkPoints = desktopNavigation
-    ? completedTurnForkPointMap(allItems, status === "busy" || status === "starting")
-    : undefined;
+  const desktopForkPoints = useMemo(
+    () => desktopNavigation
+      ? completedTurnForkPointMap(allItems, status === "busy" || status === "starting")
+      : undefined,
+    [allItems, desktopNavigation, status],
+  );
   const lastIdx = items.length - 1;
   const lastItem = lastIdx >= 0 ? items[lastIdx] : undefined;
   const lastSig = itemProgressSignature(lastItem, items.length);

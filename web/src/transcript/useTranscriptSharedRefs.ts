@@ -49,14 +49,14 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
   const onScrollableChangeRef = useRef(onScrollableChange);
   onScrollableChangeRef.current = onScrollableChange;
   const lastScrollableRef = useRef<boolean | null>(null);
-  const reportScrollableRef = useRef<() => void>(() => undefined);
-  reportScrollableRef.current = (): void => {
+  const reportScrollableRef = useRef<(overflowing?: boolean) => void>(() => undefined);
+  reportScrollableRef.current = (overflowing): void => {
     const el = parentRef.current;
     if (!el) return;
-    const v = el.scrollHeight > el.clientHeight + 1;
-    setTranscriptOverflowing((current) => (current === v ? current : v));
+    const v = overflowing ?? el.scrollHeight > el.clientHeight + 1;
     if (v === lastScrollableRef.current) return;
     lastScrollableRef.current = v;
+    setTranscriptOverflowing(v);
     onScrollableChangeRef.current?.(v);
   };
   const presentedTimelineRef = useRef(timeline);
@@ -109,6 +109,7 @@ function useTranscriptPagingAndRenderRefs() {
   const requestOlderPageRef = useRef<() => void>(() => undefined);
   const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() => undefined);
   const requestViewportBackfillRef = useRef<(fromResize: boolean) => void>(() => undefined);
+  const expandRecycledRowsRef = useRef<(immediate: boolean) => void>(() => undefined);
   const prepareExplicitFollowRef = useRef<() => void>(() => undefined);
   const historyReleaseTimerRef = useRef<number | undefined>(undefined);
   return {
@@ -133,6 +134,7 @@ function useTranscriptPagingAndRenderRefs() {
     requestOlderPageRef,
     requestVisibleScrollbackBoundaryRef,
     requestViewportBackfillRef,
+    expandRecycledRowsRef,
     prepareExplicitFollowRef,
     historyReleaseTimerRef,
   };
