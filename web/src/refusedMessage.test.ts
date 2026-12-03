@@ -237,7 +237,7 @@ test("only validated inline images and exact artifact names are read back", asyn
 test("every failed turn offers Back to Prompt, keyed to its own failure", () => {
   assert(
     transcript.includes(
-      "<PutBackButton sessionId={sessionId} failureKey={itemKey} primary={refusedInput} />",
+      "<PutBackButton sessionId={sessionId} failureKey={itemKey} primary={refusedInput || blocked} />",
     ),
   );
   // A remote refusal shows `crashed`, which hides the failed turn's row behind
