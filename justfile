@@ -563,10 +563,10 @@ grok-billing-capture GROK:
 codex-refresh-guard-probe CODEX:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec python3 tools/codex_refresh_guard_probe.py "$@"' probe --codex "{{CODEX}}"
 
-# An `agy` pin must still log the Antigravity proxy's turn-barrier request
-# (unauthenticated, closed HOME, no network; see tools/agy-barrier-probe.mjs).
-agy-barrier-probe AGY RECEIPT: claude-remote-prepare
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec node --import ./tools/register-memory-client.mjs tools/agy-barrier-probe.mjs "$@"' probe --agy "{{AGY}}" --receipt "{{RECEIPT}}"
+# Check that the real agy executable emits logs the proxy can settle.
+# This probe uses a closed HOME and loopback only, with no account.
+agy-evidence-probe AGY RECEIPT: claude-remote-prepare
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec node --import ./tools/register-memory-client.mjs tools/agy-evidence-probe.mjs "$@"' probe --agy "{{AGY}}" --receipt "{{RECEIPT}}"
 
 # Native execution interfaces only: closed homes, loopback scripted API, no
 # production credentials/model inference/Provider install or Machine activation.

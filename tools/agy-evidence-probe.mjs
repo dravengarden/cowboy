@@ -1,17 +1,6 @@
-// Turn-barrier probe of an official `agy` executable, run before the
-// Antigravity Plugin pins it. A turn's backend evidence settles on a barrier
-// request only the proxy sends (`evidence.mjs` `BARRIER_METHOD`), so a new
-// `agy` must still log every request it reads in the line the evidence
-// matches, and must answer the barrier "Method not found" (no effect).
-//
-// The executable runs with the proxy's own arguments and closed environment,
-// in a fresh HOME and unauthenticated; the recipe gives it no network. No
-// account is involved and no model request can be made. One turn is settled
-// with the production `AgyLog`: it must find its barrier.
-//
-// Usage (see the `agy-barrier-probe` recipe):
-//   node --import ./tools/register-memory-client.mjs tools/agy-barrier-probe.mjs \
-//     --agy PATH --receipt PATH
+// Probe an official agy executable with the proxy's closed environment and a
+// private HOME. Initialize without an account and verify that production AgyLog
+// can find and settle the log emitted by this exact native binary.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -21,8 +10,8 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import {
   AgyLog,
-  BARRIER_METHOD,
-  requestBarrierPattern,
+  isIncompleteObservation,
+  settledEndOffsetFor,
 } from "../components/provider-runtime/packages/antigravity-acp/evidence.mjs";
 import {
   AGY_ARGUMENTS,
@@ -35,13 +24,13 @@ const { values } = parseArgs({
   options: { agy: { type: "string" }, receipt: { type: "string" } },
 });
 if (!values.agy || !values.receipt) {
-  console.error("usage: agy-barrier-probe.mjs --agy PATH --receipt PATH");
+  console.error("usage: agy-evidence-probe.mjs --agy PATH --receipt PATH");
   process.exit(2);
 }
 const agy = resolve(values.agy);
 const bytes = await readFile(agy);
 const digest = (name) => createHash(name).update(bytes).digest("hex");
-const base = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "agy-barrier-probe-"));
+const base = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "agy-evidence-probe-"));
 const home = join(base, "home");
 const scratch = join(base, "tmp");
 await mkdir(home);
@@ -101,39 +90,32 @@ try {
   const init = await initialized;
   check("initialize answered", init.result?.protocolVersion === 1);
 
-  let barrier;
-  const log = new AgyLog(join(home, ".gemini", "antigravity-cli", "log"), child.pid, {
-    request: (message) => {
-      barrier = { method: message.method, reply: reply(message.id, message.method) };
-      write(message);
-    },
-  });
+  const log = new AgyLog(join(home, ".gemini", "antigravity-cli", "log"), child.pid);
   const cursor = await log.mark();
-  check("the process log is found by pid", cursor !== undefined);
-  const settled = await log.settle(cursor, "agy-barrier-probe", "end_turn");
-  check("the turn settled on its barrier request", settled.barrier === true, settled);
-  const answered = barrier ? await barrier.reply : undefined;
+  check("the process log is found by pid", Number.isSafeInteger(cursor) && cursor > 0);
+  const observation = await log.settle(0, "agy-evidence-probe", "end_turn");
+  const offset = settledEndOffsetFor(observation);
   check(
-    "the barrier request has no effect (Method not found)",
-    answered?.error?.code === -32601,
-    answered?.error ?? answered?.result ?? null,
+    "initialization log settles in a complete window",
+    Number.isSafeInteger(offset) && offset >= cursor && !isIncompleteObservation(observation),
   );
-  const nonce = barrier?.method.slice(`${BARRIER_METHOD}/`.length);
-  const lines = (await readFile(await log.locate(), "utf8")).split("\n");
-  const line = nonce && lines.find((text) => requestBarrierPattern(nonce).test(text));
+  check(
+    "initialization records no backend work",
+    observation.class === "ok" &&
+      observation.dispatches === 0 &&
+      observation.successes === 0 &&
+      observation.refusals.length === 0,
+  );
   receipt = {
-    schema: "cowboy.agy-barrier-probe.v1",
+    schema: "cowboy.agy-evidence-probe.v1",
     agy: { sha256: digest("sha256"), sha512: digest("sha512"), bytes: bytes.length },
     arguments: AGY_ARGUMENTS,
     agent_info: init.result?.agentInfo ?? null,
-    barrier_method: BARRIER_METHOD,
-    // The glog prefix (time, thread) is the run's own; the rest is matched.
-    barrier_line: line ? line.replace(/^[IWEF]\d{4} [\d:.]+\s+\d+ /, "") : null,
     checks,
   };
 } catch (error) {
   check("probe ran", false, error.message);
-  receipt = { schema: "cowboy.agy-barrier-probe.v1", checks };
+  receipt = { schema: "cowboy.agy-evidence-probe.v1", checks };
 } finally {
   child.stdin.end();
   const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
@@ -146,5 +128,5 @@ const passed = checks.every((item) => item.ok);
 receipt.passed = passed;
 await writeFile(values.receipt, `${JSON.stringify(receipt, null, 2)}\n`);
 for (const item of checks) console.log(`${item.ok ? "ok  " : "FAIL"} ${item.name}`);
-console.log(passed ? "agy barrier probe passed" : "agy barrier probe FAILED");
+console.log(passed ? "agy evidence probe passed" : "agy evidence probe FAILED");
 process.exit(passed ? 0 : 1);

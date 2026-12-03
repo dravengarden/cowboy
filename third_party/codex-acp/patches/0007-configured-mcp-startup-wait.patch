@@ -15,18 +15,18 @@ Drop-When: upstream awaits natively configured MCP servers, or Cowboy passes its
 Tests: src/__tests__/CodexACPAgent/cowboy-configured-mcp-wait.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 866964e3294c54214bd68afea297f4cb0f74b45b..aa6063c5c8f26f22567d0392691ec3f1adca97e3 100644
+index b9e4b880407db3a43b11a36e1650573dd561640e..2cf9fa6eb60a1731d67bc665c4470029e25b0097 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -13,6 +13,7 @@ import type {ProviderStartupConfig} from "./CodexConfigOverride";
- import {isDeepStrictEqual} from "node:util";
+@@ -15,6 +15,7 @@ import {isDeepStrictEqual} from "node:util";
  import {createMcpServerSignIn, type McpServerSignIn} from "./mcp/McpServerSignIn";
+ import {attributeMcpRequest} from "./mcp/McpRequestAttribution";
  import {getRequestedMcpServerNames, McpSessionStartup, parseMcpStartupAwaitTimeoutMs} from "./mcp/McpSessionStartup";
 +import {configuredStartupServers} from "./CowboyMcpStartup";
  import {
      CodexAcpClient,
      type JsonObject,
-@@ -1334,7 +1335,9 @@ export class CodexAcpServer {
+@@ -1446,7 +1447,9 @@ export class CodexAcpServer {
              : null;
          const knownAccount = await this.checkAuthorization();
          const requestedMcpServers = request.mcpServers ?? [];
@@ -37,8 +37,8 @@ index 866964e3294c54214bd68afea297f4cb0f74b45b..aa6063c5c8f26f22567d0392691ec3f1
              ? this.codexAcpClient.getMcpServerStartupVersion()
              : null;
          let mcpServerStartupVersion = readMcpServerStartupVersion();
-@@ -1485,12 +1488,13 @@ export class CodexAcpServer {
-         resumeSubscribed = false;
+@@ -1578,12 +1581,13 @@ export class CodexAcpServer {
+         if (request.configOptions?.length) await this.applyInitialConfigOptions(sessionState, request.configOptions);
  
          const canPublishSessionUpdates = operation !== "fork";
 -        if (requestedMcpServers.length > 0 && mcpServerStartupVersion !== null) {

@@ -18,10 +18,10 @@ Drop-When: Cowboy's worker reads ACP prompt_suggestions_update and codex-acp pub
 Tests: src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index aa6063c5c8f26f22567d0392691ec3f1adca97e3..ef3630077122ed2ef0f0a90d5d1db4fd7d6478ed 100644
+index 2cf9fa6eb60a1731d67bc665c4470029e25b0097..a30bd4523db6edb33f493688e21f2e665fa9dd11 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -210,6 +210,12 @@ import {
+@@ -247,6 +247,12 @@ import {
  import {randomUUID} from "node:crypto";
  import {TitleGenerator} from "./TitleGenerator";
  import {PromptSuggestionGenerator, promptSuggestionsEnabled, promptSuggestionsMeta} from "./PromptSuggestionGenerator";
@@ -34,35 +34,44 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..ef3630077122ed2ef0f0a90d5d1db4fd
  import {once} from "node:events";
  import {
      AIR_AGENT_FILE_CHANGE_REPORT_KEY,
-@@ -304,6 +310,8 @@ export interface SessionState extends SessionIndexTitleState {
-     titleGen?: TitleGenerator;
-     /** Predicts the follow-up prompt of a finished turn; set for AIR clients only. */
-     promptSuggestions?: PromptSuggestionGenerator | undefined;
+@@ -291,6 +297,8 @@ import {
+ 
+ 
+ interface SessionOptionState {
 +    /** The session's `prompt-suggestions` option; predictions run unless it is `false`. */
 +    promptSuggestionsOn?: boolean;
-     subagents: SubagentEventRouter;
-     subagentTransition?: Promise<void>;
-     asyncTasks: CodexBackgroundTerminalTasks;
-@@ -3043,6 +3051,9 @@ export class CodexAcpServer {
-                 case REASONING_EFFORT_CONFIG_ID:
-                     this.applyReasoningEffortChange(sessionState, this.stringConfigValue(params));
-                     break;
-+                case PROMPT_SUGGESTIONS_CONFIG_ID:
-+                    await this.applyPromptSuggestionsChange(sessionState, params);
-+                    break;
-                 default:
-                     throw RequestError.invalidParams();
+     /** Client selections that a Codex thread read or resume may not yet reflect. */
+     localConfigOverrides?: Set<string>;
+     currentModelId: string,
+@@ -1778,7 +1786,7 @@ export class CodexAcpServer {
+                 sessionState.sessionTitle = previous.sessionTitle;
+                 sessionState.sessionTitleSource = previous.sessionTitleSource;
              }
-@@ -3074,6 +3085,27 @@ export class CodexAcpServer {
+-        } else {
++        } else if (!managedProfileActive()) {
+             sessionState.titleGen = this.createTitleGenerator(sessionState);
+         }
+         this.sessions.set(sessionState.sessionId, sessionState);
+@@ -3503,6 +3511,9 @@ export class CodexAcpServer {
+         if (params.configId === COLLABORATION_MODE_CONFIG_ID) {
+             return this.applyCollaborationModeChange(sessionState, this.stringConfigValue(params));
+         }
++        if (params.configId === PROMPT_SUGGESTIONS_CONFIG_ID) {
++            return this.applyPromptSuggestionsChange(sessionState, params);
++        }
+         this.changeLocalConfigOption(sessionState, params);
+     }
+ 
+@@ -3551,6 +3562,27 @@ export class CodexAcpServer {
          sessionState.fastModeEnabled = value === FAST_MODE_ON;
      }
  
 +    private async applyPromptSuggestionsChange(
 +        sessionState: SessionState,
-+        params: acp.SetSessionConfigOptionRequest,
++        params: acp.InitialSessionConfigOption,
 +    ): Promise<void> {
 +        const enabled = promptSuggestionsConfigValue(params.value);
-+        if (!this.promptSuggestionsSwitchable(sessionState) || enabled === undefined) {
++        if (!this.promptSuggestionsSwitchable() || enabled === undefined) {
 +            throw RequestError.invalidParams();
 +        }
 +        sessionState.promptSuggestionsOn = enabled;
@@ -74,24 +83,32 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..ef3630077122ed2ef0f0a90d5d1db4fd
 +     * Cowboy's opt-in always offers the switch, even when upstream's kill switch left no generator, so a persisted
 +     * preference never fails Cowboy's configuration fence. AIR keeps upstream's option list unchanged.
 +     */
-+    private promptSuggestionsSwitchable(_sessionState: SessionState): boolean {
++    private promptSuggestionsSwitchable(): boolean {
 +        return cowboyPromptSuggestions();
 +    }
 +
-     private stringConfigValue(params: acp.SetSessionConfigOptionRequest): string {
+     private stringConfigValue(params: acp.InitialSessionConfigOption): string {
          if (typeof params.value !== "string") {
              throw RequestError.invalidParams();
-@@ -3531,6 +3563,9 @@ export class CodexAcpServer {
+@@ -4026,6 +4058,7 @@ export class CodexAcpServer {
+             fastModeEnabled: serviceTierEnablesFast(metadata.currentServiceTier),
+             currentModelSupportsFast: modelSupportsFast(model),
+             clientCapabilities: this.capabilities,
++            ...(previous?.promptSuggestionsOn === undefined ? {} : {promptSuggestionsOn: previous.promptSuggestionsOn}),
+         };
+         if (previous?.localConfigOverrides) {
+             const {model, effort} = ModelId.fromString(previous.currentModelId);
+@@ -4091,6 +4124,9 @@ export class CodexAcpServer {
              ),
              createCollaborationModeConfigOption(sessionState.collaborationMode),
          );
-+        if (this.promptSuggestionsSwitchable(sessionState)) {
++        if (this.promptSuggestionsSwitchable()) {
 +            configOptions.push(createPromptSuggestionsConfigOption(sessionState.promptSuggestionsOn !== false));
 +        }
          return configOptions;
      }
  
-@@ -4214,7 +4249,9 @@ export class CodexAcpServer {
+@@ -4823,7 +4859,9 @@ export class CodexAcpServer {
      }
  
      private createPromptSuggestions(sessionState: SessionState): PromptSuggestionGenerator | undefined {
@@ -102,15 +119,16 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..ef3630077122ed2ef0f0a90d5d1db4fd
          return new PromptSuggestionGenerator(
              this.codexAcpClient.appServerClient,
              async text => {
-@@ -5637,7 +5674,7 @@ export class CodexAcpServer {
-             }
+@@ -6317,7 +6355,8 @@ export class CodexAcpServer {
+             );
  
-             // Same fire-and-forget rule: a predicted follow-up comes after the answer, never before it. No prediction in plan mode or after a turn that did not complete.
+             // A predicted follow-up comes after the answer and is skipped in plan mode.
 -            if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
-+            if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE && sessionState.promptSuggestionsOn !== false) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
++            if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE
++                && sessionState.promptSuggestionsOn !== false) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
  
-             // On v2, a prompt whose user message was never recorded (`pendingInsertion` still set)
-             // never happened from the client's view, so it must not leave a title behind either.
+             return {
+                 stopReason: "end_turn",
 diff --git a/src/CowboyPromptSuggestions.ts b/src/CowboyPromptSuggestions.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..b474302d651d939b6cff48c0aa300c56c4bcc6d6

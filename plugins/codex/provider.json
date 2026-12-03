@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.6.63",
+  "version": "3.6.64",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -243,23 +243,23 @@
     "dependencies": [
       {
         "id": "codex-acp",
-        "version": "2.9.0",
-        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.9.0.tgz",
-        "integrity": "sha512-2w0hyqz/8a4N6U+4ysE9zeINfpZzrrRtBjusNkQ5gCx4j5GTknPlVcIhq/ULmFNmb8DIvfI0dDHVO8dSI4h+7Q==",
+        "version": "2.13.0",
+        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.13.0.tgz",
+        "integrity": "sha512-qOQd2/H2o7vILcjkSome6njdXgBym5wg8csZCucDuPzgyuy4zkLpuGjrgM+XvpkLEt7zEizXg8bMKOhXhsV4ZQ==",
         "private": true
       },
       {
         "id": "openai-codex",
-        "version": "0.171.0",
-        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0.tgz",
-        "integrity": "sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==",
+        "version": "0.172.0",
+        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0.tgz",
+        "integrity": "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.21.0",
-        "source": "https://nodejs.org/dist/v24.21.0/",
-        "integrity": "sha256:d9b4b85b5f62c81463503e58ec20e314509293caa5938fecefd7d0b5a4274c2b",
+        "version": "24.23.0",
+        "source": "https://nodejs.org/dist/v24.23.0/",
+        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
         "private": true
       }
     ],

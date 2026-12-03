@@ -103,6 +103,28 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.181.0 records `cowboy.provider-runtime` 1.3.56.
+It advances the private Node runtime to 24.23.0 LTS and versions every Agent
+Plugin that pins the component.
+
+| Plugin | Version | Private runtime pins |
+| --- | --- | --- |
+| Claude Code | 3.20.105 | Claude Code 2.1.333 and Claude Agent ACP 0.114.0 |
+| Claude DeepSeek | 3.1.122 | Claude Code 2.1.333 and Claude Agent ACP 0.114.0 |
+| Codex | 3.6.64 | Codex 0.172.0 and Codex ACP 2.13.0 |
+| Codex DeepSeek | 3.1.121 | Codex 0.172.0 and Codex ACP 2.13.0 |
+| DeepSeek Harness | 1.0.78 | dsh 0.2.2-rc.5, the upstream npm `latest` RC |
+| Grok | 3.2.63 | Grok CLI 1.0.100 from the public stable channel |
+| Antigravity | 0.2.62 | agy 1.5.20 pending dedicated-account acceptance of 1.5.22 |
+
+The Claude Agent SDK 0.3.333 declares native Claude 2.1.333. Codex ACP
+2.13.0 declares native Codex `^0.172.0`, which excludes 0.173.0. Grok
+Build 2.x uses a different distribution and requires separate authentication
+and ACP acceptance. The DeepSeek gateways retain their exact Columbus source
+revisions. Existing model presets and accounting definitions carry forward.
+The updated agy evidence probe measures the current bounded log read in an
+isolated HOME, without a model turn or Service credentials.
+
 Component release 3.180.0 records `cowboy.provider-runtime` 1.3.55
 (`cowboy-antigravity-acp` 1.0.47), adding Stage 4 `run_workflow` (`RunWorkflow`,
 `StopWorkflow`, `Finish` schema tool, workflow child launch-policy enforcement,
