@@ -25,6 +25,46 @@ pub(super) fn accepts_source_alias(intent: &PreparationV1, binding: &BindingV1) 
     resolved.accepts(binding)
 }
 
+pub(super) fn owns_managed_child(
+    manager: &Manager,
+    child: &crate::execution_environment::ManagedChildV1,
+    session: &crate::runtime_wire::StartSession,
+) -> bool {
+    if manager.service_id.is_none()
+        || !child.accepts(&session.session_id, &manager.machine_id, &session.cwd)
+    {
+        return false;
+    }
+    let directory = manager.root.join("managed").join(&child.session_id);
+    let workspace = directory.join("workspace");
+    let marker = directory.join("snapshot.json");
+    if Path::new(&child.cwd) != workspace
+        || directory.canonicalize().ok().as_ref() != Some(&directory)
+        || workspace.canonicalize().ok().as_ref() != Some(&workspace)
+    {
+        return false;
+    }
+    for path in [&directory, &marker] {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o077 != 0
+            || (path == &directory && !metadata.is_dir())
+            || (path == &marker && (!metadata.is_file() || metadata.len() > 16384))
+        {
+            return false;
+        }
+    }
+    std::fs::read(marker)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<crate::execution_environment::ManagedChildV1>(&bytes).ok()
+        })
+        .as_ref()
+        == Some(child)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

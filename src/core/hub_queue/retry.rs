@@ -19,7 +19,7 @@ impl Hub {
         caller: &RequestCaller,
         resolved_original: Option<(String, DeliveryOrigin)>,
     ) {
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return;
         }
         let trigger = DeliveryOrigin::from_caller(caller);

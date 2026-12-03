@@ -149,4 +149,32 @@ impl Supervisor {
             .runtime(&machine_id)
             .ok_or_else(|| format!("machine {machine_id:?} is not connected"))
     }
+
+    /// Controller-engine-private cancellation of an in-flight Automation turn.
+    /// Ordinary client callers remain blocked by `start_cancel_turn`.
+    pub fn cancel_automation_turn(&self, session_id: &str) -> Result<(), String> {
+        if !self.hub.is_automation_run(session_id) {
+            return Err("session is not an automation run".into());
+        }
+        let runtime = self.runtime_for_session(session_id)?;
+        if runtime.has_worker(session_id) {
+            runtime.cancel(session_id);
+        }
+        Ok(())
+    }
+
+    /// Controller-engine-private hard stop of an Automation run's worker
+    /// without deleting the Hub session or transcript.
+    pub fn stop_automation_worker(&self, session_id: &str) -> Result<bool, String> {
+        if !self.hub.is_automation_run(session_id) {
+            return Err("session is not an automation run".into());
+        }
+        let runtime = self.runtime_for_session(session_id)?;
+        let had_worker = runtime.has_worker(session_id);
+        if had_worker {
+            runtime.cancel(session_id);
+            runtime.stop(session_id);
+        }
+        Ok(had_worker)
+    }
 }

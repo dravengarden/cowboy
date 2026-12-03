@@ -79,6 +79,9 @@ impl MachineCommand {
             {
                 MCP_TRANSPORT_PROTOCOL_VERSION
             }
+            Self::Execution { request, .. } if request.action.automation_execution() => {
+                AUTOMATION_EXECUTION_PROTOCOL_VERSION
+            }
             Self::Execution { request, .. } if request.action.managed_call() => {
                 MANAGED_CALL_PROTOCOL_VERSION
             }

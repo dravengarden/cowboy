@@ -94,6 +94,8 @@ pub use cowboy_store::execution_target_environment;
 #[cfg(feature = "full")]
 pub use cowboy_wire::agent_api as agent_api_limits;
 #[cfg(any(feature = "full", feature = "machine-host"))]
+pub use cowboy_wire::automations;
+#[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::execution_environment;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::execution_protocol;

@@ -134,6 +134,17 @@ impl Store {
         dispatch!(self, remove_web_push_subscription(endpoint_sha256))
     }
 
+    pub async fn remove_web_push_subscription_if_generation(
+        &self,
+        endpoint_sha256: &str,
+        expected_generation: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            remove_web_push_subscription_if_generation(endpoint_sha256, expected_generation)
+        )
+    }
+
     /// Logout: what the ended cookie session enrolled stops being delivered.
     pub async fn remove_web_push_subscriptions_of_session(&self, session_id: &str) -> Result<()> {
         dispatch!(self, remove_web_push_subscriptions_of_session(session_id))
@@ -356,11 +367,22 @@ macro_rules! implementation {
                 enrolled_session_id: Option<&str>,
                 now_ms: i64,
             ) -> Result<()> {
+                // Advance subscription_generation whenever owner or encryption keys change so
+                // pending Automation Push v2 deliveries bound to a prior enrollment can never
+                // encrypt to replacement keys or delete a replacement subscription on late 410.
                 sqlx::query(
                     "INSERT INTO web_push_subscriptions(endpoint_sha256, endpoint, owner_user_id, \
-                     enrolled_session_id, p256dh, auth, preferences, updated_at_ms) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-                     ON CONFLICT(endpoint_sha256) DO UPDATE SET owner_user_id = EXCLUDED.owner_user_id, \
+                     enrolled_session_id, p256dh, auth, preferences, updated_at_ms, subscription_generation) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1) \
+                     ON CONFLICT(endpoint_sha256) DO UPDATE SET \
+                     subscription_generation = CASE \
+                       WHEN web_push_subscriptions.owner_user_id <> EXCLUDED.owner_user_id \
+                         OR web_push_subscriptions.p256dh <> EXCLUDED.p256dh \
+                         OR web_push_subscriptions.auth <> EXCLUDED.auth \
+                       THEN web_push_subscriptions.subscription_generation + 1 \
+                       ELSE web_push_subscriptions.subscription_generation \
+                     END, \
+                     owner_user_id = EXCLUDED.owner_user_id, \
                      enrolled_session_id = EXCLUDED.enrolled_session_id, p256dh = EXCLUDED.p256dh, \
                      auth = EXCLUDED.auth, preferences = EXCLUDED.preferences, \
                      updated_at_ms = EXCLUDED.updated_at_ms",
@@ -386,6 +408,23 @@ macro_rules! implementation {
                     .await
                     .context("DELETE Web Push subscription")?;
                 Ok(())
+            }
+
+            async fn remove_web_push_subscription_if_generation(
+                &self,
+                endpoint_sha256: &str,
+                expected_generation: i64,
+            ) -> Result<bool> {
+                let res = sqlx::query(
+                    "DELETE FROM web_push_subscriptions \
+                     WHERE endpoint_sha256 = $1 AND subscription_generation = $2",
+                )
+                .bind(endpoint_sha256)
+                .bind(expected_generation)
+                .execute(&self.pool)
+                .await
+                .context("DELETE Web Push subscription with generation guard")?;
+                Ok(res.rows_affected() > 0)
             }
 
             async fn remove_web_push_subscriptions_of_session(&self, session_id: &str) -> Result<()> {

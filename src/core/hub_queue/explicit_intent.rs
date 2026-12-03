@@ -519,7 +519,7 @@ impl Hub {
         command: Option<&str>,
         reason: &str,
     ) -> HoldOutcome {
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return HoldOutcome::Missing;
         }
         let _serial = wait_serial();

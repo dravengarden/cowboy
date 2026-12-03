@@ -15,9 +15,80 @@ const startupTasks = await readFile(
 test("service worker owns Apple push display and bounded session navigation", () => {
   assert(serviceWorker.includes('self.addEventListener("push"'));
   assert(serviceWorker.includes("validNotificationMessage(message)"));
+  assert(serviceWorker.includes("isAutomationRunNotification(message)"));
+  assert(serviceWorker.includes("unicodeScalarCount("));
   assert(serviceWorker.includes('self.addEventListener("notificationclick"'));
   assert(serviceWorker.includes("SAFE_SESSION_ID"));
+  assert(serviceWorker.includes("SAFE_AUTOMATION_ID"));
+  assert(serviceWorker.includes("SAFE_RUN_ID"));
+  assert(serviceWorker.includes("automationNotificationUrl("));
   assert(serviceWorker.includes("client.navigate(target)"));
+});
+
+test("service worker push v1 and v2 accept valid supplementary Unicode headlines by scalar count", () => {
+  const listeners = new Map<string, (...args: unknown[]) => void>();
+  const mockSelf = {
+    location: { origin: "https://cowboy.example" },
+    CowboyDeviceProof: { install: () => {} },
+    addEventListener: (name: string, fn: (...args: unknown[]) => void) => listeners.set(name, fn),
+    registration: { showNotification: () => Promise.resolve() },
+    clients: { matchAll: () => Promise.resolve([]), openWindow: () => Promise.resolve() },
+    caches: { keys: () => Promise.resolve([]), delete: () => Promise.resolve(true) },
+    skipWaiting: () => Promise.resolve(),
+  };
+  const fn = new Function(
+    "self",
+    "importScripts",
+    `${serviceWorker}\nreturn { validNotificationMessage, isAutomationRunNotification, automationNotificationUrl };`,
+  );
+  const exports = fn(mockSelf, () => {}) as {
+    validNotificationMessage: (m: unknown) => boolean;
+    isAutomationRunNotification: (m: unknown) => boolean;
+    automationNotificationUrl: (a: string, r: string) => string;
+  };
+  // 140 supplementary Unicode scalars (280 UTF-16 code units!) must be accepted by v2.
+  const emoji140 = "🚀".repeat(140);
+  assertEquals(emoji140.length, 280);
+  assertEquals(
+    exports.validNotificationMessage({
+      version: 2,
+      category: "automation_attention",
+      destinationKind: "automation_run",
+      automationId: "auto_01",
+      runId: "run_01",
+      title: "日报完成 🎉",
+      body: emoji140,
+    }),
+    true,
+  );
+  // 141 scalars must be rejected.
+  assertEquals(
+    exports.validNotificationMessage({
+      version: 2,
+      category: "automation_attention",
+      destinationKind: "automation_run",
+      automationId: "auto_01",
+      runId: "run_01",
+      title: "日报完成",
+      body: `${emoji140}🚀`,
+    }),
+    false,
+  );
+  // v1 non-ASCII payload still works cleanly.
+  assertEquals(
+    exports.validNotificationMessage({
+      version: 1,
+      category: "completed",
+      sessionId: "sess-123",
+      title: "会话完成 ✨",
+      body: "🎉".repeat(200),
+    }),
+    true,
+  );
+  assertEquals(
+    exports.automationNotificationUrl("auto_01", "run_01"),
+    "/?automation=auto_01&run=run_01",
+  );
 });
 
 test("controller, not a visible page or Hermes, delivers session events", () => {
@@ -31,4 +102,10 @@ test("mobile notification status clears the page divider and keeps its controls 
   assert(settings.includes('pt: { xs: 1.5, md: 0 }'));
   assert(settings.includes('alignItems="flex-start"'));
   assert(settings.includes("flexShrink: 0"));
+});
+
+test("web push enrollment advertises v2 automation payload capability without clobbering toggles", async () => {
+  const sysNotif = await readFile(new URL("./systemNotifications.ts", import.meta.url), "utf8");
+  assert(sysNotif.includes('"/api/automations/push-preferences"'));
+  assert(sysNotif.includes("advertised_max_payload_version: 2"));
 });

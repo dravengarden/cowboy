@@ -1310,6 +1310,7 @@ dependencies = [
  "chrono",
  "cowboy-plugin-sdk",
  "cowboy-provider-sdk",
+ "jiff",
  "libc",
  "opentelemetry-proto",
  "prost",

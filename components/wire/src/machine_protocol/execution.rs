@@ -77,6 +77,80 @@ pub enum Action {
         child_session_id: String,
         runtime: RuntimeLocation,
     },
+    /// Materialize an approved Automation context bundle on the target Machine,
+    /// initialize `CoW` state staging, optionally execute bounded preflight, and
+    /// persist the Machine-owned `automation-run.json` launch marker (Machine 60+).
+    PrepareAutomationRun {
+        spec: Box<AutomationRunPrepareV1>,
+    },
+    /// Fence and confirm worker quiescence for a stopping Automation run (Machine 60+).
+    StopAutomationRun {
+        automation_id: String,
+        run_id: String,
+        session_id: Option<String>,
+    },
+    /// Commit or discard a quiesced Automation run's `CoW` state checkpoint (Machine 60+).
+    CommitAutomationCheckpoint {
+        automation_id: String,
+        run_id: String,
+        base_state_version: i64,
+        commit_state: bool,
+    },
+    /// Reconcile durable checkpoint authorship and worker liveness for crash recovery (Machine 60+).
+    ReconcileAutomationRun {
+        automation_id: String,
+        run_id: String,
+        session_id: Option<String>,
+    },
+    /// Capture an Automation context bundle beneath a validated enrolled workspace
+    /// or worktree root on the execution Machine (Machine 60+).
+    CaptureAutomationBundle {
+        base_cwd: String,
+        relative_dir: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRunPrepareV1 {
+    pub binding: crate::execution_environment::AutomationRunV1,
+    pub context_tree_digest: String,
+    pub context_files: std::collections::BTreeMap<String, String>,
+    pub base_state_version: i64,
+    pub preflight_enabled: bool,
+    pub preflight_runtime: Option<String>,
+    pub preflight_script: Option<String>,
+    pub preflight_args: Vec<String>,
+    pub preflight_timeout_ms: u64,
+    pub preflight_quiet_exit_code: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AutomationPreflightOutcomeV1 {
+    Skipped,
+    Quiet {
+        summary: Option<String>,
+    },
+    Proceed {
+        summary: Option<String>,
+        context_payload: Option<serde_json::Value>,
+    },
+    Failed {
+        code: String,
+        detail: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationPreparedV1 {
+    pub cwd: String,
+    pub staged_context_dir: String,
+    pub workspace_incarnation_id: String,
+    pub target_executor_digest: String,
+    pub base_state_version: i64,
+    pub preflight: AutomationPreflightOutcomeV1,
 }
 
 impl Action {
@@ -91,6 +165,19 @@ impl Action {
                 | Self::DeliverManagedArtifact { .. }
                 | Self::CloseManagedChild { .. }
                 | Self::PrepareManagedEnvironment { .. }
+        )
+    }
+
+    /// Automation execution actions require Machine 60+.
+    #[must_use]
+    pub fn automation_execution(&self) -> bool {
+        matches!(
+            self,
+            Self::PrepareAutomationRun { .. }
+                | Self::StopAutomationRun { .. }
+                | Self::CommitAutomationCheckpoint { .. }
+                | Self::ReconcileAutomationRun { .. }
+                | Self::CaptureAutomationBundle { .. }
         )
     }
 }
@@ -111,6 +198,11 @@ impl std::fmt::Debug for Request {
             Action::DeliverManagedArtifact { .. } => "ManagedArtifactDeliver",
             Action::CloseManagedChild { .. } => "ManagedChildClose",
             Action::PrepareManagedEnvironment { .. } => "ManagedEnvironmentPrepare",
+            Action::PrepareAutomationRun { .. } => "AutomationRunPrepare",
+            Action::StopAutomationRun { .. } => "AutomationRunStop",
+            Action::CommitAutomationCheckpoint { .. } => "AutomationCheckpointCommit",
+            Action::ReconcileAutomationRun { .. } => "AutomationRunReconcile",
+            Action::CaptureAutomationBundle { .. } => "AutomationBundleCapture",
         })
     }
 }
@@ -142,6 +234,30 @@ pub enum Response {
     ManagedRoundRefused {
         code: String,
     },
+    AutomationPrepared {
+        prepared: AutomationPreparedV1,
+    },
+    AutomationRefused {
+        code: String,
+    },
+    AutomationStopped {
+        quiesced: bool,
+        worker_exited: bool,
+    },
+    AutomationCheckpoint {
+        disposition: String,
+        state_version: i64,
+        digest: String,
+    },
+    AutomationReconciled {
+        worker_alive: bool,
+        checkpoint_disposition: Option<String>,
+        state_version: i64,
+        state_digest: String,
+    },
+    AutomationBundle {
+        files: std::collections::BTreeMap<String, String>,
+    },
     Refused {
         reason: Refusal,
     },
@@ -159,6 +275,12 @@ impl std::fmt::Debug for Response {
             Self::ManagedRound { .. } => "ManagedRoundPrepared",
             Self::ManagedArtifact { .. } => "ManagedArtifactDelivered",
             Self::ManagedRoundRefused { .. } => "ManagedRoundRefused",
+            Self::AutomationPrepared { .. } => "AutomationRunPrepared",
+            Self::AutomationRefused { .. } => "AutomationRunRefused",
+            Self::AutomationStopped { .. } => "AutomationRunStopped",
+            Self::AutomationCheckpoint { .. } => "AutomationCheckpoint",
+            Self::AutomationReconciled { .. } => "AutomationRunReconciled",
+            Self::AutomationBundle { .. } => "AutomationBundleCaptured",
             Self::Refused { .. } => "ExecutionRefused",
         })
     }
