@@ -40,6 +40,7 @@ pub(super) struct NegotiatedPeerHello {
     pub(super) outer_machine_protocol: Option<u16>,
     pub(super) post_edit_http: bool,
     pub(super) accepted_crashed_drain: Option<String>,
+    pub(super) reports_worker_pins: bool,
 }
 
 pub(super) async fn read_and_negotiate_hello(
@@ -61,6 +62,7 @@ pub(super) async fn read_and_negotiate_hello(
         outer_machine_protocol,
         post_edit_http,
         accepted_crashed_drain,
+        reports_worker_pins,
         ..
     } = hello
     else {
@@ -96,6 +98,7 @@ pub(super) async fn read_and_negotiate_hello(
         outer_machine_protocol,
         post_edit_http,
         accepted_crashed_drain,
+        reports_worker_pins,
     }))
 }
 

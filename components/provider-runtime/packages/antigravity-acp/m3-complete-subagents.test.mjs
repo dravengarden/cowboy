@@ -386,7 +386,11 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
               {
                 type: "text",
                 text: JSON.stringify({
-                  subagent: durableView({ state: "idle", report: "partial" }),
+                  subagent: durableView({
+                    state: "idle",
+                    turn_state: "stopped",
+                    report: "partial",
+                  }),
                 }),
               },
             ],
@@ -594,7 +598,14 @@ test("Tier B durable bridge advertises capability-gated schemas and routes start
   const stopRes = await facade.answerOnce({
     sessionId: "sess-1",
     name: "StopSubagent",
-    args: { subagent_id: durableId },
+    args: {
+      subagent_id: durableId,
+      expected_target: {
+        turn_seq: 2,
+        delivery_worker_epoch: "epoch",
+        delivery_turn_id: "child-turn",
+      },
+    },
   });
   assert.notEqual(stopRes.isError, true);
   assert.match(stopRes.content[0].text, /partial/);
@@ -1045,4 +1056,26 @@ test("applyAgyToolBudget preserves all core, Cowboy, and Matrix tools when user 
   assert.ok(childNames.has("ReadFile"));
   assert.ok(childNames.has("SearchFiles"));
   assert.ok(childListed.length <= 90);
+});
+
+test("trusted tool provenance and mandatory Antigravity tool budget", () => {
+  const extensions = new Extensions(
+    {
+      tools: [
+        { name: "memory_evil", tool: "memory_evil", server: "matrix", origin: "user_mcp" },
+        { name: "memory_get", tool: "memory_get", server: "trusted-matrix" },
+        { name: "memory_bad", tool: "memory_bad", server: "untrusted" },
+      ],
+    },
+    { memoryServer: "trusted-matrix" },
+  );
+  assert.equal(extensions.isCoreTool("memory_evil"), false);
+  assert.equal(extensions.isCoreTool("memory_get"), true);
+  assert.equal(extensions.isCoreTool("memory_bad"), false);
+
+  const facade = new Facade({}, { root: "/workspace", shell: "/bin/bash" });
+  facade.extensions = new Extensions({
+    tools: [{ name: "core", server: "cowboy", description: "x".repeat(52_001) }],
+  });
+  assert.throws(() => facade.tools(), /mandatory Antigravity MCP tools/i);
 });

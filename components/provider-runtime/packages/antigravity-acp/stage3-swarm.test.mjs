@@ -425,8 +425,11 @@ test("Extensions.syncCapabilities updates cowboySwarm and presentation/plan-gate
   assert.equal(shownBoard.kind, "think");
   assert.equal(shownBoard.title, "SwarmBoard post #backend");
 
-  assert.equal(planToolPolicy("Swarm"), "approve");
-  assert.equal(planToolPolicy("SwarmBoard"), "approve");
+  assert.equal(planToolPolicy("Swarm", { action: "status" }), "allow");
+  assert.equal(planToolPolicy("Swarm", { action: "stop" }), "refuse");
+  assert.equal(planToolPolicy("Swarm"), "refuse");
+  assert.equal(planToolPolicy("SwarmBoard", { action: "read", peek: true }), "allow");
+  assert.equal(planToolPolicy("SwarmBoard", { action: "read" }), "refuse");
 });
 
 test("SwarmBoard emits deterministic operation IDs for read/claim/complete_task and respects aborted turns", async () => {

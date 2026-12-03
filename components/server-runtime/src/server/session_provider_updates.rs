@@ -176,7 +176,7 @@ fn opens_into_update(
     system: bool,
     status: Status,
     in_flight: bool,
-    background_tasks: u32,
+    worker_pins: Option<u32>,
     offer_requested: Option<bool>,
     idle_for: Option<Duration>,
     idle_after: Duration,
@@ -184,7 +184,7 @@ fn opens_into_update(
     !system
         && status == Status::Running
         && !in_flight
-        && background_tasks == 0
+        && worker_pins == Some(0)
         && offer_requested == Some(false)
         && idle_for.is_some_and(|idle| idle >= idle_after)
 }
@@ -206,7 +206,7 @@ pub fn request_on_open(state: &AppState, meta: &crate::core::SessionMeta) {
         meta.system,
         meta.status,
         state.hub.session_has_in_flight_prompt(&meta.id),
-        meta.background_tasks,
+        state.hub.worker_pins(&meta.id),
         Some(offer.when_idle),
         state.hub.session_idle_for(&meta.id),
         state
@@ -288,7 +288,7 @@ fn requested_update_ready(state: &AppState) -> bool {
                 .as_ref()
                 .is_some_and(|offer| offer.when_idle)
                 && matches!(meta.status, Status::Running | Status::Exited)
-                && meta.background_tasks == 0
+                && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
                 && !state.hub.session_has_in_flight_prompt(&meta.id)
         })
 }
@@ -556,7 +556,7 @@ async fn pass(
                     idle_after,
                 )
         };
-        if !still_wanted() || meta.background_tasks > 0 {
+        if !still_wanted() || (has_worker && state.hub.worker_pins(&meta.id) != Some(0)) {
             continue;
         }
         if !when_idle
@@ -774,7 +774,15 @@ mod tests {
         assert!(keeps_current(None, limit));
         let hour = Duration::from_hours(1);
         let opens = |status, in_flight, background, requested, idle| {
-            opens_into_update(false, status, in_flight, background, requested, idle, hour)
+            opens_into_update(
+                false,
+                status,
+                in_flight,
+                Some(background),
+                requested,
+                idle,
+                hour,
+            )
         };
         let day = Some(Duration::from_hours(24));
         assert!(opens(Status::Running, false, 0, Some(false), day));
@@ -799,7 +807,7 @@ mod tests {
             true,
             Status::Running,
             false,
-            0,
+            Some(0),
             Some(false),
             day,
             hour

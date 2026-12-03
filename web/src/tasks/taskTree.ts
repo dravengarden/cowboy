@@ -79,6 +79,7 @@ function sourceRank(source: TaskSummary["source"]): number {
     case "call":
       return 1;
     case "subagent":
+    case "observed":
       return 2;
   }
 }

@@ -491,14 +491,24 @@ impl NamespaceStore {
         offset: u64,
         max_bytes: usize,
     ) -> Result<(String, u64)> {
+        let (output, len, _) = self.read_output_slice_cursor(command_id, offset, max_bytes)?;
+        Ok((output, len))
+    }
+
+    pub(super) fn read_output_slice_cursor(
+        &self,
+        command_id: &str,
+        offset: u64,
+        max_bytes: usize,
+    ) -> Result<(String, u64, u64)> {
         let path = self.output_path(command_id)?;
         if !path.exists() {
-            return Ok((String::new(), 0));
+            return Ok((String::new(), 0, offset));
         }
         let mut file = File::open(&path).context("opening bg-command output")?;
         let len = file.metadata()?.len();
         if offset >= len || max_bytes == 0 {
-            return Ok((String::new(), len));
+            return Ok((String::new(), len, offset));
         }
         io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
         let to_read = usize::try_from(len - offset)
@@ -514,7 +524,11 @@ impl NamespaceStore {
             read += n;
         }
         buf.truncate(read);
-        Ok((sanitize_bytes(&buf), len))
+        Ok((
+            sanitize_bytes(&buf),
+            len,
+            offset.saturating_add(read as u64),
+        ))
     }
 
     /// Purge a Controller-confirmed terminal command: remove spec, manifest,

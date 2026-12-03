@@ -46,7 +46,21 @@
     "value": {
       "type": "cancel_subagent",
       "session_id": "s",
-      "subagent_session_id": "sub"
+      "subagent_session_id": "sub",
+      "operation_id": "op",
+      "expected_target": {
+        "turn_seq": 1,
+        "delivery_worker_epoch": "ep",
+        "delivery_turn_id": "turn"
+      }
+    }
+  },
+  {
+    "name": "watch_session_task_output",
+    "value": {
+      "type": "watch_session_task_output",
+      "session_id": "s",
+      "task_id": "target_bg_command:bg-1"
     }
   },
   {

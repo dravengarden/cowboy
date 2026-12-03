@@ -1,6 +1,9 @@
 //! Native session fork: a new session on the source's account, Provider and
 //! Machines whose first thread is ACP `session/fork` of the source thread.
 //! See `docs/session-fork.md`.
+mod admission;
+
+use self::admission::{admit_point, source_worktree_has_writers};
 use super::*;
 use crate::core::{ForkPoint, ForkRecord, ForkState, SessionMeta};
 
@@ -83,34 +86,6 @@ pub fn placement(meta: &SessionMeta) -> Result<(String, Option<String>, String),
         Some(meta.machine_id.clone()),
         project,
     ))
-}
-
-fn admit_point(
-    hub: &crate::core::Hub,
-    info: &SessionInfo,
-    message_id: Option<&str>,
-) -> Result<(), String> {
-    let Some(message_id) = message_id else {
-        if info.queue_count > 0
-            || hub.session_has_in_flight_prompt(&info.meta.id)
-            || matches!(info.meta.status, Status::Busy | Status::Starting)
-            || info.meta.background_tasks > 0
-        {
-            return Err(
-                "Wait for this agent to finish its turn and queue before forking, or fork from an earlier answer".into(),
-            );
-        }
-        return Ok(());
-    };
-    if message_id.is_empty() || message_id.len() > MAX_MESSAGE_ID_BYTES {
-        return Err("Invalid fork message".into());
-    }
-    match hub.fork_point(&info.meta.id, message_id) {
-        ForkPoint::Completed | ForkPoint::NotLoaded => Ok(()),
-        ForkPoint::Running => Err("Wait for this turn to finish before forking from it".into()),
-        ForkPoint::NotTurnFinal => Err("Fork from the last answer of a turn".into()),
-        ForkPoint::Missing => Err("That message is not in this conversation".into()),
-    }
 }
 
 /// A fork still answers for its source while nothing has finished since it
@@ -371,6 +346,12 @@ async fn resume_native_fork(
         if state.hub.session_is_trashed(id) {
             return Err("Restore this session from Trash before forking it".into());
         }
+        admit_point(&state.hub, info, current.message_id.as_deref())?;
+        if source_worktree_has_writers(state, &source).await? {
+            return Err(
+                "Wait for background writes on the source worktree to finish before forking".into(),
+            );
+        }
         let create = NewSessionRequest {
             provider: source.provider.clone(),
             provider_account_id: Some(source.provider_account_id.clone()),
@@ -459,6 +440,11 @@ async fn fork_session(
         request.message_id = Some(latest);
     }
     admit_native_point(&state.hub, &info, request.message_id.as_deref())?;
+    if source_worktree_has_writers(&state, &info.meta).await? {
+        return Err(
+            "Wait for background writes on the source worktree to finish before forking".into(),
+        );
+    }
     let (machine_id, runtime_machine_id, project) = placement(&source)?;
     check_fork_machines(&state, &machine_id, runtime_machine_id.as_deref())
         .map_err(ForkFailure::unsupported)?;
@@ -508,6 +494,11 @@ async fn fork_session(
         return Err("Source conversation context changed while preparing the fork; retry".into());
     }
     let fresh_info = owned(&state, &auth.principal, &id)?;
+    if source_worktree_has_writers(&state, &fresh_info.meta).await? {
+        return Err(
+            "Wait for background writes on the source worktree to finish before forking".into(),
+        );
+    }
     admit_point(&state.hub, &fresh_info, request.message_id.as_deref())?;
     let point = request
         .message_id
@@ -724,7 +715,7 @@ fn inherit_by_default() -> bool {
     true
 }
 
-fn resolve_duplicate_workspace(
+async fn resolve_duplicate_workspace(
     state: &AppState,
     info: &SessionInfo,
     machine_id: &str,
@@ -770,7 +761,8 @@ fn resolve_duplicate_workspace(
     let busy = matches!(info.meta.status, Status::Busy | Status::Starting)
         || state.hub.session_has_in_flight_prompt(&info.meta.id)
         || info.queue_count > 0
-        || info.meta.background_tasks > 0;
+        || (info.meta.status != Status::Exited && state.hub.worker_pins(&info.meta.id) != Some(0))
+        || source_worktree_has_writers(state, &info.meta).await?;
     let supports_head_only = state.machine_control.machine_supports(
         machine_id,
         crate::machine_protocol::FORK_WORKSPACE_MODE_PROTOCOL_VERSION,
@@ -1130,7 +1122,8 @@ async fn prepare_duplicate_plan(
                 &selection.machine_id,
                 request.copy_workspace,
                 request.include_uncommitted,
-            )?;
+            )
+            .await?;
             let (before_seq, pin_guard) =
                 lineage::pin_and_freeze_source(state, id, request.before_seq).await?;
             match reserve_duplicate_operation(
@@ -1673,6 +1666,7 @@ mod tests {
         chunk("agent_message_chunk", Some("a1"));
         chunk("user_message_chunk", None);
         hub.set_status("source", Status::Busy, None);
+        hub.set_background_tasks("source", 0);
         let info = hub.session_info("source").unwrap();
         assert!(admit_point(&hub, &info, None).is_err());
         assert_eq!(admit_point(&hub, &info, Some("a1")), Ok(()));

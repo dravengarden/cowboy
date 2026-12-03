@@ -235,6 +235,8 @@ pub fn project_outbound(
         | Outbound::ConfigOptions { ref session_id, .. }
         | Outbound::CallApproval { ref session_id, .. }
         | Outbound::SwarmUpdated { ref session_id, .. }
+        | Outbound::SessionTasksUpdated { ref session_id, .. }
+        | Outbound::SessionTaskOutputAvailable { ref session_id, .. }
         | Outbound::WorkflowUpdated { ref session_id, .. } => {
             session_is_visible(hub, principal, session_id).then_some(message)
         }
@@ -745,6 +747,19 @@ async fn dispatch_ws_command(
     }
 }
 
+fn decode_inbound(state: &AppState, text: &str) -> Option<Inbound> {
+    match serde_json::from_str(text) {
+        Ok(command) => Some(command),
+        Err(error) => {
+            tracing::warn!(%error, "bad inbound command");
+            state
+                .hub
+                .broadcast_error(None, format!("bad inbound command: {error}"));
+            None
+        }
+    }
+}
+
 pub async fn handle_command(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
@@ -753,15 +768,8 @@ pub async fn handle_command(
     held: &mut HashMap<String, (String, u64)>,
     command_trace: Option<&crate::runtime_trace::SpanTimer>,
 ) -> bool {
-    let cmd: Inbound = match serde_json::from_str(text) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "bad inbound command");
-            state
-                .hub
-                .broadcast_error(None, format!("bad inbound command: {e}"));
-            return false;
-        }
+    let Some(cmd) = decode_inbound(state, text) else {
+        return false;
     };
     // Capture session_id ahead of the match for error attribution. Most
     // commands carry one; NewSession doesn't (the session id is assigned
@@ -771,7 +779,57 @@ pub async fn handle_command(
     {
         return done;
     }
-    let retry_original = resolve_retry_original(state, &cmd).await;
+    let task_result = match &cmd {
+        Inbound::CancelSubagent {
+            session_id,
+            subagent_session_id,
+            expected_target,
+            operation_id,
+        } => {
+            cancel_subagent_command(
+                state,
+                session_id,
+                subagent_session_id,
+                expected_target.as_ref(),
+                operation_id.as_deref(),
+            )
+            .await
+        }
+        Inbound::WatchSessionTaskOutput {
+            session_id,
+            task_id,
+        } => super::session_tasks::watch_output(state, principal, session_id, task_id).await,
+        Inbound::TrashItems {
+            session_ids,
+            folder_ids,
+        } => session_trash::trash(state, principal, folder_ids, session_ids).await,
+        _ => {
+            return handle_synchronous_command(
+                state,
+                principal,
+                caller,
+                held,
+                command_trace,
+                resolve_retry_original(state, &cmd).await,
+                cmd,
+                session_id_for_err,
+            );
+        }
+    };
+    report_ws_result(state, session_id_for_err, task_result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_synchronous_command(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
+    held: &mut HashMap<String, (String, u64)>,
+    command_trace: Option<&crate::runtime_trace::SpanTimer>,
+    retry_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
+    cmd: Inbound,
+    session_id_for_err: Option<String>,
+) -> bool {
     // Serialize runtime admission against Provider lifecycle changes. Holding
     // this read guard through the command match closes the check-then-dispatch
     // race with uninstall's active-turn snapshot.
@@ -815,36 +873,12 @@ pub async fn handle_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::Cancel { session_id } => {
-            let st = Arc::clone(state);
-            let sid = session_id.clone();
-            tokio::spawn(async move {
-                super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled")
-                    .await;
-            });
-            state.supervisor.send(&session_id, AgentCommand::Cancel)
+        Inbound::Cancel { session_id } => cancel_session_command(state, &session_id),
+        Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
+            unreachable!("asynchronous commands settle before synchronous dispatch")
         }
-        Inbound::CancelSubagent {
-            session_id,
-            subagent_session_id,
-        } => cancel_subagent_command(state, &session_id, subagent_session_id),
         Inbound::CancelSubmitted { session_id, cmid } => {
-            if state.hub.withdraw_queued_by_cmid(&session_id, &cmid) {
-                // Explicit acknowledgement for the ACP bridge. Absence of this
-                // event means the prompt crossed the queue→dispatch boundary;
-                // the bridge then waits for its cmid echo and cancels the now-
-                // active turn, avoiding both a false cancellation response and
-                // interruption of another surface's turn.
-                state.hub.push(
-                    &session_id,
-                    Event::Update {
-                        update: serde_json::json!({
-                            "sessionUpdate": "cowboy_prompt_cancelled",
-                            "cmid": cmid,
-                        }),
-                    },
-                );
-            }
+            cancel_submitted_command(state, &session_id, &cmid);
             Ok(())
         }
         Inbound::Permission {
@@ -859,10 +893,6 @@ pub async fn handle_command(
             },
         ),
         Inbound::DeleteSession { session_id } => session_trash::delete_now(state, &session_id),
-        Inbound::TrashItems {
-            session_ids,
-            folder_ids,
-        } => session_trash::trash(state, principal, &folder_ids, &session_ids),
         Inbound::RestoreItems {
             session_ids,
             folder_ids,
@@ -935,6 +965,42 @@ pub async fn handle_command(
         }
         Inbound::ReorderSessions { order } => apply_visible_reorder(state, principal, &order),
     };
+    report_ws_result(state, session_id_for_err, result)
+}
+
+fn cancel_session_command(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
+    let st = Arc::clone(state);
+    let sid = session_id.to_owned();
+    tokio::spawn(async move {
+        super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled").await;
+    });
+    state.supervisor.send(session_id, AgentCommand::Cancel)
+}
+
+fn cancel_submitted_command(state: &AppState, session_id: &str, cmid: &str) {
+    if state.hub.withdraw_queued_by_cmid(session_id, cmid) {
+        // Explicit acknowledgement for the ACP bridge. Absence of this
+        // event means the prompt crossed the queue→dispatch boundary;
+        // the bridge then waits for its cmid echo and cancels the now-
+        // active turn, avoiding both a false cancellation response and
+        // interruption of another surface's turn.
+        state.hub.push(
+            session_id,
+            Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "cowboy_prompt_cancelled",
+                    "cmid": cmid,
+                }),
+            },
+        );
+    }
+}
+
+fn report_ws_result(
+    state: &AppState,
+    session_id_for_err: Option<String>,
+    result: Result<(), String>,
+) -> bool {
     if let Err(e) = result {
         tracing::warn!(error = %e, "command failed");
         state
@@ -1321,26 +1387,30 @@ where
     .map_err(|_| ())
 }
 
-fn cancel_subagent_command(
+async fn cancel_subagent_command(
     state: &Arc<AppState>,
     session_id: &str,
-    subagent_session_id: String,
+    subagent_session_id: &str,
+    expected_target: Option<&crate::store::subagents::SubagentStopTarget>,
+    operation_id: Option<&str>,
 ) -> Result<(), String> {
     if subagent_session_id.is_empty() || subagent_session_id.len() > 256 {
         return Err("invalid subagent".to_owned());
     }
-    if super::subagents::is_durable_subagent_id(&subagent_session_id) {
-        let st = Arc::clone(state);
-        let pid = session_id.to_owned();
-        tokio::spawn(async move {
-            let _ = super::subagents::try_handle_ui_cancel(&st, &pid, &subagent_session_id).await;
-        });
-        return Ok(());
+    if super::subagents::is_durable_subagent_id(subagent_session_id) {
+        return super::subagents::try_handle_ui_cancel(
+            state,
+            session_id,
+            subagent_session_id,
+            expected_target,
+            operation_id,
+        )
+        .await;
     }
     state.supervisor.send(
         session_id,
         AgentCommand::CancelSubagent {
-            subagent_session_id,
+            subagent_session_id: subagent_session_id.to_owned(),
         },
     )
 }

@@ -364,6 +364,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "widgets",
     "widgets.json_render",
     "commands",
+    "subagents",
     "automations",
     "preferences",
     "superagent",
@@ -799,7 +800,7 @@ const AUTOMATIONS_TYPES: &str = r#"
 
 /// Complete `commands` declarations and action signatures; discovered on demand.
 const COMMANDS_TYPES: &str = r#"
-export type BgCommand = {command_id:string;status:"starting"|"running"|"stopping"|"completed"|"failed"|"timed_out"|"stopped"|"lost";
+export type BgCommand = {command_id:string;status:"starting"|"running"|"stopping"|"completed"|"failed"|"expired"|"stopped"|"interrupted";
   cleanup_state:"none"|"unconfirmed"|"confirmed";command:string;cwd:string;exit_code:number|null;reason:string|null;
   output_total_bytes:number;output_truncated:boolean;created_at_ms:number;started_at_ms:number|null;deadline_ms:number;finished_at_ms:number|null};
 export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state:BgCommand["cleanup_state"];exit_code:number|null;reason:string|null;
@@ -817,9 +818,10 @@ const SUBAGENTS_TYPES: &str = r#"
 export type DurableSubagent = {subagent_id:string;child_session_id:string;type_name:string;role:string;tier:"durable";
   state:"starting"|"running"|"idle"|"stopping"|"failed"|"killed";workspace:"share"|"branch";workspace_path:string|null;
   branch:string|null;model:string|null;enable_write_tools:boolean;enable_mcp_tools:boolean;turns:number;
-  active_turn_seq:number;report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
+  active_turn_seq:number;stop_target?:{turn_seq:number;delivery_worker_epoch:string;delivery_turn_id:string};report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
 // Read-only: cowboy.subagents.list() -> {subagents:DurableSubagent[]}; cowboy.subagents.read(subagent_id) -> DurableSubagent.
 // Actions via cowboy_execute: subagents.{define,start,send,read,stop,kill}.
+// subagents.stop requires operation and {subagent_id,expected_target:DurableSubagent["stop_target"]}.
 "#;
 
 /// Complete `swarm` declarations and action signatures; discovered on demand.
@@ -1055,6 +1057,7 @@ mod tests {
     fn json_render_help_uses_a_shim_compatible_topic() {
         let flat = help("widgets.json_render").unwrap();
         assert!(HELP_TOPICS.contains(&"widgets.json_render"));
+        assert!(HELP_TOPICS.contains(&"subagents"));
         assert!(
             flat["types"]
                 .as_str()
@@ -1106,4 +1109,39 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn commands_help_matches_serialized_background_command_states() {
+    use cowboy::store::background_commands::BackgroundCommandState::*;
+
+    let declared = COMMANDS_TYPES
+        .split_once("status:")
+        .unwrap()
+        .1
+        .split_once(';')
+        .unwrap()
+        .0
+        .split('|')
+        .map(|status| serde_json::from_str::<String>(status).unwrap())
+        .collect::<Vec<_>>();
+    let statuses = [
+        Starting,
+        Running,
+        Stopping,
+        Completed,
+        Failed,
+        Expired,
+        Stopped,
+        Interrupted,
+    ];
+    assert_eq!(
+        declared,
+        statuses.map(|state| serde_json::to_value(state)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned())
+    );
 }

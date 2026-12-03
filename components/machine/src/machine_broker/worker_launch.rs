@@ -18,6 +18,7 @@ pub(super) fn should_recycle_for_explicit_revive(
             && worker.drain_requested
             && worker.current_turn_id.is_none()
             && worker.pending_permissions.is_empty()
+            && !worker.has_worker_pins()
             && matches!(worker.state, WorkerState::Running | WorkerState::Draining))
 }
 

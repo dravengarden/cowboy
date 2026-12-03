@@ -152,6 +152,7 @@ impl Hub {
                 // A trashed session keeps admitted work queued (a scheduled
                 // wakeup is preserved, never consumed) until it is restored.
                 && s.meta.trashed_at_ms.is_none()
+                && !s.trash_pending
                 && Self::ready(s, true)
                 && s.queue.is_empty()
                 && self.context_allows_dispatch(session_id, cmid.as_deref())
@@ -241,6 +242,7 @@ impl Hub {
                 || s.meta.paused
                 || s.meta.closing
                 || s.meta.trashed_at_ms.is_some()
+                || s.trash_pending
                 || s.in_flight
                 || s.dispatch_pending.is_some()
                 || s.delivery_hold.is_some()

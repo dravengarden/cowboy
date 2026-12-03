@@ -64,9 +64,28 @@ pub const MANAGED_DENIAL_REASON: &str = "This is a read-only Cowboy managed call
 
 pub const DENIAL_REASON: &str = "Cowboy runs this session's workspace on another machine, so built-in file, command, subagent, schedule and workflow tools are disabled. Use only the tools of the `cowboy` MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, StopCommand, and the session's Cowboy, memory and folder tools); search_web remains available for web search.";
 
-const DELEGATION_REASON: &str = "Antigravity subagents, swarms and workflows are disabled in Cowboy: they run in the background after your turn, where the workspace tools are closed and the owner cannot see them. To delegate a self-contained task, use mcp_cowboy_Subagent: it works in the same workspace, shows to the owner as a subagent and returns its report; wait for it, because it is stopped when your turn ends (mcp_cowboy_StopSubagent stops one). A subagent cannot start one: it does the work itself. To delegate read-only work (review, analysis) to another session, use Cowboy managed calls (mcp_cowboy_cowboy_execute with action calls.start or review.start); to delegate work that edits files, queue it into another Cowboy session (control.apply queue.submit). Either way pass notify:true and end your turn; Cowboy starts your next turn when it finishes. Otherwise do the work yourself with the cowboy tools.";
+const DELEGATION_REASON: &str = concat!(
+    "Antigravity subagents, swarms and workflows are disabled in Cowboy: they run in the ",
+    "background after your turn, where the workspace tools are closed and the owner cannot ",
+    "see them. To delegate a self-contained task, use mcp_cowboy_Subagent: it works in the ",
+    "same workspace and returns its report. In-turn subagents stop when your turn ends. ",
+    "If Subagent advertises isolated Target Git worktrees, background:true with workspace:'share' ",
+    "or 'branch' starts a durable child. Use mcp_cowboy_StopSubagent to stop a child turn. ",
+    "A subagent cannot start another subagent. To delegate ",
+    "read-only work (review, analysis) to another session, use Cowboy managed calls ",
+    "(mcp_cowboy_cowboy_execute with action calls.start or review.start); to delegate work ",
+    "that edits files, queue it into another Cowboy session (control.apply queue.submit). ",
+    "Either way pass notify:true and end your turn; Cowboy starts your next turn when it ",
+    "finishes. Otherwise do the work yourself with the cowboy tools.",
+);
 
-const SCHEDULE_REASON: &str = "Timers and background tasks are disabled in Cowboy: they end when this Antigravity process stops, which Cowboy does when the session idles. Use RunCommand with wait_seconds for a long command, notify:true on a Cowboy call or session prompt to be woken when it finishes, and a scheduled Cowboy message for later work.";
+const SCHEDULE_REASON: &str = concat!(
+    "Timers and background tasks are disabled in Cowboy: they end when this Antigravity ",
+    "process stops, which Cowboy does when the session idles. Use RunCommand with ",
+    "wait_seconds for a long command, or background:true when RunCommand advertises it. ",
+    "Use notify:true on a Cowboy call or session prompt to be ",
+    "woken when it finishes, and a scheduled Cowboy message for later work.",
+);
 
 const BROWSER_REASON: &str = "No browser or desktop is available in a Cowboy session. Use search_web, mcp_cowboy_RunCommand (e.g. curl) on the target machine, or a browser tool of the cowboy MCP server when one is listed.";
 

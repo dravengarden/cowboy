@@ -599,6 +599,7 @@ export function stripTier(message) {
 export class AcpProxy {
   constructor({
     agent,
+    agentDelivery,
     client,
     runtime,
     log = () => {},
@@ -609,6 +610,7 @@ export class AcpProxy {
     recoveryStateDir = undefined,
   }) {
     this.agent = agent;
+    this.agentDelivery = agentDelivery;
     this.client = client;
     this.runtime = runtime;
     this.log = log;
@@ -1107,7 +1109,9 @@ export class AcpProxy {
       };
     }
     const name = call?.name;
-    const policy = planToolPolicy(name);
+    const execArgs = meta?.args ?? call?.args ?? {};
+    const route = this.facade?.extensions?.route?.(name);
+    const policy = planToolPolicy(name, execArgs, route);
     if (policy === "allow") {
       return {
         allowed: true,
@@ -1116,7 +1120,6 @@ export class AcpProxy {
     }
     if (policy === "refuse") {
       if (mode === "plan" && (name === "Subagent" || name === "SendSubagentMessage")) {
-        const execArgs = meta?.args ?? (call?.args === undefined ? {} : call.args);
         const allowReadOnlySubagent =
           name === "Subagent"
             ? execArgs?.subagent_id !== undefined ||
@@ -1159,7 +1162,6 @@ export class AcpProxy {
         reason: `${name} refused in plan mode: too many pending permission requests.`,
       };
     }
-    const execArgs = meta?.args ?? (call?.args === undefined ? {} : call.args);
     // Refuse calls whose executable payload contains raw tier metadata that
     // stripTier would hide from the owner approval surface (Medium #14).
     if (stripTier(execArgs) !== execArgs) {
@@ -1168,7 +1170,6 @@ export class AcpProxy {
         reason: `${name} refused in plan mode: arguments contain redacted metadata.`,
       };
     }
-    const route = this.facade?.extensions?.route?.(name);
     const fullTitle = buildApprovalTitle(name, execArgs, route);
     if (fullTitle === undefined) {
       return {
@@ -2290,6 +2291,9 @@ export class AcpProxy {
    * `cowboy/wrapUpHint` and `session/cancel` bypasses, and synchronous
    * `session/prompt` reservation ahead of `this.queue`. */
   fromClient(message) {
+    if (message?.method === "_cowboy/cancelTurn" && message.id !== undefined) {
+      return this.confirmCancel(message);
+    }
     if (
       message !== null &&
       typeof message === "object" &&
@@ -2946,7 +2950,29 @@ export class AcpProxy {
     return turn.attemptCleanup;
   }
 
-  async cancel(message) {
+  async confirmCancel({ id, params }) {
+    const sessionId = params?.sessionId;
+    const turn = this.turns.get(sessionId);
+    let outcome = "not_delivered";
+    if (this.agentDelivery && !this.closing && !this.foreignSession(params)) {
+      if (turn?.cancelDelivery) {
+        outcome = await turn.cancelDelivery;
+      } else if (turn && !turn.cancelled && !turn.closed) {
+        const notification = { jsonrpc: "2.0", method: "session/cancel", params: { sessionId } };
+        const cancellation = this.cancel(notification, (frame) => {
+          turn.cancelDelivery = this.agentDelivery(frame);
+        });
+        cancellation.catch((error) => this.log(`client cancel failed: ${error.message}`));
+        outcome = await (turn.cancelDelivery ?? "unknown");
+      } else if (this.reservedTurns.has(sessionId)) {
+        // Fence a local reservation before it can reach the vendor.
+        await this.cancel({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+      }
+    }
+    this.client({ jsonrpc: "2.0", id, result: { outcome } });
+  }
+
+  async cancel(message, send = this.agent) {
     const sessionId = message.params?.sessionId;
     // A prompt whose reply is still settling has left `turns`; its Stop is
     // latched on the record so the settled reply cannot claim a local
@@ -3000,7 +3026,7 @@ export class AcpProxy {
             params: message.params,
           });
         }
-        this.agent(message);
+        send(message);
         this.subagents.nativeCancelled(sessionId);
         await Promise.all([cleanup, children]);
         return;
@@ -3016,7 +3042,7 @@ export class AcpProxy {
         params: message.params,
       });
     }
-    this.agent(message);
+    send(message);
     // From here `agy` has the cancel: a child it does not answer ends the unit.
     this.subagents.nativeCancelled(message.params?.sessionId);
   }
@@ -3522,7 +3548,14 @@ export class AcpProxy {
       const mode = this.effectiveMode(sessionId);
       const inPlan = isPlanEffectiveMode(mode);
       const toolName = stripFacadePrefix(name);
-      const policy = toolName !== undefined ? planToolPolicy(toolName) : undefined;
+      const policy =
+        toolName === undefined
+          ? undefined
+          : planToolPolicy(
+              toolName,
+              asked.params?.toolCall?.rawInput,
+              this.facade?.extensions?.route?.(toolName),
+            );
       const isWeb = WEB_TOOLS.includes(name);
       const options = Array.isArray(asked.params?.options) ? asked.params.options : [];
       // A managed call has nobody to ask: its read tools run, nothing else.

@@ -262,7 +262,10 @@ impl AnchorMetrics {
 /// state the ACP RFD defines as no longer working; `unknown` is not terminal.
 #[must_use]
 pub fn subagent_terminal(update: &Value) -> bool {
-    update.get("state").and_then(Value::as_str) == Some("idle")
+    matches!(
+        update.get("state").and_then(Value::as_str),
+        Some("idle" | "done" | "failed" | "killed" | "cancelled" | "stopped"),
+    )
 }
 
 /// The Controller receipt sequence of a snapshot, else its producer revision

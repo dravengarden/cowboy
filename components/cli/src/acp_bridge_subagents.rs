@@ -23,6 +23,7 @@ use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
 use serde_json::{Value, json};
 
 pub(super) use crate::runtime_wire::SUBAGENT_UPDATE;
+use crate::store::subagents::SubagentStopTarget;
 
 /// Activity entries whose kinds ACP's `ToolKind` names.
 const TOOL_KINDS: &[&str] = &[
@@ -46,6 +47,7 @@ pub(super) fn legacy_tool_call_id(child: &str) -> String {
 #[derive(Debug, Default)]
 struct Projected {
     revision: u64,
+    stop_target: Option<SubagentStopTarget>,
     /// Legacy form: the tool call was started; its last presented fields.
     legacy: Option<Value>,
     /// Standard form: the last announced `subagent_update` fields.
@@ -87,8 +89,19 @@ fn reporting(snapshot: &Value) -> bool {
 fn working(snapshot: &Value) -> bool {
     matches!(
         snapshot.get("state").and_then(Value::as_str),
-        Some("running" | "requires_action")
+        Some("running" | "requires_action" | "stopping")
     )
+}
+
+fn observed_stop_target(snapshot: &Value) -> Option<SubagentStopTarget> {
+    if snapshot["tier"] != "durable" || snapshot["cancellable"] != true {
+        return None;
+    }
+    Some(SubagentStopTarget {
+        turn_seq: snapshot["turnSeq"].as_i64()?,
+        delivery_worker_epoch: text(snapshot, "deliveryWorkerEpoch")?.to_owned(),
+        delivery_turn_id: text(snapshot, "deliveryTurnId")?.to_owned(),
+    })
 }
 
 /// The outcome a person reads, as the Web row labels it.
@@ -96,8 +109,11 @@ fn status_label(snapshot: &Value) -> &'static str {
     match snapshot.get("state").and_then(Value::as_str) {
         Some("running") if !reporting(snapshot) => "No longer reporting",
         Some("running") => "Working",
+        Some("stopping") => "Stopping",
         Some("requires_action") => "Needs your answer",
-        Some("idle") => match snapshot.get("stopReason").and_then(Value::as_str) {
+        Some("stopped" | "cancelled" | "killed") => "Stopped",
+        Some("failed") => "Failed",
+        Some("idle" | "done") => match snapshot.get("stopReason").and_then(Value::as_str) {
             Some("cancelled") => "Stopped",
             Some("error") => "Failed",
             Some("refusal") => "Declined",
@@ -112,7 +128,7 @@ fn status_label(snapshot: &Value) -> &'static str {
 /// A legacy tool status: work in progress, done, or ended without its result.
 fn legacy_status(snapshot: &Value) -> &'static str {
     match status_label(snapshot) {
-        "Working" | "Needs your answer" | "No longer reporting" => "in_progress",
+        "Working" | "Stopping" | "Needs your answer" | "No longer reporting" => "in_progress",
         "Stopped" | "Failed" | "Declined" | "Hit its limit" => "failed",
         _ => "completed",
     }
@@ -175,8 +191,12 @@ fn legacy_body(snapshot: &Value) -> String {
 fn standard_state(snapshot: &Value) -> Value {
     match snapshot.get("state").and_then(Value::as_str) {
         Some("running") if reporting(snapshot) => json!({ "state": "running" }),
+        Some("stopping") => json!({ "state": "running" }),
         Some("requires_action") => json!({ "state": "requires_action" }),
-        Some("idle") => {
+        Some("stopped" | "cancelled" | "killed") => {
+            json!({ "state": "idle", "stopReason": "cancelled" })
+        }
+        Some("idle" | "done" | "failed") => {
             let mut state = json!({ "state": "idle" });
             if let Some(reason) = text(snapshot, "stopReason") {
                 state["stopReason"] = json!(reason);
@@ -220,6 +240,7 @@ impl SubagentProjection {
             return Vec::new();
         }
         projected.revision = revision;
+        projected.stop_target = observed_stop_target(snapshot);
         if standard {
             Self::standard(projected, root, child, snapshot)
         } else {
@@ -233,6 +254,10 @@ impl SubagentProjection {
     /// Whether `session_id` is a subagent this client was told about.
     pub(super) fn knows(&self, session_id: &str) -> bool {
         self.children.contains_key(session_id)
+    }
+
+    pub(super) fn stop_target(&self, session_id: &str) -> Option<SubagentStopTarget> {
+        self.children.get(session_id)?.stop_target.clone()
     }
 
     fn legacy(
@@ -279,7 +304,8 @@ impl SubagentProjection {
         let announced = json!({
             "title": text(snapshot, "title"),
             "description": text(snapshot, "description"),
-            "capabilities": if snapshot.get("cancellable").and_then(Value::as_bool) == Some(true) {
+            "capabilities": if snapshot["cancellable"] == true
+                && (snapshot["tier"] != "durable" || projected.stop_target.is_some()) {
                 json!({ "cancel": {} })
             } else {
                 json!({})

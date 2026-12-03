@@ -77,7 +77,8 @@ pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
 /// `StartSession::workflow_agent_policy` verified against `--workflow-agent-policy`
 /// (`docs/antigravity-stage4-run-workflow-design.md`).
 pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 61;
+pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 62;
+pub const MACHINE_PROTOCOL_VERSION: u16 = BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -1342,6 +1343,13 @@ pub enum MachineEvent {
         observation: Option<crate::provider_account::NativeConversationPurgeObservation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// Passive, lease-bound output availability from the command's Target.
+    BackgroundCommandProgress {
+        command_id: String,
+        session_id: String,
+        total_bytes: u64,
+        output_evicted: bool,
     },
     /// Reply to `MachineCommand::BackgroundCommand` (Machine 57+).
     BackgroundCommandResponse {

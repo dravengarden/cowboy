@@ -344,6 +344,7 @@ test("starting a subagent opens a native session and reports it as an ACP subage
     description: "Antigravity subagent",
     capabilities: { cancel: {} },
     state: { state: "running" },
+    _meta: { cowboy: { assignment_generation: 1 } },
   });
   const [prompt] = updates(client, "s", "session_message");
   assert.equal(prompt.params.update.senderSessionId, "s");

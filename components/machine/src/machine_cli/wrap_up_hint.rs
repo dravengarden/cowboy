@@ -225,6 +225,7 @@ mod tests {
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         };
         route_inbound_runtime_frame(hello, 53, true, &reliable_tx, &hint_tx).unwrap();
         let hint = Frame::CoreCommand {

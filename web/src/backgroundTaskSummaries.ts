@@ -1,3 +1,4 @@
+import type { TaskRow } from "./api/sessionTasks";
 // View-model summaries and device-local presentation state for background tasks.
 // Must not import store.ts: the store feeds it.
 
@@ -24,7 +25,7 @@ import {
 } from "./subagents";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
 
-export type TaskSource = "subagent" | "call" | "approval";
+export type TaskSource = "subagent" | "call" | "approval" | "observed";
 
 export interface TaskDiagnostics {
   source: TaskSource;
@@ -66,6 +67,7 @@ export interface TaskSummary {
   subagent?: Subagent;
   call?: ManagedCallSummary;
   approval?: CallApproval;
+  unified?: TaskRow;
 }
 
 export function subagentKey(child: string): string {
@@ -401,14 +403,6 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
   const working = active.length - notReporting;
   const needsYou = tasks.filter((task) => task.group === "needs_you").length;
   const failed = tasks.filter((task) => task.attention === "failed_unseen").length;
-  const workingSubagents = tasks.filter(
-    (task) =>
-      task.source === "subagent" &&
-      (task.group === "active" ||
-        task.group === "waiting" ||
-        task.group === "needs_you" ||
-        task.group === "stopping"),
-  ).length;
   const lead =
     tasks.find((task) => task.group === "needs_you") ??
     [...tasks]
@@ -416,7 +410,7 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
       .sort((a, b) => b.sortAt - a.sortAt)[0] ??
     tasks.find((task) => task.attention === "failed_unseen") ??
     null;
-  const extraActivity = backgroundTasks > workingSubagents;
+  const extraActivity = backgroundTasks > active.filter((task) => task.source !== "approval").length;
   return {
     working,
     notReporting,

@@ -920,7 +920,9 @@ async fn execute(
         "subagents.send" => {
             super::subagent_actions::execute_send(state, meta, args, operation).await
         }
-        "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
+        "subagents.stop" => {
+            super::subagent_actions::execute_stop(state, meta, args, operation).await
+        }
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
         "automations.check"
         | "automations.stage"

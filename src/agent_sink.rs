@@ -122,8 +122,17 @@ pub trait AgentSink: Send + Sync + 'static {
     /// Live native background tasks that count as activity. A level, not an
     /// edge: every call replaces the previous count.
     fn set_background_tasks(&self, _session_id: &str, _count: u32) {}
+    fn set_worker_background_pins(&self, session_id: &str, legacy: u32, _pins: Option<u32>) {
+        self.set_background_tasks(session_id, legacy);
+    }
     /// The cycle the agent runs on its own with no Cowboy turn, or `None`
     /// when it ends. Current-turn delivery addresses exactly this cycle.
+    fn report_worker_tasks(
+        &self,
+        _session_id: &str,
+        _report: crate::runtime_wire::worker_task::Report,
+    ) {
+    }
     fn set_native_cycle(&self, _session_id: &str, _cycle_id: Option<&str>) {}
     /// The account-sandbox unit now running this session's Provider; part
     /// of the worker's launch record so teardown can confirm it gone.

@@ -1738,6 +1738,7 @@ mod tests {
                 }),
             },
         );
+        hub.set_background_tasks("named-reload", 0);
         let before = hub.session_info("named-reload").unwrap().meta;
 
         let mut worker = super::super::tests::snapshot("named-reload");
@@ -2556,6 +2557,7 @@ mod tests {
                 }),
             },
         );
+        hub.set_background_tasks("reconcile-f11", 0);
         let before = hub.session_info("reconcile-f11").unwrap().meta;
         hub.begin_provider_reload(&before, "3.6.58", "sha256:target", &behavior, true, None)
             .unwrap();

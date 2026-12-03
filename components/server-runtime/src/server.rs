@@ -96,6 +96,7 @@ mod background_tasks_tests;
 #[cfg(test)]
 mod c_auth_tests;
 pub mod cardea_authorization;
+pub mod session_tasks;
 pub use cowboy_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;

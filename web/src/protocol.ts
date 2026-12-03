@@ -437,6 +437,8 @@ export type Outbound =
   | { type: "sessions"; sessions: SessionMeta[] }
   | { type: "session_updated"; session: SessionMeta }
   | { type: "session_removed"; session_id: string }
+  | { type: "session_tasks_updated"; session_id: string; controller_boot_epoch: string; controller_watermark_seq: number }
+  | { type: "session_task_output_available"; session_id: string; task_id: string; total_bytes: number; output_evicted: boolean }
   | {
       type: "machines";
       revision: number;
@@ -530,7 +532,8 @@ export type Inbound =
     }
   | { type: "cancel"; session_id: string }
   // Stop one ACP subagent (its child session) while the turn continues.
-  | { type: "cancel_subagent"; session_id: string; subagent_session_id: string }
+  | { type: "cancel_subagent"; session_id: string; subagent_session_id: string; operation_id?: string; expected_target?: { turn_seq: number; delivery_worker_epoch: string; delivery_turn_id: string } }
+  | { type: "watch_session_task_output"; session_id: string; task_id: string }
   // ACP bridge-only: remove exactly one queued prompt by its correlation id.
   | { type: "cancel_submitted"; session_id: string; cmid: string }
   | {

@@ -3,6 +3,8 @@
 // socket connection generation so a resumed subagent run or newer worker can
 // never be stopped by a stale dialog.
 
+import { taskStopTarget } from "../api/sessionTasks";
+import { currentUnifiedTask } from "./unifiedTasks";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { authoritativeSubagent, sessionAuthority, type TaskSummary } from "../backgroundTasks";
 import { connectionGeneration, subscribeConnectionGeneration } from "../clientConnection";
@@ -21,6 +23,9 @@ export function stopGrantKey(
 ): string | null {
   if (!task.canStop) return null;
   const connPart = `${connected ? "1" : "0"}:${String(disconnectEpoch)}:${String(connGen)}`;
+  if (task.unified) {
+    return JSON.stringify([sessionId, task.unified.task_id, task.unified.child_session_id, taskStopTarget(task.unified), connPart]);
+  }
   if (task.source === "subagent" && task.subagent) {
     const sub = task.subagent;
     return `${sessionId}\u0000subagent:${sub.id}\u0000${sub.incarnation ?? ""}\u0000rev:${String(sub.revision)}\u0000seq:${String(sub.observedSeq ?? "")}\u0000term:${String(sub.terminalSeq ?? "")}\u0000${connPart}`;
@@ -35,6 +40,7 @@ export function stopGrantKey(
  *  subagent authority, and call cache immediately before dispatching Stop. */
 export function matchesLiveCanonicalTask(sessionId: string, task: TaskSummary): boolean {
   if (!task.canStop) return false;
+  if (task.unified) return currentUnifiedTask(sessionId, task.unified);
   if (task.source === "subagent" && task.subagent) {
     const timeline = canonicalTimeline(sessionId);
     const authority = sessionAuthority(sessionId);

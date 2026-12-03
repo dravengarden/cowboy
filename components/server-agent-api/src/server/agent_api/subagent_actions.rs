@@ -9,9 +9,8 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::super::subagents::{
     DefineSubagentRequest, MAX_SUBAGENT_READ_WAIT_SECS, SendSubagentRequest, StartSubagentRequest,
-    SubagentError, SubagentView, define_subagent, kill_subagents,
-    parent_supports_subagent_worktrees, read_subagent, send_subagent_message, start_subagent,
-    stop_subagent,
+    SubagentError, define_subagent, kill_subagents, parent_supports_subagent_worktrees,
+    read_subagent, send_subagent_message, start_subagent, stop_subagent_turn, subagent_view,
 };
 use super::{arg_str, only_keys};
 use crate::core::SessionMeta;
@@ -58,10 +57,15 @@ pub(super) async fn read_list(
         .list_subagent_definitions(&meta.id)
         .await
         .map_err(|_| "unavailable".to_owned())?;
-    Ok(json!({
-        "subagents": subagents.iter().map(SubagentView::from_record).collect::<Vec<_>>(),
-        "definitions": definitions,
-    }))
+    let mut views = Vec::with_capacity(subagents.len());
+    for subagent in &subagents {
+        views.push(
+            subagent_view(store, subagent)
+                .await
+                .map_err(|_| "unavailable".to_owned())?,
+        );
+    }
+    Ok(json!({ "subagents": views, "definitions": definitions }))
 }
 
 /// Strictly read-only, side-effect-free subagent read (`cowboy_read`; never
@@ -79,7 +83,10 @@ pub(super) async fn read_one(
         .await
         .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_found".to_owned())?;
-    serde_json::to_value(SubagentView::from_record(&rec)).map_err(|_| "unavailable".to_owned())
+    let view = subagent_view(store, &rec)
+        .await
+        .map_err(|_| "unavailable".to_owned())?;
+    serde_json::to_value(view).map_err(|_| "unavailable".to_owned())
 }
 
 pub(super) async fn execute_define(
@@ -151,6 +158,7 @@ pub(super) async fn execute_read(
 #[serde(deny_unknown_fields)]
 struct StopActionArgs {
     subagent_id: String,
+    expected_target: crate::store::subagents::SubagentStopTarget,
     #[serde(default)]
     #[allow(dead_code)]
     reason: Option<String>,
@@ -160,9 +168,18 @@ pub(super) async fn execute_stop(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
     let req: StopActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    match stop_subagent(state, &meta.id, &req.subagent_id).await {
+    match stop_subagent_turn(
+        state,
+        &meta.id,
+        &req.subagent_id,
+        &req.expected_target,
+        operation,
+    )
+    .await
+    {
         Ok(view) => Ok(success(json!({"subagent": view}))),
         Err(err) => Ok(refused(err)),
     }

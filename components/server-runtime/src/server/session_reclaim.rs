@@ -60,7 +60,7 @@ pub struct Candidate {
     pub status: Status,
     pub holds_slot: bool,
     pub in_flight: bool,
-    pub background_tasks: u32,
+    pub worker_pins: Option<u32>,
     pub system: bool,
     pub subagent: bool,
     pub cache_protection: bool,
@@ -76,7 +76,7 @@ pub fn choose(candidates: &[Candidate], min_idle: Duration) -> Option<&str> {
             candidate.holds_slot
                 && candidate.status == Status::Running
                 && !candidate.in_flight
-                && candidate.background_tasks == 0
+                && candidate.worker_pins == Some(0)
                 && !candidate.system
                 && !candidate.cache_protection
                 && candidate.idle_for >= min_idle
@@ -241,10 +241,10 @@ pub fn candidates_in(
                     &preferences,
                 )
                 .unwrap_or(false),
+                worker_pins: hub.worker_pins(&session.id),
                 id: session.id,
                 idle_for,
                 status: session.status,
-                background_tasks: session.background_tasks,
                 system: session.system,
                 subagent,
             })
@@ -474,7 +474,7 @@ mod tests {
             status: Status::Running,
             holds_slot: true,
             in_flight: false,
-            background_tasks: 0,
+            worker_pins: Some(0),
             system: false,
             subagent: false,
             cache_protection: false,
@@ -571,7 +571,7 @@ mod tests {
                 ..idle("queued", 600)
             },
             Candidate {
-                background_tasks: 1,
+                worker_pins: Some(1),
                 ..idle("background", 600)
             },
             Candidate {

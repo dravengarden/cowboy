@@ -40,6 +40,8 @@ pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_mac
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
+mod subagent_delivery;
+mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 mod native_admission;
 mod notice_recovery;
@@ -1226,56 +1228,6 @@ impl RemoteRuntime {
         })
     }
 
-    pub fn start_cancel_turn(
-        &self,
-        session_id: &str,
-        target: &crate::send_delivery::DeliveryTarget,
-        cmid: String,
-    ) -> Result<SteeringDelivery, String> {
-        let controls = self.delivery_controls(session_id);
-        // Only a Cowboy turn can be cancelled and replaced; a self-started
-        // cycle is a steering target only.
-        let cowboy_turn = self
-            .shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|worker| {
-                worker.current_turn_id.as_deref() == Some(target.turn_id.as_str())
-            });
-        if controls.version == 0
-            || !cowboy_turn
-            || self.delivery_target(session_id).as_ref() != Some(target)
-        {
-            return Err("cancellation target is unavailable".into());
-        }
-        let key = (session_id.to_owned(), cmid.clone());
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.shared.steering.lock();
-            if pending.keys().any(|(session, _)| session == session_id) {
-                return Err("a delivery is already pending".into());
-            }
-            pending.insert(key.clone(), tx);
-        }
-        let command_id = self.next_id("cancel-turn");
-        self.queue(
-            command_id.clone(),
-            CoreCommand::CancelTurn {
-                session_id: session_id.to_owned(),
-                command_id: command_id.clone(),
-                target: target.clone(),
-                cmid,
-            },
-        );
-        Ok(SteeringDelivery {
-            shared: Arc::clone(&self.shared),
-            key,
-            command_id,
-            receiver: Some(rx),
-        })
-    }
-
     pub fn delivery_turn_finished(
         &self,
         session_id: &str,
@@ -1680,6 +1632,7 @@ async fn connect_once(
             outer_machine_protocol: Some(crate::machine_protocol::MACHINE_PROTOCOL_VERSION),
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         },
     )
     .await?;
@@ -1720,6 +1673,7 @@ async fn connect_once_stream(
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         },
     )
     .await?;
@@ -2414,6 +2368,15 @@ async fn apply_command_ack(
         accepted,
         reason.as_deref(),
     );
+    subagent_delivery::record_ack(
+        shared,
+        &session_id,
+        &command_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    )
+    .await;
     if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
         shared.hub.broadcast_error(
             Some(session_id.clone()),
@@ -2573,6 +2536,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             })
             .await;
             if projected {
+                worker_tasks::record_exit_snapshot(shared, &worker).await?;
                 notice_recovery::retire_superseded_prompts_for_snapshot(shared, &worker);
             }
         }
@@ -2807,7 +2771,7 @@ fn update_snapshot_from_event(
         RuntimeEvent::Update { update, .. }
             if crate::runtime_wire::background_tasks_count(update).is_some() =>
         {
-            worker.background_tasks = crate::runtime_wire::background_tasks_count(update);
+            worker.apply_background_tasks_update(update);
         }
         RuntimeEvent::Update { update, .. }
             if crate::runtime_wire::native_cycle(update).is_some() =>
@@ -2893,9 +2857,16 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         {
             // Session metadata, never a transcript row.
             if let Some(count) = crate::runtime_wire::background_tasks_count(&update) {
-                hub.set_background_tasks(session_id, count);
+                hub.observe_worker_background_level(
+                    session_id,
+                    count,
+                    crate::runtime_wire::worker_pins_count(&update),
+                );
             }
         }
+        RuntimeEvent::Update { update, .. }
+            if update["sessionUpdate"]
+                == crate::runtime_wire::worker_task::WORKER_TASK_REPORT_UPDATE => {}
         RuntimeEvent::Update { update, cmid } => {
             if update
                 .get("sessionUpdate")
@@ -4113,6 +4084,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -7893,6 +7866,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -8089,6 +8064,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -8395,6 +8372,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,

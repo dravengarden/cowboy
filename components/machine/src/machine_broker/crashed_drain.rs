@@ -762,6 +762,7 @@ impl Broker {
             || snapshot.current_turn_id.is_some()
             || snapshot.pending_prompt_count > 0
             || !snapshot.pending_permissions.is_empty()
+            || snapshot.has_worker_pins()
             || !matches!(snapshot.state, WorkerState::Running | WorkerState::Draining)
             || replacing.contains_key(session_id)
         {
@@ -1407,7 +1408,7 @@ fn worker_snapshot_idle_for_crashed_drain(
 ) -> bool {
     snapshot.current_turn_id.is_none()
         && snapshot.pending_permissions.is_empty()
-        && snapshot.background_tasks.unwrap_or(0) == 0
+        && !snapshot.has_worker_pins()
         && !snapshot.native_cycle_active
         && snapshot.native_cycle_id.is_none()
         && snapshot.pending_prompt_count == 0
@@ -1521,6 +1522,7 @@ mod tests {
                 },
                 true,
                 None,
+                false,
             )
             .unwrap();
         let mut workers = broker.workers.lock();
@@ -2937,6 +2939,7 @@ mod tests {
                 },
                 true,
                 Some(("dc-1".into(), RetiredLaunch::VerifiedNone)),
+                false,
             )
             .unwrap();
         let res = broker

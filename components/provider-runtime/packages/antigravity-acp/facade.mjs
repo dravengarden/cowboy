@@ -92,6 +92,11 @@ import {
   postEditDedupeKey,
 } from "../../post-edit-notes.mjs";
 import { planUpdate } from "./presentation.mjs";
+import {
+  BackgroundCommandInvocations,
+  isCommandResponse,
+  parseCommandReply,
+} from "./background-command-invocations.mjs";
 
 /** The worker endpoint's own request recording an uncertain effect the
  * facade detected (`src/worker_execution/ledger.rs`); never forwarded. */
@@ -289,6 +294,7 @@ export class Facade {
     this.nextRelayId = 1;
     /** The session's extension tools (`extensions.mjs`), once started. */
     this.extensions = undefined;
+    this.backgroundInvocations = new BackgroundCommandInvocations();
     /**
      * The proxy's subagent host (`subagents.mjs`): `start(sessionId, {prompt,
      * description})`, `wait(sessionId, id, ms, signal)` and `stop(sessionId,
@@ -428,17 +434,34 @@ export class Facade {
           type: "string",
           enum: worktrees ? ["inherit", "share", "branch"] : ["inherit"],
           description: worktrees
-            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated clone)"
+            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated Git worktree on the Target)"
             : "Workspace mode ('inherit')",
         };
-        sub.inputSchema.properties.background = {
-          type: "boolean",
+        if (worktrees) {
+          sub.inputSchema.properties.background = {
+            type: "boolean",
+            description:
+              "Run across turns in a Target Git worktree; Cowboy delivers a completion notice.",
+          };
+        }
+      }
+      const stop = base.find((tool) => tool.name === "StopSubagent");
+      if (stop?.inputSchema?.properties) {
+        stop.inputSchema.properties.expected_target = {
+          type: "object",
           description:
-            "Run asynchronously across turns as a durable Cowboy subagent; Cowboy delivers a [Cowboy] completion notice when it finishes (requires workspace 'share' or 'branch')",
+            "Required for a durable child. Copy stop_target from ManageSubagents(status).",
+          properties: {
+            turn_seq: { type: "integer", minimum: 1 },
+            delivery_worker_epoch: { type: "string", minLength: 1 },
+            delivery_turn_id: { type: "string", minLength: 1 },
+          },
+          required: ["turn_seq", "delivery_worker_epoch", "delivery_turn_id"],
+          additionalProperties: false,
         };
       }
       const send = base.find((tool) => tool.name === "SendSubagentMessage");
-      if (send?.inputSchema?.properties) {
+      if (worktrees && send?.inputSchema?.properties) {
         send.inputSchema.properties.background = {
           type: "boolean",
           description:
@@ -520,6 +543,7 @@ export class Facade {
   }
 
   unregisterRelay(relayId) {
+    this.backgroundInvocations.disconnect(relayId);
     this.relays.delete(relayId);
     this.rootRelayNotifiers.delete(relayId);
     for (const session of this.sessions.values()) {
@@ -1356,12 +1380,13 @@ export class Facade {
     name,
     args,
     relayId,
-    { signal, commitReply, channelPolicy, callId = undefined },
+    { signal, commitReply, channelPolicy, callId = undefined, invocationId = callId },
   ) {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args, ...(callId !== undefined ? { callId } : {}) };
+    const invocation = { streamId: relayId, id: invocationId };
+    const call = { sessionId, name, args, invocation, ...(callId !== undefined ? { callId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal, channelPolicy });
@@ -1420,6 +1445,7 @@ export class Facade {
       if (delivered) this.postEditDedupe.commit(token);
       else this.postEditDedupe.release(token);
     }
+    if (delivered && !cleanResult?.isError) this.backgroundInvocations.delivered(invocation);
     if (delivered) {
       for (const { file, entry: deferredEntry } of consumedDeferred) {
         if (callTurn?.pendingPostEditNotes?.get(file) === deferredEntry) {
@@ -1525,7 +1551,7 @@ ${WRAP_UP_NOTE}`,
               // Presentation only.
             }
           },
-          { decision, signal },
+          { decision, signal, sessionId, invocation: call.invocation },
         ),
       StopCommand: (decision) => this.stopCommand(session, turn, execArgs, { decision, signal }),
       Subagent: (decision) =>
@@ -3512,7 +3538,13 @@ ${WRAP_UP_NOTE}`,
     };
   }
 
-  async runCommand(session, turn, args, progress = () => {}, { decision, signal } = {}) {
+  async runCommand(
+    session,
+    turn,
+    args,
+    progress = () => {},
+    { decision, signal, sessionId, invocation } = {},
+  ) {
     const callStart = this.now();
     const {
       command,
@@ -3538,7 +3570,12 @@ ${WRAP_UP_NOTE}`,
       throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.commandMaxSeconds}`);
     }
     if (background === true || (typeof id === "string" && id.startsWith("bg-"))) {
-      return await this.runBackgroundCommand(session, turn, args, { decision, signal });
+      return await this.runBackgroundCommand(session, turn, args, {
+        decision,
+        signal,
+        sessionId,
+        invocation,
+      });
     }
     let running;
     if (id !== undefined) {
@@ -3766,29 +3803,33 @@ ${WRAP_UP_NOTE}`,
       { action, arguments: argumentsObj, operation },
       { beforeSend: () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal) },
     );
-    const text = Array.isArray(reply?.content)
-      ? reply.content
-          .filter((block) => block?.type === "text" && typeof block.text === "string")
-          .map((block) => block.text)
-          .join("\n")
-      : "";
-    let parsed;
-    try {
-      parsed = text ? JSON.parse(text) : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    if (parsed?.error?.code === "outcome_unknown") {
-      throw new UncertainEffect(action);
-    }
-    if (reply?.isError || parsed?.state === "error") {
-      const msg = parsed?.error?.message ?? parsed?.error?.code ?? (text || `${action} failed`);
-      throw new ToolError(String(msg));
-    }
-    return parsed ?? {};
+    return parseCommandReply(reply, action);
   }
 
-  async runBackgroundCommand(session, turn, args, { decision, signal }) {
+  async observeBackgroundStart(operation, commandId, beforeSend) {
+    const receipt = parseCommandReply(
+      await this.extensions.call(
+        this.connection,
+        "cowboy_receipt",
+        { domain: "commands", operation },
+        { beforeSend },
+      ),
+    );
+    const command = receipt?.status === "committed" ? receipt.command : undefined;
+    if (isCommandResponse(command) && command.status !== "starting") return command;
+    const id = command?.command_id ?? commandId;
+    if (!id || !this.extensions.has("cowboy_read")) return undefined;
+    return parseCommandReply(
+      await this.extensions.call(
+        this.connection,
+        "cowboy_read",
+        { code: `return await cowboy.commands.read(${JSON.stringify(id)}, {max_bytes:1});` },
+        { beforeSend },
+      ),
+    );
+  }
+
+  async runBackgroundCommand(session, turn, args, { decision, signal, sessionId, invocation }) {
     if (this.managed || session.parent !== undefined) {
       throw new ToolError(
         "Background commands are not available inside a subagent or managed call.",
@@ -3840,17 +3881,21 @@ ${WRAP_UP_NOTE}`,
     if (session.shellCwd !== undefined && session.shellCwd !== this.root) {
       startArgs.cwd = session.shellCwd;
     }
-    const operation = `bg-start-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
-    const data = await this.callBackgroundCommand(
-      session,
-      turn,
-      "commands.start",
+    const data = await this.backgroundInvocations.start(
+      sessionId,
+      invocation,
       startArgs,
-      operation,
-      { decision, signal },
+      (operation) =>
+        this.callBackgroundCommand(session, turn, "commands.start", startArgs, operation, {
+          decision,
+          signal,
+        }),
+      (operation, commandId) =>
+        this.observeBackgroundStart(operation, commandId, () =>
+          this.assertAuthorizedBeforeEffect(session, turn, decision, signal),
+        ),
     );
-    const cmdId = data.command_id ?? "unknown";
-    const status = data.status ?? "running";
+    const { command_id: cmdId, status } = data;
     const deadline = data.deadline_ms !== undefined ? ` deadline_ms=${data.deadline_ms}` : "";
     return `Started background command ${cmdId} (status=${status}${deadline}). Cowboy will deliver a [Cowboy] completion notice when it exits; you may end your turn or inspect/stop it with RunCommand/StopCommand.`;
   }
@@ -3874,9 +3919,13 @@ ${WRAP_UP_NOTE}`,
         operation,
         { decision, signal },
       );
-      const status = data.status ?? "stopped";
-      const cleanup = data.cleanup_state ?? "unknown";
-      return `Stopped background command ${id} (status=${status}, cleanup=${cleanup}).`;
+      if (!isCommandResponse(data) || data.command_id !== id) {
+        throw new ToolError("Malformed background command Stop reply.");
+      }
+      const { status, cleanup_state: cleanup } = data;
+      const action =
+        status === "stopped" ? "Stopped" : status === "stopping" ? "Stopping" : "Observed";
+      return `${action} background command ${id} (status=${status}, cleanup=${cleanup ?? "unknown"}).`;
     }
     const running = typeof id === "string" ? session.commands.get(id) : undefined;
     if (!running) throw new ToolError(`No running command ${String(id)}`);
@@ -3983,6 +4032,9 @@ ${WRAP_UP_NOTE}`,
         throw new ToolError(
           'background: true requires an isolated worktree (workspace: "share" or "branch").',
         );
+      }
+      if (typeName && host.definitions && !host.definitions.get(typeName.trim())) {
+        await this.readDurableSubagentList(host, beforeSend);
       }
       const def = host.definitions?.resolve(typeName) ?? {
         name: typeName ?? "self",
@@ -4096,6 +4148,17 @@ ${WRAP_UP_NOTE}`,
     return renderSubagent(id, outcome);
   }
 
+  async readDurableSubagentList(host, beforeSend) {
+    if (this.extensions?.needsCapabilitySync?.()) await this.syncCapabilities();
+    const list = await listDurableSubagents(this, { beforeSend });
+    for (const definition of list.definitions) {
+      if (host.definitions && !host.definitions.get(definition.name)) {
+        host.definitions.define(definition);
+      }
+    }
+    return list;
+  }
+
   async manageSubagents(sessionId, turn, args, { decision, signal } = {}) {
     const { action, subagent_id: singleId, subagent_ids: ids } = args;
     const host = this.subagents;
@@ -4103,26 +4166,28 @@ ${WRAP_UP_NOTE}`,
     const beforeSend = () =>
       this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (action === "list") {
-      if (this.extensions?.needsCapabilitySync?.()) {
-        await this.syncCapabilities();
-      }
       const local = host.listLocal?.(sessionId) ?? [];
-      const durable =
-        this.extensions?.supportsDurableSubagents?.() === true
-          ? (await listDurableSubagents(this, { beforeSend })).map((item) => ({
-              subagent_id: item.subagent_id,
-              type_name: item.type_name,
-              role: item.role,
-              state: item.state,
-              workspace: item.workspace,
-              workspace_path: item.workspace_path,
-              branch: item.branch ?? null,
-              tier: "durable",
-              turns: item.turns ?? 0,
-              active_turn_seq: item.active_turn_seq ?? 0,
-            }))
-          : [];
-      return JSON.stringify({ subagents: [...local, ...durable] }, null, 2);
+      const list = await this.readDurableSubagentList(host, beforeSend);
+      const durable = list.subagents.map((item) => ({
+        subagent_id: item.subagent_id,
+        type_name: item.type_name,
+        role: item.role,
+        state: item.state,
+        workspace: item.workspace,
+        workspace_path: item.workspace_path,
+        branch: item.branch ?? null,
+        tier: "durable",
+        turns: item.turns ?? 0,
+        active_turn_seq: item.active_turn_seq ?? 0,
+      }));
+      return JSON.stringify(
+        {
+          subagents: [...local, ...durable],
+          definitions: host.definitions?.list() ?? list.definitions,
+        },
+        null,
+        2,
+      );
     }
     if (action === "status") {
       const targetId =
@@ -4195,14 +4260,19 @@ ${WRAP_UP_NOTE}`,
     return `Defined subagent type "${def.name}" (enable_write_tools=${def.enableWriteTools}, enable_mcp_tools=${def.enableMcpTools}).`;
   }
 
-  async stopSubagent(sessionId, turn, { subagent_id: id }, { decision, signal } = {}) {
+  async stopSubagent(
+    sessionId,
+    turn,
+    { subagent_id: id, expected_target: target },
+    { decision, signal } = {},
+  ) {
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
     if (isDurableSubagentId(id)) {
       const beforeSend = () =>
         this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
-      return renderSubagent(id, await stopDurableSubagent(this, id, { beforeSend }));
+      return renderSubagent(id, await stopDurableSubagent(this, id, target, { beforeSend }));
     }
     return renderSubagent(id, await host.stop(sessionId, id));
   }
@@ -4215,6 +4285,8 @@ ${WRAP_UP_NOTE}`,
  */
 export function renderSubagent(id, outcome) {
   switch (outcome?.state) {
+    case "stopping":
+      return `Stopping durable subagent ${id}. Inspect its turn with ManageSubagents(action="status").`;
     case "running":
       if (outcome.durable) {
         return outcome.background
@@ -4287,6 +4359,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
   });
   stream.once("end", () => {
     streamEnded = true;
+    facade.backgroundInvocations.disconnect(relayId);
     abortAllCalls();
   });
   stream.once("close", () => {
@@ -4403,6 +4476,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
               commitReply: (buildMessage) => commitFor(entry, id, buildMessage),
               channelPolicy: policyOf(),
               callId: String(id),
+              invocationId: JSON.stringify(id),
             });
           } catch {
             delivered = await commitFor(entry, id, () => ({

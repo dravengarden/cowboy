@@ -397,3 +397,15 @@ fn wire_child_memory_policy(
     ));
     summary_val
 }
+
+impl super::Shared {
+    /// Open or close the execution ledger's readiness window: the
+    /// projection's readiness probe runs only while this worker is starting
+    /// its session, an authorization from worker state, never from the
+    /// caller's process id.
+    pub(super) fn readiness_window(&self, starting: bool) {
+        if let Some(ledger) = self.execution.as_ref().and_then(|client| client.ledger()) {
+            ledger.set_readiness(starting);
+        }
+    }
+}

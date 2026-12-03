@@ -587,6 +587,19 @@ impl Supervisor {
             .start_cancel_turn(session_id, target, cmid)
     }
 
+    pub fn start_subagent_cancel_turn(
+        &self,
+        session: &str,
+        target: &crate::send_delivery::DeliveryTarget,
+        command_id: String,
+    ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
+        if !self.hub.is_orchestrated_child(session) {
+            return Err("session is not an orchestrated child".into());
+        }
+        self.runtime_for_session(session)?
+            .start_cancel_turn_with_id(session, target, command_id.clone(), command_id)
+    }
+
     pub fn delivery_turn_finished(
         &self,
         session_id: &str,
@@ -1155,7 +1168,10 @@ impl Supervisor {
         if meta.status != Status::Running || self.hub.session_has_in_flight_prompt(session_id) {
             return Err("wait for the current turn to finish before hibernating".to_owned());
         }
-        if meta.background_tasks > 0 {
+        if runtime
+            .worker_snapshot(session_id)
+            .is_none_or(|worker| worker.has_worker_pins())
+        {
             return Err("session has background work in progress".to_owned());
         }
         runtime.hibernate(session_id);
@@ -1530,6 +1546,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,

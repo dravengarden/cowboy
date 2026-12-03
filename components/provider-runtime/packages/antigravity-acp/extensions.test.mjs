@@ -38,7 +38,11 @@ test("the worker's tools become cowboy tools and calls go through it", async () 
     extensions.tools().map((tool) => tool.name),
     ["cowboy_read", "suger_query"],
   );
-  assert.deepEqual(extensions.route("suger_query"), { server: "suger", tool: "query" });
+  assert.deepEqual(extensions.route("suger_query"), {
+    server: "suger",
+    tool: "query",
+    origin: "user_mcp",
+  });
   assert.equal(extensions.instructions(), "cowboy: Prefer Cowboy MCP.");
   assert.deepEqual(await extensions.call(connection, "suger_query", { a: 1 }), {
     content: [{ type: "text", text: "suger_query" }],

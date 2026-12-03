@@ -225,13 +225,37 @@ test("UpdatePlan becomes an ACP plan", () => {
       plan: [
         { step: " Read ", status: "completed" },
         { step: "Fix", status: "in_progress" },
+        { step: "Build", status: "failed" },
+        { step: "Ship", status: "skipped" },
       ],
     }),
     {
       sessionUpdate: "plan",
       entries: [
-        { content: "Read", priority: "medium", status: "completed" },
-        { content: "Fix", priority: "medium", status: "in_progress" },
+        {
+          content: "Read",
+          priority: "medium",
+          status: "completed",
+          _meta: { cowboy: { step_status: "completed" } },
+        },
+        {
+          content: "Fix",
+          priority: "medium",
+          status: "in_progress",
+          _meta: { cowboy: { step_status: "in_progress" } },
+        },
+        {
+          content: "[FAILED] Build",
+          priority: "medium",
+          status: "completed",
+          _meta: { cowboy: { step_status: "failed" } },
+        },
+        {
+          content: "[SKIPPED] Ship",
+          priority: "medium",
+          status: "completed",
+          _meta: { cowboy: { step_status: "skipped" } },
+        },
       ],
     },
   );

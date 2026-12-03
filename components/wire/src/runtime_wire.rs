@@ -12,6 +12,10 @@
     clippy::must_use_candidate
 )]
 
+pub use crate::worker_task::{
+    self, background_tasks_count, background_tasks_update, worker_pins_count,
+};
+
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -147,6 +151,12 @@ pub struct WorkerSnapshot {
     /// observe them. Restores the level after a Controller reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
+    /// The worker's negotiated capability, stamped by its Machine broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_worker_pins: bool,
+    /// The live aggregate over worker-owned sources. None is unsynchronized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pinned_background_tasks: Option<u32>,
     /// The cycle the agent is running on its own, with no Cowboy turn (see
     /// [`native_cycle_update`]). Restores the level after a reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,41 +213,9 @@ pub struct AccountUnitHandle {
     pub boot_id: String,
 }
 
-/// Cowboy-owned `sessionUpdate` carrying the native background-task level.
-///
-/// A Provider can end its prompt turn while background work it will resume on
-/// (a backgrounded shell, a Monitor) is still running. The level is carried as
-/// an update rather than a new [`RuntimeEvent`] variant so peers that predate
-/// it still decode the frame. The Controller projects it onto session
-/// metadata and never stores it in the transcript.
-pub const BACKGROUND_TASKS_UPDATE: &str = "cowboy_background_tasks";
-
-/// Cowboy-owned `sessionUpdate` naming the cycle the agent is running on its
-/// own, or `null` when it runs none.
-///
-/// Claude resumes by itself after a background task ends, while Cowboy holds
-/// no turn for it. The worker names each such cycle once so current-turn
-/// delivery can address exactly that cycle and never a later one. Like
-/// [`BACKGROUND_TASKS_UPDATE`] it is session metadata carried as an update so
-/// older peers still decode the frame; it is never a transcript row and never
-/// a turn edge.
-pub const NATIVE_CYCLE_UPDATE: &str = "cowboy_native_cycle";
-
-#[must_use]
-pub fn native_cycle_update(cycle_id: Option<&str>) -> serde_json::Value {
-    serde_json::json!({ "sessionUpdate": NATIVE_CYCLE_UPDATE, "cycleId": cycle_id })
-}
-
-/// The cycle carried by a [`NATIVE_CYCLE_UPDATE`]: `Some(None)` when it ended.
-#[must_use]
-pub fn native_cycle(update: &serde_json::Value) -> Option<Option<String>> {
-    (update.get("sessionUpdate")?.as_str()? == NATIVE_CYCLE_UPDATE).then(|| {
-        update
-            .get("cycleId")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    })
-}
+pub use crate::worker_task::{
+    BACKGROUND_TASKS_UPDATE, NATIVE_CYCLE_UPDATE, native_cycle, native_cycle_update,
+};
 
 /// Cowboy-owned `sessionUpdate` presenting one ACP subagent (a child session
 /// the agent announced with `subagent_update`) in its root session.
@@ -425,30 +403,28 @@ pub fn wrap_up_steering_support(update: &serde_json::Value) -> Option<bool> {
         .flatten()
 }
 
-#[must_use]
-pub fn background_tasks_update(count: u32) -> serde_json::Value {
-    serde_json::json!({ "sessionUpdate": BACKGROUND_TASKS_UPDATE, "count": count })
-}
-
-/// The level carried by a [`BACKGROUND_TASKS_UPDATE`], if `update` is one.
-#[must_use]
-pub fn background_tasks_count(update: &serde_json::Value) -> Option<u32> {
-    if update
-        .get("sessionUpdate")
-        .and_then(serde_json::Value::as_str)
-        != Some(BACKGROUND_TASKS_UPDATE)
-    {
-        return None;
-    }
-    Some(
-        update
-            .get("count")
-            .and_then(serde_json::Value::as_u64)
-            .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
-    )
-}
-
 impl WorkerSnapshot {
+    #[must_use]
+    pub fn effective_worker_pins(&self, peer_reports_worker_pins: bool) -> Option<u32> {
+        if peer_reports_worker_pins {
+            self.worker_pinned_background_tasks
+        } else {
+            self.background_tasks
+        }
+    }
+
+    #[must_use]
+    pub fn has_worker_pins(&self) -> bool {
+        self.effective_worker_pins(self.reports_worker_pins) != Some(0)
+    }
+
+    pub fn apply_background_tasks_update(&mut self, update: &serde_json::Value) {
+        self.background_tasks = background_tasks_count(update);
+        if self.reports_worker_pins {
+            self.worker_pinned_background_tasks = worker_pins_count(update).flatten();
+        }
+    }
+
     /// What current-turn delivery addresses: the Cowboy turn, or else the
     /// cycle the agent started on its own.
     #[must_use]
@@ -1176,6 +1152,8 @@ pub enum Frame {
         /// the ownership fence BEFORE welcoming or flushing commands (R7-H4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accepted_crashed_drain: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reports_worker_pins: bool,
     },
     Welcome {
         protocol: u16,
@@ -1519,6 +1497,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,

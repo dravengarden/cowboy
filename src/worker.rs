@@ -198,16 +198,6 @@ impl Shared {
         seq
     }
 
-    /// Open or close the execution ledger's readiness window: the
-    /// projection's readiness probe runs only while this worker is starting
-    /// its session, an authorization from worker state, never from the
-    /// caller's process id.
-    fn readiness_window(&self, starting: bool) {
-        if let Some(ledger) = self.execution.as_ref().and_then(|client| client.ledger()) {
-            ledger.set_readiness(starting);
-        }
-    }
-
     fn apply_snapshot_event(&self, seq: u64, event: &RuntimeEvent) {
         let mut snapshot = self.snapshot.lock();
         snapshot.last_runtime_seq = seq;
@@ -276,7 +266,7 @@ impl Shared {
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::background_tasks_count(update).is_some() =>
             {
-                snapshot.background_tasks = crate::runtime_wire::background_tasks_count(update);
+                snapshot.apply_background_tasks_update(update);
             }
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::uncertain_effect(update).is_some() =>
@@ -887,6 +877,7 @@ async fn handshake_broker(
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: shared.crashed_drain.active_drain_command_id(),
+            reports_worker_pins: true,
         },
     )
     .await?;
@@ -1463,7 +1454,9 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
                 pending_prompt_count: 0,
                 drain_requested: false,
                 exit_detail: None,
-                background_tasks: None,
+                background_tasks: Some(0),
+                reports_worker_pins: true,
+                worker_pinned_background_tasks: Some(0),
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: None,

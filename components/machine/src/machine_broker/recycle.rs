@@ -1116,6 +1116,11 @@ impl Broker {
         } else {
             snapshot.pending_prompt_count = worker.snapshot.pending_prompt_count;
         }
+        if snapshot.last_runtime_seq < worker.snapshot.last_runtime_seq {
+            snapshot.background_tasks = worker.snapshot.background_tasks;
+            snapshot.worker_pinned_background_tasks =
+                worker.snapshot.worker_pinned_background_tasks;
+        }
         snapshot.exit_detail = None;
         if let Some((term_seq, term_state, ref detail)) = worker.validated_terminal_detail {
             if snapshot.last_runtime_seq <= term_seq {
@@ -1133,6 +1138,9 @@ impl Broker {
     pub(super) fn carry_same_epoch_peer_state(old: &WorkerPeer, new_peer: &mut WorkerPeer) {
         new_peer.pending_prompt_watermark_seq = old.pending_prompt_watermark_seq;
         new_peer.snapshot.pending_prompt_count = old.snapshot.pending_prompt_count;
+        new_peer.snapshot.background_tasks = old.snapshot.background_tasks;
+        new_peer.snapshot.worker_pinned_background_tasks =
+            old.snapshot.worker_pinned_background_tasks;
         new_peer.validated_terminal_detail = old.validated_terminal_detail.clone();
         if old.validated_terminal_detail.is_some() || old.snapshot.state == WorkerState::Exited {
             new_peer.snapshot.state = old.snapshot.state;

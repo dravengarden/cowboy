@@ -17,6 +17,14 @@ import {
   taskTimeLabel,
 } from "./taskTree.ts";
 import { stopGrantKey } from "./useBoundStopConfirm.ts";
+import { taskSnapshotChanged } from "./unifiedTasks.ts";
+
+test("task snapshots refetch across Controller boots and watermark regressions", () => {
+  const snapshot = {controller_boot_epoch: "boot-1", controller_watermark_seq: 8};
+  assertEquals(taskSnapshotChanged(snapshot, "boot-1", 8), false);
+  assertEquals(taskSnapshotChanged(snapshot, "boot-2", 8), true);
+  assertEquals(taskSnapshotChanged(snapshot, "boot-1", 7), true);
+});
 
 function subagent(overrides: Partial<Subagent> = {}): Subagent {
   return {

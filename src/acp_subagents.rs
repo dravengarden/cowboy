@@ -131,6 +131,7 @@ enum Link {
 
 #[derive(Debug, Default)]
 struct Child {
+    assignment_generation: Option<u64>,
     /// The child session that announced this one, or `None` for a direct
     /// child of the root session.
     parent: Option<String>,
@@ -475,6 +476,12 @@ impl Subagents {
         let child = self.children.get_mut(&id)?;
         child.last_traffic = Some(now);
         child.quiet = false;
+        if let Some(generation) = update
+            .pointer("/_meta/cowboy/assignment_generation")
+            .and_then(Value::as_u64)
+        {
+            child.assignment_generation = Some(generation);
+        }
         patch_label(&mut child.title, update, "title");
         patch_label(&mut child.description, update, "description");
         if let Some(capabilities) = update.get("capabilities") {
@@ -754,6 +761,7 @@ impl Subagents {
             "sessionUpdate": SUBAGENT_UPDATE,
             "sessionId": id,
             "revision": revision,
+            "assignmentGeneration": child.assignment_generation,
             "parentSessionId": child.parent,
             "title": child.title.as_ref().map(|text| text.value.as_str()),
             "description": child.description.as_ref().map(|text| text.value.as_str()),

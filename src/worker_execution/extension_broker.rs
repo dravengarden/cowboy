@@ -584,6 +584,11 @@ impl Broker {
                     "name": tool.name,
                     "server": tool.server,
                     "tool": tool.original,
+                    "origin": match tool.route {
+                        Route::Memory => "cowboy_memory",
+                        Route::Server(_) if tool.server == "cowboy" => "cowboy_core",
+                        Route::Server(_) | Route::UserServer(_) => "user_mcp",
+                    },
                     "description": tool.description,
                     "inputSchema": tool.input_schema,
                 })

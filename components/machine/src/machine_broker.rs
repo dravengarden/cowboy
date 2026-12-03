@@ -623,6 +623,8 @@ impl Broker {
                 drain_requested: false,
                 exit_detail,
                 background_tasks: None,
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: None,
@@ -1101,6 +1103,7 @@ impl Broker {
             && worker.connection_id == connection_id
             && worker.epoch == snapshot.worker_epoch
         {
+            snapshot.reports_worker_pins = worker.snapshot.reports_worker_pins;
             snapshot.drain_requested |= worker.snapshot.drain_requested;
             snapshot.crashed_drain_active = false;
             Self::reconcile_worker_snapshot_fields(worker, &mut snapshot);
@@ -1207,7 +1210,7 @@ impl Broker {
 
     #[cfg(test)]
     fn register_worker(&self, registration: WorkerRegistration) -> Result<()> {
-        self.register_worker_inner(registration, true, None)
+        self.register_worker_inner(registration, true, None, false)
     }
 
     fn register_worker_inner(
@@ -1215,6 +1218,7 @@ impl Broker {
         registration: WorkerRegistration,
         welcomed: bool,
         resumed_drain: Option<(String, crashed_drain::RetiredLaunch)>,
+        reports_worker_pins: bool,
     ) -> Result<()> {
         self.check_deletion_journal()?;
         let mut named_account = None;
@@ -1335,6 +1339,11 @@ impl Broker {
             &epoch,
             workers.get_mut(&session_id).expect("just inserted"),
         );
+        workers
+            .get_mut(&session_id)
+            .expect("just inserted")
+            .snapshot
+            .reports_worker_pins = reports_worker_pins;
         let orphaned_crashed_drains = self.rebind_crashed_drain_on_reconnect(
             &session_id,
             &epoch,
@@ -2244,45 +2253,16 @@ impl Broker {
             );
             return;
         }
-        let (snapshot, has_unacked_prompt) = {
-            let workers = self.workers.lock();
-            let dispatched = self.dispatched_prompts.lock();
-            let snapshot = workers
-                .get(&session_id)
-                .map(|worker| worker.snapshot.clone());
-            let has_unacked = snapshot.as_ref().is_some_and(|snap| {
-                dispatched.has_unacked_for_epoch(&session_id, &snap.worker_epoch)
-            });
-            (snapshot, has_unacked)
-        };
-        let Some(mut snapshot) = snapshot else {
-            self.command_rejected(
-                &session_id,
-                command_id,
-                "session has no live worker".to_owned(),
-            );
-            return;
-        };
-        let epoch_mismatch = expected_worker_epoch
-            .as_deref()
-            .is_some_and(|expected| snapshot.worker_epoch != expected)
-            .then_some("worker epoch changed before hibernation");
-        if let Some(reason) = epoch_mismatch
-            .or_else(|| has_unacked_prompt.then_some("session has queued prompts"))
-            .or_else(|| account_unit::hibernation_refusal(&snapshot))
-            .or_else(|| {
-                self.launching
-                    .lock()
-                    .contains(&session_id)
-                    .then_some("session is starting")
-            })
-        {
-            self.command_rejected(&session_id, command_id, reason.to_owned());
-            return;
-        }
+        let mut snapshot =
+            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
+                Ok(snapshot) => snapshot,
+                Err(reason) => {
+                    self.command_rejected(&session_id, command_id, reason.to_owned());
+                    return;
+                }
+            };
         // Retain narrowly scoped target cleanup while the hibernating worker stops.
         let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
-        self.cancelled_sessions.lock().insert(session_id.clone());
         let released = self.sessions.lock().remove(&session_id);
         self.awaiting_reconnect.lock().remove(&session_id);
         self.clear_terminal_exit_state(&session_id);
@@ -2311,6 +2291,7 @@ impl Broker {
         snapshot.state = WorkerState::Exited;
         snapshot.exit_detail = Some("hibernated".to_owned());
         snapshot.background_tasks = Some(0);
+        snapshot.worker_pinned_background_tasks = Some(0);
         tracing::info!(session = %session_id, "session hibernated");
         self.send_controller(Frame::Snapshot {
             worker: Box::new(snapshot),
@@ -3010,8 +2991,7 @@ impl Broker {
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::background_tasks_count(update).is_some() =>
             {
-                worker.snapshot.background_tasks =
-                    crate::runtime_wire::background_tasks_count(update);
+                worker.snapshot.apply_background_tasks_update(update);
             }
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::native_cycle(update).is_some() =>
@@ -4127,6 +4107,7 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
                 },
                 false,
                 resumed_drain,
+                hello.reports_worker_pins,
             ) {
                 let _ = tx.send(Frame::Reject {
                     reason: error.to_string(),
@@ -5109,6 +5090,7 @@ mod tests {
                 outer_machine_protocol: None,
                 post_edit_http: false,
                 accepted_crashed_drain: None,
+                reports_worker_pins: false,
             },
         )
         .await
@@ -5518,6 +5500,7 @@ mod tests {
             let mut workers = broker.workers.lock();
             let worker = workers.get_mut("sess-1").expect("worker");
             worker.snapshot.state = WorkerState::Busy;
+            worker.snapshot.background_tasks = Some(0);
             worker.snapshot.current_turn_id = Some("turn-1".to_owned());
         }
         broker.set_desired_generation("gen-2".to_owned(), Some("/bin/false".to_owned()));
@@ -5644,13 +5627,12 @@ mod tests {
                 tx,
             })
             .expect("register worker");
-        broker
-            .workers
-            .lock()
-            .get_mut("sess-1")
-            .unwrap()
-            .snapshot
-            .state = WorkerState::Running;
+        {
+            let mut workers = broker.workers.lock();
+            let snapshot = &mut workers.get_mut("sess-1").unwrap().snapshot;
+            snapshot.state = WorkerState::Running;
+            snapshot.background_tasks = Some(0);
+        }
 
         let account =
             crate::provider_account::ProviderAccountId::try_from(uuid::Uuid::new_v4().to_string())
@@ -5755,13 +5737,12 @@ mod tests {
         for (seq, event) in (1..).zip(events) {
             broker.update_from_event("sess-1", 1, seq, event);
         }
-        broker
-            .workers
-            .lock()
-            .get_mut("sess-1")
-            .unwrap()
-            .snapshot
-            .state = WorkerState::Running;
+        {
+            let mut workers = broker.workers.lock();
+            let snapshot = &mut workers.get_mut("sess-1").unwrap().snapshot;
+            snapshot.state = WorkerState::Running;
+            snapshot.background_tasks = Some(0);
+        }
 
         broker.roll_provider("claude-code", None);
         let peer = broker.workers.lock().remove("sess-1").expect("worker");
@@ -6031,7 +6012,9 @@ mod tests {
                 pending_prompt_count: 0,
                 drain_requested: false,
                 exit_detail: None,
-                background_tasks: None,
+                background_tasks: Some(0),
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: None,
@@ -7390,6 +7373,16 @@ mod tests {
         assert!(account_unit::hibernation_refusal(&worker).is_some());
         worker.background_tasks = Some(0);
         worker.pending_prompt_count = 1;
+        assert!(account_unit::hibernation_refusal(&worker).is_some());
+
+        worker.pending_prompt_count = 0;
+        worker.reports_worker_pins = true;
+        worker.worker_pinned_background_tasks = None;
+        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        worker.background_tasks = Some(2);
+        worker.worker_pinned_background_tasks = Some(0);
+        assert_eq!(account_unit::hibernation_refusal(&worker), None);
+        worker.worker_pinned_background_tasks = Some(1);
         assert!(account_unit::hibernation_refusal(&worker).is_some());
     }
 
@@ -9034,6 +9027,7 @@ mod tests {
                 .expect("retired worker")
                 .snapshot;
             snapshot.state = WorkerState::Draining;
+            snapshot.background_tasks = Some(0);
             snapshot.drain_requested = true;
         }
 
@@ -9408,6 +9402,7 @@ mod tests {
                 outer_machine_protocol: None,
                 post_edit_http: false,
                 accepted_crashed_drain: None,
+                reports_worker_pins: false,
             },
         )
         .await
@@ -9473,6 +9468,7 @@ mod tests {
                 outer_machine_protocol: None,
                 post_edit_http: false,
                 accepted_crashed_drain: None,
+                reports_worker_pins: false,
             },
         )
         .await
@@ -10778,6 +10774,8 @@ mod tests {
                     drain_requested: false,
                     exit_detail: None,
                     background_tasks: None,
+                    reports_worker_pins: false,
+                    worker_pinned_background_tasks: None,
                     native_cycle_id: None,
                     native_cycle_active: false,
                     incarnation: None,

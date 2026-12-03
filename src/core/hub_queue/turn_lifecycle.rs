@@ -123,9 +123,8 @@ impl Hub {
             s.active_turn_id = None;
             s.turn_completion_latched = true;
         }
-        let changed = s.meta.recoverable_live_worker || s.meta.background_tasks != 0;
+        let changed = s.reset_worker_background(true) || s.meta.recoverable_live_worker;
         s.meta.recoverable_live_worker = false;
-        s.meta.background_tasks = 0;
         s.exit_flags.clean_recycled = false;
         Some(changed)
     }

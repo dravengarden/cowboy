@@ -1011,7 +1011,12 @@ export class Subagents {
       method: "session/update",
       params: {
         sessionId: child.parent,
-        update: { sessionUpdate: "subagent_update", sessionId: child.id, ...fields },
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: child.id,
+          ...fields,
+          _meta: { cowboy: { assignment_generation: child.turnCount ?? 1 } },
+        },
       },
     });
   }

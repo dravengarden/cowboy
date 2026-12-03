@@ -816,8 +816,13 @@ async function connectedRuntime({
       });
   const extensions = disableExtensions
     ? Promise.resolve(undefined)
-    : Extensions.open(connection).then((ready) => {
+    : Extensions.open(connection, {
+        memoryServer: descriptor.extensions?.memory?.tools
+          ? (descriptor.extensions.memory.server_name ?? "matrix")
+          : undefined,
+      }).then((ready) => {
         facade.extensions = ready;
+        facade.tools();
         return ready;
       });
   extensions.catch(() => {});
@@ -1148,6 +1153,18 @@ export async function runProxy({
     };
     const proxy = new AcpProxy({
       agent: write(agy.stdin),
+      agentDelivery: (message) =>
+        new Promise((resolve) => {
+          if (agy.stdin.destroyed || agy.stdin.writableEnded || !agy.stdin.writable) {
+            resolve("not_delivered");
+            return;
+          }
+          // The worker needs a transport receipt. agy's cancel is a notification,
+          // and its eventual prompt result is the evidence of turn settlement.
+          agy.stdin.write(`${JSON.stringify(message)}\n`, (error) =>
+            resolve(error ? "unknown" : "delivered"),
+          );
+        }),
       client: write(output),
       runtime,
       recoveryStateDir:

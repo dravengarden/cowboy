@@ -95,6 +95,7 @@ const TABLES: &[&str] = &[
     "workflow_agents",
     "workflow_rpc_receipts",
     "workflow_notices",
+    "session_worker_task_observations",
     "managed_review_inputs",
     "managed_review_sources",
     "events",

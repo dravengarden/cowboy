@@ -18,6 +18,9 @@ pub fn refuse_command(
     session_id_for_err: &Option<String>,
     authored_cmid: &Option<String>,
 ) -> bool {
+    if let Inbound::WatchSessionTaskOutput { session_id, .. } = cmd {
+        return !session_is_visible(&state.hub, principal, session_id);
+    }
     if let Some(cmid) = authored_cmid
         .as_deref()
         .filter(|id| crate::agent_model::is_reserved_call_notice_cmid(id))
@@ -173,6 +176,7 @@ pub fn command_session_id(cmd: &Inbound) -> Option<String> {
         Inbound::Prompt { session_id, .. }
         | Inbound::Cancel { session_id }
         | Inbound::CancelSubagent { session_id, .. }
+        | Inbound::WatchSessionTaskOutput { session_id, .. }
         | Inbound::CancelSubmitted { session_id, .. }
         | Inbound::Permission { session_id, .. }
         | Inbound::DeleteSession { session_id }

@@ -31,14 +31,19 @@ export const PLAN_ALLOWED_TOOLS = Object.freeze(
     "StopSubagent",
     "StopWorkflow",
     "Finish",
-    "ManageSubagents",
-    "DefineSubagent",
   ]),
 );
 
 /** Facade tools refused unconditionally in restricted/plan modes (read-only research subagents are authorized explicitly in AcpProxy). */
 export const PLAN_REFUSED_TOOLS = Object.freeze(
-  new Set(["WriteFile", "EditFile", "Subagent", "SendSubagentMessage", "RunWorkflow"]),
+  new Set([
+    "WriteFile",
+    "EditFile",
+    "Subagent",
+    "SendSubagentMessage",
+    "RunWorkflow",
+    "DefineSubagent",
+  ]),
 );
 
 /** Status values after which an ACP tool call emits nothing more. */
@@ -53,12 +58,37 @@ export function stripFacadePrefix(name) {
   return bare.length > 0 ? bare : undefined;
 }
 
-/** Plan-mode policy for one facade or extension tool name. */
-export function planToolPolicy(toolName) {
-  if (typeof toolName !== "string" || toolName.length === 0) return "refuse";
+// Actions with an explicit approval surface and a bounded payload. Read-write
+// reads such as commands.read (which withdraws notices) stay outside read policy.
+const APPROVAL_ACTIONS = new Set(["commands.start", "commands.stop"]);
+const READ_ONLY_COWBOY_TOOLS = new Set(["cowboy_status", "cowboy_read", "cowboy_receipt"]);
+const READ_ONLY_MEMORY_TOOLS = new Set(["memory_find", "memory_get", "memory_search"]);
+
+/** The dispatch policy and the ACP permission policy use the same action rules. */
+export function planToolPolicy(toolName, args, route) {
+  const action = args?.action;
   if (PLAN_ALLOWED_TOOLS.has(toolName)) return "allow";
-  if (PLAN_REFUSED_TOOLS.has(toolName)) return "refuse";
-  return "approve";
+  if (toolName === "ManageSubagents") {
+    return action === "list" || action === "status" ? "allow" : "refuse";
+  }
+  if (toolName === "RunCommand") return "approve";
+  if (toolName === "Swarm") {
+    return action === "status" || action === "models" ? "allow" : "refuse";
+  }
+  if (toolName === "SwarmBoard") {
+    return action === "read" && args?.peek === true ? "allow" : "refuse";
+  }
+  if (route?.origin === "cowboy_core") {
+    if (route.tool === "cowboy_execute") {
+      return APPROVAL_ACTIONS.has(action) ? "approve" : "refuse";
+    }
+    if (action === undefined && READ_ONLY_COWBOY_TOOLS.has(route.tool)) return "allow";
+  }
+  if (route?.origin === "cowboy_memory" && action === undefined) {
+    if (READ_ONLY_MEMORY_TOOLS.has(route.tool)) return "allow";
+    if (route.tool === "memory_put") return "approve";
+  }
+  return "refuse";
 }
 
 /** Whether `mode` is an explicitly confirmed unrestricted mode. */
@@ -79,6 +109,7 @@ function isBuiltinFacadeTool(toolName) {
     PLAN_ALLOWED_TOOLS.has(toolName) ||
     PLAN_REFUSED_TOOLS.has(toolName) ||
     toolName === "RunCommand" ||
+    toolName === "ManageSubagents" ||
     toolName === "Swarm" ||
     toolName === "SwarmBoard"
   );

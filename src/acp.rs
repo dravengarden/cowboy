@@ -27,6 +27,10 @@
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+#[path = "acp_background_pins.rs"]
+mod background_pins;
+use background_pins::{SessionActivity, handle_native_background_tasks, report_background_tasks};
+
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -2734,58 +2738,21 @@ struct SteeringRequest {
     meta: serde_json::Value,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
-struct SteeringResponse {
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+#[request(method = "_cowboy/cancelTurn", response = ConfirmedCancelResponse)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmedCancelRequest {
+    session_id: SessionId,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
+struct ConfirmedCancelResponse {
     outcome: String,
 }
 
-/// A prompt response and native execution are independent lifetimes. Claude
-/// can finish the former, then resume the latter on a background shell result.
-/// Keep terminal/startup states authoritative and never end a pending prompt
-/// merely because an earlier SDK turn's trailing idle arrived late.
-struct SessionActivity {
-    native_session_id: Option<String>,
-    prompt_status: Status,
-    prompt_failed: bool,
-    native_busy: bool,
-    /// Live background tasks the SDK counts as activity. Presentation only:
-    /// a long-lived background server must never hold the prompt queue.
-    background_tasks: u32,
-    /// The SDK's own level, before subagents are folded in.
-    native_background_tasks: u32,
-    /// Subagents whose work is in progress. A subagent can outlive the
-    /// prompt that launched it; while it works, the session is not settled.
-    working_subagents: u32,
-}
-
-impl Default for SessionActivity {
-    fn default() -> Self {
-        Self {
-            native_session_id: None,
-            prompt_status: Status::Starting,
-            prompt_failed: false,
-            native_busy: false,
-            background_tasks: 0,
-            native_background_tasks: 0,
-            working_subagents: 0,
-        }
-    }
-}
-
-impl SessionActivity {
-    /// The reported background level. The SDK may already count a
-    /// subagent's task, so the two levels are not added.
-    fn reported_background_tasks(&self) -> u32 {
-        self.native_background_tasks.max(self.working_subagents)
-    }
-
-    fn status(&self) -> Status {
-        if self.prompt_status == Status::Running && !self.prompt_failed && self.native_busy {
-            Status::Busy
-        } else {
-            self.prompt_status
-        }
-    }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
+struct SteeringResponse {
+    outcome: String,
 }
 
 /// Per-session client state shared by the connection's handler closures and the
@@ -3837,36 +3804,6 @@ fn handle_native_cycle(state: &ClientState, notif: &ClaudeSdkMessageNotification
         .set_native_cycle(&state.session_id, cycle.as_deref());
 }
 
-/// The SDK replaces its whole live background-task set on every membership
-/// change. Ambient tasks (housekeeping, live-update watchers) are excluded by
-/// the SDK's own contract; a Monitor or backgrounded shell the agent waits on
-/// is activity.
-fn handle_native_background_tasks(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    let Some(tasks) = notif.message["tasks"].as_array() else {
-        return;
-    };
-    let count = tasks
-        .iter()
-        .filter(|task| task["ambient"].as_bool() != Some(true))
-        .count();
-    let count = u32::try_from(count).unwrap_or(u32::MAX);
-    let mut activity = state.activity.lock();
-    if activity.native_session_id.as_deref() != Some(notif.session_id.as_str()) {
-        return;
-    }
-    activity.native_background_tasks = count;
-    report_background_tasks(state, &mut activity);
-}
-
-/// Publish the combined background level when it changed.
-fn report_background_tasks(state: &ClientState, activity: &mut SessionActivity) {
-    let count = activity.reported_background_tasks();
-    if activity.background_tasks != count {
-        activity.background_tasks = count;
-        state.sink.set_background_tasks(&state.session_id, count);
-    }
-}
-
 fn visible_config_options(
     state: &ClientState,
     mut options: serde_json::Value,
@@ -4887,16 +4824,34 @@ async fn run_session(
                         && !state.sink.session_is_managed_read_only(&session_id)
                     {
                         state.sink.set_active_turn_nonce(&session_id, None);
-                        state
-                            .prompt_cancellation
-                            .send_modify(|generation| *generation = generation.wrapping_add(1));
-                        if connection
-                            .send_notification(CancelNotification::new(acp_id))
-                            .is_ok()
+                        if state.provider_id == "antigravity"
+                            && cmid.starts_with("subagent-cancel-")
                         {
-                            "cancel_requested"
+                            let request = connection
+                                .send_request(ConfirmedCancelRequest { session_id: acp_id })
+                                .block_task();
+                            match tokio::time::timeout(Duration::from_secs(5), request).await {
+                                Ok(Ok(reply)) if reply.outcome == "delivered" => "delivered",
+                                Ok(Ok(reply)) if reply.outcome == "not_delivered" => {
+                                    "not_delivered"
+                                }
+                                Ok(Err(error)) if error.code == ErrorCode::METHOD_NOT_FOUND => {
+                                    "not_delivered"
+                                }
+                                _ => "unknown",
+                            }
                         } else {
-                            "unknown"
+                            state
+                                .prompt_cancellation
+                                .send_modify(|generation| *generation = generation.wrapping_add(1));
+                            if connection
+                                .send_notification(CancelNotification::new(acp_id))
+                                .is_ok()
+                            {
+                                "cancel_requested"
+                            } else {
+                                "unknown"
+                            }
                         }
                     } else {
                         "not_delivered"

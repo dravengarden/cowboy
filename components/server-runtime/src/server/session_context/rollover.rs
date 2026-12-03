@@ -117,6 +117,7 @@ fn ordinary(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
     !meta.system
         && !meta.closing
         && meta.agent_session_id.is_some()
+        && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
         && meta.background_tasks == 0
         && !state.hub.is_managed_child(&meta.id)
         && state.hub.session_fork(&meta.id).is_none()

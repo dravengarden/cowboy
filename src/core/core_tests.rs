@@ -4361,6 +4361,7 @@ fn provider_reload_fixture() -> (Hub, SessionMeta) {
     });
     hub.set_agent_session_id("provider-reload", "native-thread".to_owned());
     hub.set_status("provider-reload", Status::Running, None);
+    hub.set_background_tasks("provider-reload", 0);
     hub.set_config_preference(
         "provider-reload",
         "model".to_owned(),

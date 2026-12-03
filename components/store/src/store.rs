@@ -60,8 +60,10 @@ mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
+mod session_trash;
 pub mod subagents;
 pub mod swarms;
+pub mod worker_tasks;
 pub mod workflows;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,

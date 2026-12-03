@@ -35,15 +35,23 @@ async function acknowledgeCall(connection, cowboyAck) {
 }
 
 export class Extensions {
-  constructor({ tools = [], instructions = "", guidance = [], capabilities = {} } = {}) {
+  constructor(
+    { tools = [], instructions = "", guidance = [], capabilities = {} } = {},
+    { memoryServer } = {},
+  ) {
     this.listed = [];
     this.routes = new Map();
     for (const tool of Array.isArray(tools) ? tools : []) {
       if (!TOOL_NAME.test(tool?.name ?? "") || this.routes.has(tool.name)) continue;
-      this.routes.set(tool.name, {
-        server: String(tool.server ?? "cowboy"),
-        tool: String(tool.tool ?? tool.name),
-      });
+      const server = typeof tool.server === "string" ? tool.server : "";
+      const origin =
+        tool.origin ??
+        (server === "cowboy"
+          ? "cowboy_core"
+          : memoryServer && server === memoryServer
+            ? "cowboy_memory"
+            : "user_mcp");
+      this.routes.set(tool.name, { server, tool: String(tool.tool ?? tool.name), origin });
       this.listed.push({
         name: tool.name,
         description: typeof tool.description === "string" ? tool.description : "",
@@ -97,9 +105,7 @@ export class Extensions {
   isCoreTool(name) {
     const route = this.routes.get(name);
     if (!route) return false;
-    return (
-      route.server === "cowboy" || route.server === "matrix" || route.tool.startsWith("memory_")
-    );
+    return route.origin === "cowboy_core" || route.origin === "cowboy_memory";
   }
 
   /** Whether startup capabilities should be refreshed from a live `cowboy_status` call. */
@@ -262,13 +268,14 @@ export class Extensions {
    * binding the session requires failed to start) is thrown: the session
    * must not start without it, as Claude and Codex refuse to.
    */
-  static async open(connection) {
+  static async open(connection, options) {
     return new Extensions(
       (await connection.call(
         "cowboy/extensions",
         { ackProtocol: ACK_PROTOCOL_VERSION },
         { timeoutMs: EXTENSIONS_DISCOVERY_TIMEOUT_MS },
       )) ?? {},
+      options,
     );
   }
 

@@ -78,13 +78,26 @@ pub(super) fn publish_subagents(state: &ClientState, snapshots: Vec<serde_json::
     if snapshots.is_empty() {
         return;
     }
-    for update in snapshots {
-        state.sink.push(&state.session_id, Event::Update { update });
-    }
     let working = state.subagents.lock().working();
     let mut activity = state.activity.lock();
     activity.working_subagents = working;
+    for update in &snapshots {
+        if let Some(owner) = update["sessionId"].as_str() {
+            let pins = match (update["state"].as_str(), update["reporting"].as_bool()) {
+                (Some("running" | "requires_action"), Some(true)) => Some(1),
+                (Some("idle" | "failed" | "killed" | "cancelled" | "stopped"), _) => Some(0),
+                _ => None,
+            };
+            activity
+                .pins
+                .observe(owner, super::background_pins::Source::TierASubagent, pins);
+        }
+    }
     report_background_tasks(state, &mut activity);
+    drop(activity);
+    for update in snapshots {
+        state.sink.push(&state.session_id, Event::Update { update });
+    }
 }
 
 pub(super) fn track_permission_tool(

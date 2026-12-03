@@ -503,6 +503,7 @@ impl Hub {
         if s.meta.status != Status::Running
             || s.in_flight
             || !s.queue.is_empty()
+            || s.worker_background.worker_pins() != Some(0)
             || s.meta.background_tasks > 0
         {
             return Err("session is active or has queued work".to_owned());

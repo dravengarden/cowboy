@@ -274,11 +274,14 @@ impl BridgeState {
     }
 
     /// The attached session whose subagent `child` the client was told about.
-    fn subagent_parent(&self, child: &str) -> Option<String> {
+    fn subagent_parent(
+        &self,
+        child: &str,
+    ) -> Option<(String, Option<crate::store::subagents::SubagentStopTarget>)> {
         self.sessions
             .iter()
             .find(|(_, cached)| cached.attached && cached.subagents.knows(child))
-            .map(|(session_id, _)| session_id.clone())
+            .map(|(session_id, cached)| (session_id.clone(), cached.subagents.stop_target(child)))
     }
 
     /// Adopt the daemon's authoritative session list. A session that left the
@@ -894,10 +897,15 @@ async fn run_acp_server(
                 // A subagent client stops one subagent by cancelling its
                 // child session; Cowboy addresses it through its parent.
                 let parent = cancel_bridge.state.lock().subagent_parent(session_id);
-                if let Some(parent) = parent {
+                if let Some((parent, expected_target)) = parent {
+                    let operation_id = expected_target
+                        .as_ref()
+                        .map(|_| uuid::Uuid::new_v4().to_string());
                     cancel_bridge.send_command(Inbound::CancelSubagent {
                         session_id: parent,
                         subagent_session_id: session_id.to_owned(),
+                        expected_target,
+                        operation_id,
                     })?;
                     return Ok(());
                 }
@@ -1969,6 +1977,8 @@ impl Bridge {
             } => self.fail_prompt(&session_id, &cmid, message),
             Outbound::BootstrapComplete
             | Outbound::SessionUpdated { .. }
+            | Outbound::SessionTasksUpdated { .. }
+            | Outbound::SessionTaskOutputAvailable { .. }
             | Outbound::SessionRemoved { .. }
             | Outbound::AuthSession { .. }
             | Outbound::ClientCapacity { .. }
@@ -2401,6 +2411,8 @@ fn apply_bootstrap_outbound(state: &Arc<Mutex<BridgeState>>, outbound: Outbound)
         }
         Outbound::Event { .. }
         | Outbound::SessionUpdated { .. }
+        | Outbound::SessionTasksUpdated { .. }
+        | Outbound::SessionTaskOutputAvailable { .. }
         | Outbound::SessionRemoved { .. }
         | Outbound::BootstrapComplete
         | Outbound::AuthSession { .. }
@@ -2920,6 +2932,23 @@ mod tests {
             owner_username: None,
             trashed_at_ms: None,
         }
+    }
+
+    #[test]
+    fn antigravity_plan_keeps_failed_and_skipped_steps_visible_in_v1() {
+        let (bridge, _) = fixture_bridge();
+        let update = serde_json::json!({
+            "sessionUpdate": "plan",
+            "entries": [
+                {"content": "[FAILED] Build", "priority": "medium", "status": "completed",
+                 "_meta": {"cowboy": {"step_status": "failed"}}},
+                {"content": "[SKIPPED] Deploy", "priority": "medium", "status": "completed",
+                 "_meta": {"cowboy": {"step_status": "skipped"}}}
+            ]
+        });
+        let notifications = bridge.client_updates("session", &update);
+        let projected = serde_json::to_value(&notifications[0]).unwrap();
+        assert_eq!(projected["update"], update);
     }
 
     #[test]
@@ -3645,8 +3674,8 @@ mod tests {
         assert!(bridge.state.lock().subagent_parent("child").is_none());
         bridge.client_updates("sess-1", &subagent_snapshot(1, "running"));
         assert_eq!(
-            bridge.state.lock().subagent_parent("child").as_deref(),
-            Some("sess-1")
+            bridge.state.lock().subagent_parent("child"),
+            Some(("sess-1".into(), None))
         );
         // The detached thread no longer owns its subagents.
         bridge.state.lock().detach_session("sess-1");

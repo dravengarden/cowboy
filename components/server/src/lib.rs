@@ -40,6 +40,8 @@ mod cli_tests;
 mod controller_policy_tests;
 #[cfg(test)]
 mod plugin_catalog_tests;
+#[cfg(test)]
+mod session_task_stop_tests;
 
 /// Register the server entry points the shared CLI and supervisor call.
 pub fn install_controller_hooks() {

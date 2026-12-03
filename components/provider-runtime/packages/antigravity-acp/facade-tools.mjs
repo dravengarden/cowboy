@@ -262,7 +262,10 @@ export const TOOLS = [
             type: "object",
             properties: {
               step: { type: "string" },
-              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+              status: {
+                type: "string",
+                enum: ["pending", "in_progress", "completed", "skipped", "failed"],
+              },
             },
             required: ["step", "status"],
             additionalProperties: false,
@@ -565,6 +568,9 @@ export function applyAgyToolBudget(baseTools, extTools, extensions) {
   let usedBytes = 0;
   for (const tool of out) {
     usedBytes += Buffer.byteLength(JSON.stringify(tool), "utf8") + AGY_TOOL_OVERHEAD_BYTES;
+  }
+  if (out.length > AGY_MCP_MAX_TOOLS || usedBytes > AGY_MCP_TOOL_BUDGET_BYTES) {
+    throw new ToolError("Mandatory Antigravity MCP tools exceed the supported tool budget.");
   }
   for (const tool of priority2) {
     if (out.length >= AGY_MCP_MAX_TOOLS) break;

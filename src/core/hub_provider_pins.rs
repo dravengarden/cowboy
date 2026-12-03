@@ -693,7 +693,10 @@ fn validate_provider_reload_session(
             "a saved native session is required to reload a new Provider version".to_owned(),
         );
     }
-    if automatic && session.meta.background_tasks > 0 {
+    if automatic
+        && session.meta.status != Status::Exited
+        && session.worker_background.worker_pins() != Some(0)
+    {
         return Err("session has background work in progress".to_owned());
     }
     session
