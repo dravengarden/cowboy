@@ -221,6 +221,8 @@ async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Prom
 function PerformancePilotProbe(): React.JSX.Element {
   const { performanceMonitor } = useServices();
   return <span hidden data-performance-pilot={String(performanceMonitor.enabled)} />;
+}
+
 const HISTORY_TOOL_ROWS = 45;
 
 function windowedTimeline(sessionId: string): Envelope[] {
