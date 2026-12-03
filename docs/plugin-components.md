@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Codex 3.6.61 changes only its Plugin source on component release 3.178.0: the
+`cowboy-prompt-suggestions` codex-acp delta offers a per-session
+`prompt-suggestions` option, so the predicted next prompt and its extra
+high-effort sample can be switched off in Run configuration
+([Codex runtime notes](../plugins/codex/runtime/README.md)).
+
 Zed 1.39.11 changes only its Plugin source on component release 3.121.0: the
 adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
