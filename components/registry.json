@@ -52179,7 +52179,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:68b985d72bc6aa1a51971175dce5606ab6da178a9d096a0ed181aa95c9728cbf"
+            "source_digest": "sha256:f0722cefcc38a4e4b90e3730aa6c6ce9576ca13aabeafe3688f3b0079a609426"
           },
           "claude-deepseek": {
             "component_release": "3.181.0",
