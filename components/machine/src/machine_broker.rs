@@ -7765,6 +7765,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: true,
             memory_recall: false,
+            experiment: None,
         });
         broker
             .sessions

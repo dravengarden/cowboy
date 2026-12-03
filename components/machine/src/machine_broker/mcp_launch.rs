@@ -269,7 +269,7 @@ pub(super) fn declare(
 ) {
     if reported && let Some(declared) = sessions.get(&session.session_id) {
         if session.extensions.is_none() {
-            session.extensions = declared.extensions;
+            session.extensions = declared.extensions.clone();
         }
         // Never let a stale worker report clear or alter Controller's
         // trusted launch policy.
@@ -336,7 +336,7 @@ impl Broker {
         &self,
         session: &StartSession,
     ) -> Result<Option<String>> {
-        let Some(switches) = session.extensions else {
+        let Some(switches) = session.extensions.clone() else {
             return Ok(None);
         };
         let written = match self.args.call_context_root.clone() {
@@ -470,6 +470,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         });
         assert!(super::relaunchable(&session));
     }

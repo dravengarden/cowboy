@@ -25,8 +25,77 @@ pub const STATUS_DESCRIPTION: &str = "This Cowboy session in one call: status, q
 
 pub const READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index' for on-demand APIs, or code: the body of async ({cowboy}) => { CODE }. Await calls, return selected JSON. TS/JS; no network/files; 16 calls, result16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1. Errors have .code.";
 
-/// Short server instructions, sent once at MCP initialization.
+/// Short server instructions, sent once at MCP initialization (`v1_current`).
 pub const INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Compose reads in one cowboy_read; discover domain help only when needed and reuse its revision. cowboy_status needs no program.";
+
+/// Compact server instructions for `v2_compact` launch-descriptor profile.
+pub const V2_COMPACT_INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Batch help in one call (help:'calls,review' or exact help:'review.start'); pass {chars:12000,compact:true} to calls.result to avoid pagination; cowboy_status needs no program.";
+
+pub const V2_COMPACT_READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: async ({cowboy}) => { CODE }. TS/JS; <=16 calls, <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LaunchProfile {
+    profile: Option<String>,
+    catalog_digest: Option<String>,
+    min_shim_version: Option<String>,
+}
+
+impl LaunchProfile {
+    fn is_v2_compact(&self) -> bool {
+        self.profile.as_deref() == Some("v2_compact")
+    }
+
+    fn validate_shim_version(&self) -> bool {
+        let Some(min_ver) = self.min_shim_version.as_deref() else {
+            return true;
+        };
+        let Ok(required) = semver::Version::parse(min_ver) else {
+            return false;
+        };
+        let Ok(current) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return true;
+        };
+        current >= required
+    }
+}
+
+/// Resolve the immutable Cowboy MCP launch profile directly from the
+/// authenticated `COWBOY_CALL_CONTEXT` or `COWBOY_SESSION_EXTENSIONS`
+/// descriptor prepared BEFORE `cowboy mcp` starts — never waiting on
+/// `AgentStatus` so `tools/list` and `instructions` remain deterministic across
+/// gateway startup delays or reconnects.
+fn launch_profile_from_descriptors() -> LaunchProfile {
+    if let Ok(w) = wiring()
+        && w.cowboy_mcp_profile().is_some()
+    {
+        return LaunchProfile {
+            profile: w.cowboy_mcp_profile().map(str::to_owned),
+            catalog_digest: w.catalog_digest().map(str::to_owned),
+            min_shim_version: w.min_shim_version().map(str::to_owned),
+        };
+    }
+    if let Some(ext_path) = std::env::var_os("COWBOY_SESSION_EXTENSIONS")
+        && ext_path != "disabled"
+        && std::path::Path::new(&ext_path).is_absolute()
+        && let Ok(bytes) = std::fs::read(&ext_path)
+        && bytes.len() <= 65_536
+        && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(cm) = val.get("cowboy_mcp").and_then(Value::as_object)
+    {
+        return LaunchProfile {
+            profile: cm.get("profile").and_then(Value::as_str).map(str::to_owned),
+            catalog_digest: cm
+                .get("catalog_digest")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            min_shim_version: cm
+                .get("min_shim_version")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+    }
+    LaunchProfile::default()
+}
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SDK_URI: &str = "cowboy://sdk/v1";
@@ -45,7 +114,12 @@ pub struct McpArgs {
 
 mod binding;
 
-fn tools(actions: bool) -> Value {
+fn tools(actions: bool, v2_compact: bool) -> Value {
+    let read_desc = if v2_compact {
+        V2_COMPACT_READ_DESCRIPTION
+    } else {
+        READ_DESCRIPTION
+    };
     let mut tools = json!([
         {
             "name": "cowboy_status",
@@ -55,7 +129,7 @@ fn tools(actions: bool) -> Value {
         },
         {
             "name": "cowboy_read",
-            "description": READ_DESCRIPTION,
+            "description": read_desc,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -90,7 +164,7 @@ fn tools(actions: bool) -> Value {
     tools
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Surface {
     enabled: bool,
     actions: bool,
@@ -100,6 +174,7 @@ struct Surface {
     subagents_worktrees: bool,
     swarm_enabled: bool,
     workflows_enabled: bool,
+    launch_profile: LaunchProfile,
 }
 
 impl From<bool> for Surface {
@@ -113,6 +188,7 @@ impl From<bool> for Surface {
             subagents_worktrees: false,
             swarm_enabled: false,
             workflows_enabled: false,
+            launch_profile: LaunchProfile::default(),
         }
     }
 }
@@ -130,13 +206,23 @@ async fn available() -> Surface {
     if !std::path::Path::new(&path).is_absolute() {
         return Surface::default();
     }
+    let launch_profile = launch_profile_from_descriptors();
+    if !launch_profile.validate_shim_version() {
+        return Surface::default();
+    }
     let context = match wiring() {
         Ok(context) => context,
-        Err("context_unavailable") => return Surface::from(true),
+        Err("context_unavailable") => {
+            let mut s = Surface::from(true);
+            s.launch_profile = launch_profile;
+            return s;
+        }
         Err(_) => return Surface::default(),
     };
     let reply = exchange(context, Action::AgentStatus {}, 0).await;
-    startup_surface(&reply)
+    let mut s = startup_surface(&reply);
+    s.launch_profile = launch_profile;
+    s
 }
 
 fn startup_surface(reply: &Value) -> Surface {
@@ -150,6 +236,7 @@ fn startup_surface(reply: &Value) -> Surface {
             subagents_worktrees: reply["subagents"]["worktrees"] == true,
             swarm_enabled: reply["swarm"]["enabled"] == true,
             workflows_enabled: reply["workflows"]["enabled"] == true,
+            launch_profile: LaunchProfile::default(),
         }
     } else if matches!(
         reply["error"]["code"].as_str(),
@@ -173,12 +260,12 @@ fn action(name: &str, arguments: &Value) -> Result<Action, String> {
     let mut tagged = arguments;
     if name == "cowboy_read" && tagged.get("help").is_some() {
         let topic = help_topic(&tagged).ok_or(HELP_USAGE)?;
-        // Dotted operation names ("review.start") resolve to their topic in
-        // the Controller; the charset still keeps the topic a plain literal.
+        // Dotted operation names ("review.start") and comma-batched topics
+        // ("calls,review") resolve in the Controller; the charset keeps literals safe.
         if !topic
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-            || topic.len() > 64
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b',')
+            || topic.len() > 96
         {
             return Err("invalid help topic; help:'index' lists the topics".into());
         }
@@ -316,39 +403,57 @@ async fn handle(
         subagents_worktrees,
         swarm_enabled,
         workflows_enabled,
+        launch_profile,
     } = surface.into();
+    let v2_compact = launch_profile.is_v2_compact();
     match method {
         "initialize" => {
             let requested = params.get("protocolVersion").and_then(Value::as_str);
             let version = requested
                 .filter(|version| PROTOCOL_VERSIONS.contains(version))
                 .unwrap_or(PROTOCOL_VERSIONS[0]);
+            let instructions = if !enabled {
+                ""
+            } else if v2_compact {
+                V2_COMPACT_INSTRUCTIONS
+            } else {
+                INSTRUCTIONS
+            };
+            let mut experimental = json!({
+                "cowboyCommands": {"enabled": commands},
+                "cowboyOrchestrator": {"accepted": orchestrator_accepted},
+                "cowboySubagents": {
+                    "enabled": subagents_enabled,
+                    "worktrees": subagents_worktrees
+                },
+                "cowboySwarm": {
+                    "enabled": swarm_enabled
+                },
+                "cowboyWorkflows": {
+                    "enabled": workflows_enabled
+                }
+            });
+            if let Some(profile) = launch_profile.profile.as_deref() {
+                experimental["cowboyMcpProfile"] = json!({
+                    "profile": profile,
+                    "catalog_digest": launch_profile.catalog_digest,
+                });
+            }
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {
                     "tools": {},
                     "resources": {},
-                    "experimental": {
-                        "cowboyCommands": {"enabled": commands},
-                        "cowboyOrchestrator": {"accepted": orchestrator_accepted},
-                        "cowboySubagents": {
-                            "enabled": subagents_enabled,
-                            "worktrees": subagents_worktrees
-                        },
-                        "cowboySwarm": {
-                            "enabled": swarm_enabled
-                        },
-                        "cowboyWorkflows": {
-                            "enabled": workflows_enabled
-                        }
-                    }
+                    "experimental": experimental,
                 },
                 "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": if enabled { INSTRUCTIONS } else { "" },
+                "instructions": instructions,
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": if enabled { tools(actions) } else { json!([]) }})),
+        "tools/list" => {
+            Ok(json!({"tools": if enabled { tools(actions, v2_compact) } else { json!([]) }}))
+        }
         "resources/list" => Ok(json!({"resources": if enabled {
             json!([{"uri": SDK_URI, "name": "Cowboy agent SDK", "mimeType": "text/typescript"}])
         } else {
@@ -552,6 +657,7 @@ async fn serve_io(
             result??;
         }
         let output = std::sync::Arc::clone(&output);
+        let surface = surface.clone();
         tasks.spawn(async move {
             let reply = match handle(&method, &params, surface).await {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -820,8 +926,9 @@ mod tests {
             subagents_worktrees: false,
             swarm_enabled: false,
             workflows_enabled: false,
+            launch_profile: LaunchProfile::default(),
         };
-        let init_old = handle("initialize", &json!({}), old).await.unwrap();
+        let init_old = handle("initialize", &json!({}), old.clone()).await.unwrap();
         assert_eq!(
             init_old["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
             false
@@ -886,7 +993,9 @@ mod tests {
             init_cmd["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
             true
         );
-        let list = handle("tools/list", &Value::Null, old).await.unwrap();
+        let list = handle("tools/list", &Value::Null, old.clone())
+            .await
+            .unwrap();
         assert_eq!(list["tools"].as_array().unwrap().len(), 2);
         let modern = handle("tools/list", &Value::Null, true).await.unwrap();
         assert_eq!(modern["tools"].as_array().unwrap().len(), 4);
@@ -1010,5 +1119,43 @@ mod tests {
                     if action == name && operation == "move-1"
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn launch_descriptor_v2_compact_profile_survives_gateway_outage_and_comma_help() {
+        let mut surface = Surface::from(true);
+        surface.launch_profile = LaunchProfile {
+            profile: Some("v2_compact".to_owned()),
+            catalog_digest: Some("sha256:digest123".to_owned()),
+            min_shim_version: Some("0.1.0".to_owned()),
+        };
+        assert!(surface.launch_profile.validate_shim_version());
+
+        let init = handle(
+            "initialize",
+            &json!({"protocolVersion":"2025-06-18"}),
+            surface.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(init["instructions"], V2_COMPACT_INSTRUCTIONS);
+        assert_eq!(
+            init["capabilities"]["experimental"]["cowboyMcpProfile"]["profile"],
+            "v2_compact"
+        );
+        let listed = handle("tools/list", &json!({}), surface).await.unwrap();
+        let read_tool = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "cowboy_read")
+            .unwrap();
+        assert_eq!(read_tool["description"], V2_COMPACT_READ_DESCRIPTION);
+
+        // Comma-batched help topic passes validation cleanly.
+        assert!(matches!(
+            action("cowboy_read", &json!({"help": "calls,review"})),
+            Ok(Action::AgentRead { code, .. }) if code.contains("calls,review")
+        ));
     }
 }

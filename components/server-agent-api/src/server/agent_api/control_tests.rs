@@ -904,3 +904,225 @@ fn agent_api_rejects_wrap_up_delivery_for_peer_and_automation_callers() {
     assert!(crate::wrap_up::is_antigravity_provider("antigravity"));
     assert!(!crate::wrap_up::is_antigravity_provider("codex"));
 }
+
+#[tokio::test]
+async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_and_respects_route_auth()
+ {
+    use crate::store::experiments::{
+        ArmOverrides, ArmRole, ArmSpec, CommitProposalInput, CowboyMcpOverride,
+        CreateProposalInput, EndpointReadiness, ExperimentActorKind, ExperimentLayer,
+        ExperimentPolicyFloors, ExperimentSpec, GuardrailsSpec, PlannedCell, PreregistrationSpec,
+        ProposalAction, SessionEnrollmentInput, TargetingSpec,
+    };
+
+    // Route classification: reads are Product, writes require ProductOperator.
+    assert!(
+        route_permission(
+            "experiments.list",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Viewer,
+            },
+            &Method::GET,
+            "/api/experiments",
+        )
+        .is_ok()
+    );
+    assert!(
+        route_permission(
+            "experiments.pause",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Viewer,
+            },
+            &Method::POST,
+            "/api/experiments/exp-1/pause",
+        )
+        .is_err()
+    );
+    assert!(
+        route_permission(
+            "experiments.pause",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Operator,
+            },
+            &Method::POST,
+            "/api/experiments/exp-1/pause",
+        )
+        .is_ok()
+    );
+
+    // Transitive anti-self-promotion check across parent -> forked child -> grandchild.
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let owner = "0123456789abcdef0123456789abcdef";
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: owner.into(),
+            username: "owner".into(),
+            password_algo: "fixture".into(),
+            password_hash: "unused".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let floors = ExperimentPolicyFloors::default();
+    let spec = ExperimentSpec {
+        schema: 1,
+        id: "anti-self-promo-test".into(),
+        name: "Anti self promo".into(),
+        description: String::new(),
+        layer: ExperimentLayer::CowboyMcp,
+        seed: "seed".into(),
+        allocation_mode: Default::default(),
+        targeting: TargetingSpec::default(),
+        preregistration: PreregistrationSpec {
+            primary_metric: "mcp_calls_per_session".into(),
+            primary_direction: Default::default(),
+            min_relative_gain: 0.10,
+            planned_cells: vec![PlannedCell {
+                provider: "codex".into(),
+                model: "*".into(),
+            }],
+            horizon_days: 7,
+            min_sessions_per_arm: 20,
+            min_sessions_per_cell_arm: 10,
+            non_inferiority_margin: 0.05,
+            monitoring_mode: Default::default(),
+        },
+        arms: vec![
+            ArmSpec {
+                id: "control".into(),
+                role: ArmRole::Control,
+                weight_bps: 5_000,
+                overrides: ArmOverrides {
+                    cowboy_mcp: Some(CowboyMcpOverride {
+                        profile: "v1_current".into(),
+                        features: Default::default(),
+                        min_shim_version: None,
+                    }),
+                    ..Default::default()
+                },
+            },
+            ArmSpec {
+                id: "v2_compact".into(),
+                role: ArmRole::Treatment,
+                weight_bps: 5_000,
+                overrides: ArmOverrides {
+                    cowboy_mcp: Some(CowboyMcpOverride {
+                        profile: "v2_compact".into(),
+                        features: Default::default(),
+                        min_shim_version: None,
+                    }),
+                    ..Default::default()
+                },
+            },
+        ],
+        guardrails: GuardrailsSpec::default(),
+    };
+    let created = store
+        .create_experiment(
+            owner,
+            &spec,
+            floors,
+            ExperimentActorKind::Cli,
+            None,
+            r#"{"user":"owner"}"#,
+            None,
+            "init",
+        )
+        .await
+        .unwrap();
+    let prop = store
+        .create_experiment_proposal(&CreateProposalInput {
+            proposal_id: "prop-start-anti".into(),
+            experiment_id: created.id.clone(),
+            owner_user_id: owner.into(),
+            expected_revision: created.revision,
+            spec_sha256: created.spec_sha256.clone(),
+            transition_action: ProposalAction::Start,
+            payload_json: "{}".into(),
+            proposer_kind: ExperimentActorKind::HumanUi,
+            proposer_session_id: None,
+            origin_principal_json: r#"{"user":"owner"}"#.into(),
+        })
+        .await
+        .unwrap();
+    store
+        .commit_experiment_proposal(&CommitProposalInput {
+            proposal_id: prop.proposal_id,
+            owner_user_id: owner.into(),
+            approver_kind: ExperimentActorKind::HumanUi,
+            operation_id: "op-start-anti".into(),
+            reason: "start".into(),
+            floors,
+        })
+        .await
+        .unwrap();
+
+    let hub = crate::core::Hub::new();
+    let mut enrolled_parent = fixture(&hub, "enrolled-parent", Some(owner), false);
+    enrolled_parent.machine_id = "hawk".into();
+    let _child = fixture(&hub, "child-of-enrolled", Some(owner), false);
+    let _grandchild = fixture(&hub, "grandchild-of-enrolled", Some(owner), false);
+    let _unrelated = fixture(&hub, "unrelated-sess", Some(owner), false);
+    hub.record_auth_parent("child-of-enrolled", "enrolled-parent", true);
+    hub.record_auth_parent("grandchild-of-enrolled", "child-of-enrolled", false);
+
+    let mut readiness = std::collections::BTreeMap::new();
+    readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+    readiness.insert("cowboy_mcp:v2_compact".into(), EndpointReadiness::ready());
+    let enrollment = SessionEnrollmentInput {
+        enabled: true,
+        endpoint_readiness: readiness,
+        ..Default::default()
+    };
+    let rows = store
+        .insert_session_with_enrollment(&enrolled_parent, Some(&enrollment))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    // Direct enrolled session is blocked.
+    let direct_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "enrolled-parent").unwrap();
+    assert!(
+        store
+            .any_session_enrolled_in_layer(&direct_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    // Transitive grandchild of enrolled session is ALSO blocked!
+    let grandchild_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "grandchild-of-enrolled").unwrap();
+    assert!(
+        store
+            .any_session_enrolled_in_layer(&grandchild_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    // Unrelated session is not blocked in CowboyMcp; enrolled session is not blocked in MatrixMcp.
+    let unrelated_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "unrelated-sess").unwrap();
+    assert!(
+        !store
+            .any_session_enrolled_in_layer(&unrelated_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .any_session_enrolled_in_layer(&grandchild_lineage, ExperimentLayer::MatrixMcp)
+            .await
+            .unwrap()
+    );
+}

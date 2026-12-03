@@ -183,6 +183,7 @@ export function MessageBubble({
   role,
   chunks,
   streaming,
+  previewLinks,
   origin,
   cmid,
   provider,
@@ -195,6 +196,7 @@ export function MessageBubble({
   /** When true, append a blinking caret after the last text chunk to signal
    *  the model is still producing. */
   streaming?: boolean;
+  previewLinks?: boolean;
   origin?: PromptOrigin | undefined;
   cmid?: string | undefined;
   provider: string;
@@ -240,7 +242,12 @@ export function MessageBubble({
   const lastChunkIdx = displayChunks.length - 1;
   const body = displayChunks.map((c, i) => (
     <div key={i} style={RELATIVE_STYLE}>
-      <ChunkView chunk={c} invert={mine && human} streaming={!!streaming && i === lastChunkIdx} />
+      <ChunkView
+        chunk={c}
+        invert={mine && human}
+        streaming={!!streaming && i === lastChunkIdx}
+        previewLinks={!!previewLinks && !mine && i === lastChunkIdx}
+      />
       {streaming && i === lastChunkIdx && c.type === "text" && (
         <StreamingCaret />
       )}
@@ -408,6 +415,28 @@ export function ToolCard({
 // the pinned, collapsible PlanDock above the composer (src/PlanDock.tsx), so the
 // task's progress stays in view without scrolling. See derive.ts `latestPlan`.
 
+type ItemViewProps = {
+  item: RenderItem;
+  sessionId: string;
+  /** The session's live status — a failed turn is only continuable while its
+   *  worker is still there (turnRecovery.ts). */
+  status: Status;
+  /** True when this item is the last assistant chunk-bearing item and the
+   *  session is still busy. Adds a blinking caret / dots accordingly. */
+  streaming?: boolean;
+  previewLinks?: boolean | undefined;
+  provider: string;
+  providerVersion?: string | undefined;
+  providerDigest?: string | undefined;
+  desktop: boolean;
+  selectedToolKey: string | null;
+  onOpenTool: (key: string) => void;
+  /** Background-task summaries for subagent and Call anchor rows. */
+  tasks?: Pick<BackgroundTasks, "byKey" | "callsObservedAt" | "unresolvedCalls"> | undefined;
+  stops?: ReadonlyMap<string, import("./useBackgroundTasks").StopState> | undefined; readOnly?: boolean;
+  forkPoint?: TurnForkPoint | undefined;
+};
+
 // `memo`'d: with `derive` memoized upstream, each item keeps a stable identity
 // across renders that don't change the timeline (e.g. scroll-threshold or
 // permission-sheet state). Without this, any such re-render would re-run the
@@ -416,6 +445,7 @@ export function ToolCard({
 export const ItemView = memo(function ItemView({
   item,
   streaming,
+  previewLinks,
   sessionId,
   status,
   provider,
@@ -428,30 +458,11 @@ export const ItemView = memo(function ItemView({
   stops,
   readOnly,
   forkPoint,
-}: {
-  item: RenderItem;
-  sessionId: string;
-  /** The session's live status — a failed turn is only continuable while its
-   *  worker is still there (turnRecovery.ts). */
-  status: Status;
-  /** True when this item is the last assistant chunk-bearing item and the
-   *  session is still busy. Adds a blinking caret / dots accordingly. */
-  streaming?: boolean;
-  provider: string;
-  providerVersion?: string | undefined;
-  providerDigest?: string | undefined;
-  desktop: boolean;
-  selectedToolKey: string | null;
-  onOpenTool: (key: string) => void;
-  /** Background-task summaries for subagent and Call anchor rows. */
-  tasks?: Pick<BackgroundTasks, "byKey" | "callsObservedAt" | "unresolvedCalls"> | undefined;
-  stops?: ReadonlyMap<string, import("./useBackgroundTasks").StopState> | undefined; readOnly?: boolean;
-  forkPoint?: TurnForkPoint | undefined;
-}): React.JSX.Element | null {
+}: ItemViewProps): React.JSX.Element | null {
   switch (item.kind) {
     case "message": {
       const isStreaming = !!streaming && item.role === "assistant";
-      const bubble = <MessageBubble role={item.role} chunks={item.chunks} streaming={isStreaming} origin={item.origin} cmid={item.cmid} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktop={desktop} />;
+      const bubble = <MessageBubble role={item.role} chunks={item.chunks} streaming={isStreaming} previewLinks={previewLinks ?? isStreaming} origin={item.origin} cmid={item.cmid} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktop={desktop} />;
       return <MessageWithActions item={item} sessionId={sessionId} streaming={isStreaming} desktop={desktop} readOnly={readOnly} forkPoint={readOnly ? undefined : forkPoint}>{bubble}</MessageWithActions>;
     }
     case "thought":

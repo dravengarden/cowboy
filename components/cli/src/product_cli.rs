@@ -19,6 +19,7 @@ use crate::core::{Inbound, Outbound, SessionMeta};
 
 pub mod accounts;
 pub mod automations;
+pub mod experiments;
 mod session_prompt;
 
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);

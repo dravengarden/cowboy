@@ -96,6 +96,7 @@ fn identity(
         session: meta.id,
         machine,
         workspace,
+        surface_id: None,
     })
 }
 
@@ -105,9 +106,39 @@ pub async fn handle(
     session_id: &str,
     request: Request,
 ) -> Response {
+    let started = std::time::Instant::now();
+    let req_is_mcp = request.is_mcp_path();
+    let req_path = request.path.clone();
+    let req_body = request.body.clone();
     match relay(state, machine_id, session_id, request).await {
-        Ok(response) => response,
+        Ok((response, bound_assignment)) => {
+            if req_is_mcp {
+                record_matrix_relay_telemetry(
+                    state,
+                    session_id,
+                    &req_path,
+                    &req_body,
+                    &response,
+                    bound_assignment.as_ref(),
+                    started.elapsed(),
+                )
+                .await;
+            }
+            response
+        }
         Err(reason) => {
+            if reason == "capability_fenced_safety" {
+                return Response {
+                    status: 403,
+                    body: r#"{"error":"capability_fenced_safety"}"#.to_owned(),
+                };
+            }
+            if reason == "surface_binding_mismatch" {
+                return Response {
+                    status: 403,
+                    body: r#"{"error":"surface_binding_mismatch"}"#.to_owned(),
+                };
+            }
             tracing::debug!(
                 machine = machine_id,
                 session = session_id,
@@ -119,14 +150,193 @@ pub async fn handle(
     }
 }
 
+async fn record_matrix_relay_telemetry(
+    state: &Arc<AppState>,
+    session_id: &str,
+    req_path: &str,
+    req_body: &str,
+    response: &Response,
+    bound_assignment: Option<&crate::store::experiments::SessionExperimentAssignmentRecord>,
+    elapsed: Duration,
+) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let meta = state.hub.session_info(session_id).map(|i| i.meta);
+    let provider = meta
+        .as_ref()
+        .map_or("other", |m| m.provider.as_str())
+        .to_owned();
+    let msg: serde_json::Value = serde_json::from_str(req_body).unwrap_or_default();
+    let rpc_method = msg["method"].as_str().unwrap_or("");
+    let (tool_name, mode, inner_op) = match rpc_method {
+        "initialize" | "tools/list" | "resources/list" | "server/discover" => (
+            "other".to_owned(),
+            crate::store::experiments::McpCallMode::Discovery,
+            "tools.list".to_owned(),
+        ),
+        "tools/call" => {
+            let tool = msg["params"]["name"].as_str().unwrap_or("other");
+            let mode = match tool {
+                "memory_read" => {
+                    if msg["params"]["arguments"]["help"].is_string() {
+                        crate::store::experiments::McpCallMode::Help
+                    } else {
+                        crate::store::experiments::McpCallMode::Code
+                    }
+                }
+                "memory_execute" => crate::store::experiments::McpCallMode::Execute,
+                "memory_receipt" => crate::store::experiments::McpCallMode::Receipt,
+                _ => crate::store::experiments::McpCallMode::Direct,
+            };
+            let op = match tool {
+                "memory_search" => "memory.search",
+                "memory_get" => {
+                    if msg["params"]["arguments"]["ids"].is_array() {
+                        "memory.get_batch"
+                    } else {
+                        "memory.get"
+                    }
+                }
+                "memory_put" => "memory.put",
+                "memory_forget" => "memory.forget",
+                "memory_read" => "memory.read",
+                _ => "other",
+            };
+            (tool.to_owned(), mode, op.to_owned())
+        }
+        _ => return,
+    };
+
+    if response.status == 200
+        && let Some(assign) = bound_assignment
+        && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
+    {
+        let _ = store
+            .mark_session_assignment_exposed(
+                &assign.session_id,
+                assign.session_created_at_ms,
+                &assign.experiment_id,
+            )
+            .await;
+    }
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session_created_at_ms = bound_assignment.map_or(0, |a| a.session_created_at_ms);
+    let rpc_id = msg["id"].to_string();
+    let event_id = crate::store::experiments::sha256_hex(&format!(
+        "matrix-relay:{session_id}:{req_path}:{rpc_method}:{rpc_id}:{now_ms}"
+    ))[..32]
+        .to_owned();
+    let resp_json: serde_json::Value = serde_json::from_str(&response.body).unwrap_or_default();
+    let is_error = response.status >= 400
+        || resp_json.get("error").is_some()
+        || resp_json
+            .pointer("/result/isError")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+    let truncated = response.body.contains("\"truncated\":true");
+    let help_topic = if mode == crate::store::experiments::McpCallMode::Help {
+        msg["params"]["arguments"]["help"]
+            .as_str()
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let fact = crate::store::experiments::ExperimentMcpCallFact {
+        session_id: session_id.to_owned(),
+        session_created_at_ms,
+        producer_kind: crate::store::experiments::McpProducerKind::MachineMemoryRelay,
+        event_id,
+        subagent_id: None,
+        occurred_at_ms: now_ms,
+        ingested_at_ms: now_ms,
+        provider,
+        model_bucket: "other".to_owned(),
+        server: crate::store::experiments::McpServerKind::Matrix,
+        tool_name,
+        mode,
+        inner_op,
+        inner_call_bucket: "1".to_owned(),
+        help_topic,
+        is_repeat_help: false,
+        is_paginated: false,
+        discovery_source: if mode == crate::store::experiments::McpCallMode::Discovery {
+            Some(crate::store::experiments::McpDiscoverySource::Live)
+        } else {
+            None
+        },
+        status: if is_error {
+            crate::store::experiments::McpCallStatus::Error
+        } else {
+            crate::store::experiments::McpCallStatus::Ok
+        },
+        error_code: is_error.then(|| "unavailable".to_owned()),
+        truncated,
+        response_bytes: i64::try_from(response.body.len()).unwrap_or(i64::MAX),
+        duration_ms: i64::try_from(elapsed.as_millis()).unwrap_or(0),
+        safety_flag: None,
+    };
+    crate::logs::wait_cache::record_mcp_call(&fact);
+    if bound_assignment.is_some() {
+        let _ = store
+            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
+            .await;
+    }
+}
+
 async fn relay(
     state: &Arc<AppState>,
     machine_id: &str,
     session_id: &str,
     request: Request,
-) -> Result<Response, &'static str> {
+) -> Result<
+    (
+        Response,
+        Option<crate::store::experiments::SessionExperimentAssignmentRecord>,
+    ),
+    &'static str,
+> {
     request.validate().map_err(|_| "invalid request")?;
-    let identity = identity(state, machine_id, session_id)?;
+    let mut identity = identity(state, machine_id, session_id)?;
+    let mut bound_assignment = None;
+    if request.is_mcp_path()
+        && let Some(store) = state.store.as_ref()
+    {
+        // Active safety fence check (C3): fail closed immediately on fenced Matrix experiments.
+        if let Ok(fences) = store
+            .active_safety_fences_for_session(
+                session_id,
+                crate::store::experiments::ExperimentLayer::MatrixMcp,
+            )
+            .await
+            && !fences.is_empty()
+        {
+            return Err("capability_fenced_safety");
+        }
+        // Session-bound surface enforcement (H6): reject mismatched MCP paths fail-closed.
+        if let Ok(assignments) = store.list_session_experiment_assignments(session_id).await
+            && let Some(assign) = assignments.into_iter().find(|a| {
+                a.layer == crate::store::experiments::ExperimentLayer::MatrixMcp
+                    && a.arm_id.is_some()
+            })
+        {
+            if let Ok(target) =
+                serde_json::from_str::<serde_json::Value>(&assign.resolved_target_json)
+            {
+                if let Some(expected_path) =
+                    target.get("mcp_path").and_then(serde_json::Value::as_str)
+                    && request.path != expected_path
+                {
+                    return Err("surface_binding_mismatch");
+                }
+                if let Some(sid) = target.get("surface_id").and_then(serde_json::Value::as_str) {
+                    identity.surface_id = Some(sid.to_owned());
+                }
+            }
+            bound_assignment = Some(assign);
+        }
+    }
     let home = state
         .service_config
         .get(&crate::config::schema::MEMORY_HOME_MACHINES)
@@ -170,5 +380,6 @@ async fn relay(
         None
     };
     state.extensions.memory.pending.lock().remove(&request_id);
-    response.ok_or("the memory home Machine did not answer")
+    let response = response.ok_or("the memory home Machine did not answer")?;
+    Ok((response, bound_assignment))
 }

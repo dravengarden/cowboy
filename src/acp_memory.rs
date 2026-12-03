@@ -102,6 +102,7 @@ impl Segment {
 
 pub struct AcpMemory {
     endpoint: String,
+    mcp_path: String,
     token: String,
     server: String,
     tools: bool,
@@ -234,8 +235,18 @@ impl AcpMemory {
         private_directory(&outbox)?;
         // Building a client without a provider panics; this is idempotent.
         let _ = rustls::crypto::ring::default_provider().install_default();
+        let mcp_path = match memory.get("mcp_path") {
+            None | Some(Value::Null) => "/mcp".to_owned(),
+            Some(Value::String(path))
+                if matches!(path.as_str(), "/mcp" | "/mcp/direct" | "/mcp/blitz") =>
+            {
+                path.clone()
+            }
+            Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
+        };
         let memory = Arc::new(Self {
             endpoint,
+            mcp_path,
             token: text(&relay["token"], "relay token")?,
             server: text(&memory["plugin"]["id"], "memory plugin")?,
             tools: memory["enable_tools"] == true,
@@ -268,12 +279,14 @@ impl AcpMemory {
             return Vec::new();
         }
         vec![McpServer::Http(
-            McpServerHttp::new(self.server.clone(), format!("{}/mcp", self.endpoint)).headers(
-                vec![HttpHeader::new(
-                    "Authorization",
-                    format!("Bearer {}", self.token),
-                )],
-            ),
+            McpServerHttp::new(
+                self.server.clone(),
+                format!("{}{}", self.endpoint, self.mcp_path),
+            )
+            .headers(vec![HttpHeader::new(
+                "Authorization",
+                format!("Bearer {}", self.token),
+            )]),
         )]
     }
 

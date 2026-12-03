@@ -1154,7 +1154,7 @@ fn build_kept_declaration(shared: &Shared, worker: &WorkerSnapshot) -> Option<St
         .declarations
         .lock()
         .get(&session.session_id)
-        .and_then(|old| old.extensions);
+        .and_then(|old| old.extensions.clone());
     session.extensions = current.or(session.extensions).or(declared);
     Some(session)
 }

@@ -438,7 +438,7 @@ async fn serve_axum(
     ));
 
     // Aborted together once the server stops serving.
-    let background_tasks = spawn_server_background_tasks(&state);
+    let background_tasks = spawn_background_tasks(&state);
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(
         listener,
@@ -458,9 +458,10 @@ async fn serve_axum(
     Ok(())
 }
 
-fn spawn_server_background_tasks(state: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
+fn spawn_background_tasks(state: &Arc<AppState>) -> [tokio::task::JoinHandle<()>; 17] {
     let adoption_state = Arc::clone(state);
-    vec![
+    // Aborted together once the server stops serving.
+    [
         tokio::spawn(session_provider_updates::run(Arc::clone(state))),
         tokio::spawn(execution::reconciler::run(Arc::clone(state))),
         tokio::spawn(run_generation_retention(Arc::clone(state))),
@@ -495,6 +496,12 @@ fn spawn_server_background_tasks(state: &Arc<AppState>) -> Vec<tokio::task::Join
         ),
         tokio::spawn(
             cowboy_server_runtime::server::workflows::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::experiments_api::run_guardrail_watcher(
                 Arc::clone(state),
                 state.shutdown.clone(),
             ),

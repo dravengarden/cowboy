@@ -231,6 +231,7 @@ export function SubagentConversation({
         </Box>
       )}
       <Transcript
+        key={timelineId}
         sessionId={timelineId}
         timeline={timeline}
         status={tone === "working" || tone === "waiting" ? "busy" : "running"}

@@ -79,6 +79,9 @@ pub enum Command {
     /// Author, validate, stage, inspect, and control Cowboy Automations.
     #[cfg(feature = "full")]
     Automation(crate::product_cli::automations::AutomationArgs),
+    /// Manage declarative session A/B experiments, approval proposals, and telemetry reports.
+    #[cfg(feature = "full")]
+    Experiments(crate::product_cli::experiments::ExperimentsArgs),
     /// Call any authenticated Cowboy HTTP route through this computer's login.
     #[cfg(feature = "full")]
     Api(crate::product_cli::ApiArgs),
@@ -156,6 +159,71 @@ mod composition_cli_tests {
                 "proposal.json"
             ])
             .is_err()
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn experiments_cli_parses_all_lifecycle_subcommands() {
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "apply", "spec.toml"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "list",
+                "--state",
+                "running",
+                "--layer",
+                "cowboy_mcp",
+                "--format",
+                "text",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["cowboy", "experiments", "show", "exp-1", "--revision", "2",])
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "report",
+                "exp-1",
+                "--mode",
+                "exploratory",
+                "--provider",
+                "codex",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "approve",
+                "prop-1",
+                "--operation",
+                "op-1",
+                "--reason",
+                "lgtm",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "reject", "prop-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "pause", "exp-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "fence", "exp-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "clear-fence", "exp-1"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "conclude",
+                "exp-1",
+                "--winner",
+                "v2_compact",
+            ])
+            .is_ok()
         );
     }
 }
@@ -276,6 +344,7 @@ impl Cli {
     ///
     /// Returns an error when command validation, startup, or the selected
     /// long-running service fails.
+    #[allow(clippy::too_many_lines)]
     #[cfg_attr(not(feature = "full"), allow(clippy::unused_async))]
     pub async fn run(self) -> anyhow::Result<()> {
         // Reqwest is deliberately provider-neutral. Install the one selected
@@ -312,6 +381,10 @@ impl Cli {
             Command::Account(args) => Box::pin(crate::product_cli::accounts::run(args)).await,
             #[cfg(feature = "full")]
             Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Experiments(args) => {
+                Box::pin(crate::product_cli::experiments::run(args)).await
+            }
             #[cfg(feature = "full")]
             Command::Api(args) => Box::pin(crate::product_cli::run_api(args)).await,
             #[cfg(feature = "full")]

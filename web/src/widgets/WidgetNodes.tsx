@@ -3,7 +3,6 @@
 // Inputs act only in a published widget (WidgetInputs.tsx); images draw only
 // when the Controller verified them (WidgetImages.tsx).
 
-import { lazy, Suspense } from "react";
 import {
   Alert,
   Box,
@@ -28,25 +27,10 @@ import { WidgetLinkText } from "./WidgetLinkText";
 import { WidgetTable } from "./WidgetTable";
 import { GalleryNode, ImageNode } from "./WidgetImages";
 import { ButtonNode, ChoiceNode } from "./WidgetInputs";
-import { WidgetApp } from "./WidgetApp";
 import { moreLabel, previewSlice, useWidgetMode } from "./widgetMode";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 
-// Full-DOM apps load their host only when a widget has one.
-const WidgetDomApp = lazy(() => import("./dom/WidgetDomApp"));
-const WidgetMcpApp = lazy(() => import("./dom/WidgetMcpApp"));
-
 const GAP = { xs: 0.5, sm: 1, md: 1.5, lg: 2.5 } as const;
-
-function Children({ nodes }: { nodes: ParsedNode[] }): React.JSX.Element {
-  return (
-    <>
-      {nodes.map((child, index) => (
-        <WidgetNode key={child.id ?? index} node={child} />
-      ))}
-    </>
-  );
-}
 
 function ListItems({ items, ordered }: { items: ListItem[]; ordered: boolean }): React.JSX.Element {
   const theme = useTheme();
@@ -86,7 +70,13 @@ function StepIcon({ state }: { state: Step["state"] }): React.JSX.Element {
 
 type Of<T extends ParsedNode["type"]> = Extract<ParsedNode, { type: T }>;
 
-function Card({ node }: { node: Of<"card"> }): React.JSX.Element {
+function Card({
+  node,
+  children,
+}: {
+  node: Of<"card">;
+  children?: React.ReactNode;
+}): React.JSX.Element {
   return (
     <Paper variant="outlined" sx={{ p: 1.5, display: "grid", gap: 1, minWidth: 0 }}>
       {node.title || node.status ? (
@@ -104,7 +94,7 @@ function Card({ node }: { node: Of<"card"> }): React.JSX.Element {
           {node.subtitle}
         </Typography>
       ) : null}
-      <Children nodes={node.children} />
+      {children}
       {node.actions?.length ? (
         <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
           {node.actions.map((action) => (
@@ -128,7 +118,13 @@ function WidgetStatus({
   return <StatusChip label={label} sx={color ? { color, borderColor: color } : {}} />;
 }
 
-function StackNode({ node }: { node: Of<"stack"> }): React.JSX.Element {
+function StackNode({
+  node,
+  children,
+}: {
+  node: Of<"stack">;
+  children?: React.ReactNode;
+}): React.JSX.Element {
   return (
     <Box
       data-widget-stack={node.direction ?? "column"}
@@ -155,12 +151,18 @@ function StackNode({ node }: { node: Of<"stack"> }): React.JSX.Element {
           : {}),
       }}
     >
-      <Children nodes={node.children} />
+      {children}
     </Box>
   );
 }
 
-function SectionNode({ node }: { node: Of<"section"> }): React.JSX.Element {
+function SectionNode({
+  node,
+  children,
+}: {
+  node: Of<"section">;
+  children?: React.ReactNode;
+}): React.JSX.Element {
   return (
     <Box
       component="details"
@@ -173,9 +175,7 @@ function SectionNode({ node }: { node: Of<"section"> }): React.JSX.Element {
       <Typography component="summary" variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>
         {node.title}
       </Typography>
-      <Box sx={{ display: "grid", gap: 1, pt: 0.5, minWidth: 0 }}>
-        <Children nodes={node.children} />
-      </Box>
+      <Box sx={{ display: "grid", gap: 1, pt: 0.5, minWidth: 0 }}>{children}</Box>
     </Box>
   );
 }
@@ -413,17 +413,7 @@ function AlertNode({ node }: { node: Of<"alert"> }): React.JSX.Element {
 }
 
 type Leaf = Of<
-  | "progress"
-  | "steps"
-  | "alert"
-  | "image"
-  | "gallery"
-  | "app"
-  | "dom_app"
-  | "mcp_app"
-  | "button"
-  | "choice"
-  | "unsupported"
+  "progress" | "steps" | "alert" | "image" | "gallery" | "button" | "choice" | "unsupported"
 >;
 
 /** Status, media and input nodes. */
@@ -439,20 +429,6 @@ function WidgetLeaf({ node }: { node: Leaf }): React.JSX.Element {
       return <ImageNode node={node} />;
     case "gallery":
       return <GalleryNode node={node} />;
-    case "app":
-      return <WidgetApp node={node} />;
-    case "dom_app":
-      return (
-        <Suspense fallback={null}>
-          <WidgetDomApp node={node} />
-        </Suspense>
-      );
-    case "mcp_app":
-      return (
-        <Suspense fallback={null}>
-          <WidgetMcpApp node={node} />
-        </Suspense>
-      );
     case "button":
       return <ButtonNode node={node} />;
     case "choice":
@@ -472,14 +448,20 @@ function WidgetLeaf({ node }: { node: Leaf }): React.JSX.Element {
   }
 }
 
-export function WidgetNode({ node }: { node: ParsedNode }): React.JSX.Element | null {
+export function WidgetNode({
+  node,
+  children,
+}: {
+  node: ParsedNode;
+  children?: React.ReactNode;
+}): React.JSX.Element | null {
   switch (node.type) {
     case "stack":
-      return <StackNode node={node} />;
+      return <StackNode node={node}>{children}</StackNode>;
     case "card":
-      return <Card node={node} />;
+      return <Card node={node}>{children}</Card>;
     case "section":
-      return <SectionNode node={node} />;
+      return <SectionNode node={node}>{children}</SectionNode>;
     case "divider":
       return <Divider />;
     case "text":

@@ -20,19 +20,22 @@ test("control center numeric shortcuts select one stable tab", () => {
       ["5", "info"],
       ["6", "logs"],
       ["7", "account"],
+      ["8", "experiments"],
     ],
   );
   assertEquals(controlCenterTabForShortcut("1"), "settings");
   assertEquals(controlCenterTabForShortcut("6"), "logs");
   assertEquals(controlCenterTabForShortcut("7"), "account");
+  assertEquals(controlCenterTabForShortcut("8"), "experiments");
   assertEquals(controlCenterTabForShortcut("x"), null);
 });
 
 test("control center bracket navigation wraps across tabs", () => {
-  assertEquals(adjacentControlCenterTab("settings", -1), "account");
+  assertEquals(adjacentControlCenterTab("settings", -1), "experiments");
   assertEquals(adjacentControlCenterTab("settings", 1), "notifications");
   assertEquals(adjacentControlCenterTab("logs", 1), "account");
-  assertEquals(adjacentControlCenterTab("account", 1), "settings");
+  assertEquals(adjacentControlCenterTab("account", 1), "experiments");
+  assertEquals(adjacentControlCenterTab("experiments", 1), "settings");
   assertEquals(adjacentControlCenterTab("account", -1), "logs");
 });
 

@@ -230,11 +230,13 @@ export function ChunkView({
   chunk,
   invert,
   streaming = false,
+  previewLinks = false,
 }: {
   chunk: ContentChunk;
   invert: boolean;
   /** This is the text the model is still producing. */
   streaming?: boolean;
+  previewLinks?: boolean;
 }): React.JSX.Element {
   if (chunk.type === "image") {
     return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} />;
@@ -247,7 +249,7 @@ export function ChunkView({
   // scrolls sideways only when it really overflows (`hasHorizontalScroller`
   // then gives that pan to the block; prose still drives the drawer). The
   // live row window bounds how many such scrollers the peek carries.
-  return <Markdown text={chunk.text} invert={invert} streaming={streaming} />;
+  return <Markdown text={chunk.text} invert={invert} streaming={streaming} previewLinks={previewLinks} />;
 }
 
 // A user-message body that collapses when it's very tall — a pasted log / big

@@ -1,5 +1,7 @@
 # Widget apps, phase C: MCP Apps from bound Plugin servers
 
+> Historical design. Executable widgets have retired. See [JSON-only widget rendering](widgets.md#json-only-widget-rendering).
+
 Status: design revision 5 (2026-11-11); steps 1-3 implemented and macOS
 Google Chrome ≥ 157 admitted (§9.1); step 4 open (§10). It replaces the
 direction recorded in [`widget-apps-dom.md`](widget-apps-dom.md) §10 and the

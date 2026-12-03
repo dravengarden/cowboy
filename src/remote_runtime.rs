@@ -4802,6 +4802,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         });
         runtime.ensure(session.clone());
         assert!(!runtime.shared.declarations.lock().contains_key("s"));
@@ -4831,6 +4832,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: true,
             memory_recall: true,
+            experiment: None,
         });
         let mut worker = snapshot("s");
         worker.launch.as_mut().expect("reported launch").extensions = None;

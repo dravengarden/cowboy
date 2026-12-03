@@ -501,19 +501,12 @@ const MarkdownUl = ({ children }: { children?: ReactNode }): React.JSX.Element =
 const MarkdownOl = ({ children }: { children?: ReactNode }): React.JSX.Element => <ol data-md-list="true">{children}</ol>;
 const MarkdownBlockquote = ({ children }: { children?: ReactNode }): React.JSX.Element => <blockquote data-md-quote="true">{children}</blockquote>;
 
-const MarkdownImpl = memo(function MarkdownImpl({
-  text,
-  invert = false,
-  centerCopy = false,
-  touchWrap = false,
-  streaming = false,
-  frontmatter = false,
-  onLinkClick,
-}: {
+type MarkdownImplProps = {
   /** Raw markdown source. */
   text: string;
   /** The text is still being produced; its unclosed code fence is not final. */
   streaming?: boolean;
+  previewLinks?: boolean;
   /** When true, render on a primary-colored bubble (the user's own
    *  messages). Switches code-block theme to light-on-dark inverse. */
   invert?: boolean;
@@ -526,7 +519,18 @@ const MarkdownImpl = memo(function MarkdownImpl({
    *  host navigated instead; the anchor's default and the external opener are
    *  both suppressed. Omit for ordinary prose (the transcript). */
   onLinkClick?: (href: string, event: React.MouseEvent) => boolean;
-}): React.JSX.Element {
+};
+
+const MarkdownImpl = memo(function MarkdownImpl({
+  text,
+  invert = false,
+  centerCopy = false,
+  touchWrap = false,
+  streaming = false,
+  previewLinks = false,
+  frontmatter = false,
+  onLinkClick,
+}: MarkdownImplProps): React.JSX.Element {
   const theme = useTheme();
   const dark = theme.palette.mode === "dark" || invert;
   const codeTheme = dark ? oneDark : oneLight;
@@ -699,7 +703,7 @@ const MarkdownImpl = memo(function MarkdownImpl({
           : (invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX)}
       >
         <ReactMarkdown
-          remarkPlugins={markdownRemarkPlugins(frontmatter)}
+          remarkPlugins={markdownRemarkPlugins(frontmatter, previewLinks)}
           rehypePlugins={[rehypeKatex]}
           components={components}
         >

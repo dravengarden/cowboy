@@ -7,7 +7,6 @@ pub struct SessionExtensions {
     pub bindings: mcp_bindings::Policies,
     pub launches: mcp_bindings::launch::Launches,
     pub mcp: mcp_bindings::relay::Relay,
-    pub apps: mcp_bindings::apps::Frames,
 }
 
 pub struct AppState {

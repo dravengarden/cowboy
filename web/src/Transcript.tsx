@@ -74,6 +74,7 @@ export interface TranscriptProps {
   suppressTasksInspector?: boolean;
 }
 
+// Callers key the Transcript by session/page to scope scroll ownership.
 export function Transcript({
   sessionId,
   timeline,
@@ -130,6 +131,7 @@ export function Transcript({
     managesScrollHistory,
     desktopNavigation,
     items: pres.items,
+    mountedRowKeys: pres.mountedRowKeys,
     timeline,
     refs,
   });
@@ -210,7 +212,6 @@ export function Transcript({
       (hist.paging?.reachedStart ?? true) &&
       pres.allItems.every((item) => item.kind === "lifecycle" || item.kind === "forked"),
   });
-
   return (
     <Box
       sx={(theme) => ({
@@ -298,9 +299,9 @@ export function Transcript({
           pageFooter={pageFooter}
           shortContentAtTop={shortContentAtTop}
           optimisticMsgs={optimisticMsgs}
-          optimisticCmids={pres.optimisticCmids}
           mountedItems={pres.mountedItems}
           streamingRowKey={pres.streamingRowKey}
+          previewLinksRowKey={pres.previewLinksRowKey}
           locatedToolKey={pres.locatedToolKey}
           selectedToolKey={pres.selectedToolKey}
           openTool={pres.openTool}

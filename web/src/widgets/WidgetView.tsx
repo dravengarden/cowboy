@@ -10,11 +10,15 @@ import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";
 import { Collapsible } from "../tools/Collapsible";
 import { relativeAge } from "../syncStatus";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
-import { DESKTOP_INSET_RADIUS, DESKTOP_SURFACE_RADIUS, desktopRowFocusSx } from "../desktop/DesktopEmbeddedControl";
+import {
+  DESKTOP_INSET_RADIUS,
+  DESKTOP_SURFACE_RADIUS,
+  desktopRowFocusSx,
+} from "../desktop/DesktopEmbeddedControl";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { useServices } from "../services/context";
 import type { ParsedDocument } from "./widgetDocument";
-import { WidgetNode } from "./WidgetNodes";
+import { WidgetRenderer } from "./WidgetRenderer";
 import { useWidgetSorts, WidgetSortContext, WidgetVerifiedContext } from "./widgetMode";
 import { WidgetInteractionContext, type WidgetInteraction } from "./widgetInteractions";
 
@@ -95,7 +99,11 @@ function Header({
   const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" } as const;
   return (
     <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start", minWidth: 0 }}>
-      <WidgetsOutlined fontSize="small" sx={{ color: "text.secondary", mt: "0.1em", flexShrink: 0 }} aria-hidden />
+      <WidgetsOutlined
+        fontSize="small"
+        sx={{ color: "text.secondary", mt: "0.1em", flexShrink: 0 }}
+        aria-hidden
+      />
       <Box
         {...toggle}
         sx={{
@@ -201,7 +209,11 @@ export function WidgetCard({
       }}
     >
       <Header {...header} />
-      {foldHeight === null ? children : <Collapsible maxHeight={foldHeight}>{children}</Collapsible>}
+      {foldHeight === null ? (
+        children
+      ) : (
+        <Collapsible maxHeight={foldHeight}>{children}</Collapsible>
+      )}
       {overlay}
     </Paper>
   );
@@ -222,7 +234,7 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const body = (
     <Box sx={{ display: "grid", gap: 1.25, minWidth: 0 }}>
-      <WidgetNode node={document.root} />
+      <WidgetRenderer root={document.root} />
     </Box>
   );
   return (
@@ -239,12 +251,18 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
             desktop={desktop}
             open={open}
             onOpen={(): void => setOpen(true)}
-            foldHeight={document.presentation?.inline === false ? null : HEIGHT[document.presentation?.height ?? "md"]}
-            overlay={open ? (
-              <Suspense fallback={null}>
-                <WidgetInspector {...props} onClose={(): void => setOpen(false)} />
-              </Suspense>
-            ) : null}
+            foldHeight={
+              document.presentation?.inline === false
+                ? null
+                : HEIGHT[document.presentation?.height ?? "md"]
+            }
+            overlay={
+              open ? (
+                <Suspense fallback={null}>
+                  <WidgetInspector {...props} onClose={(): void => setOpen(false)} />
+                </Suspense>
+              ) : null
+            }
           >
             {body}
           </WidgetCard>

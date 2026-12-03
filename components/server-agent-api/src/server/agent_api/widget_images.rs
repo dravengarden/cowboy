@@ -293,52 +293,6 @@ async fn resolve_event_image(
     tool_span_image(hub, store, meta, artifacts, seq, call_id, index).await
 }
 
-/// Pixels of a resolved app image, decoded completely (docs/widget-apps.md
-/// §6): `Err(message)` when it is not a still PNG within the app bounds.
-fn app_image_pixels(
-    store: &cowboy::artifacts::ArtifactStore,
-    source: &Value,
-) -> Result<u64, &'static str> {
-    app_image_pixels_of(store, source, None)
-}
-
-/// [`app_image_pixels`] of a prepared image's own bytes, when it has them.
-fn app_image_pixels_of(
-    store: &cowboy::artifacts::ArtifactStore,
-    source: &Value,
-    prepared: Option<&[u8]>,
-) -> Result<u64, &'static str> {
-    if let Some(bytes) = prepared {
-        if bytes.len() > rules::APP_IMAGE_BYTES {
-            return Err("larger than 1 MiB");
-        }
-        return rules::app_png(bytes);
-    }
-    let bytes = match source["kind"].as_str() {
-        Some("data") => base64::engine::general_purpose::STANDARD
-            .decode(source["base64"].as_str().unwrap_or_default())
-            .map_err(|_| "not a valid PNG")?,
-        _ => {
-            let name = source["url"]
-                .as_str()
-                .and_then(rules::artifact_name)
-                .ok_or("apps take PNG artifacts only")?;
-            if !name.ends_with(".png") {
-                return Err("apps take PNG artifacts only");
-            }
-            let path = store.path(name).ok_or("no such artifact")?;
-            let size = std::fs::metadata(&path)
-                .map_err(|_| "no such artifact")?
-                .len();
-            if size > rules::APP_IMAGE_BYTES as u64 {
-                return Err("larger than 1 MiB");
-            }
-            std::fs::read(path).map_err(|_| "no such artifact")?
-        }
-    };
-    rules::app_png(&bytes)
-}
-
 /// Verify, pin and resolve every image source of `document` in place.
 /// `Ok(Err(refusal))` names the first source that cannot be used. The
 /// resolved document is validated again as a whole: an artifact URL is longer
@@ -526,12 +480,10 @@ async fn resolve_sources(
 ) -> Result<Result<ImageInstalls, Value>, &'static str> {
     let store = durable.ok_or("unavailable")?.artifacts();
     let mut installs = ImageInstalls::new(store.clone());
-    let mut app_pixels = 0_u64;
     for rules::SourceAt {
         pointer,
         path,
         source,
-        app,
     } in rules::image_sources(document)
     {
         let image = match source["kind"].as_str() {
@@ -540,12 +492,6 @@ async fn resolve_sources(
                 let name = rules::artifact_name(url).unwrap_or_default();
                 if !store.pin(name).map_err(|_| "unavailable")? {
                     return Ok(Err(refusal(&format!("{path}.url"), "no such artifact")));
-                }
-                if app {
-                    match app_image_pixels(&store, &source) {
-                        Ok(pixels) => app_pixels += pixels,
-                        Err(message) => return Ok(Err(refusal(&path, message))),
-                    }
                 }
                 continue;
             }
@@ -580,23 +526,10 @@ async fn resolve_sources(
                 }
             }
             _ => {
-                if app {
-                    match app_image_pixels(&store, &source) {
-                        Ok(pixels) => app_pixels += pixels,
-                        Err(message) => return Ok(Err(refusal(&path, message))),
-                    }
-                }
                 continue;
             }
         };
         let artifact = json!({"kind":"artifact","url":image.url});
-        if app {
-            let prepared = image.bytes.as_ref().map(|(bytes, _)| bytes.as_slice());
-            match app_image_pixels_of(&store, &artifact, prepared) {
-                Ok(pixels) => app_pixels += pixels,
-                Err(message) => return Ok(Err(refusal(&path, message))),
-            }
-        }
         if let Some(bytes) = image.bytes
             && !installs.hold(&image.url, bytes)
         {
@@ -608,12 +541,6 @@ async fn resolve_sources(
         if let Some(slot) = document.pointer_mut(&pointer) {
             *slot = artifact;
         }
-    }
-    if app_pixels > rules::APP_PIXELS {
-        return Ok(Err(refusal(
-            "root",
-            "an app's images decode to more than 16 megapixels together",
-        )));
     }
     Ok(Ok(installs))
 }

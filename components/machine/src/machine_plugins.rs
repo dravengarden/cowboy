@@ -8968,6 +8968,7 @@ exit 0\n";
                 schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
                 memory_tools: true,
                 memory_recall: false,
+                experiment: None,
             })
             .unwrap();
         assert!(!extensions["memory"].is_null());
