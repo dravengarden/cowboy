@@ -54,6 +54,7 @@
     "tools/frontend-performance-report.ts",
     "tools/frontend-performance-delivery.ts",
     "tools/frontend-performance-report_test.ts",
+    "tools/frontend-performance-contract_test.ts",
     "tools/generate-composition-contract.ts",
     "tools/generate-protocol-fixtures.ts",
     "tools/idb-browser-conformance.ts",
