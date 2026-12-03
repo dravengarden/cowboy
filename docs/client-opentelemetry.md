@@ -124,7 +124,8 @@ Controller validation and storage without a production account. Let
 compiles and other browser tests finish before timing. Use sixteen off/off
 pairs to measure the noise of the paired median estimator and twenty-four
 alternating off/on pairs. Each arm switches eight times. Use no CPU
-profiler. Each enabled run must exercise at least two uploads. Compare the
+profiler. Each enabled run needs a real idle upload, and at least half of
+the enabled runs must upload during the switch measurement. Compare the
 median of paired trial differences and its 95% bootstrap interval.
 Take the larger absolute off/off interval bound as the noise estimate.
 Keep the same fixed limits in both comparisons.
