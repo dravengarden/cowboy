@@ -242,9 +242,10 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
     return el;
   };
 
-  const origGetComputedStyle = globalThis.getComputedStyle;
-  const origElement = globalThis.Element;
-  const origCSS = globalThis.CSS;
+  const savedGlobals = ["CSS", "getComputedStyle", "Element"].map((name) => ({
+    name,
+    descriptor: Object.getOwnPropertyDescriptor(globalThis, name),
+  }));
   try {
     Object.defineProperty(globalThis, "CSS", {
       value: { escape: (v: string) => v },
@@ -303,11 +304,9 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
       ),
     ).toBe("review.document");
   } finally {
-    Object.defineProperty(globalThis, "getComputedStyle", {
-      value: origGetComputedStyle,
-      configurable: true,
-    });
-    Object.defineProperty(globalThis, "Element", { value: origElement, configurable: true });
-    Object.defineProperty(globalThis, "CSS", { value: origCSS, configurable: true });
+    for (const { name, descriptor } of savedGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
   }
 });
