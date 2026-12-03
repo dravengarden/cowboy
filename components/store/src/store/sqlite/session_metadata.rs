@@ -266,7 +266,7 @@ impl SqliteStorage {
         meta: &SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
     ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \

@@ -261,7 +261,8 @@ macro_rules! impl_experiments_backend {
         $dec_snap:ident,
         $dec_audit:ident,
         $sess_created_expr:literal,
-        $owner_eq:literal
+        $owner_eq:literal,
+        $begin:literal
     ) => {
         async fn $insert_assign_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
@@ -589,7 +590,7 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 sqlx::query(
                     "INSERT INTO experiments \
                      (id, owner_user_id, name, description, layer, state, revision, spec_sha256, \
@@ -664,7 +665,7 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let existing_row: Option<$row_ty> = sqlx::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -866,7 +867,7 @@ macro_rules! impl_experiments_backend {
                 reason: &str,
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let row: Option<$row_ty> = sqlx::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -946,7 +947,7 @@ macro_rules! impl_experiments_backend {
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
                 let fenced_json = fenced_capability.to_string();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let row: Option<$row_ty> = sqlx::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -1148,7 +1149,7 @@ macro_rules! impl_experiments_backend {
                 if facts.is_empty() {
                     return Ok(FactBatchIngestResult::default());
                 }
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let mut out = FactBatchIngestResult::default();
                 for raw in facts {
                     let fact = raw.clone().sanitized();
@@ -1468,7 +1469,8 @@ impl_experiments_backend!(
     decode_snapshot_row_pg,
     decode_audit_row_pg,
     "round(extract(epoch FROM created_at) * 1000)::bigint",
-    "owner_user_id IS NOT DISTINCT FROM $1"
+    "owner_user_id IS NOT DISTINCT FROM $1",
+    "BEGIN"
 );
 
 impl_experiments_backend!(
@@ -1485,5 +1487,6 @@ impl_experiments_backend!(
     decode_snapshot_row_sqlite,
     decode_audit_row_sqlite,
     "created_at_ms",
-    "owner_user_id IS $1"
+    "owner_user_id IS $1",
+    "BEGIN IMMEDIATE"
 );

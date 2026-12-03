@@ -25,7 +25,8 @@ macro_rules! impl_experiment_proposals_backend {
         $insert_audit_fn:ident,
         $dec_exp:ident,
         $dec_prop:ident,
-        $apply_transition_fn:ident
+        $apply_transition_fn:ident,
+        $begin:literal
     ) => {
         async fn $apply_transition_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
@@ -146,7 +147,7 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CreateProposalInput,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let exp_row: Option<$row_ty> = sqlx::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -249,7 +250,7 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CommitProposalInput,
             ) -> Result<(ExperimentRecord, ExperimentProposalRecord)> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
 
                 let replay_row: Option<$row_ty> = sqlx::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
@@ -403,7 +404,7 @@ macro_rules! impl_experiment_proposals_backend {
                 reason: &str,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin().await?;
+                let mut tx = self.pool.begin_with($begin).await?;
                 let prop_row: Option<$row_ty> = sqlx::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
@@ -480,7 +481,8 @@ impl_experiment_proposals_backend!(
     insert_audit_tx_pg,
     decode_experiment_row_pg,
     decode_proposal_row_pg,
-    apply_proposal_transition_tx_pg
+    apply_proposal_transition_tx_pg,
+    "BEGIN"
 );
 
 impl_experiment_proposals_backend!(
@@ -490,5 +492,6 @@ impl_experiment_proposals_backend!(
     insert_audit_tx_sqlite,
     decode_experiment_row_sqlite,
     decode_proposal_row_sqlite,
-    apply_proposal_transition_tx_sqlite
+    apply_proposal_transition_tx_sqlite,
+    "BEGIN IMMEDIATE"
 );
