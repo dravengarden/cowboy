@@ -25,6 +25,8 @@ use super::{
     prompt_finish, requests,
 };
 
+#[path = "acp_v2/keeper_tasks.rs"]
+mod keeper_tasks;
 #[path = "acp_v2/oneshot.rs"]
 pub(super) mod oneshot_cli;
 #[path = "acp_v2/terminals.rs"]
@@ -60,12 +62,20 @@ pub(super) fn offer_for(
     sink: &Arc<dyn crate::agent_sink::AgentSink>,
     session_id: &str,
 ) -> bool {
-    spec.id == "codex"
-        && (!sink.session_is_managed_read_only(session_id)
-            || spec
-                .args
-                .iter()
-                .any(|arg| arg == "--cowboy-managed-profile=read-only-v1"))
+    match spec.id.as_str() {
+        "codex" => {
+            !sink.session_is_managed_read_only(session_id)
+                || spec
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--cowboy-managed-profile=read-only-v1")
+        }
+        "claude-code" => spec
+            .env
+            .get("COWBOY_CLAUDE_ACP_V2")
+            .is_some_and(|flag| flag == "1"),
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // A complete, protocol-specific connection attempt.
@@ -159,6 +169,7 @@ pub(super) async fn connect(
                 downgrade.store(true, Ordering::Release);
                 return Ok(());
             };
+            runtime.keeper_tasks.negotiate(&state.provider_id, &init);
             let eof = cx.clone();
             let transport = Arc::clone(&runtime);
             tokio::select! {
@@ -344,8 +355,53 @@ struct Resume {
 }
 
 struct RetainedPrompt {
-    message_id: schema::MessageId,
-    found: bool,
+    identity: RetainedMessage,
+    found: Option<schema::MessageId>,
+}
+
+enum RetainedMessage {
+    Exact(schema::MessageId),
+    ClaudePrefix(String),
+}
+
+impl RetainedMessage {
+    fn for_prompt(
+        provider: &str,
+        session: &schema::SessionId,
+        key: &schema::IdempotencyKey,
+    ) -> Option<Self> {
+        match provider {
+            "codex" => {
+                // The pinned adapter stores the hash of this JSON pair.
+                let digest = Sha256::digest(json!([session, key]).to_string().as_bytes());
+                Some(Self::Exact(schema::MessageId::new(format!(
+                    "acp-prompt-v1:{digest:x}"
+                ))))
+            }
+            "claude-code" => {
+                // Claude's prompt-keys.ts reserves the last four hex digits
+                // for a native insertion attempt. Match the UUID prefix.
+                let scope = format!("{}\n{}", session.0, key.as_str());
+                let digest = Sha256::digest(scope.as_bytes());
+                let mut uuid = [0_u8; 16];
+                uuid.copy_from_slice(&digest[..16]);
+                uuid[6] = (uuid[6] & 0x0f) | 0x80;
+                uuid[8] = (uuid[8] & 0x3f) | 0x80;
+                let uuid = uuid::Uuid::from_bytes(uuid).to_string();
+                Some(Self::ClaudePrefix(uuid[..32].to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn matches(&self, candidate: &schema::MessageId) -> bool {
+        match self {
+            Self::Exact(id) => id == candidate,
+            Self::ClaudePrefix(prefix) => candidate.0.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.len() == 4 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+        }
+    }
 }
 
 impl ForegroundRuns {
@@ -377,13 +433,13 @@ impl ForegroundRuns {
         }
     }
 
-    fn begin_resume(&mut self, retained_id: Option<schema::MessageId>) {
+    fn begin_resume(&mut self, retained_id: Option<RetainedMessage>) {
         self.awaiting_current_snapshot = true;
         self.resuming = Some(Resume {
             replaying_history: retained_id.is_some(),
-            retained_prompt: retained_id.map(|message_id| RetainedPrompt {
-                message_id,
-                found: false,
+            retained_prompt: retained_id.map(|identity| RetainedPrompt {
+                identity,
+                found: None,
             }),
             latest: None,
         });
@@ -398,19 +454,20 @@ impl ForegroundRuns {
             return false;
         };
         if root {
-            match update {
-                schema::SessionUpdate::ReplayComplete(_) => resuming.replaying_history = false,
-                schema::SessionUpdate::UserMessage(message) => {
-                    if let Some(receipt) = &mut resuming.retained_prompt {
-                        receipt.found |= message.message_id == receipt.message_id;
-                    }
+            let insertion = match update {
+                schema::SessionUpdate::ReplayComplete(_) => {
+                    resuming.replaying_history = false;
+                    None
                 }
-                schema::SessionUpdate::UserMessageChunk(chunk) => {
-                    if let Some(receipt) = &mut resuming.retained_prompt {
-                        receipt.found |= chunk.message_id == receipt.message_id;
-                    }
-                }
-                _ => {}
+                schema::SessionUpdate::UserMessage(message) => Some(&message.message_id),
+                schema::SessionUpdate::UserMessageChunk(chunk) => Some(&chunk.message_id),
+                _ => None,
+            };
+            if let Some(insertion) = insertion
+                && let Some(receipt) = &mut resuming.retained_prompt
+                && receipt.identity.matches(insertion)
+            {
+                receipt.found = Some(insertion.clone());
             }
         }
         true
@@ -430,10 +487,11 @@ impl ForegroundRuns {
         {
             // An equal idempotency key alone does not prove retention across
             // adapter processes. Use the persisted message as the receipt.
-            run.delivery = Some(match retained_prompt {
-                Some(receipt) if receipt.found => Delivery::Accepted(receipt.message_id),
-                _ => Delivery::Unconfirmed,
-            });
+            run.delivery = Some(
+                retained_prompt
+                    .and_then(|receipt| receipt.found)
+                    .map_or(Delivery::Unconfirmed, Delivery::Accepted),
+            );
         }
         self.observe(snapshot);
         true
@@ -515,6 +573,7 @@ pub(super) struct Session {
     progress: watch::Sender<u64>,
     projection: Mutex<updates::Projection>,
     terminals: Mutex<terminals::Assignments>,
+    keeper_tasks: keeper_tasks::KeeperTasks,
     pending: Mutex<Option<PendingPrompt>>,
     transport_closed: AtomicBool,
 }
@@ -546,15 +605,9 @@ impl Session {
         let mut foreground = self.foreground.lock();
         let retained_id = foreground
             .open()
-            .filter(|run| provider == "codex" && run.delivery == Some(Delivery::Ambiguous))
+            .filter(|run| run.delivery == Some(Delivery::Ambiguous))
             .and_then(|run| run.prompt_key.as_ref())
-            .map(|key| {
-                // Codex 2.13 stores this ID in the native conversation log
-                // (AcpV2Prompt.ts). The user's message text is never a receipt.
-                let scoped_key = json!([request.session_id, key]).to_string();
-                let digest = Sha256::digest(scoped_key.as_bytes());
-                schema::MessageId::new(format!("acp-prompt-v1:{digest:x}"))
-            });
+            .and_then(|key| RetainedMessage::for_prompt(provider, &request.session_id, key));
         if retained_id.is_some() {
             request.replay_from = Some(schema::ReplayFromStart::default().into());
         }
@@ -585,6 +638,9 @@ impl Session {
         foreground.disconnected();
         drop(foreground);
         for report in self.terminals.lock().reset_connection() {
+            sink.report_worker_tasks(session_id, report);
+        }
+        if let Some(report) = self.keeper_tasks.invalidate() {
             sink.report_worker_tasks(session_id, report);
         }
         self.transport_closed.store(false, Ordering::Release);
@@ -644,8 +700,19 @@ impl Session {
                 }
             }
             schema::SessionUpdate::ReplayComplete(_) => {}
+            schema::SessionUpdate::Other(update)
+                if root && update.session_update == keeper_tasks::UPDATE =>
+            {
+                self.keeper_tasks.observe(
+                    state,
+                    owner,
+                    update.fields.get("report").unwrap_or(&Value::Null),
+                );
+            }
             update => {
-                if let schema::SessionUpdate::TerminalUpdate(terminal) = &update
+                if state.provider_id == "codex"
+                    && !state.sink.session_is_managed_read_only(&state.session_id)
+                    && let schema::SessionUpdate::TerminalUpdate(terminal) = &update
                     && (root || state.subagents.lock().owns(owner))
                     && let Some(report) = self.terminals.lock().announce(owner, terminal)
                 {
@@ -696,9 +763,11 @@ impl Session {
         root: bool,
         update: &schema::StateUpdate,
     ) {
-        let report = self.terminals.lock().observe(owner, update.background());
-        if let Some(report) = report {
-            state.sink.report_worker_tasks(&state.session_id, report);
+        if !self.keeper_tasks.supported() {
+            let report = self.terminals.lock().observe(owner, update.background());
+            if let Some(report) = report {
+                state.sink.report_worker_tasks(&state.session_id, report);
+            }
         }
         updates::background(state, owner, root, update);
     }
@@ -714,10 +783,13 @@ impl Session {
             .lock()
             .as_ref()
             .is_some_and(|id| *id.0 == target.owner);
-        if state.sink.session_is_managed_read_only(&state.session_id)
-            || (!root && !state.subagents.lock().owns(&target.owner))
-            || self.transport_closed()
-        {
+        if state.sink.session_is_managed_read_only(&state.session_id) || self.transport_closed() {
+            return "not_delivered";
+        }
+        if root && self.keeper_tasks.supported() {
+            return self.keeper_tasks.cancel(cx, target).await;
+        }
+        if state.provider_id != "codex" || (!root && !state.subagents.lock().owns(&target.owner)) {
             return "not_delivered";
         }
         let Some(report) = self.terminals.lock().take(target) else {

@@ -34,6 +34,12 @@ const BODY_KEYS = {
   "/cancel": ["id"],
   "/withdraw": ["id"],
   "/task-wait": ["afterSeq,id"],
+  "/keeper-task-list": ["id"],
+  "/keeper-task-stop": ["generation,id,owner"],
+  "/keeper-task-ack": ["generation,id,nativeTaskId,owner"],
+  "/task-bind": ["id,nativeTaskId,ownerSessionId,toolUseId"],
+  "/task-mirror-state": ["id,nativeTaskId"],
+  "/task-mirror-stop-ack": ["id,nativeTaskId"],
   "/task-deadline": ["id"],
   "/agent": ["agentId,outputFile,owner,toolUseId"],
   "/agent-complete": ["agentId,answer,isAborted,reason"],
@@ -592,6 +598,34 @@ export async function startModBridge(
         answer(200, approval.result);
         return;
       }
+      if (request.url === "/keeper-task-list") {
+        answer(200, await tools.keeperTaskList(call.id));
+        return;
+      }
+      if (request.url === "/keeper-task-stop") {
+        answer(200, { nativeTaskId: await tools.stopKeeperTask(call) });
+        return;
+      }
+      if (request.url === "/keeper-task-ack") {
+        tools.verifyKeeperTask(call);
+        await tools.acknowledgeTaskMirrorStop(call.id, call.nativeTaskId);
+        answer(200, { acknowledged: true });
+        return;
+      }
+      if (request.url === "/task-bind") {
+        await tools.bindTaskMirror(call);
+        answer(200, { bound: true });
+        return;
+      }
+      if (request.url === "/task-mirror-state") {
+        answer(200, { state: tools.taskMirrorState(call.id, call.nativeTaskId) });
+        return;
+      }
+      if (request.url === "/task-mirror-stop-ack") {
+        await tools.acknowledgeTaskMirrorStop(call.id, call.nativeTaskId);
+        answer(200, { acknowledged: true });
+        return;
+      }
       if (request.url === "/task-deadline") {
         // Native stopped the task standing for this command at its
         // background deadline: the command stops too.
@@ -609,7 +643,7 @@ export async function startModBridge(
         }
         answer(
           200,
-          await tools.waitTask(call.id, call.afterSeq, 25000).catch(() => ({
+          await tools.waitTask(call.id, call.afterSeq, 25000, true).catch(() => ({
             unavailable: true,
           })),
         );

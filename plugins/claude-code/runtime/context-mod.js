@@ -617,7 +617,19 @@ async function notifyOnEnd($, event, task, result, input = event, next) {
       mirrorCalls.delete(command);
     }
   }
-  if (typeof nativeId !== "string" || shellTasks.size >= 4096) {
+  const { sessionId } = await shellSession($);
+  const identity =
+    typeof nativeId === "string" && sessionId && event.tool_use_id
+      ? await bridgePost($, "/task-bind", {
+          id: task.id,
+          nativeTaskId: nativeId,
+          ownerSessionId: sessionId,
+          toolUseId: event.tool_use_id,
+        })
+          .then((response) => (response?.ok ? JSON.parse(response.text) : null))
+          .catch(() => null)
+      : null;
+  if (!identity?.bound || shellTasks.size >= 4096) {
     return {
       ...result,
       stdout: result.stdout.replace(NOTIFIED, "").replace(DEADLINE, ""),
@@ -637,13 +649,21 @@ async function notifyOnEnd($, event, task, result, input = event, next) {
 async function stopMirror($, jobId) {
   const nativeId = jobMirrors.get(jobId);
   if (nativeId === undefined) return;
-  jobMirrors.delete(jobId);
+  const target = { id: jobId, nativeTaskId: nativeId };
+  const observation = await bridgePost($, "/task-mirror-state", target)
+    .then((response) => (response?.ok ? JSON.parse(response.text) : null))
+    .catch(() => null);
+  if (observation?.state !== "confirmed_cancelled") return;
   mirrorCalls.add(nativeId);
   try {
-    await $.tool.call({ tool: "TaskStop", task_id: nativeId });
+    const stopped = await $.tool.call({ tool: "TaskStop", task_id: nativeId });
+    if (!stopped || stopped.isError === true || stopped.deny !== undefined) return;
+    const receipt = await bridgePost($, "/task-mirror-stop-ack", target).then((response) =>
+      response?.ok ? JSON.parse(response.text) : null,
+    );
+    if (receipt?.acknowledged) jobMirrors.delete(jobId);
   } catch {
-    // The task may already have ended; its notification then still reads as
-    // the command's.
+    // Keep the mapping available for another attempt.
   } finally {
     mirrorCalls.delete(nativeId);
   }

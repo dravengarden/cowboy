@@ -6,6 +6,7 @@ use std::collections::HashMap;
 pub(super) enum Source {
     NativeAcp,
     TierASubagent,
+    RemoteClaudeKeeper,
 }
 
 #[derive(Debug, Default)]

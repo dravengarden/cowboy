@@ -447,7 +447,9 @@ fn current_resume_snapshot_settles_an_open_run_and_historical_usage_does_not() {
         schema::RunningStateUpdate::new(),
     ));
     tracker.disconnected();
-    tracker.begin_resume(Some(schema::MessageId::new("inserted-message")));
+    tracker.begin_resume(Some(RetainedMessage::Exact(schema::MessageId::new(
+        "inserted-message",
+    ))));
     tracker.observe(schema::StateUpdate::Idle(
         schema::IdleStateUpdate::new().stop_reason(schema::StopReason::EndTurn),
     ));
@@ -460,6 +462,25 @@ fn current_resume_snapshot_settles_an_open_run_and_historical_usage_does_not() {
     assert!(tracker.finish_resume());
     assert!(complete(&mut tracker).unwrap().stop_reason.is_none());
     assert!(complete(&mut tracker).is_none());
+}
+
+#[test]
+fn claude_replay_matches_the_keyed_uuid_and_its_insertion_attempt() {
+    let key = schema::IdempotencyKey::new("fixture-key").unwrap();
+    let sid = schema::SessionId::new("retained-native");
+    let identity = RetainedMessage::for_prompt("claude-code", &sid, &key).unwrap();
+    for message_id in [
+        "2c29065c-d657-8fcb-9af5-3a77762d0001",
+        "2c29065c-d657-8fcb-9af5-3a77762d0002",
+    ] {
+        assert!(identity.matches(&schema::MessageId::new(message_id)));
+    }
+    assert!(!identity.matches(&schema::MessageId::new(
+        "2c29065c-d657-8fcb-9af5-3a77762dzzzz"
+    )));
+    assert!(!identity.matches(&schema::MessageId::new(
+        "2a29065c-d657-8fcb-9af5-3a77762d0001"
+    )));
 }
 
 #[test]

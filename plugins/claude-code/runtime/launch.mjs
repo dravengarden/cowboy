@@ -1,7 +1,7 @@
 import { agentCallsPrompt } from "./agent-calls.mjs";
 import { installSteeringPriority } from "./steering.mjs";
 import { installNativeCycles } from "./native-cycle.mjs";
-import { installConfigurationEquivalence } from "./configuration.mjs";
+import { configurationEquivalence, installConfigurationEquivalence } from "./configuration.mjs";
 import { disableIdleCompaction } from "./idle-compaction.mjs";
 import { spawn } from "node:child_process";
 import { constants as fsConstants, mkdtempSync, rmSync } from "node:fs";
@@ -26,6 +26,7 @@ import { basename, dirname, isAbsolute, join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { bindingKey, DESCRIPTIONS, NATIVE_TOOLS, WorkspaceTools } from "./tools.mjs";
 import { startModBridge } from "./mod-bridge.mjs";
+import { keeperMirrorHooks, mirrorBridgePath } from "./keeper-mirrors.mjs";
 import {
   MANAGED_PROFILE_ENV,
   managedArguments,
@@ -298,6 +299,61 @@ export function installPostEditDiagnostics(
       return await cancel.call(this, request, ...rest);
     };
   }
+}
+
+// A v2 insertion reply can arrive before any tools run. Keep the nonce
+// bound to the SDK's turn until its authoritative idle edge or query exit.
+export function cowboyV2Hooks({
+  readOnly,
+  nonceFile = process.env[TURN_NONCE_FILE_ENV],
+  enabled = Boolean(process.env.COWBOY_EXECUTION_DESCRIPTOR),
+}) {
+  const nonces = new WeakMap();
+  let owner;
+  let supported = false;
+  let writes = Promise.resolve();
+  const write = (sessionId, turnNonce) => {
+    if (!nonceFile || !enabled) return writes;
+    writes = writes
+      .then(() =>
+        writeTurnNonceFile(nonceFile, {
+          supported,
+          sessionId,
+          turnNonce,
+        }),
+      )
+      .catch(() => {});
+    return writes;
+  };
+  return {
+    readOnly,
+    ...(!readOnly && enabled ? keeperMirrorHooks(nonceFile) : {}),
+    postEditDiagnostics: enabled,
+    configureOptions: configurationEquivalence,
+    preparePrompt(params) {
+      const meta = params._meta;
+      if (!meta || !Object.hasOwn(meta, ATTEMPT_NONCE_META_KEY)) return params;
+      const { [ATTEMPT_NONCE_META_KEY]: nonce, ...forwarded } = meta;
+      const prepared = { ...params };
+      if (Object.keys(forwarded).length) prepared._meta = forwarded;
+      else delete prepared._meta;
+      if (typeof nonce === "string" && nonce.length > 0 && nonce.length <= 256) {
+        nonces.set(prepared, nonce);
+      }
+      return prepared;
+    },
+    async promptDelivered(params) {
+      const nonce = nonces.get(params);
+      if (nonce) supported = true;
+      owner = nonce ? params.sessionId : undefined;
+      await write(owner ?? null, nonce ?? null);
+    },
+    turnEnded(sessionId) {
+      if (sessionId !== owner) return;
+      owner = undefined;
+      void write(null, null);
+    },
+  };
 }
 
 const launched = performance.now();
@@ -1188,7 +1244,14 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
           await send(process.stdout, answered);
           continue;
         }
-        if (!allowedControl(frame.request) || (managed && managedControlRefused(frame.request))) {
+        const keeperStop =
+          !managed &&
+          subtype === "stop_task" &&
+          tools.canStopNativeKeeperTask(frame.request.task_id);
+        if (
+          (!keeperStop && !allowedControl(frame.request)) ||
+          (managed && managedControlRefused(frame.request))
+        ) {
           await send(process.stdout, {
             type: "control_response",
             response: {
@@ -1494,6 +1557,15 @@ async function native(args) {
       diagnostics,
       readTurnNonce: () => readTurnNonceState(turnNonceFile),
     });
+    if (process.env.COWBOY_CLAUDE_ACP_V2 === "1" && !managed) {
+      const taskBridgeFile = mirrorBridgePath(turnNonceFile);
+      if (taskBridgeFile) {
+        await writeTurnNonceFile(taskBridgeFile, {
+          socketPath: modBridge.socketPath,
+          token: modBridge.token,
+        });
+      }
+    }
     context.socketPath = modBridge.socketPath;
     context.diagnostics = Boolean(diagnostics);
     context.turnNonceFile = turnNonceFile ?? null;
@@ -1763,17 +1835,19 @@ export async function main(args) {
     new URL("./node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js", import.meta.url),
   );
   process.argv = [process.execPath, upstream, ...args];
-  // ACP 0.103 serves draft ACP v2 from a separate agent and keeps the v1
-  // ClaudeAcpAgent under dist/v1. Cowboy speaks ACP v1 and extends only that
-  // agent, so pin the router to v1: a v2 negotiation cannot bypass the
-  // Cowboy extensions installed below.
-  process.env.CLAUDE_AGENT_ACP_PROTOCOL = "v1";
-  const { ClaudeAcpAgent } = await import(new URL("./v1/acp-agent.js", pathToFileURL(upstream)));
-  const { IdleCompaction } = await import(new URL("./idle-compaction.js", pathToFileURL(upstream)));
+  const useV2 = process.env.COWBOY_CLAUDE_ACP_V2 === "1" && !inspection;
+  process.env.CLAUDE_AGENT_ACP_PROTOCOL = useV2 ? "auto" : "v1";
+  const directory = pathToFileURL(upstream);
+  const { ClaudeAcpAgent } = await import(new URL("./v1/acp-agent.js", directory));
+  const { IdleCompaction } = await import(new URL("./idle-compaction.js", directory));
   advertiseCurrentTurn(ClaudeAcpAgent);
   installPostEditDiagnostics(ClaudeAcpAgent);
   installConfigurationEquivalence(ClaudeAcpAgent);
   disableIdleCompaction(IdleCompaction);
+  if (useV2) {
+    const { installCowboyHooks } = await import(new URL("./v2/cowboy.js", directory));
+    installCowboyHooks(cowboyV2Hooks({ readOnly: selected.managed }));
+  }
   await import(upstream);
 }
 

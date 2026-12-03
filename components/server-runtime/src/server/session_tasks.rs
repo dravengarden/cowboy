@@ -70,7 +70,10 @@ fn active(tasks: &[TaskRow]) -> (u32, u32) {
         |(any, workers), task| {
             let worker = matches!(
                 task.source,
-                "native_acp" | "tier_a_subagent" | "direct_native_observed"
+                "native_acp"
+                    | "tier_a_subagent"
+                    | "direct_native_observed"
+                    | "remote_claude_keeper"
             );
             (
                 any.saturating_add(1),
@@ -214,7 +217,7 @@ pub async fn stop(
     if !crate::managed_calls::valid_id(&request.operation_id) {
         return private(StatusCode::BAD_REQUEST);
     }
-    if task_id.starts_with("native_acp:") {
+    if task_id.starts_with("native_acp:") || task_id.starts_with("remote_claude_keeper:") {
         return stop_native_terminal(&state, &meta, &task_id, &request).await;
     }
     let stop = request.expected_target;

@@ -1,0 +1,430 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Thu, 3 Dec 2026 12:26:39 +0000
+Subject: [PATCH] feat: provide Cowboy hooks for negotiated ACP v2 sessions
+
+Cowboy-Delta: cowboy-v2-hooks
+Upstream: cowboy-specific
+Drop-When: the adapter exposes equivalent turn-bound steering and callback hooks
+Tests: src/tests/v2/acp-v2.test.ts
+
+diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
+index e47791cb4fa2357ed24d4a8bab3371a0c58eac07..09acef4035756bba0b31e5a3b55d75184ac0e497 100644
+--- a/src/tests/v2/acp-v2.test.ts
++++ b/src/tests/v2/acp-v2.test.ts
+@@ -33,6 +33,7 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
+ import { v2RestartedToolCall } from "../../v2/tool-call.js";
+ import { v2SessionUpdate } from "../../v2/session-update.js";
+ import type { AgentHandle } from "../../v2/agent.js";
++import { COWBOY_STEERING_METHOD, installCowboyHooks } from "../../v2/cowboy.js";
+ import {
+   v1ForkSessionRequest,
+   initialConfigRequests,
+@@ -53,6 +54,17 @@ import {
+ } from "../helpers.js";
+ import packageJson from "../../../package.json" with { type: "json" };
+ 
++function cowboyFixtureHooks(readOnly: boolean) {
++  return installCowboyHooks({
++    readOnly,
++    postEditDiagnostics: true,
++    configureOptions: () => {},
++    preparePrompt: (params) => params,
++    promptDelivered: async () => {},
++    turnEnded: () => {},
++  });
++}
++
+ const execFileSpy = vi.hoisted(() => vi.fn());
+ const pluginRunner = vi.hoisted(() => ({ run: vi.fn() }));
+ 
+@@ -2489,6 +2501,79 @@ function scriptTurns(...turns: TurnScript[]): string[] {
+   return echoed;
+ }
+ 
++it("Cowboy steering targets a live v2 turn and does not start an idle session", async () => {
++  const uninstall = cowboyFixtureHooks(false);
++  const release = Promise.withResolvers<void>();
++  const echoed = scriptTurns(
++    async function* (options) {
++      await release.promise;
++      yield result(options);
++    },
++    async function* (options) {
++      yield result(options);
++    },
++  );
++  try {
++    const client = v2Client();
++    await client.app.connectWith(connectRouter(), async (agent) => {
++      const hello = await initializeV2(agent);
++      expect(hello._meta?.steering).toMatchObject({
++        supported: true,
++        idleBehavior: "promptRequired",
++      });
++      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
++      const steer = () =>
++        agent.request(COWBOY_STEERING_METHOD, {
++          sessionId,
++          prompt: text("keep going"),
++          _meta: { steering: { idleBehavior: "promptRequired" } },
++        });
++      expect(await steer()).toEqual({ outcome: "promptRequired", reason: "noRunningTurn" });
++      await agent.request(v2.methods.agent.session.prompt, { sessionId, prompt: text("start") });
++      await vi.waitFor(() => expect(turnTrace(client.sessionUpdates)).toContain("running"));
++      const accepted = steer();
++      await waitForQueuedPrompt(sessionId);
++      release.resolve();
++      expect(await accepted).toEqual({ outcome: "injected" });
++      await vi.waitFor(() => expect(turnTrace(client.sessionUpdates)).toContain("idle end_turn"));
++      expect(await steer()).toEqual({ outcome: "promptRequired", reason: "noRunningTurn" });
++      expect(echoed).toHaveLength(2);
++    });
++  } finally {
++    release.resolve();
++    uninstall();
++  }
++});
++
++it("Cowboy managed v2 rejects mode changes and steering at the adapter", async () => {
++  const uninstall = cowboyFixtureHooks(true);
++  try {
++    const client = v2Client();
++    await client.app.connectWith(connectRouter(), async (agent) => {
++      const hello = await initializeV2(agent);
++      expect(hello._meta?.steering).toBeUndefined();
++      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
++      await expect(
++        agent.request(v2.methods.agent.session.setConfigOption, {
++          sessionId,
++          configId: "mode",
++          type: "id",
++          value: "bypassPermissions",
++        }),
++      ).rejects.toMatchObject({ code: -32602 });
++      await expect(
++        agent.request(COWBOY_STEERING_METHOD, {
++          sessionId,
++          prompt: text("change modes"),
++          _meta: { steering: { idleBehavior: "promptRequired" } },
++        }),
++      ).rejects.toMatchObject({ code: -32601 });
++    });
++  } finally {
++    uninstall();
++  }
++});
++
+ /** An entry of a Claude Code transcript, as `getSessionMessages` returns it. */
+ function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
+   return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
+diff --git a/src/v2/agent.ts b/src/v2/agent.ts
+index e7540afb66da26d0b471478183e34a0ed21d5d2f..09e5402439785c0b9367df9087010d237ae2e967 100644
+--- a/src/v2/agent.ts
++++ b/src/v2/agent.ts
+@@ -79,6 +79,12 @@ import { SettingsManager } from "../settings.js";
+ import { STARTUP_FAILURE_RESULTS_ENV, startupFailureError } from "../startup-failure.js";
+ import { createPostToolUseHook } from "../tools.js";
+ import { Pushable } from "../utils.js";
++import {
++  COWBOY_STEERING_METHOD,
++  cowboyHooks,
++  cowboyInitializeMeta,
++  parseCowboySteering,
++} from "./cowboy.js";
+ import { V2_SESSION_CAPABILITIES } from "./initialize.js";
+ import {
+   initialConfigRequests,
+@@ -163,6 +169,11 @@ export function v2AgentApp(
+       .onRequest(v2.methods.agent.session.prompt, ({ params, signal }) =>
+         agent.prompt(params, signal),
+       )
++      .onRequest(
++        COWBOY_STEERING_METHOD,
++        (params) => params,
++        ({ params, signal }) => agent.cowboySteer(params, signal),
++      )
+       .onRequest(v2.methods.agent.terminal.cancel, ({ params }) =>
+         agent.cancelItem(params.sessionId, { terminalId: params.terminalId }),
+       )
+@@ -393,7 +404,7 @@ class V2Agent implements AgentHandle, SessionConnection {
+     const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
+     const airMeta = airInitializeMeta(this.air);
+     return {
+-      _meta: { ...airMeta, sessionRead: SESSION_READ_CAPABILITY },
++      _meta: { ...airMeta, sessionRead: SESSION_READ_CAPABILITY, ...cowboyInitializeMeta() },
+       protocolVersion: v2.PROTOCOL_VERSION,
+       info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
+       capabilities: {
+@@ -426,6 +437,16 @@ class V2Agent implements AgentHandle, SessionConnection {
+     });
+   }
+ 
++  cowboySteer(params: unknown, signal: AbortSignal) {
++    if (!cowboyHooks || cowboyHooks.readOnly)
++      throw RequestError.methodNotFound(COWBOY_STEERING_METHOD);
++    const { prompt, timing } = parseCowboySteering(params);
++    const sessionId = prompt.sessionId;
++    return this.session(sessionId, "steer").cowboySteer(prompt, timing, signal, (query) =>
++      this.guard.beforePrompt(sessionId, query),
++    );
++  }
++
+   /**
+    * `session/prompt`. Each prompt reads the auth identity again, as on v1. A
+    * restart of the session's query that is due runs first (see
+diff --git a/src/v2/config.ts b/src/v2/config.ts
+index 39adc7b00ff126c4c010f3aa2494ff3cc264c20d..2eb0a94138223ad385cc4dfe95e030f45f342d86 100644
+--- a/src/v2/config.ts
++++ b/src/v2/config.ts
+@@ -27,6 +27,7 @@
+  * Claude Code between its steps, and a model switch rebuilds every option at
+  * its end, so a change that ran meanwhile would be lost.
+  */
++import { cowboyHooks } from "./cowboy.js";
+ import {
+   RequestError,
+   type SessionConfigOption,
+@@ -323,7 +324,9 @@ export class SessionConfig {
+ 
+   /** The options, in v2 form. */
+   options(): v2.SessionConfigOption[] {
+-    return v2ConfigOptions(this.session.configOptions);
++    const options = v2ConfigOptions(this.session.configOptions);
++    cowboyHooks?.configureOptions(options);
++    return options;
+   }
+ 
+   /** The entries of the `model` option, for the `model` of a subagent's session. */
+diff --git a/src/v2/cowboy.ts b/src/v2/cowboy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fa72ad39880278b63764b6da8f4f11ca9827312
+--- /dev/null
++++ b/src/v2/cowboy.ts
+@@ -0,0 +1,77 @@
++// Installed by the owner of the signed Cowboy launcher before opening ACP.
++import { RequestError } from "@agentclientprotocol/sdk/unstable";
++import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
++
++export interface CowboyHooks {
++  readOnly: boolean;
++  postEditDiagnostics: boolean;
++  configureOptions(options: v2.SessionConfigOption[]): void;
++  preparePrompt(params: v2.PromptRequest): v2.PromptRequest;
++  promptDelivered(params: v2.PromptRequest): Promise<void>;
++  turnEnded(sessionId: string): void;
++}
++
++export let cowboyHooks: CowboyHooks | undefined;
++
++export function installCowboyHooks(hooks: CowboyHooks): () => void {
++  if (cowboyHooks) throw new Error("Cowboy hooks are already installed");
++  cowboyHooks = hooks;
++  return () => {
++    if (cowboyHooks === hooks) cowboyHooks = undefined;
++  };
++}
++
++export function cowboyInitializeMeta() {
++  if (!cowboyHooks) return {};
++  return {
++    ...(!cowboyHooks.readOnly
++      ? {
++          steering: {
++            supported: true,
++            idleBehavior: "promptRequired",
++            priorities: ["now", "next"],
++          },
++        }
++      : {}),
++    ...(cowboyHooks.postEditDiagnostics ? { "cowboy.dev/postEditDiagnostics": { v: 1 } } : {}),
++  };
++}
++
++export function requireCowboyConfig(params: v2.SetSessionConfigOptionRequest): void {
++  if (!cowboyHooks?.readOnly) return;
++  if (!["model", "effort"].includes(params.configId))
++    throw RequestError.invalidParams(
++      { configId: params.configId },
++      "Configuration is fixed for this managed session.",
++    );
++}
++
++export const COWBOY_STEERING_METHOD = "_session/steering";
++export const COWBOY_STEERING_EXPIRED = -32101;
++
++export function parseCowboySteering(input: unknown): {
++  prompt: v2.PromptRequest;
++  timing: "now" | "next";
++} {
++  const value = input as {
++    sessionId?: unknown;
++    prompt?: unknown;
++    _meta?: { steering?: { idleBehavior?: unknown; priority?: unknown } };
++  } | null;
++  const steering = value?._meta?.steering;
++  const timing = steering?.priority ?? "now";
++  if (
++    typeof value?.sessionId !== "string" ||
++    value.sessionId.length === 0 ||
++    !Array.isArray(value.prompt) ||
++    value.prompt.length === 0 ||
++    steering?.idleBehavior !== "promptRequired" ||
++    (timing !== "now" && timing !== "next")
++  ) {
++    throw RequestError.invalidParams(
++      undefined,
++      "Steering requires a running session and a non-empty prompt.",
++    );
++  }
++  return { prompt: { sessionId: value.sessionId, prompt: value.prompt }, timing };
++}
+diff --git a/src/v2/session.ts b/src/v2/session.ts
+index 8543cf6be7590c6b04fff2cc3a97c8042ffcc3e8..880e5328f9de19d0a374bfb91dd4866914b14ed9 100644
+--- a/src/v2/session.ts
++++ b/src/v2/session.ts
+@@ -33,6 +33,7 @@
+  * {@link SessionOutput}).
+  */
+ import { randomUUID } from "node:crypto";
++import { COWBOY_STEERING_EXPIRED, cowboyHooks, requireCowboyConfig } from "./cowboy.js";
+ import { steeringPriority } from "../steering-priority.js";
+ import {
+   RequestError,
+@@ -155,6 +156,7 @@ export class V2Session implements RequestTarget {
+   private readonly steeredPrompts = new Set<string>();
+   /** Whether a turn of Claude Code is open: the session's foreground work. */
+   private foreground = false;
++  private foregroundRevision = 0;
+   /** The prompt whose `started` frame came last in the open turn. */
+   private turnCommand: string | undefined;
+   /**
+@@ -526,10 +528,33 @@ export class V2Session implements RequestTarget {
+     }
+     if (signal.aborted) return Promise.reject(RequestError.requestCancelled());
+     // Throws invalid params for content that Claude cannot take.
+-    const request: PromptRequest = v1PromptRequest(params);
+-    const key = params.idempotencyKey;
+-    if (key == null) return this.submit(params, request, guard, { uuid: randomUUID() }, signal);
+-    return this.keys.once(key, (attempt) => this.submit(params, request, guard, attempt, signal));
++    const prepared = cowboyHooks?.preparePrompt(params) ?? params;
++    const request: PromptRequest = v1PromptRequest(prepared);
++    const key = prepared.idempotencyKey;
++    if (key == null) return this.submit(prepared, request, guard, { uuid: randomUUID() }, signal);
++    return this.keys.once(key, (attempt) => this.submit(prepared, request, guard, attempt, signal));
++  }
++
++  async cowboySteer(
++    params: v2.PromptRequest,
++    timing: "now" | "next",
++    signal: AbortSignal,
++    guard: (query: Query) => Promise<void> | undefined,
++  ) {
++    const unavailable = { outcome: "promptRequired", reason: "noRunningTurn" };
++    if (this.closed || !this.foreground) return unavailable;
++    const revision = this.foregroundRevision;
++    try {
++      await this.submit(params, v1PromptRequest(params), guard, { uuid: randomUUID() }, signal, {
++        revision,
++        timing,
++      });
++      return { outcome: "injected" };
++    } catch (error) {
++      if (error instanceof RequestError && error.code === COWBOY_STEERING_EXPIRED)
++        return unavailable;
++      throw error;
++    }
+   }
+ 
+   /**
+@@ -550,10 +575,11 @@ export class V2Session implements RequestTarget {
+     guard: ((query: Query) => Promise<void> | undefined) | undefined,
+     { uuid, stored }: KeyedAttempt,
+     signal: AbortSignal,
++    steer?: { revision: number; timing: "now" | "next" },
+   ): Promise<v2.PromptResponse> {
+     // Whether the adapter may serve the prompt itself: `run` decides, and a prompt
+     // that it does not serve goes to Claude Code through the guard like any other.
+-    const adapterCommand = this.adapterCommands.mayRun(request.prompt);
++    const adapterCommand = !steer && this.adapterCommands.mayRun(request.prompt);
+     const guarded = guard && !adapterCommand ? guard : undefined;
+     // A prompt that the guard refuses titles nothing and sends no notice: one that
+     // may be an adapter command waits for `run` to serve it, or for the guard.
+@@ -570,7 +596,7 @@ export class V2Session implements RequestTarget {
+       // on v1: a prompt that may be an adapter command registers once it passes
+       // the prompt on (below).
+       if (!adapterCommand) this.fileChanges?.requested(uuid, params._meta);
+-      const localCommand = this.commands.localCommand(request.prompt);
++      const localCommand = steer ? undefined : this.commands.localCommand(request.prompt);
+       if (localCommand) this.localCommands.set(uuid, localCommand);
+     };
+     // A prompt whose key the stored history may hold is new only once the lookup says so.
+@@ -651,12 +677,27 @@ export class V2Session implements RequestTarget {
+             }
+             this.fileChanges?.requested(uuid, params._meta);
+           }
++          if (steer && (!this.foreground || steer.revision !== this.foregroundRevision)) {
++            this.failPrompt(
++              uuid,
++              new RequestError(COWBOY_STEERING_EXPIRED, "The addressed turn has ended."),
++            );
++            return;
++          }
++          if (!steer && cowboyHooks) {
++            await cowboyHooks.promptDelivered(params);
++            if (answered()) {
++              cowboyHooks.turnEnded(this.sessionId);
++              return;
++            }
++          }
+           if (this.foreground || [...this.pending.values()].some((prompt) => prompt.pushed)) {
+             // Interrupting an open input callback would withdraw the client's request.
+             message.priority = steeringPriority(
+               this.requests.size > 0 || this.tasks.hasOpenRequests(),
+             );
+-            if (message.priority === "now") this.steeredPrompts.add(uuid);
++            if (steer?.timing === "next" && message.priority === "now") message.priority = "next";
++            if (steer || message.priority === "now") this.steeredPrompts.add(uuid);
+           }
+           pending.pushed = true;
+           this.adapterCommands.pushed(uuid);
+@@ -841,6 +882,7 @@ export class V2Session implements RequestTarget {
+     entries: readonly v2.SetSessionConfigOptionRequest[],
+   ): Promise<void> {
+     if (entries.length === 0) return;
++    entries.forEach(requireCowboyConfig);
+     await this.config.setInitial(entries);
+     // Nothing changes for the same model.
+     this.modelChangedReports();
+@@ -849,6 +891,7 @@ export class V2Session implements RequestTarget {
+   async setConfigOption(
+     params: v2.SetSessionConfigOptionRequest,
+   ): Promise<v2.SessionConfigOption[]> {
++    requireCowboyConfig(params);
+     await this.config.set(params);
+     if (params.configId === MODEL_CONFIG_ID) this.modelChangedReports();
+     const options = this.config.options();
+@@ -1578,6 +1621,7 @@ export class V2Session implements RequestTarget {
+   /** The session ends: its idle compaction is off, and its own `/compact` settles. */
+   private endReports(): void {
+     this.reports.dispose();
++    cowboyHooks?.turnEnded(this.sessionId);
+     this.ownCommandDone?.();
+     this.ownCommandDone = undefined;
+   }
+@@ -1603,6 +1647,7 @@ export class V2Session implements RequestTarget {
+     }
+     if (this.foreground) return;
+     this.foreground = true;
++    this.foregroundRevision++;
+     this.lastEnd = undefined;
+     this.reportState();
+   }
+@@ -1633,6 +1678,7 @@ export class V2Session implements RequestTarget {
+     this.elicitations.turnEnded();
+     this.fileChanges?.turnClosed(cancelled);
+     this.foreground = false;
++    cowboyHooks?.turnEnded(this.sessionId);
+     this.reportState();
+     this.cancelledWork = false;
+     this.output.cancelled = false;

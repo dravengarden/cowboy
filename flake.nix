@@ -383,6 +383,7 @@
         ./src/acp_subagents.rs
         ./src/acp_v1_connection.rs
         ./src/acp_v2.rs
+        ./src/acp_v2/keeper_tasks.rs
         ./src/acp_v2/oneshot.rs
         ./src/acp_v2/terminals.rs
         ./src/acp_v2/updates.rs

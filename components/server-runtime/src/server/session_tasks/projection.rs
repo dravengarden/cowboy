@@ -215,10 +215,10 @@ impl TaskRow {
                 crate::admin::hex_sha256(key.to_string().as_bytes())
             ),
             source,
-            if entity == "subagent" {
-                "subagent"
-            } else {
-                "tool"
+            match (source, entity) {
+                (_, "subagent") => "subagent",
+                ("remote_claude_keeper", _) => "command",
+                _ => "tool",
             },
             entity,
             state,
@@ -231,7 +231,10 @@ impl TaskRow {
         row.output_capability = "transcript";
         if live
             && state.is_active()
-            && observed.report.source == worker_task::Source::NativeAcp
+            && matches!(
+                observed.report.source,
+                worker_task::Source::NativeAcp | worker_task::Source::RemoteClaudeKeeper
+            )
             && task.entity_type == worker_task::EntityType::Terminal
             && task.can_cancel_terminal
             && let Some(generation) = task.assignment_generation

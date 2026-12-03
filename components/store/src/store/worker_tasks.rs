@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cowboy_wire::worker_task::Report;
+use cowboy_wire::worker_task::{Report, Source};
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
@@ -7,6 +7,7 @@ use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 struct Row {
     worker_incarnation: String,
     source_rev: i64,
+    source_kind: String,
     worker_exited: bool,
     observations_json: String,
 }
@@ -17,6 +18,19 @@ pub struct Observation {
     pub source_rev: i64,
     pub worker_exited: bool,
     pub report: Report,
+}
+
+fn stored_report(report: &Report) -> serde_json::Result<String> {
+    if report.source == Source::RemoteClaudeKeeper {
+        // Keep the JSON readable by Controllers that only know the previous
+        // sources. They treat this report as observation-only. The indexed
+        // source_kind retains the exact keeper identity for newer readers.
+        return serde_json::to_string(&Report {
+            source: Source::DirectNativeObserved,
+            ..report.clone()
+        });
+    }
+    serde_json::to_string(report)
 }
 
 impl Store {
@@ -56,11 +70,15 @@ impl Store {
         }?;
         rows.into_iter()
             .map(|row| {
+                let mut report: Report = serde_json::from_str(&row.observations_json)?;
+                if row.source_kind == Source::RemoteClaudeKeeper.as_str() {
+                    report.source = Source::RemoteClaudeKeeper;
+                }
                 Ok(Observation {
                     worker_incarnation: row.worker_incarnation,
                     source_rev: row.source_rev,
                     worker_exited: row.worker_exited,
-                    report: serde_json::from_str(&row.observations_json)?,
+                    report,
                 })
             })
             .collect()
@@ -118,13 +136,13 @@ macro_rules! queries {
                        AND NOT session_worker_task_observations.worker_exited"
                 ))
                 .bind(session).bind(worker).bind(revision).bind(report.source.as_str()).bind(&report.owner)
-                .bind(serde_json::to_string(report)?).execute(&self.pool).await?;
+                .bind(stored_report(report)?).execute(&self.pool).await?;
                 Ok(write.rows_affected() == 1)
             }
 
             async fn worker_task_observations(&self, session: &str) -> Result<Vec<Row>> {
                 Ok(sqlx::query_as(concat!(
-                    "SELECT observation.worker_incarnation, observation.source_rev, observation.worker_exited,
+                    "SELECT observation.worker_incarnation, observation.source_rev, observation.source_kind, observation.worker_exited,
                        observation.observations_json
                      FROM session_worker_task_observations observation
                      JOIN sessions s ON s.id = observation.session_id
@@ -151,7 +169,7 @@ queries!(SqliteStorage, "deleted_at_ms");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_wire::worker_task::{EntityType, Source, Status, Task};
+    use cowboy_wire::worker_task::{EntityType, Status, Task};
     use serde_json::json;
 
     async fn durable_observations(url: &str) {
@@ -236,6 +254,38 @@ mod tests {
                 .observe_worker_tasks(&id, "worker", 5, &report)
                 .await
                 .unwrap()
+        );
+        verify_keeper_compatibility(&restored, &id, report).await;
+    }
+
+    async fn verify_keeper_compatibility(restored: &Store, id: &str, report: Report) {
+        let keeper = Report {
+            source: Source::RemoteClaudeKeeper,
+            tasks: vec![Task {
+                entity_type: EntityType::Terminal,
+                can_cancel_terminal: true,
+                ..report.tasks[0].clone()
+            }],
+            ..report
+        };
+        assert!(
+            restored
+                .observe_worker_tasks(id, "next-worker", 1, &keeper)
+                .await
+                .unwrap()
+        );
+        let persisted = match &restored.backend {
+            StorageBackend::Postgres(db) => db.worker_task_observations(id).await,
+            StorageBackend::Sqlite(db) => db.worker_task_observations(id).await,
+        }
+        .unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].source_kind, "remote_claude_keeper");
+        let compatible: Report = serde_json::from_str(&persisted[0].observations_json).unwrap();
+        assert_eq!(compatible.source, Source::DirectNativeObserved);
+        assert_eq!(
+            restored.worker_task_observations(id).await.unwrap()[0].report,
+            keeper
         );
     }
 

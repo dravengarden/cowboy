@@ -1998,6 +1998,10 @@ def main():
         checks.extend(["packaged_acp_native_spawn_routes_target_tools", "packaged_acp_cold_load_preserves_binding_history_and_effects"])
         checks.append("hot_effort_configuration_preserves_bound_execution")
         client.close(); client = None
+        if inputs.get("acp_v2"):
+            from execution_claude_v2_conformance import bound_adapter
+            checks.extend(bound_adapter(launcher.parent.parent / "bin/claude-agent-acp",
+                                        args.runtime, args.target, environment))
         before = len(api.requests)
         # Negative candidates are disposable copies; never modify supplied
         # packaged input bytes or production Plugin state.

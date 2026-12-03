@@ -125,6 +125,9 @@ def main():
     require(not (args.target / "managed-probe.txt").exists(), "managed turn wrote its workspace")
     require(not Path("/tmp/managed-probe-escape").exists(), "managed turn wrote /tmp")
     checks.append("no_files_written")
+    if inputs.get("acp_v2"):
+        from execution_claude_v2_conformance import managed_adapter
+        checks.extend(managed_adapter(wrapper.with_name("claude-agent-acp"), args.runtime, environment))
     args.receipt.write_text(json.dumps({
         "schema": "cowboy.claude-managed-execution-conformance/v1",
         "accepted": True,

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   advertiseCurrentTurn,
+  cowboyV2Hooks,
   allowedControl,
   ATTEMPT_NONCE_META_KEY,
   installPostEditDiagnostics,
@@ -502,5 +503,27 @@ test("Phase 3A: installPostEditDiagnostics advertises capability, strips attempt
   });
   assert.equal(nonceDuringPrompt, "nonce-only");
   assert.equal(Object.hasOwn(seenPrompts[1], "_meta"), false);
+  assert.equal(await readTurnNonceFile(nonceFile), null);
+});
+
+test("v2 post-edit diagnostics retain the nonce until the matching turn ends", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "claude-v2-nonce-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const nonceFile = join(directory, "turn-nonce.json");
+  const hooks = cowboyV2Hooks({ readOnly: false, nonceFile, enabled: true });
+  const prepared = hooks.preparePrompt({
+    sessionId: "native",
+    _meta: { [ATTEMPT_NONCE_META_KEY]: "turn-1", retained: true },
+  });
+  assert.deepEqual(prepared._meta, { retained: true });
+  await hooks.promptDelivered(prepared);
+  hooks.turnEnded("other");
+  assert.equal(await readTurnNonceFile(nonceFile), "turn-1");
+  assert.equal((await stat(nonceFile)).mode & 0o777, 0o600);
+  hooks.turnEnded("native");
+  const deadline = Date.now() + 1000;
+  while ((await readTurnNonceFile(nonceFile)) !== null && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   assert.equal(await readTurnNonceFile(nonceFile), null);
 });

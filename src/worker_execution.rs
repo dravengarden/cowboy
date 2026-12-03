@@ -1120,11 +1120,25 @@ where
 
 use relay::{BrokerConnectionGuard, MutationInflightIds, next_mutation_connection_id};
 
-async fn serve_mutation<S>(
-    mut socket: tokio_tungstenite::WebSocketStream<S>,
-    initialized: Arc<std::sync::atomic::AtomicBool>,
-    client: Arc<Client>,
-) -> Result<()>
+// Reserved worker notification. Backend event payloads cannot emit it.
+const KEEPER_LIFETIME_LOST: &str = "cowboy/keeperLifetimeLost";
+
+fn keeper_lifetime_lost(client: &Client) -> Message {
+    Message::Text(
+        json!({
+            "method": KEEPER_LIFETIME_LOST,
+            "params": {"incarnation": client.binding.environment.incarnation},
+        })
+        .to_string()
+        .into(),
+    )
+}
+
+async fn initialize_mutation<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    initialized: &std::sync::atomic::AtomicBool,
+    client: &Client,
+) -> Result<Option<(u64, bool)>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -1142,11 +1156,40 @@ where
         "execution initialization required"
     );
     initialized.store(true, std::sync::atomic::Ordering::Release);
+    let wants_keeper_loss =
+        first.pointer("/params/clientName").and_then(Value::as_str) == Some("cowboy-claude");
+    let resume = first
+        .pointer("/params/resumeSessionId")
+        .filter(|value| !value.is_null());
     let Response::Ready {
         scope,
         initialization,
         event_cursor,
-    } = client.call(Command::Describe).await?
+    } = (match client.call(Command::Describe).await {
+        Ok(response) => response,
+        Err(error) => {
+            // A reconnect can arrive after the original event stream dropped.
+            // A Describe failure alone cannot establish keeper death.
+            if wants_keeper_loss
+                && resume.is_some()
+                && matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(4),
+                        client.call(Command::Events {
+                            after: 0,
+                            wait_ms: 0
+                        }),
+                    )
+                    .await,
+                    Ok(Ok(Response::Closed))
+                )
+            {
+                send_bounded(socket, keeper_lifetime_lost(client)).await?;
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    })
     else {
         bail!("execution environment unavailable");
     };
@@ -1154,15 +1197,28 @@ where
         scope == Scope::from_binding(&client.binding),
         "execution identity mismatch"
     );
-    let resume = first.pointer("/params/resumeSessionId");
     ensure!(
-        resume
-            .is_none_or(|value| value.is_null() || Some(value) == initialization.get("sessionId")),
+        resume.is_none_or(|value| Some(value) == initialization.get("sessionId")),
         "execution session identity mismatch"
     );
     let init_frame = json!({"id": first["id"], "result": initialization}).to_string();
-    send_bounded(&mut socket, Message::Text(init_frame.into())).await?;
+    send_bounded(socket, Message::Text(init_frame.into())).await?;
+    Ok(Some((event_cursor, wants_keeper_loss)))
+}
 
+async fn serve_mutation<S>(
+    mut socket: tokio_tungstenite::WebSocketStream<S>,
+    initialized: Arc<std::sync::atomic::AtomicBool>,
+    client: Arc<Client>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let Some((event_cursor, wants_keeper_loss)) =
+        initialize_mutation(&mut socket, &initialized, &client).await?
+    else {
+        return Ok(());
+    };
     let (mut writer, mut reader) = socket.split();
     let connection_id = next_mutation_connection_id();
     let mut relays = relay::Relays::new(Arc::clone(&client), connection_id);
@@ -1230,6 +1286,9 @@ where
                 match result? {
                     Response::Events { events: batch, through } => {
                         for event in batch {
+                            if event.message["method"] == KEEPER_LIFETIME_LOST {
+                                continue;
+                            }
                             client.observe_event(&event.message);
                             // The worker's own servers' output never reaches the unit.
                             if ledger::worker_event(&event.message) {
@@ -1251,6 +1310,12 @@ where
                             code: CloseCode::Restart,
                             reason: "Execution event history expired; resume the original session".into(),
                         }))).await;
+                        return Ok(());
+                    }
+                    Response::Closed => {
+                        if wants_keeper_loss {
+                            send_bounded(&mut writer, keeper_lifetime_lost(&client)).await?;
+                        }
                         return Ok(());
                     }
                     _ => bail!("execution events unavailable"),

@@ -277,6 +277,8 @@
         "plugins/claude-code/runtime/connection.mjs",
         "plugins/claude-code/runtime/mod-bridge.mjs",
         "plugins/claude-code/runtime/mod-bridge-ledger.mjs",
+        "plugins/claude-code/runtime/keeper-mirrors.mjs",
+        "tools/execution_claude_v2_conformance.py",
         "plugins/claude-code/runtime/build.ts",
         "plugins/claude-code/relay/",
         "tools/execution_claude_worker_conformance.py",

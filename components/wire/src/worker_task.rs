@@ -6,6 +6,7 @@ pub const WORKER_TASK_REPORT_UPDATE: &str = "cowboy_worker_task_report";
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     NativeAcp,
+    RemoteClaudeKeeper,
     TierASubagent,
     DirectNativeObserved,
 }
@@ -15,6 +16,7 @@ impl Source {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::NativeAcp => "native_acp",
+            Self::RemoteClaudeKeeper => "remote_claude_keeper",
             Self::TierASubagent => "tier_a_subagent",
             Self::DirectNativeObserved => "direct_native_observed",
         }

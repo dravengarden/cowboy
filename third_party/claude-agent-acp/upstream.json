@@ -6,12 +6,14 @@
   "tag": "v0.114.0",
   "commit": "a630df5ff78dca67b068cda270ace10d4e62c056",
   "archive_sha256": "4d01e37b58d9f2aabfd982ae4a06b4630cbc1ab1f207fcab5b8b5a7d1f964506",
-  "pinned_files": {},
+  "pinned_files": {
+    "package-lock.json": "8aaba2c4741a68981c36de2132b390ff61eacc7845fe5d43c100b9895eccb3c7"
+  },
   "release_tag_pattern": "^v\\d+\\.\\d+\\.\\d+$",
   "consumers": [
     {
       "path": "plugins/claude-code",
-      "mode": "registry"
+      "mode": "source"
     },
     {
       "path": "plugins/claude-deepseek",

@@ -222,10 +222,47 @@ pub(super) async fn establish_v2(
     };
     runtime.establish(&id);
     report_commands(state, commands)?;
+    let session = SessionId::new(id.0);
     Ok(EstablishedSession {
-        id: SessionId::new(id.0),
+        config_options: Some(
+            v2_startup_options(state, cx, &session, config_options(config)?).await,
+        ),
+        id: session,
         modes: None,
-        config_options: Some(config_options(config)?),
         meta: meta.map(cast).transpose()?,
     })
+}
+
+async fn v2_startup_options(
+    state: &ClientState,
+    cx: &ConnectionTo<Agent>,
+    session: &SessionId,
+    options: Vec<SessionConfigOption>,
+) -> Vec<SessionConfigOption> {
+    use agent_client_protocol::v1::schema::{SessionConfigKind, SetSessionConfigOptionRequest};
+    let Some(mode) = super::startup_full_access_mode(&state.provider_id) else {
+        return options;
+    };
+    if state.sink.session_is_managed_read_only(&state.session_id)
+        || !options.iter().any(|option| {
+            option.id.0.as_ref() == "mode"
+                && matches!(&option.kind, SessionConfigKind::Select(select)
+                    if select.current_value.0.as_ref() != mode
+                    && super::config_select_options_contain(&select.options, mode))
+        })
+    {
+        return options;
+    }
+    match super::v2_protocol::set_config(
+        cx,
+        SetSessionConfigOptionRequest::new(session.clone(), "mode", mode),
+    )
+    .await
+    {
+        Ok(reply) => reply.config_options,
+        Err(error) => {
+            tracing::warn!(%error, %mode, "setting ACP v2 startup mode failed");
+            options
+        }
+    }
 }

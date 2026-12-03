@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Thu, 3 Dec 2026 12:37:06 +0000
+Subject: [PATCH] feat: verify Target closure before stopping Cowboy keeper
+ mirrors
+
+Cowboy-Delta: keeper-task-stops
+Upstream: cowboy-specific
+Drop-When: the Cowboy launcher can grant and verify exact keeper task controls through standard ACP
+Tests: src/tests/v2/acp-v2.test.ts
+
+diff --git a/src/tests/v2/acp-v2.test.ts b/src/tests/v2/acp-v2.test.ts
+index 09acef4035756bba0b31e5a3b55d75184ac0e497..b305fe0b0b72640dd39fc9198b984f10da86b75b 100644
+--- a/src/tests/v2/acp-v2.test.ts
++++ b/src/tests/v2/acp-v2.test.ts
+@@ -33,7 +33,11 @@ import { V2ToolCallMeta } from "../../v2/tool-call-meta.js";
+ import { v2RestartedToolCall } from "../../v2/tool-call.js";
+ import { v2SessionUpdate } from "../../v2/session-update.js";
+ import type { AgentHandle } from "../../v2/agent.js";
+-import { COWBOY_STEERING_METHOD, installCowboyHooks } from "../../v2/cowboy.js";
++import {
++  COWBOY_STEERING_METHOD,
++  COWBOY_STOP_KEEPER_TASK,
++  installCowboyHooks,
++} from "../../v2/cowboy.js";
+ import {
+   v1ForkSessionRequest,
+   initialConfigRequests,
+@@ -2574,6 +2578,50 @@ it("Cowboy managed v2 rejects mode changes and steering at the adapter", async (
+   }
+ });
+ 
++it("Cowboy keeper Stop waits for target confirmation before stopping native", async () => {
++  const entered = Promise.withResolvers<void>();
++  const target = Promise.withResolvers<void>();
++  const effects: string[] = [];
++  sdk.stopTask = async (nativeId) => {
++    effects.push(`native:${nativeId}`);
++  };
++  const uninstall = installCowboyHooks({
++    readOnly: false,
++    postEditDiagnostics: false,
++    configureOptions: () => {},
++    preparePrompt: (params) => params,
++    promptDelivered: async () => {},
++    turnEnded: () => {},
++    stopKeeperTask: async ({ id }, stopNative) => {
++      effects.push(`target:${id}`);
++      entered.resolve();
++      await target.promise;
++      await stopNative("native-waiter");
++      effects.push("acknowledged");
++    },
++  });
++  try {
++    const client = v2Client();
++    await client.app.connectWith(connectRouter(), async (agent) => {
++      await initializeV2(agent);
++      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
++      const stopping = agent.request(COWBOY_STOP_KEEPER_TASK, {
++        owner: sessionId,
++        id: "target-job",
++        generation: 1,
++      });
++      await entered.promise;
++      expect(effects).toEqual(["target:target-job"]);
++      target.resolve();
++      expect(await stopping).toEqual({});
++      expect(effects).toEqual(["target:target-job", "native:native-waiter", "acknowledged"]);
++    });
++  } finally {
++    target.resolve();
++    uninstall();
++  }
++});
++
+ /** An entry of a Claude Code transcript, as `getSessionMessages` returns it. */
+ function transcriptEntry(type: "user" | "assistant", uuid: string, message: unknown) {
+   return { type, uuid, session_id: "session", parent_tool_use_id: null, message };
+diff --git a/src/v2/agent.ts b/src/v2/agent.ts
+index 09e5402439785c0b9367df9087010d237ae2e967..e81f3b3c8f694a493d71185a8d4d7bea3ba09379 100644
+--- a/src/v2/agent.ts
++++ b/src/v2/agent.ts
+@@ -81,9 +81,11 @@ import { createPostToolUseHook } from "../tools.js";
+ import { Pushable } from "../utils.js";
+ import {
+   COWBOY_STEERING_METHOD,
++  COWBOY_STOP_KEEPER_TASK,
+   cowboyHooks,
+   cowboyInitializeMeta,
+   parseCowboySteering,
++  parseKeeperTaskTarget,
+ } from "./cowboy.js";
+ import { V2_SESSION_CAPABILITIES } from "./initialize.js";
+ import {
+@@ -174,6 +176,12 @@ export function v2AgentApp(
+         (params) => params,
+         ({ params, signal }) => agent.cowboySteer(params, signal),
+       )
++      .onRequest(COWBOY_STOP_KEEPER_TASK, parseKeeperTaskTarget, async ({ params }) => {
++        if (!cowboyHooks?.stopKeeperTask || cowboyHooks.readOnly)
++          throw RequestError.methodNotFound(COWBOY_STOP_KEEPER_TASK);
++        await agent.session(params.owner, "stop keeper task").stopKeeperTask(params);
++        return {};
++      })
+       .onRequest(v2.methods.agent.terminal.cancel, ({ params }) =>
+         agent.cancelItem(params.sessionId, { terminalId: params.terminalId }),
+       )
+@@ -943,6 +951,12 @@ class V2Agent implements AgentHandle, SessionConnection {
+     sessionId: string,
+     target: { terminalId: string } | { toolCallId: string },
+   ): Promise<Record<string, never>> {
++    if (cowboyHooks?.stopKeeperTask && "terminalId" in target) {
++      throw RequestError.invalidParams(
++        target,
++        "Use the target task's keeper assignment to stop it.",
++      );
++    }
+     const root = this.sessions.get(sessionId) ?? this.ownerOfChild(sessionId);
+     // A subagent's session is known to the client also when its root's query
+     // ended: it lists nothing then.
+diff --git a/src/v2/cowboy.ts b/src/v2/cowboy.ts
+index 1fa72ad39880278b63764b6da8f4f11ca9827312..cc31887ec700cf18c6c5e792fc2b0f917c0e0db9 100644
+--- a/src/v2/cowboy.ts
++++ b/src/v2/cowboy.ts
+@@ -2,6 +2,15 @@
+ import { RequestError } from "@agentclientprotocol/sdk/unstable";
+ import type * as v2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+ 
++export const COWBOY_KEEPER_TASKS_UPDATE = "_cowboy/keeper_tasks";
++export const COWBOY_STOP_KEEPER_TASK = "_cowboy/stopKeeperTask";
++
++export interface KeeperTaskTarget {
++  id: string;
++  owner: string;
++  generation: number;
++}
++
+ export interface CowboyHooks {
+   readOnly: boolean;
+   postEditDiagnostics: boolean;
+@@ -9,6 +18,11 @@ export interface CowboyHooks {
+   preparePrompt(params: v2.PromptRequest): v2.PromptRequest;
+   promptDelivered(params: v2.PromptRequest): Promise<void>;
+   turnEnded(sessionId: string): void;
++  observeKeeperTasks?(sessionId: string, publish: (report: unknown) => void): () => void;
++  stopKeeperTask?(
++    target: KeeperTaskTarget,
++    stopNative: (nativeTaskId: string) => Promise<void>,
++  ): Promise<void>;
+ }
+ 
+ export let cowboyHooks: CowboyHooks | undefined;
+@@ -33,6 +47,7 @@ export function cowboyInitializeMeta() {
+           },
+         }
+       : {}),
++    ...(cowboyHooks.observeKeeperTasks ? { "cowboy.dev/keeperTasks": { v: 1 } } : {}),
+     ...(cowboyHooks.postEditDiagnostics ? { "cowboy.dev/postEditDiagnostics": { v: 1 } } : {}),
+   };
+ }
+@@ -75,3 +90,20 @@ export function parseCowboySteering(input: unknown): {
+   }
+   return { prompt: { sessionId: value.sessionId, prompt: value.prompt }, timing };
+ }
++
++export function parseKeeperTaskTarget(input: unknown): KeeperTaskTarget {
++  const target = input as Partial<KeeperTaskTarget> | null;
++  if (
++    !target ||
++    typeof target.id !== "string" ||
++    typeof target.owner !== "string" ||
++    !/^[a-zA-Z0-9_-]{1,256}$/.test(target.id) ||
++    !/^[a-zA-Z0-9_-]{1,256}$/.test(target.owner) ||
++    typeof target.generation !== "number" ||
++    !Number.isSafeInteger(target.generation) ||
++    target.generation <= 0
++  ) {
++    throw RequestError.invalidParams(undefined, "Invalid target task assignment.");
++  }
++  return { id: target.id, owner: target.owner, generation: target.generation };
++}
+diff --git a/src/v2/session.ts b/src/v2/session.ts
+index 880e5328f9de19d0a374bfb91dd4866914b14ed9..869771afcd69638e9d4a9738e7eb569dd61f1365 100644
+--- a/src/v2/session.ts
++++ b/src/v2/session.ts
+@@ -33,7 +33,13 @@
+  * {@link SessionOutput}).
+  */
+ import { randomUUID } from "node:crypto";
+-import { COWBOY_STEERING_EXPIRED, cowboyHooks, requireCowboyConfig } from "./cowboy.js";
++import {
++  COWBOY_KEEPER_TASKS_UPDATE,
++  COWBOY_STEERING_EXPIRED,
++  type KeeperTaskTarget,
++  cowboyHooks,
++  requireCowboyConfig,
++} from "./cowboy.js";
+ import { steeringPriority } from "../steering-priority.js";
+ import {
+   RequestError,
+@@ -157,6 +163,7 @@ export class V2Session implements RequestTarget {
+   /** Whether a turn of Claude Code is open: the session's foreground work. */
+   private foreground = false;
+   private foregroundRevision = 0;
++  private stopKeeperObserver: (() => void) | undefined;
+   /** The prompt whose `started` frame came last in the open turn. */
+   private turnCommand: string | undefined;
+   /**
+@@ -402,6 +409,9 @@ export class V2Session implements RequestTarget {
+     keys: PromptKeys,
+     { resumed = false, mcpServersRefused = false } = {},
+   ): void {
++    this.stopKeeperObserver = cowboyHooks?.observeKeeperTasks?.(this.sessionId, (report) => {
++      this.send({ sessionUpdate: COWBOY_KEEPER_TASKS_UPDATE, report });
++    });
+     this.query = query;
+     this.config = config;
+     this.keys = keys;
+@@ -535,6 +545,19 @@ export class V2Session implements RequestTarget {
+     return this.keys.once(key, (attempt) => this.submit(prepared, request, guard, attempt, signal));
+   }
+ 
++  async stopKeeperTask(target: KeeperTaskTarget): Promise<void> {
++    const query = this.query;
++    if (this.closed || !query || !cowboyHooks?.stopKeeperTask || target.owner !== this.sessionId) {
++      throw RequestError.invalidParams(undefined, "The task's Claude query is unavailable.");
++    }
++    await cowboyHooks.stopKeeperTask(target, async (nativeId) => {
++      if (this.closed || this.query !== query) {
++        throw RequestError.invalidParams(undefined, "The task's Claude query has been replaced.");
++      }
++      await query.stopTask(nativeId);
++    });
++  }
++
+   async cowboySteer(
+     params: v2.PromptRequest,
+     timing: "now" | "next",
+@@ -1621,6 +1644,8 @@ export class V2Session implements RequestTarget {
+   /** The session ends: its idle compaction is off, and its own `/compact` settles. */
+   private endReports(): void {
+     this.reports.dispose();
++    this.stopKeeperObserver?.();
++    this.stopKeeperObserver = undefined;
+     cowboyHooks?.turnEnded(this.sessionId);
+     this.ownCommandDone?.();
+     this.ownCommandDone = undefined;

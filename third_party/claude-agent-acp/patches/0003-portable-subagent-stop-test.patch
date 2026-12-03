@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Thu, 3 Dec 2026 12:51:48 +0000
+Subject: [PATCH] test: isolate subagent stop assertions from CLI auth probes
+
+Cowboy-Delta: portable-subagent-stop-test
+Upstream: not-proposed
+Drop-When: the upstream subagent stop fixture stubs the unrelated auth probe
+Tests: src/tests/v1/acp-agent.test.ts
+
+diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
+index 7e00189d91f6455e9bf3b65597aea13336eff74f..ce67e082841839989527a6b4a7988acb853e28ce 100644
+--- a/src/tests/v1/acp-agent.test.ts
++++ b/src/tests/v1/acp-agent.test.ts
+@@ -9513,6 +9513,9 @@ describe("subagent permission attribution (issue #851)", () => {
+         } as unknown as AcpClient,
+         { log: () => {}, error: logError },
+       );
++      // This test inspects task lifecycle errors. Keep the unrelated CLI
++      // auth probe deterministic on hosts without /usr/bin/false.
++      vi.spyOn(agent["authStatus"], "probe").mockResolvedValue(undefined);
+       await agent.initialize({
+         protocolVersion: 1,
+         clientCapabilities: { subagents: {} } as ClientCapabilities,

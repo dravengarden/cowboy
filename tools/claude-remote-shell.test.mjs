@@ -203,7 +203,7 @@ test("a closed command's status is its end line's, even pages later", async () =
     "/nonexistent/state.json",
   );
   tools.state = { jobs: { job: { end, afterSeq: null } } };
-  tools.save = async () => {};
+  tools.save = async (update) => update?.();
   assert.deepEqual(await tools.waitTask("job", null, 1), {
     closed: true,
     exitCode: 7,
@@ -407,7 +407,7 @@ test("the waiter finds an end line split across its waits", async () => {
   // Only the start of the line so far: the next wait reads it again.
   assert.deepEqual(await tools.waitTask("job", null, 1), { afterSeq: 0 });
   visible = 2;
-  tools.save = async () => {};
+  tools.save = async (update) => update?.();
   assert.deepEqual(await tools.waitTask("job", 0, 1), {
     closed: true,
     exitCode: 5,
