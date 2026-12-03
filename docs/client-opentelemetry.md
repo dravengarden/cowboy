@@ -121,10 +121,13 @@ The fixture enables or disables the real collector through simulated live
 status and exercises real idle flushes against an intercepted same-origin
 endpoint. The Rust intake and evidence tests independently verify real
 Controller validation and storage without a production account. Let
-compiles and other browser tests finish before timing. Use six off/off
-pairs for the noise floor and twelve alternating off/on pairs, with no CPU
+compiles and other browser tests finish before timing. Use sixteen off/off
+pairs to measure the noise of the paired median estimator and twenty-four
+alternating off/on pairs. Each arm switches eight times. Use no CPU
 profiler. Each enabled run must exercise at least two uploads. Compare the
 median of paired trial differences and its 95% bootstrap interval.
+Take the larger absolute off/off interval bound as the noise estimate.
+Keep the same fixed limits in both comparisons.
 
 | Measurement | Maximum off/off noise and upper bound on added latency |
 | --- | --- |

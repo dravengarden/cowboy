@@ -17,13 +17,15 @@ type Values = Record<Metric, number>;
 type Trial = Values & { enabled: boolean; uploads: number };
 
 const METRICS = Object.keys(metrics) as Metric[];
-const CONTROL_PAIRS = 6;
-const PAIRED_TRIALS = 12;
+const CONTROL_PAIRS = 16;
+const PAIRED_TRIALS = 24;
 
 function quantile(values: number[], fraction: number): number {
   if (values.length === 0) throw new Error("No measurements");
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(Math.floor(sorted.length * fraction), sorted.length - 1)]!;
+  const position = (sorted.length - 1) * fraction;
+  const lower = Math.floor(position);
+  return sorted[lower]! + (sorted[Math.ceil(position)]! - sorted[lower]!) * (position - lower);
 }
 
 function interval(values: number[]): [number, number] {
@@ -33,7 +35,7 @@ function interval(values: number[]): [number, number] {
     quantile(
       values.map(() => {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return values[seed % values.length]!;
+        return values[Math.floor((seed / 2 ** 32) * values.length)]!;
       }),
       0.5,
     ),
@@ -77,9 +79,9 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
     longTasks: number;
   }>(
     `cowboyPerf.measure(async () => {
-      const first = await cowboyPerf.switchSessions(2);
+      const first = await cowboyPerf.switchSessions(4);
       cowboyPerf.checkCapture();
-      const second = await cowboyPerf.switchSessions(2);
+      const second = await cowboyPerf.switchSessions(4);
       cowboyPerf.checkCapture();
       return [...first, ...second];
     })`,
@@ -129,22 +131,23 @@ try {
     }),
   ]);
   if (mounted?.ok !== true) throw new Error(JSON.stringify(mounted));
-  await page.evaluate("cowboyPerf.switchSessions(4)");
+  await page.evaluate("cowboyPerf.switchSessions(8)");
   const control: [Trial, Trial][] = [];
   const comparison: [Trial, Trial][] = [];
   for (let i = 0; i < CONTROL_PAIRS; i++) {
     control.push([await trial(page, false), await trial(page, false)]);
+    if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${CONTROL_PAIRS} off/off pairs`);
   }
   for (let i = 0; i < PAIRED_TRIALS; i++) {
     const first = await trial(page, i % 2 !== 0);
     const second = await trial(page, !first.enabled);
     comparison.push(first.enabled ? [second, first] : [first, second]);
+    if ((i + 1) % 4 === 0) console.error(`Completed ${i + 1}/${PAIRED_TRIALS} off/on pairs`);
   }
   const results = Object.fromEntries(
     METRICS.map((metric) => {
-      const noise = quantile(
-        control.map(([a, b]) => Math.abs(b[metric] - a[metric])),
-        0.9,
+      const noise = Math.max(
+        ...interval(control.map(([a, b]) => b[metric] - a[metric])).map(Math.abs),
       );
       const differences = comparison.map(([off, on]) => on[metric] - off[metric]);
       const confidence = interval(differences);
