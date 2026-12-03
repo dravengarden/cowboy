@@ -142,10 +142,10 @@ async fn publish(
             ));
         }
     };
-    let mut document = args.get("document").cloned().unwrap_or(Value::Null);
-    if let Err(error) = widgets::validate(&document) {
-        return Ok(invalid(&error));
-    }
+    let mut document = match widgets::prepare_input(&args["document"]) {
+        Ok(document) => document,
+        Err(error) => return Ok(invalid(&error)),
+    };
     // Resolution validates the resolved document as a whole and stores
     // nothing: its images are installed in the transaction below.
     let mut images: ImageInstalls =
@@ -194,11 +194,8 @@ async fn publish(
 /// The document a `replace` or `patch` change writes over `current`.
 fn changed_document(current: Option<&Value>, change: &Map<String, Value>) -> Result<Value, Value> {
     match change.get("type").and_then(Value::as_str) {
-        Some("replace") => {
-            let document = change.get("document").cloned().unwrap_or(Value::Null);
-            widgets::validate(&document).map_err(|error| invalid(&error))?;
-            Ok(document)
-        }
+        Some("replace") => widgets::prepare_input(change.get("document").unwrap_or(&Value::Null))
+            .map_err(|error| invalid(&error)),
         Some("patch") => {
             let current = current.ok_or_else(|| outcome("unknown_widget", json!({})))?;
             let ops = change

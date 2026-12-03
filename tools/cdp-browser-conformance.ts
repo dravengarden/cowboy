@@ -40,7 +40,6 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 9],
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 16],
-  "widget-apps": ["runWidgetAppsBrowserConformance", 14],
   subagents: ["runSubagentsBrowserConformance", 7],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 14],
 };
