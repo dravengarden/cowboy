@@ -77,14 +77,18 @@ class _BridgeClient:
         self._pending = {}
         self._closed = False
 
-    async def _ensure_connected(self):
+    async def _ensure_connected(self, deadline=None):
         if self._writer is not None and not self._writer.is_closing():
             return
         async with self._connect_lock:
             if self._writer is not None and not self._writer.is_closing():
                 return
             last_err = None
-            for attempt in range(20):
+            attempt = 0
+            effective_deadline = (
+                deadline if deadline is not None else time.monotonic() + 25.0
+            )
+            while True:
                 try:
                     reader, writer = await asyncio.open_unix_connection(
                         self.socket_path, limit=MAX_RPC_FRAME_BYTES + 4096
@@ -99,18 +103,24 @@ class _BridgeClient:
                     ack = await self._read_frame_raw(reader)
                     if not isinstance(ack, dict) or not ack.get("ok"):
                         writer.close()
-                        raise RuntimeError(
+                        raise PermissionError(
                             f"workflow bridge auth failed: {ack!r}"
                         )
                     self._reader = reader
                     self._writer = writer
                     self._reader_task = asyncio.create_task(self._read_loop(reader))
                     return
+                except PermissionError:
+                    raise
                 except Exception as exc:
                     last_err = exc
-                    if attempt < 19:
-                        await asyncio.sleep(min(0.25 * (attempt + 1), 1.5))
-            raise RuntimeError(f"failed to connect workflow bridge: {last_err}")
+                    remaining = effective_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    delay = min(0.25 * (attempt + 1), 1.5)
+                    await asyncio.sleep(min(delay, remaining))
+                    attempt += 1
+            raise ConnectionError(f"failed to connect workflow bridge: {last_err}")
 
     async def _write_frame_raw(self, writer, obj):
         payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -158,15 +168,15 @@ class _BridgeClient:
             retry_deadline = time.monotonic() + 180.0
             attempt = 0
             while True:
-                await self._ensure_connected()
-                fut = loop.create_future()
-                self._pending[rpc_id] = fut
-                frame = {
-                    "type": "rpc",
-                    "rpc_id": rpc_id,
-                    "request": request,
-                }
                 try:
+                    await self._ensure_connected(deadline=retry_deadline)
+                    fut = loop.create_future()
+                    self._pending[rpc_id] = fut
+                    frame = {
+                        "type": "rpc",
+                        "rpc_id": rpc_id,
+                        "request": request,
+                    }
                     async with self._write_lock:
                         await self._write_frame_raw(self._writer, frame)
                     resp = await fut

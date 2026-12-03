@@ -326,23 +326,41 @@ async fn notice_already_echoed_durably(
     parent_session_id: &str,
     notice_text: &str,
 ) -> bool {
-    let Ok(rows) = store
-        .durable_session_events_after(parent_session_id, 0, 500)
-        .await
-    else {
-        return false;
-    };
-    rows.iter().rev().any(|(_, payload)| {
-        payload.get("kind").and_then(serde_json::Value::as_str) == Some("update")
-            && payload
-                .pointer("/update/sessionUpdate")
-                .and_then(serde_json::Value::as_str)
-                == Some("user_message_chunk")
-            && payload
-                .pointer("/update/content/text")
-                .and_then(serde_json::Value::as_str)
-                == Some(notice_text)
-    })
+    const PAGE_SIZE: i64 = 500;
+    let mut cursor = 0i64;
+    loop {
+        let Ok(rows) = store
+            .durable_session_events_after(parent_session_id, cursor, PAGE_SIZE)
+            .await
+        else {
+            return false;
+        };
+        let count = i64::try_from(rows.len()).unwrap_or(0);
+        if rows.is_empty() {
+            return false;
+        }
+        for (seq, payload) in rows {
+            cursor = seq;
+            let Some(payload) = payload else {
+                continue;
+            };
+            if payload.get("kind").and_then(serde_json::Value::as_str) == Some("update")
+                && payload
+                    .pointer("/update/sessionUpdate")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("user_message_chunk")
+                && payload
+                    .pointer("/update/content/text")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(notice_text)
+            {
+                return true;
+            }
+        }
+        if count < PAGE_SIZE {
+            return false;
+        }
+    }
 }
 
 async fn reconcile_notices_and_agents(

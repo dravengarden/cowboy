@@ -1368,7 +1368,7 @@ macro_rules! workflow_agent_queries_impl {
                 session_id: &str,
                 after_seq: i64,
                 limit: i64,
-            ) -> Result<Vec<(i64, serde_json::Value)>> {
+            ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
                 let sql = format!(
                     "SELECT seq, {} FROM events \
                      WHERE session_id = $1 AND seq > $2 \
@@ -1381,13 +1381,10 @@ macro_rules! workflow_agent_queries_impl {
                     .bind(limit)
                     .fetch_all(&self.pool)
                     .await?;
-                let mut out = Vec::with_capacity(rows.len());
-                for (seq, raw) in rows {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        out.push((seq, val));
-                    }
-                }
-                Ok(out)
+                Ok(rows
+                    .into_iter()
+                    .map(|(seq, raw)| (seq, serde_json::from_str::<serde_json::Value>(&raw).ok()))
+                    .collect())
             }
         }
     };

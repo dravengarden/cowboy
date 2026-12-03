@@ -583,7 +583,7 @@ impl Store {
         session_id: &str,
         after_seq: i64,
         limit: i64,
-    ) -> Result<Vec<(i64, serde_json::Value)>> {
+    ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
         dispatch!(
             self,
             durable_session_events_after(session_id, after_seq, limit)

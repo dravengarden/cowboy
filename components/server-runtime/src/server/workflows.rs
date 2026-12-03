@@ -772,10 +772,23 @@ async fn dispatch_start_to_target(
                 .await;
             Err(WorkflowError::new("workflow_start_refused", msg))
         }
+        Ok(other @ MachineWorkflowResponse::Stopped { .. }) => {
+            unregister_sync_waiter(&wf.workflow_id);
+            let _ = store
+                .mark_workflow_cancelling(&wf.workflow_id, false, now_ms())
+                .await;
+            Err(WorkflowError::new(
+                "workflow_start_uncertain",
+                format!("Target post-start cleanup unconfirmed; cancelling workflow: {other:?}"),
+            ))
+        }
         Ok(other) => {
             unregister_sync_waiter(&wf.workflow_id);
+            let _ = store
+                .mark_workflow_cancelling(&wf.workflow_id, false, now_ms())
+                .await;
             Err(WorkflowError::new(
-                "workflow_start_failed",
+                "workflow_start_uncertain",
                 format!("unexpected Target response: {other:?}"),
             ))
         }

@@ -612,7 +612,10 @@ fn resolve_agent_type_policy(
             }
             Ok(ResolvedAgentTypePolicy {
                 enable_write_tools: def.enable_write_tools,
-                enable_mcp_tools: !is_inherit && def.enable_mcp_tools,
+                // Read-only workflow agents (including read-only custom types on
+                // share/branch) must disable arbitrary MCP tools to satisfy
+                // WorkflowAgentLaunchPolicy::validate().
+                enable_mcp_tools: def.enable_write_tools && def.enable_mcp_tools && !is_inherit,
                 system_prompt: (!def.system_prompt.trim().is_empty()).then_some(def.system_prompt),
             })
         }
@@ -1200,10 +1203,12 @@ async fn find_prompt_echo_in_range(
             if seq > up_to_seq {
                 return None;
             }
-            if is_prompt_echo_payload(&payload) {
+            cursor = seq;
+            if let Some(payload) = payload
+                && is_prompt_echo_payload(&payload)
+            {
                 return Some(seq);
             }
-            cursor = seq;
         }
         if count < DURABLE_EVENT_PAGE_SIZE {
             return None;
@@ -1238,6 +1243,9 @@ async fn extract_durable_turn_assistant_text(
                 break;
             }
             cursor = seq;
+            let Some(payload) = payload else {
+                continue;
+            };
             if payload.get("kind").and_then(Value::as_str) == Some("update")
                 && payload
                     .pointer("/update/sessionUpdate")
@@ -1323,6 +1331,9 @@ pub async fn recover_committed_turn_end_for_agent(
         let count = i64::try_from(rows.len()).unwrap_or(0);
         for (seq, payload) in rows {
             cursor = seq;
+            let Some(payload) = payload else {
+                continue;
+            };
             if echo_seq.is_none() && is_prompt_echo_payload(&payload) {
                 let _ = store
                     .stamp_workflow_agent_prompt_echo(&agent.session_id, seq, now_ms())
@@ -1577,13 +1588,18 @@ mod tests {
             validate_policy("writer", &p);
         }
 
-        // Read-only custom type on inherit clears MCP so WorkflowAgentLaunchPolicy::validate passes.
-        let ro_inherit =
-            resolve_agent_type_policy(&wf, "reader-mcp", WorkflowAgentWorkspaceMode::Inherit)
-                .unwrap();
-        assert!(!ro_inherit.enable_write_tools);
-        assert!(!ro_inherit.enable_mcp_tools);
-        validate_policy("reader-mcp", &ro_inherit);
+        // Read-only custom type clears MCP across inherit, share, and branch so
+        // WorkflowAgentLaunchPolicy::validate always passes.
+        for mode in [
+            WorkflowAgentWorkspaceMode::Inherit,
+            WorkflowAgentWorkspaceMode::Share,
+            WorkflowAgentWorkspaceMode::Branch,
+        ] {
+            let ro = resolve_agent_type_policy(&wf, "reader-mcp", mode).unwrap();
+            assert!(!ro.enable_write_tools);
+            assert!(!ro.enable_mcp_tools);
+            validate_policy("reader-mcp", &ro);
+        }
 
         // Unknown custom type fails closed.
         let unknown =
