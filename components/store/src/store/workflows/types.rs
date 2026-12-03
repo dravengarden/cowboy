@@ -396,6 +396,7 @@ pub struct WorkflowAgentRecord {
     pub active_schema_json: Option<String>,
     pub active_dispatch_command_id: Option<String>,
     pub active_dispatch_worker_epoch: Option<String>,
+    pub active_dispatch_floor_seq: i64,
     pub active_prompt_echo_seq: Option<i64>,
     pub turn_finish_seq: Option<i32>,
     pub turn_finish_json: Option<String>,

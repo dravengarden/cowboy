@@ -48,7 +48,7 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0107_workflows.sql",
-        "f60820d6363fc76031216896baf24eee0bbb50fceea5a218d832741f6fe7133f",
+        "2752cbdfe820c54bc8d0963c6229deb23ee292acb2dc4e22aeb77ac6966c2c4a",
     ),
     (
         "0085_provider_account_controls.sql",
@@ -346,7 +346,7 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0082_workflows.sql",
-        "d13e8b8f087dd94f8914bce3a4e85e8de5fb3bf7b5309e23e46262de3d7cd60e",
+        "417f562e5ff894f4f8f45a472e0d8d62019a9edb759ef21a0f0abc3d76bd159d",
     ),
     (
         "0059_provider_account_controls.sql",

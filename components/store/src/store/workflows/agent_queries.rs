@@ -478,6 +478,7 @@ macro_rules! workflow_agent_queries_impl {
                          active_schema_json = $6, \
                          active_dispatch_command_id = NULL, \
                          active_dispatch_worker_epoch = NULL, \
+                         active_dispatch_floor_seq = 0, \
                          active_prompt_echo_seq = NULL, \
                          turn_finish_seq = NULL, \
                          turn_finish_json = NULL, \
@@ -558,6 +559,10 @@ macro_rules! workflow_agent_queries_impl {
                     "UPDATE workflow_agents \
                      SET active_dispatch_command_id = $3, \
                          active_dispatch_worker_epoch = COALESCE($4, active_dispatch_worker_epoch), \
+                         active_dispatch_floor_seq = COALESCE( \
+                             (SELECT MAX(seq) FROM events WHERE session_id = workflow_agents.session_id), \
+                             0 \
+                         ), \
                          updated_at_ms = {}(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 \
                        AND state IN ('starting', 'running') \
@@ -599,6 +604,8 @@ macro_rules! workflow_agent_queries_impl {
                      SET active_prompt_echo_seq = COALESCE(active_prompt_echo_seq, $2), \
                          updated_at_ms = {}(updated_at_ms + 1, $3) \
                      WHERE session_id = $1 AND state IN ('starting', 'running') \
+                       AND active_dispatch_command_id IS NOT NULL \
+                       AND $2 > active_dispatch_floor_seq \
                        AND active_prompt_echo_seq IS NULL",
                     $max_fn
                 );

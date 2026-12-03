@@ -624,13 +624,13 @@ impl Manager {
             return refused("systemd_start_failed", &format!("{err:#}"));
         }
 
-        if let Err(resp) = self
+        if let Err((code, detail)) = self
             .await_pre_exec_verification(&unit, &verified_path)
             .await
         {
-            bridge.stop();
-            self.release_reserved_slot(&args.workflow_id);
-            return resp;
+            return self
+                .handle_post_start_verification_failure(&args, &unit, bridge, code, detail)
+                .await;
         }
 
         self.register_live_workflow(&args.workflow_id, bridge);
@@ -801,9 +801,9 @@ impl Manager {
 
     async fn await_pre_exec_verification(
         &self,
-        unit: &str,
+        _unit: &str,
         verified_path: &Path,
-    ) -> std::result::Result<(), Response> {
+    ) -> std::result::Result<(), (&'static str, String)> {
         let verify_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
             if let Ok(bytes) = fs::read(verified_path) {
@@ -811,17 +811,87 @@ impl Manager {
                 if text == "ok" {
                     return Ok(());
                 }
-                let _ = stop_unit(unit).await;
-                return Err(refused("containment_verification_failed", text.trim()));
+                return Err(("containment_verification_failed", text.trim().to_owned()));
             }
             if tokio::time::Instant::now() >= verify_deadline {
-                let _ = stop_unit(unit).await;
-                return Err(refused(
+                return Err((
                     "containment_verification_timeout",
-                    "timed out awaiting workflow pre-exec containment verification",
+                    "timed out awaiting workflow pre-exec containment verification".to_owned(),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn handle_post_start_verification_failure(
+        self: &Arc<Self>,
+        args: &StartArgs,
+        unit: &str,
+        bridge: WorkflowBridge,
+        code: &'static str,
+        detail: String,
+    ) -> Response {
+        // `start_unit` already succeeded, so never return a pre-start Refused
+        // that lets Controller assume cleanup is confirmed without positive proof.
+        let stop_res = stop_unit(unit).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let observed_state: Option<UnitState> = loop {
+            match query_unit_state(unit).await {
+                Ok(st) if st != UnitState::Active => break Some(st),
+                Ok(st) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        break Some(st);
+                    }
+                }
+                Err(_) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        break None;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let positive_inactive = matches!(observed_state, Some(st) if st != UnitState::Active)
+            && (stop_res.is_ok()
+                || matches!(
+                    observed_state,
+                    Some(UnitState::Inactive | UnitState::FailedOther | UnitState::FailedOom)
+                ));
+        if positive_inactive {
+            bridge.stop();
+            self.release_reserved_slot(&args.workflow_id);
+            let report = TerminalReport {
+                workflow_id: args.workflow_id.clone(),
+                run_incarnation: args.run_incarnation.clone(),
+                session_id: args.session_id.clone(),
+                status: TerminalStatus::Failed,
+                exit_code: None,
+                reason: Some(code.to_owned()),
+                error_line: None,
+                error_message: Some(format!("{code}: {detail}")),
+                output_tail: String::new(),
+                output_total_bytes: 0,
+                output_truncated: false,
+                finished_at_ms: unix_ms(),
+                cleanup_confirmed: true,
+            };
+            if let Ok(Some(mut manifest)) = self.store.read_manifest(&args.workflow_id) {
+                manifest.terminal = Some(report.clone());
+                let _ = self.store.write_manifest(&manifest);
+            }
+            return Response::Stopped {
+                workflow_id: args.workflow_id.clone(),
+                cleanup_confirmed: true,
+                terminal: Some(Box::new(report)),
+            };
+        }
+        // Unit exit is unconfirmed: keep monitoring it so Target continues
+        // tracking/stopping it and Controller routes through cancelling/Reconcile.
+        self.register_live_workflow(&args.workflow_id, bridge);
+        Response::Stopped {
+            workflow_id: args.workflow_id.clone(),
+            cleanup_confirmed: false,
+            terminal: None,
         }
     }
 

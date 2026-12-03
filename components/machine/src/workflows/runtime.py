@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import uuid
 import weakref
@@ -151,7 +152,12 @@ class _BridgeClient:
         if track_cancel and active_set is not None:
             active_set.add(rpc_id)
         try:
-            for attempt in range(5):
+            # Retry controller_disconnected and transient local bridge reconnects
+            # idempotently under the same rpc_id for up to 180 s (matching the
+            # workflow heartbeat lease and routine Controller deploy restarts).
+            retry_deadline = time.monotonic() + 180.0
+            attempt = 0
+            while True:
                 await self._ensure_connected()
                 fut = loop.create_future()
                 self._pending[rpc_id] = fut
@@ -168,16 +174,23 @@ class _BridgeClient:
                         isinstance(resp, dict)
                         and resp.get("kind") == "error"
                         and resp.get("code") == "controller_disconnected"
-                        and attempt < 4
+                        and time.monotonic() < retry_deadline
                     ):
-                        await asyncio.sleep(min(0.5 * (attempt + 1), 2.0))
-                        continue
+                        delay = min(0.5 * (2 ** min(attempt, 4)), 5.0)
+                        remaining = retry_deadline - time.monotonic()
+                        if remaining > 0:
+                            await asyncio.sleep(min(delay, remaining))
+                            attempt += 1
+                            continue
                     return resp
                 except ConnectionError:
                     self._pending.pop(rpc_id, None)
-                    if attempt == 4:
+                    remaining = retry_deadline - time.monotonic()
+                    if remaining <= 0:
                         raise
-                    await asyncio.sleep(min(0.5 * (attempt + 1), 2.0))
+                    delay = min(0.5 * (2 ** min(attempt, 4)), 5.0)
+                    await asyncio.sleep(min(delay, remaining))
+                    attempt += 1
         finally:
             if track_cancel and active_set is not None:
                 active_set.discard(rpc_id)

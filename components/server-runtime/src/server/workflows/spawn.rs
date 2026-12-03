@@ -223,38 +223,30 @@ pub(crate) async fn prepare_workflow_agent_session(
     }
     let policy = persist_workflow_agent_policy_before_register(state, store, agent).await?;
     let runtime_location = prepare_child_runtime_location(state, parent_meta, agent).await?;
-    let is_inherit = agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit;
 
-    let (initial_binding, direct_inherit_binding) = if is_inherit {
-        // `inherit` mounts the parent's exact live read-only workspace directly
-        // rather than forking a snapshot worktree.
-        let mut live_binding = parent_binding.clone();
-        live_binding.runtime = runtime_location.clone();
-        let encoded = ExecutionBinding::from_record(
-            serde_json::to_value(&live_binding)
-                .map_err(|e| WorkflowError::new("invalid_binding", e.to_string()))?,
-        );
-        (encoded, Some(live_binding))
-    } else {
-        let intent = PreparationV1 {
-            schema: 1,
-            phase: "preparing".to_owned(),
-            runtime: runtime_location.clone(),
-            machine_id: parent_binding.environment.machine_id.clone(),
-            workspace_id: parent_binding.workspace.id.clone(),
-            source_path: parent_binding.workspace.source_path.clone(),
-            executor_digest: parent_binding.environment.executor_digest.clone(),
-        };
-        intent
-            .validate()
-            .map_err(|e| WorkflowError::new("invalid_preparation", e))?;
-        seed_child_workspace_context(state, parent_meta, agent);
-        let encoded = ExecutionBinding::from_record(
-            serde_json::to_value(&intent)
-                .map_err(|e| WorkflowError::new("invalid_preparation", e.to_string()))?,
-        );
-        (encoded, None)
+    // Every remote workflow child — including read-only `inherit` — prepares its
+    // own Target execution contract & keeper via `PreparationV1` (identical to
+    // Swarm workers) so `Action::Call` and `Action::Close` validate strictly
+    // against `child_session_id` without ever sharing or closing the parent's
+    // Target keeper. `inherit` and `branch` seed from the parent including
+    // uncommitted edits; `share` starts clean from committed HEAD.
+    let intent = PreparationV1 {
+        schema: 1,
+        phase: "preparing".to_owned(),
+        runtime: runtime_location.clone(),
+        machine_id: parent_binding.environment.machine_id.clone(),
+        workspace_id: parent_binding.workspace.id.clone(),
+        source_path: parent_binding.workspace.source_path.clone(),
+        executor_digest: parent_binding.environment.executor_digest.clone(),
     };
+    intent
+        .validate()
+        .map_err(|e| WorkflowError::new("invalid_preparation", e))?;
+    seed_child_workspace_context(state, parent_meta, agent);
+    let initial_binding = ExecutionBinding::from_record(
+        serde_json::to_value(&intent)
+            .map_err(|e| WorkflowError::new("invalid_preparation", e.to_string()))?,
+    );
 
     let ws_ref = MachineWorkspace {
         id: parent_binding.workspace.id.clone(),
@@ -331,12 +323,8 @@ pub(crate) async fn prepare_workflow_agent_session(
         ));
     }
 
-    let binding = if let Some(live_binding) = direct_inherit_binding {
-        live_binding
-    } else {
-        super::super::execution::sessions::schedule(state, &agent.session_id);
-        await_worker_binding(state, &agent.session_id).await?
-    };
+    super::super::execution::sessions::schedule(state, &agent.session_id);
+    let binding = await_worker_binding(state, &agent.session_id).await?;
 
     if explicit_model_requested && !agent.model.trim().is_empty() {
         state
@@ -536,12 +524,13 @@ pub(crate) async fn cleanup_workflow_agent_parts(
     }
     let _ = supervisor.send(&agent.session_id, AgentCommand::Cancel);
 
-    // 1. Target cleanup: `inherit` children share the parent's live workspace
-    //    and own no isolated Target keeper; `share`/`branch` must close their
-    //    own Target worktree/preparation with positive Machine confirmation.
-    let target_confirmed = if agent.target_cleanup_confirmed
-        || agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit
-    {
+    // 1. Target cleanup: every workflow child (`inherit`, `share`, `branch`)
+    //    owns its own Target preparation/keeper keyed by `agent.session_id` and
+    //    must confirm `Action::Close` / `Action::AbandonPreparation` cleanly.
+    //    If the child session is already absent from Hub (e.g. failed before
+    //    registration or already removed after a prior close), confirm only if
+    //    no live session record remains.
+    let target_confirmed = if agent.target_cleanup_confirmed {
         true
     } else if let Some(info) = hub.session_info(&agent.session_id) {
         close_child_target_binding_parts(
@@ -553,9 +542,7 @@ pub(crate) async fn cleanup_workflow_agent_parts(
         )
         .await
     } else {
-        // Missing Hub session without prior Target confirmation cannot prove
-        // an isolated worktree was already closed unless already recorded.
-        false
+        true
     };
 
     // 2. Runtime worker shutdown: stop the Runtime worker and positively wait

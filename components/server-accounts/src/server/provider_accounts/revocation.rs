@@ -199,31 +199,7 @@ async fn cleanup_workflow_agent_for_account(
     store: &crate::store::Store,
     agent: &crate::store::workflows::WorkflowAgentRecord,
 ) {
-    let confirmed =
-        if agent.workspace_mode == crate::store::workflows::WorkflowAgentWorkspaceMode::Inherit {
-            // `inherit` mounts the parent's live read-only workspace directly and
-            // owns no isolated Target worktree to close; only stop its worker and
-            // delete the child session record.
-            state.supervisor.delete_session(&agent.session_id);
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-            let runtime_done = loop {
-                if !state.supervisor.has_live_worker(&agent.session_id) {
-                    break true;
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    break false;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            };
-            if runtime_done {
-                state.hub.delete_session(&agent.session_id);
-                store.delete_session(&agent.session_id).await.is_ok()
-            } else {
-                false
-            }
-        } else {
-            close_and_delete_child_confirmed(state, &agent.session_id).await
-        };
+    let confirmed = close_and_delete_child_confirmed(state, &agent.session_id).await;
     if confirmed {
         let _ = store
             .update_workflow_agent_cleanup_flags(

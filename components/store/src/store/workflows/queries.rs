@@ -40,7 +40,8 @@ pub(super) const AGENT_COLS: &str = "agent_id, workflow_id, parent_session_id, s
     runtime_cleanup_confirmed, target_cleanup_confirmed, session_soft_deleted, cleanup_state, \
     turn_count, active_turn_seq, cancel_requested_turn_seq, active_turn_token, active_rpc_id, \
     active_schema_rev, active_schema_json, active_dispatch_command_id, \
-    active_dispatch_worker_epoch, active_prompt_echo_seq, turn_finish_seq, turn_finish_json, \
+    active_dispatch_worker_epoch, active_dispatch_floor_seq, active_prompt_echo_seq, \
+    turn_finish_seq, turn_finish_json, \
     last_error, created_at_ms, updated_at_ms, closed_at_ms";
 
 pub(super) const RECEIPT_COLS: &str = "workflow_id, rpc_id, kind, args_hash, state, \
@@ -201,6 +202,7 @@ pub(super) struct WorkflowAgentRow {
     active_schema_json: Option<String>,
     active_dispatch_command_id: Option<String>,
     active_dispatch_worker_epoch: Option<String>,
+    active_dispatch_floor_seq: i64,
     active_prompt_echo_seq: Option<i64>,
     turn_finish_seq: Option<i32>,
     turn_finish_json: Option<String>,
@@ -248,6 +250,7 @@ impl WorkflowAgentRow {
             active_schema_json: self.active_schema_json,
             active_dispatch_command_id: self.active_dispatch_command_id,
             active_dispatch_worker_epoch: self.active_dispatch_worker_epoch,
+            active_dispatch_floor_seq: self.active_dispatch_floor_seq,
             active_prompt_echo_seq: self.active_prompt_echo_seq,
             turn_finish_seq: self.turn_finish_seq,
             turn_finish_json: self.turn_finish_json,

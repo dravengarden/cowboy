@@ -556,6 +556,7 @@ async fn reserve_agent_rpc_receipt(
     }
 }
 
+#[derive(Debug)]
 struct ResolvedAgentTypePolicy {
     enable_write_tools: bool,
     enable_mcp_tools: bool,
@@ -585,7 +586,9 @@ fn resolve_agent_type_policy(
         }),
         "self" => Ok(ResolvedAgentTypePolicy {
             enable_write_tools: !is_inherit,
-            enable_mcp_tools: true,
+            // Read-only inherit children must disable arbitrary MCP tools to satisfy
+            // WorkflowAgentLaunchPolicy::validate().
+            enable_mcp_tools: !is_inherit,
             system_prompt: None,
         }),
         other => {
@@ -599,9 +602,17 @@ fn resolve_agent_type_policy(
                     ),
                 ));
             };
+            if def.enable_write_tools && is_inherit {
+                return Err((
+                    "invalid_workspace_policy",
+                    format!(
+                        "writable custom agent type {other:?} requires workspace=\"share\" or \"branch\", not \"inherit\""
+                    ),
+                ));
+            }
             Ok(ResolvedAgentTypePolicy {
-                enable_write_tools: def.enable_write_tools && !is_inherit,
-                enable_mcp_tools: def.enable_mcp_tools,
+                enable_write_tools: def.enable_write_tools,
+                enable_mcp_tools: !is_inherit && def.enable_mcp_tools,
                 system_prompt: (!def.system_prompt.trim().is_empty()).then_some(def.system_prompt),
             })
         }
@@ -1158,6 +1169,48 @@ pub async fn submit_agent_finish(
     }
 }
 
+const DURABLE_EVENT_PAGE_SIZE: i64 = 500;
+const MAX_FALLBACK_TEXT_BYTES: usize = 512 * 1024;
+
+fn is_prompt_echo_payload(payload: &Value) -> bool {
+    payload.get("kind").and_then(Value::as_str) == Some("update")
+        && payload
+            .pointer("/update/sessionUpdate")
+            .and_then(Value::as_str)
+            == Some("user_message_chunk")
+}
+
+async fn find_prompt_echo_in_range(
+    store: &crate::store::Store,
+    session_id: &str,
+    floor_seq: i64,
+    up_to_seq: i64,
+) -> Option<i64> {
+    let mut cursor = floor_seq;
+    loop {
+        let rows = store
+            .durable_session_events_after(session_id, cursor, DURABLE_EVENT_PAGE_SIZE)
+            .await
+            .ok()?;
+        if rows.is_empty() {
+            return None;
+        }
+        let count = i64::try_from(rows.len()).unwrap_or(0);
+        for (seq, payload) in rows {
+            if seq > up_to_seq {
+                return None;
+            }
+            if is_prompt_echo_payload(&payload) {
+                return Some(seq);
+            }
+            cursor = seq;
+        }
+        if count < DURABLE_EVENT_PAGE_SIZE {
+            return None;
+        }
+    }
+}
+
 async fn extract_durable_turn_assistant_text(
     store: &crate::store::Store,
     state: &AppState,
@@ -1165,15 +1218,26 @@ async fn extract_durable_turn_assistant_text(
     after_seq: i64,
     up_to_seq: i64,
 ) -> Option<String> {
-    if let Ok(rows) = store
-        .durable_session_events_after(session_id, after_seq, 500)
+    let mut chunks = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut cursor = after_seq;
+    let mut saw_durable = false;
+    while let Ok(rows) = store
+        .durable_session_events_after(session_id, cursor, DURABLE_EVENT_PAGE_SIZE)
         .await
     {
-        let mut chunks = Vec::new();
+        if rows.is_empty() {
+            break;
+        }
+        saw_durable = true;
+        let count = i64::try_from(rows.len()).unwrap_or(0);
+        let mut reached_end = false;
         for (seq, payload) in rows {
             if seq > up_to_seq {
+                reached_end = true;
                 break;
             }
+            cursor = seq;
             if payload.get("kind").and_then(Value::as_str) == Some("update")
                 && payload
                     .pointer("/update/sessionUpdate")
@@ -1182,16 +1246,24 @@ async fn extract_durable_turn_assistant_text(
                 && let Some(t) = payload
                     .pointer("/update/content/text")
                     .and_then(Value::as_str)
+                && total_bytes.saturating_add(t.len()) <= MAX_FALLBACK_TEXT_BYTES
             {
+                total_bytes += t.len();
                 chunks.push(t.to_owned());
             }
         }
-        if !chunks.is_empty() {
-            return Some(chunks.concat());
+        if reached_end || count < DURABLE_EVENT_PAGE_SIZE {
+            break;
         }
     }
+    if !chunks.is_empty() {
+        return Some(chunks.concat());
+    }
+    if saw_durable {
+        return None;
+    }
     let (events, _) = state.hub.snapshot(session_id)?;
-    let mut chunks = Vec::new();
+    let mut hub_chunks = Vec::new();
     for env in &events {
         let s = i64::try_from(env.seq).unwrap_or(i64::MAX);
         if s <= after_seq || s > up_to_seq {
@@ -1201,10 +1273,10 @@ async fn extract_durable_turn_assistant_text(
             && update.get("sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk")
             && let Some(t) = update.pointer("/content/text").and_then(Value::as_str)
         {
-            chunks.push(t.to_owned());
+            hub_chunks.push(t.to_owned());
         }
     }
-    (!chunks.is_empty()).then(|| chunks.concat())
+    (!hub_chunks.is_empty()).then(|| hub_chunks.concat())
 }
 
 /// Handle a durably committed `TurnEnd` on a workflow child session (called
@@ -1227,34 +1299,59 @@ pub async fn on_child_turn_end_committed(
     settle_agent_turn_end_from_event(state, store, &agent, turn_end_seq, stop_reason).await;
 }
 
-/// Scan durable events for a `running`/`starting`/`stopping` workflow child
-/// agent whose TurnEnd committed before a Controller crash/restart.
+/// Scan durable events strictly above `active_dispatch_floor_seq` (paging across
+/// arbitrarily long turns) for a `running`/`starting`/`stopping` workflow child
+/// agent whose prompt echo and TurnEnd committed before a Controller crash/restart.
 pub async fn recover_committed_turn_end_for_agent(
     state: &Arc<AppState>,
     store: &crate::store::Store,
     agent: &WorkflowAgentRecord,
 ) {
-    let after_seq = agent.active_prompt_echo_seq.unwrap_or(0);
-    let Ok(rows) = store
-        .durable_session_events_after(&agent.session_id, after_seq, 500)
-        .await
-    else {
-        return;
-    };
-    for (seq, payload) in rows {
-        if payload.get("kind").and_then(Value::as_str) == Some("turn_end") {
-            let stop_reason = payload
-                .get("stop_reason")
-                .and_then(Value::as_str)
-                .unwrap_or("end_turn");
-            settle_agent_turn_end_from_event(
-                state,
-                store,
-                agent,
-                u64::try_from(seq).unwrap_or(0),
-                stop_reason,
-            )
-            .await;
+    let floor = agent.active_dispatch_floor_seq;
+    let mut echo_seq = agent.active_prompt_echo_seq.filter(|&s| s > floor);
+    let mut cursor = echo_seq.unwrap_or(floor);
+    loop {
+        let Ok(rows) = store
+            .durable_session_events_after(&agent.session_id, cursor, DURABLE_EVENT_PAGE_SIZE)
+            .await
+        else {
+            return;
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let count = i64::try_from(rows.len()).unwrap_or(0);
+        for (seq, payload) in rows {
+            cursor = seq;
+            if echo_seq.is_none() && is_prompt_echo_payload(&payload) {
+                let _ = store
+                    .stamp_workflow_agent_prompt_echo(&agent.session_id, seq, now_ms())
+                    .await;
+                echo_seq = Some(seq);
+                continue;
+            }
+            if let Some(e_seq) = echo_seq
+                && seq > e_seq
+                && payload.get("kind").and_then(Value::as_str) == Some("turn_end")
+            {
+                let stop_reason = payload
+                    .get("stop_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("end_turn");
+                let mut refreshed = agent.clone();
+                refreshed.active_prompt_echo_seq = Some(e_seq);
+                settle_agent_turn_end_from_event(
+                    state,
+                    store,
+                    &refreshed,
+                    u64::try_from(seq).unwrap_or(0),
+                    stop_reason,
+                )
+                .await;
+                return;
+            }
+        }
+        if count < DURABLE_EVENT_PAGE_SIZE {
             return;
         }
     }
@@ -1275,21 +1372,39 @@ async fn settle_agent_turn_end_from_event(
         return;
     }
     let te_seq_i64 = i64::try_from(turn_end_seq).unwrap_or(i64::MAX);
-    // Guard against delayed/duplicate TurnEnds from an earlier turn settling a newer turn.
-    if let Some(echo_seq) = agent.active_prompt_echo_seq
-        && te_seq_i64 <= echo_seq
-    {
+    let floor = agent.active_dispatch_floor_seq;
+    if te_seq_i64 <= floor {
+        return;
+    }
+    // Require a confirmed prompt echo strictly above the dispatch floor before
+    // settling so an earlier turn's TurnEnd can never settle turn N >= 2.
+    let echo_seq = match agent.active_prompt_echo_seq.filter(|&s| s > floor) {
+        Some(s) => s,
+        None => {
+            let Some(found) =
+                find_prompt_echo_in_range(store, &agent.session_id, floor, te_seq_i64).await
+            else {
+                return;
+            };
+            let _ = store
+                .stamp_workflow_agent_prompt_echo(&agent.session_id, found, now_ms())
+                .await;
+            found
+        }
+    };
+    if te_seq_i64 <= echo_seq {
         return;
     }
     let completed = is_completed_turn_stop_reason(stop_reason);
-    let fallback_text =
-        if completed && agent.active_schema_json.is_none() && !agent.enable_write_tools {
-            let after = agent.active_prompt_echo_seq.unwrap_or(0);
-            extract_durable_turn_assistant_text(store, state, &agent.session_id, after, te_seq_i64)
-                .await
-        } else {
-            None
-        };
+    let fallback_text = if completed
+        && agent.active_schema_json.is_none()
+        && !agent.enable_write_tools
+    {
+        extract_durable_turn_assistant_text(store, state, &agent.session_id, echo_seq, te_seq_i64)
+            .await
+    } else {
+        None
+    };
     let Ok(Some(settled)) = store
         .settle_workflow_agent_turn_end(SettleWorkflowAgentTurnEnd {
             agent_id: agent.agent_id.clone(),
@@ -1319,5 +1434,161 @@ async fn settle_agent_turn_end_from_event(
         tokio::spawn(async move {
             let _ = cleanup_workflow_agent(&st, &ag).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_wire::WorkflowAgentLaunchPolicy;
+    use crate::store::subagents::SubagentDefinitionRecord;
+    use crate::store::workflows::{WorkflowCleanupState, WorkflowHandoffState, WorkflowState};
+
+    fn sample_workflow_with_defs(defs: Vec<SubagentDefinitionRecord>) -> WorkflowRecord {
+        WorkflowRecord {
+            workflow_id: "wf-test01".to_owned(),
+            run_incarnation: "inc-1".to_owned(),
+            parent_session_id: "sess-parent".to_owned(),
+            owner_user_id: "user-1".to_owned(),
+            provider_account_id: "acct-1".to_owned(),
+            runtime_machine_id: "ovh".to_owned(),
+            target_machine_id: "hawk".to_owned(),
+            operation_id: "op-1".to_owned(),
+            args_hash: "hash".to_owned(),
+            description: "desc".to_owned(),
+            cwd: "/repo".to_owned(),
+            script_path: None,
+            admitted_mode_rev: 1,
+            plan_fence_pending: false,
+            parent_cutoff_seq: 0,
+            trajectory_snapshot_json: "[]".to_owned(),
+            definitions_json: serde_json::to_string(&defs).unwrap(),
+            clear_generation: 0,
+            sync_wait_reserved: false,
+            sync_wait_owner: None,
+            sync_wait_lease_until_ms: None,
+            handoff_state: WorkflowHandoffState::Pending,
+            handoff_payload_json: None,
+            state: WorkflowState::Running,
+            cleanup_state: WorkflowCleanupState::Unconfirmed,
+            target_cleanup_confirmed: false,
+            target_purged: false,
+            current_phase: None,
+            exit_code: None,
+            error_line: None,
+            error_message: None,
+            output_tail: String::new(),
+            output_total_bytes: 0,
+            output_truncated: false,
+            deadline_ms: 1000,
+            created_at_ms: 1,
+            started_at_ms: Some(2),
+            finished_at_ms: None,
+            updated_at_ms: 2,
+        }
+    }
+
+    fn validate_policy(type_name: &str, resolved: &ResolvedAgentTypePolicy) {
+        let launch = WorkflowAgentLaunchPolicy {
+            workflow_id: "wf-test01".to_owned(),
+            agent_id: "wfag-test01".to_owned(),
+            parent_session_id: "sess-parent".to_owned(),
+            role: Some("Worker".to_owned()),
+            type_name: type_name.to_owned(),
+            enable_write_tools: resolved.enable_write_tools,
+            enable_mcp_tools: resolved.enable_mcp_tools,
+            system_prompt: resolved.system_prompt.clone(),
+        };
+        launch
+            .validate()
+            .expect("resolved workflow agent policy must pass WorkflowAgentLaunchPolicy::validate");
+    }
+
+    #[test]
+    fn resolve_agent_type_policy_validates_all_type_workspace_combinations() {
+        let defs = vec![
+            SubagentDefinitionRecord {
+                parent_session_id: "sess-parent".to_owned(),
+                name: "writer".to_owned(),
+                description: "edits files".to_owned(),
+                system_prompt: "You edit files.".to_owned(),
+                enable_write_tools: true,
+                enable_mcp_tools: true,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            SubagentDefinitionRecord {
+                parent_session_id: "sess-parent".to_owned(),
+                name: "reader-mcp".to_owned(),
+                description: "reads with mcp".to_owned(),
+                system_prompt: "You read.".to_owned(),
+                enable_write_tools: false,
+                enable_mcp_tools: true,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+        ];
+        let wf = sample_workflow_with_defs(defs);
+
+        // Default agent(prompt): type="self", workspace="inherit" -> read-only, MCP disabled, valid!
+        let self_inherit =
+            resolve_agent_type_policy(&wf, "self", WorkflowAgentWorkspaceMode::Inherit).unwrap();
+        assert!(!self_inherit.enable_write_tools);
+        assert!(!self_inherit.enable_mcp_tools);
+        validate_policy("self", &self_inherit);
+
+        // Writable "self" on share and branch -> writes + MCP enabled, valid!
+        for mode in [
+            WorkflowAgentWorkspaceMode::Share,
+            WorkflowAgentWorkspaceMode::Branch,
+        ] {
+            let p = resolve_agent_type_policy(&wf, "self", mode).unwrap();
+            assert!(p.enable_write_tools);
+            assert!(p.enable_mcp_tools);
+            validate_policy("self", &p);
+        }
+
+        // Built-in "research" on every workspace mode -> read-only, no MCP, valid!
+        for mode in [
+            WorkflowAgentWorkspaceMode::Inherit,
+            WorkflowAgentWorkspaceMode::Share,
+            WorkflowAgentWorkspaceMode::Branch,
+        ] {
+            let p = resolve_agent_type_policy(&wf, "research", mode).unwrap();
+            assert!(!p.enable_write_tools);
+            assert!(!p.enable_mcp_tools);
+            validate_policy("research", &p);
+        }
+
+        // Writable custom type on inherit MUST be refused with invalid_workspace_policy.
+        let err = resolve_agent_type_policy(&wf, "writer", WorkflowAgentWorkspaceMode::Inherit)
+            .unwrap_err();
+        assert_eq!(err.0, "invalid_workspace_policy");
+
+        // Writable custom type on share/branch passes with writes + MCP + system_prompt.
+        for mode in [
+            WorkflowAgentWorkspaceMode::Share,
+            WorkflowAgentWorkspaceMode::Branch,
+        ] {
+            let p = resolve_agent_type_policy(&wf, "writer", mode).unwrap();
+            assert!(p.enable_write_tools);
+            assert!(p.enable_mcp_tools);
+            assert_eq!(p.system_prompt.as_deref(), Some("You edit files."));
+            validate_policy("writer", &p);
+        }
+
+        // Read-only custom type on inherit clears MCP so WorkflowAgentLaunchPolicy::validate passes.
+        let ro_inherit =
+            resolve_agent_type_policy(&wf, "reader-mcp", WorkflowAgentWorkspaceMode::Inherit)
+                .unwrap();
+        assert!(!ro_inherit.enable_write_tools);
+        assert!(!ro_inherit.enable_mcp_tools);
+        validate_policy("reader-mcp", &ro_inherit);
+
+        // Unknown custom type fails closed.
+        let unknown =
+            resolve_agent_type_policy(&wf, "nonexistent", WorkflowAgentWorkspaceMode::Inherit)
+                .unwrap_err();
+        assert_eq!(unknown.0, "unknown_agent_type");
     }
 }

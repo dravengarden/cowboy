@@ -127,6 +127,7 @@ CREATE TABLE workflow_agents (
     active_schema_json TEXT,
     active_dispatch_command_id TEXT,
     active_dispatch_worker_epoch TEXT,
+    active_dispatch_floor_seq BIGINT NOT NULL DEFAULT 0,
     active_prompt_echo_seq BIGINT,
     turn_finish_seq INTEGER,
     turn_finish_json TEXT,

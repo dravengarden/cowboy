@@ -718,6 +718,7 @@ async fn dispatch_start_to_target(
             Ok(())
         }
         Ok(MachineWorkflowResponse::Refused { code, message }) => {
+            // `Refused` is strictly pre-start on Target (unit was never started).
             unregister_sync_waiter(&wf.workflow_id);
             let _ = store
                 .settle_workflow_terminal(SettleWorkflowTerminal {
@@ -740,6 +741,36 @@ async fn dispatch_start_to_target(
                 "workflow_start_refused",
                 format!("{code}: {message}"),
             ))
+        }
+        Ok(MachineWorkflowResponse::Stopped {
+            cleanup_confirmed: true,
+            terminal: Some(report),
+            ..
+        }) if report.cleanup_confirmed => {
+            unregister_sync_waiter(&wf.workflow_id);
+            let msg = report
+                .error_message
+                .clone()
+                .unwrap_or_else(|| "Target post-start containment verification failed".to_owned());
+            let _ = store
+                .settle_workflow_terminal(SettleWorkflowTerminal {
+                    workflow_id: wf.workflow_id.clone(),
+                    terminal_state: WorkflowState::Failed,
+                    exit_code: report.exit_code,
+                    error_line: report.error_line,
+                    error_message: Some(msg.clone()),
+                    output_tail: report.output_tail,
+                    output_total_bytes: i64::try_from(report.output_total_bytes)
+                        .unwrap_or(i64::MAX),
+                    output_truncated: report.output_truncated,
+                    target_cleanup_confirmed: true,
+                    notice_text: String::new(),
+                    current_boot_id: current_boot_id().to_owned(),
+                    suppress_notice: true,
+                    now_ms: now_ms(),
+                })
+                .await;
+            Err(WorkflowError::new("workflow_start_refused", msg))
         }
         Ok(other) => {
             unregister_sync_waiter(&wf.workflow_id);
