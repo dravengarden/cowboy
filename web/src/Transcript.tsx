@@ -131,6 +131,7 @@ export function Transcript({
     managesScrollHistory,
     desktopNavigation,
     items: pres.items,
+    mountedRowKeys: pres.mountedRowKeys,
     timeline,
     refs,
   });
@@ -298,7 +299,6 @@ export function Transcript({
           pageFooter={pageFooter}
           shortContentAtTop={shortContentAtTop}
           optimisticMsgs={optimisticMsgs}
-          optimisticCmids={pres.optimisticCmids}
           mountedItems={pres.mountedItems}
           streamingRowKey={pres.streamingRowKey}
           previewLinksRowKey={pres.previewLinksRowKey}

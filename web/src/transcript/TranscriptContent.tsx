@@ -13,10 +13,7 @@ import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
 import { CompactingWidget, ItemView, OptimisticUserBubble } from "../TranscriptItems";
-import {
-  shouldPaintTranscriptLifecycle,
-  transcriptRestoreCaption,
-} from "../transcriptLoadingPresentation";
+import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
 import { transcriptRowContainment } from "../transcriptMotion";
 import {
   type ConversationEmptyContext,
@@ -63,7 +60,6 @@ export interface TranscriptContentProps {
   pageFooter?: React.ReactNode;
   shortContentAtTop: boolean;
   optimisticMsgs: readonly QueuedMessage[];
-  optimisticCmids: ReadonlySet<string>;
   mountedItems: RenderItem[];
   streamingRowKey: string | null;
   previewLinksRowKey: string | null;
@@ -279,7 +275,6 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     providerDigest,
     desktopNavigation,
     managesScrollHistory,
-    optimisticCmids,
     mountedItems,
     streamingRowKey,
     previewLinksRowKey,
@@ -305,19 +300,6 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
       {mountedItems
         .slice()
         .reverse()
-        .filter(
-          (item) =>
-            // Provenance (forked/continued) lives in Session Settings;
-            // the conversation itself carries no branch mechanics.
-            item.kind !== "forked" &&
-            !(item.kind === "lifecycle" && !shouldPaintTranscriptLifecycle(item.status)) &&
-            !(
-              item.kind === "message" &&
-              item.role === "user" &&
-              item.cmid !== undefined &&
-              optimisticCmids.has(item.cmid)
-            ),
-        )
         .map((item) => (
           <TranscriptRow
             key={item.key}

@@ -354,6 +354,9 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
     !automaticBackfillAllowed ||
     currentPaging.reachedStart ||
     currentPaging.beforeSeq === null ||
+    // The live window owns this space and can replace it with local rows.
+    // Re-measure after those rows mount before requesting a network page.
+    el.querySelector("[data-transcript-recycled-spacer]") !== null ||
     (desktopNavigation && fromResize)
   ) {
     setBackfillingViewport(false);
