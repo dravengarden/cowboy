@@ -2868,3 +2868,108 @@ async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
         "cancelled_during_retry must pass validated error-data usage into durable TurnEnd"
     );
 }
+
+/// A model change can retire an option: Antigravity's Orchestrator offers no
+/// thinking level. The replayed preference for it is skipped instead of
+/// failing the prompt, and a mutation that already failed gates only the
+/// prompt that waited for it, never every later prompt
+/// (sess-1795622281782, 2026-12-03).
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One ACP transcript: retire, skip, reject, recover.
+async fn retired_or_failed_config_never_blocks_later_prompts() {
+    let (state, _sink) = fixture_state(true);
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let main_state = state.clone();
+    let client = Client.builder().connect_with(
+        ByteStreams::new(client_write.compat_write(), client_read.compat()),
+        async move |cx: ConnectionTo<Agent>| {
+            run_session(
+                &main_state,
+                cx,
+                Some(NATIVE.to_owned()).into(),
+                PathBuf::from(CWD),
+                &mut command_rx,
+                "fixture-provider",
+                &startup,
+            )
+            .await
+        },
+    );
+    let model_only = json!([{"id":"model", "name":"Model", "type":"select",
+        "currentValue":"saved-model",
+        "options":[{"value":"old-model","name":"Old"},{"value":"saved-model","name":"Saved"}]}]);
+    let peer = async {
+        let (read, mut write) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(read).lines();
+        let mut next = async || -> Value {
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        for method in ["initialize", "session/resume"] {
+            let request = next().await;
+            assert_eq!(request["method"], method);
+            let result = if method == "initialize" {
+                json!({"protocolVersion":1, "agentCapabilities":resume_and_load()})
+            } else {
+                json!({"configOptions":fixture_options("old-model", "high")})
+            };
+            send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":result})).await;
+        }
+        phase.wait_for(|phase| *phase == StartupPhase::Ready).await.unwrap();
+        let prompt = |text: &str, done| {
+            AgentCommand::Prompt(
+                vec![serde_json::from_value(json!({"type":"text", "text":text})).unwrap()],
+                Some(text.to_owned()),
+                Some(done),
+            )
+        };
+        // Replay: the model switch retires the reasoning option.
+        for (id, value) in [("model", "saved-model"), ("reasoning_effort", "high")] {
+            command_tx
+                .send(AgentCommand::SetConfigOption { config_id: id.to_owned(), value: json!(value) })
+                .unwrap();
+        }
+        let (done, first) = oneshot::channel();
+        command_tx.send(prompt("first", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["params"]["configId"], "model");
+        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{
+            "configOptions":model_only
+        }})).await;
+        // No set_config_option for the retired option: the prompt goes next.
+        let request = next().await;
+        assert_eq!(request["method"], "session/prompt", "{request}");
+        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}})).await;
+        assert!(first.await.unwrap().is_ok());
+
+        // A rejected mutation fails the prompt that waited for it ...
+        command_tx
+            .send(AgentCommand::SetConfigOption { config_id: "model".into(), value: json!("old-model") })
+            .unwrap();
+        let (done, second) = oneshot::channel();
+        command_tx.send(prompt("second", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["params"]["configId"], "model");
+        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+            "code":-32602, "message":"fixture refuses the model"
+        }})).await;
+        assert!(second.await.unwrap().unwrap_err().contains("fixture refuses"));
+
+        // ... and never the prompts submitted after it was reported.
+        let (done, third) = oneshot::channel();
+        command_tx.send(prompt("third", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["method"], "session/prompt", "{request}");
+        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}})).await;
+        assert!(third.await.unwrap().is_ok());
+        drop(command_tx);
+        assert!(lines.next_line().await.unwrap().is_none());
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    assert!(result.is_ok(), "{result:?}");
+}

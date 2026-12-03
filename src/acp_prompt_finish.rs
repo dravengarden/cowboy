@@ -80,7 +80,15 @@ pub(super) fn fail_unstarted_prompt(
     }
     let outcome = if cancelled { "Cancelled" } else { "Error" };
     sink.prompt_completed(sid, cmid.as_deref(), outcome);
-    sink.end_turn(sid, prompt_turn_id, None, outcome.to_owned());
+    // The detail rides the stop reason like every other failed turn, so the
+    // transcript says the prompt was never sent instead of offering a
+    // transport continuation for a turn that never started.
+    let stop = if cancelled {
+        outcome.to_owned()
+    } else {
+        format!("error: prompt blocked: {detail}")
+    };
+    sink.end_turn(sid, prompt_turn_id, None, stop);
     state.set_status(Status::Running, None);
 }
 

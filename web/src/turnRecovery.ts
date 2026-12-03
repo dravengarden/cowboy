@@ -53,6 +53,17 @@ export function turnFailureTelemetry(
   };
 }
 
+/** The worker's prefix for a prompt that never reached the agent because the
+ *  configuration it waited for failed (src/acp_prompt_finish.rs). Nothing ran,
+ *  so a transport continuation would be a lie; the message itself goes back. */
+const BLOCKED_PROMPT_PREFIX = "prompt blocked:";
+
+export function isBlockedPrompt(detail: string | null): boolean {
+  return detail?.startsWith(BLOCKED_PROMPT_PREFIX) === true;
+}
+
+export const BLOCKED_PROMPT_HINT = "This message was not sent.";
+
 /** The proxy's closed prefix of a prompt the agent refused before running it
  *  (Antigravity: images while its `ask_question` awaits an answer). */
 const REFUSED_INPUT_PREFIX = "antigravity_prompt_rejected:";
