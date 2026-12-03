@@ -1871,7 +1871,9 @@ async fn connection_manager(
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
-        if let Err(error) = connected(&shared, reader, writer, buffered, &mut notify_rx).await {
+        if let Err(error) =
+            Box::pin(connected(&shared, reader, writer, buffered, &mut notify_rx)).await
+        {
             tracing::warn!(error = %error, "Machine broker connection dropped");
         }
         notice_recovery::set_connected(&shared, false);
@@ -7703,13 +7705,13 @@ mod tests {
         let (_notify_tx, mut notify_rx) = mpsc::unbounded_channel();
         let stopped = tokio::time::timeout(
             Duration::from_secs(2),
-            connected(
+            Box::pin(connected(
                 &runtime.shared,
                 FrameReader::new(reader),
                 writer,
                 Vec::new(),
                 &mut notify_rx,
-            ),
+            )),
         )
         .await;
         assert!(

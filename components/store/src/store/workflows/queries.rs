@@ -51,6 +51,7 @@ pub(super) const NOTICE_COLS: &str = "completion_id, workflow_id, parent_session
     echo_seq, reason, last_undelivered_key, notice_text, created_at_ms, updated_at_ms";
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct WorkflowRow {
     workflow_id: String,
     run_incarnation: String,
@@ -163,6 +164,7 @@ impl WorkflowEventRow {
 }
 
 #[derive(sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct WorkflowAgentRow {
     agent_id: String,
     workflow_id: String,
@@ -336,6 +338,7 @@ macro_rules! workflow_queries_impl {
         $lock_target_fn:path,
         $check_account_fn:path
     ) => {
+        #[allow(clippy::too_many_lines)]
         impl $backend {
             pub(super) async fn admit_workflow(
                 &self,

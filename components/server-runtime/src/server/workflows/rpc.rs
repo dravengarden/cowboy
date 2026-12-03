@@ -33,9 +33,11 @@ use super::{WorkflowError, now_ms};
 
 const MAX_CAPACITY_WAIT_MS: u64 = 120_000;
 
-static RPC_WAITERS: OnceLock<Mutex<HashMap<(String, String), Arc<Notify>>>> = OnceLock::new();
+type RpcWaiterMap = Mutex<HashMap<(String, String), Arc<Notify>>>;
 
-fn rpc_waiter_map() -> &'static Mutex<HashMap<(String, String), Arc<Notify>>> {
+static RPC_WAITERS: OnceLock<RpcWaiterMap> = OnceLock::new();
+
+fn rpc_waiter_map() -> &'static RpcWaiterMap {
     RPC_WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -495,6 +497,7 @@ async fn handle_cancel_rpc(
     }
 }
 
+#[allow(clippy::result_large_err)]
 async fn reserve_agent_rpc_receipt(
     state: &Arc<AppState>,
     store: &crate::store::Store,
@@ -620,6 +623,7 @@ async fn fail_reserved_rpc(
     rpc_err(code, message, denied)
 }
 
+#[allow(clippy::result_large_err)]
 async fn resolve_agent_call_context(
     state: &Arc<AppState>,
     store: &crate::store::Store,
@@ -833,7 +837,7 @@ async fn handle_agent_call(
     await_rpc_settlement(state, wf, rpc_id).await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
 async fn admit_agent_with_capacity_wait(
     store: &crate::store::Store,
     wf: &WorkflowRecord,
@@ -975,6 +979,7 @@ fn map_admit_rejection(outcome: AdmitWorkflowAgentOutcome) -> RpcResponse {
     }
 }
 
+#[allow(clippy::result_large_err)]
 async fn prepare_or_reuse_agent(
     state: &Arc<AppState>,
     store: &crate::store::Store,

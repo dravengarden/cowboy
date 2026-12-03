@@ -27,7 +27,7 @@ use crate::store::sqlite::SqliteStorage;
 
 fn build_turn_ok_response_json(
     agent: &WorkflowAgentRecord,
-    result_value: serde_json::Value,
+    result_value: &serde_json::Value,
 ) -> Result<String, &'static str> {
     let payload = serde_json::json!({
         "agent_id": agent.agent_id,
@@ -69,7 +69,7 @@ fn classify_turn_end_outcome(
         let raw = agent.turn_finish_json.as_deref().unwrap_or("null");
         match serde_json::from_str::<serde_json::Value>(raw)
             .map_err(|_| "invalid_finish_json")
-            .and_then(|val| build_turn_ok_response_json(agent, val))
+            .and_then(|val| build_turn_ok_response_json(agent, &val))
         {
             Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
             Err(code) => (
@@ -104,7 +104,7 @@ fn classify_turn_end_outcome(
         )
     } else {
         let text = req.fallback_text.clone().unwrap_or_default();
-        match build_turn_ok_response_json(agent, serde_json::Value::String(text)) {
+        match build_turn_ok_response_json(agent, &serde_json::Value::String(text)) {
             Ok(json) => (WorkflowRpcState::Completed, Some(json), None),
             Err(code) => (
                 WorkflowRpcState::Failed,
@@ -131,6 +131,7 @@ macro_rules! workflow_agent_queries_impl {
         $check_caps_fn:path,
         $has_progressing_fn:path
     ) => {
+        #[allow(clippy::too_many_lines)]
         impl $backend {
             pub(super) async fn check_or_reserve_workflow_rpc(
                 &self,

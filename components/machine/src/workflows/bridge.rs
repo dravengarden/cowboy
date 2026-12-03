@@ -51,6 +51,9 @@ pub fn fail_pending_rpcs_on_disconnect(pending_rpcs: &PendingRpcMap) {
     }
 }
 
+/// Optional synchronous reply hook used by the readiness self-probe.
+pub type ProbeReplyHook = Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>;
+
 /// Handle for a running per-workflow AF_UNIX bridge listener.
 pub struct WorkflowBridge {
     socket_path: PathBuf,
@@ -70,7 +73,7 @@ impl WorkflowBridge {
         expected_unit_name: String,
         pending_rpcs: PendingRpcMap,
         events_tx: Arc<Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>>,
-        probe_reply: Option<Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>>,
+        probe_reply: Option<ProbeReplyHook>,
     ) -> Result<Self> {
         ensure_private_dir(bridge_dir)?;
         safe_remove_stale_socket(&socket_path)?;
@@ -111,7 +114,7 @@ struct BridgeCtx {
     expected_unit_name: String,
     pending_rpcs: PendingRpcMap,
     events_tx: Arc<Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>>,
-    probe_reply: Option<Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>>,
+    probe_reply: Option<ProbeReplyHook>,
     peer_sem: Arc<Semaphore>,
     mem_sem: Arc<Semaphore>,
     control_sem: Arc<Semaphore>,
@@ -120,6 +123,7 @@ struct BridgeCtx {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 enum InboundFrame {
     Auth {
         workflow_id: String,

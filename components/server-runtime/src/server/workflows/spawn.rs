@@ -539,9 +539,9 @@ pub(crate) async fn cleanup_workflow_agent_parts(
     // 1. Target cleanup: `inherit` children share the parent's live workspace
     //    and own no isolated Target keeper; `share`/`branch` must close their
     //    own Target worktree/preparation with positive Machine confirmation.
-    let target_confirmed = if agent.target_cleanup_confirmed {
-        true
-    } else if agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit {
+    let target_confirmed = if agent.target_cleanup_confirmed
+        || agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit
+    {
         true
     } else if let Some(info) = hub.session_info(&agent.session_id) {
         close_child_target_binding_parts(

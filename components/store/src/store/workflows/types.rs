@@ -305,6 +305,7 @@ impl WorkflowHandoffState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct WorkflowRecord {
     pub workflow_id: String,
     pub run_incarnation: String,
@@ -358,6 +359,7 @@ pub struct WorkflowEventRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct WorkflowAgentRecord {
     pub agent_id: String,
     pub workflow_id: String,

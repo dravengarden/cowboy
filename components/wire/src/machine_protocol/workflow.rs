@@ -70,6 +70,7 @@ pub struct Capability {
 /// Controller-to-Target Machine workflow RPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Start a contained Python workflow unit and return synchronously once
     /// the unit is verified running (or refused pre-spawn).
