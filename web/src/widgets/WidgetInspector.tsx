@@ -10,7 +10,7 @@ import { DesktopModal } from "../desktop/DesktopModal";
 import { Sheet } from "../Sheet";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { WidgetModeContext } from "./widgetMode";
-import { WidgetNode } from "./WidgetNodes";
+import { WidgetRenderer } from "./WidgetRenderer";
 import type { WidgetViewProps } from "./WidgetView";
 
 export default function WidgetInspector({
@@ -23,7 +23,7 @@ export default function WidgetInspector({
   const body = (
     <WidgetModeContext.Provider value="inspector">
       <Box data-widget-inspector="" sx={{ display: "grid", gap: 1.5, minWidth: 0 }}>
-        <WidgetNode node={document.root} />
+        <WidgetRenderer root={document.root} />
       </Box>
     </WidgetModeContext.Provider>
   );

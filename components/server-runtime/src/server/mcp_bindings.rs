@@ -16,9 +16,6 @@ use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 use crate::core::{Hub, SessionMeta, settings_keys::SESSION_MCP_BINDINGS_PREFIX};
 use crate::mcp_binding::{AppGrant, Binding, valid_epoch, validate_app_grants, validate_bindings};
 
-pub mod apps;
-pub mod apps_bridge;
-mod apps_rows;
 mod authority;
 pub mod defaults;
 mod generations;
@@ -232,28 +229,6 @@ pub fn routes() -> axum::Router<Arc<AppState>> {
             "/api/sessions/{id}/mcp-bindings/prepare",
             axum::routing::post(launch_prepare::prepare)
                 .layer(axum::extract::DefaultBodyLimit::max(1024)),
-        )
-        .route(
-            "/api/sessions/{id}/mcp-apps/frames",
-            axum::routing::post(apps::open).layer(axum::extract::DefaultBodyLimit::max(1024)),
-        )
-        .route(
-            "/api/sessions/{id}/mcp-apps/frames/{lease}/renew",
-            axum::routing::post(apps::renew),
-        )
-        .route(
-            "/api/sessions/{id}/mcp-apps/frames/{lease}",
-            axum::routing::delete(apps::close),
-        )
-        .route(
-            "/api/sessions/{id}/mcp-apps/frames/{lease}/call",
-            axum::routing::post(apps_bridge::call)
-                .layer(axum::extract::DefaultBodyLimit::max(80 * 1024)),
-        )
-        .route(
-            "/api/sessions/{id}/mcp-apps/frames/{lease}/open-link",
-            axum::routing::post(apps_bridge::open_link)
-                .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/sessions/{id}/mcp-bindings",

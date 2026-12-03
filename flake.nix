@@ -529,7 +529,7 @@
         version = "0.1.0";
         src = web-build-src;
         workspaces = web-workspaces;
-        depsHash = "sha256-9XBxHIiqM5cAAjQE6rxCHEbgtCRMiiWHAHTsgajYOlE=";
+        depsHash = "sha256-LJsSHBirYoYBHdGc6vo692Kk7slXf4OgnHLF13pFoNY=";
       };
       cowboy-web-check = pkgs.stdenvNoCC.mkDerivation {
         pname = "cowboy-web-check";
