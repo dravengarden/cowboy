@@ -19,6 +19,9 @@ impl DispatchOwnership {
     pub fn supervision(&self) -> Option<&crate::superagent::DispatchContext> {
         self.supervision.as_ref()
     }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
 }
 
 impl Hub {

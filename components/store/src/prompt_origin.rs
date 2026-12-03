@@ -107,6 +107,7 @@ pub fn origin_from_cmid(cmid: Option<&str>) -> PromptOrigin {
                     PromptOrigin::cowboy("background_command")
                 }
                 crate::agent_model::NoticeKind::Subagent => PromptOrigin::cowboy("subagent"),
+                crate::agent_model::NoticeKind::Swarm => PromptOrigin::cowboy("swarm"),
             }
         }
         Some(value) if value.starts_with("managed-call:") => PromptOrigin::cowboy("managed_call"),

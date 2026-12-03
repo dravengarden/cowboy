@@ -1274,6 +1274,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         });
         let runtime = super::super::RemoteRuntime::for_test(hub.clone(), vec![good_worker.clone()]);
         let cmd = CoreCommand::Prompt {
@@ -1875,6 +1876,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         });
         let rt_ev = super::super::RemoteRuntime::for_test(hub_ev.clone(), vec![good]);
         // Mismatched epoch sends Ready with hijacked native session ID -> MUST be rejected!
@@ -1902,6 +1904,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn surviving_pre_recovery_worker_is_visible_without_wrap_up_or_hub_projection() {
         let seed = Hub::new();
         seed.create_local_session(
@@ -1963,6 +1966,7 @@ mod tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         });
 
         rt.project_trace_fixture(Frame::Snapshot {

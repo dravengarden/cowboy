@@ -83,6 +83,7 @@ pub fn trash(
         let sid = session_id.clone();
         tokio::spawn(async move {
             super::subagents::mark_stopping_for_parent_delete(&st, &sid).await;
+            super::swarms::mark_closing_for_coordinator_delete(&st, &sid).await;
         });
     }
     tracing::info!(

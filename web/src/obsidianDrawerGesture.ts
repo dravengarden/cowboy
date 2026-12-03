@@ -47,13 +47,26 @@ export function obsidianDrawerAbandonsToScroll(
     Math.abs(deltaY) > Math.abs(deltaX);
 }
 
+export function isInteractiveTapTarget(target: EventTarget | null): boolean {
+  if (
+    target === null ||
+    typeof target !== "object" ||
+    !("closest" in target) ||
+    typeof (target as { closest?: unknown }).closest !== "function"
+  ) {
+    return false;
+  }
+  return (target as Element).closest("button, a, [role='button']") !== null;
+}
+
 export function obsidianDrawerShouldPrepare(
   normalizedDelta: number,
   deltaY: number,
   towardOpen: boolean,
+  preparePx = OBSIDIAN_DRAWER_TRACK_PX,
 ): boolean {
   return towardOpen &&
-    Math.abs(normalizedDelta) >= OBSIDIAN_DRAWER_TRACK_PX &&
+    Math.abs(normalizedDelta) >= preparePx &&
     Math.abs(normalizedDelta) > Math.abs(deltaY);
 }
 

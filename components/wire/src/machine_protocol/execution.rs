@@ -79,31 +79,31 @@ pub enum Action {
     },
     /// Materialize an approved Automation context bundle on the target Machine,
     /// initialize `CoW` state staging, optionally execute bounded preflight, and
-    /// persist the Machine-owned `automation-run.json` launch marker (Machine 59+).
+    /// persist the Machine-owned `automation-run.json` launch marker (Machine 60+).
     PrepareAutomationRun {
         spec: Box<AutomationRunPrepareV1>,
     },
-    /// Fence and confirm worker quiescence for a stopping Automation run (Machine 59+).
+    /// Fence and confirm worker quiescence for a stopping Automation run (Machine 60+).
     StopAutomationRun {
         automation_id: String,
         run_id: String,
         session_id: Option<String>,
     },
-    /// Commit or discard a quiesced Automation run's `CoW` state checkpoint (Machine 59+).
+    /// Commit or discard a quiesced Automation run's `CoW` state checkpoint (Machine 60+).
     CommitAutomationCheckpoint {
         automation_id: String,
         run_id: String,
         base_state_version: i64,
         commit_state: bool,
     },
-    /// Reconcile durable checkpoint authorship and worker liveness for crash recovery (Machine 59+).
+    /// Reconcile durable checkpoint authorship and worker liveness for crash recovery (Machine 60+).
     ReconcileAutomationRun {
         automation_id: String,
         run_id: String,
         session_id: Option<String>,
     },
     /// Capture an Automation context bundle beneath a validated enrolled workspace
-    /// or worktree root on the execution Machine (Machine 59+).
+    /// or worktree root on the execution Machine (Machine 60+).
     CaptureAutomationBundle {
         base_cwd: String,
         relative_dir: String,
@@ -168,7 +168,7 @@ impl Action {
         )
     }
 
-    /// Automation execution actions require Machine 59+.
+    /// Automation execution actions require Machine 60+.
     #[must_use]
     pub fn automation_execution(&self) -> bool {
         matches!(

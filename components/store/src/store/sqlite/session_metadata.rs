@@ -38,6 +38,11 @@ impl SqliteSessionRow {
             system: self.system,
             subagent_parent_id: None,
             subagent_policy: None,
+            swarm_id: None,
+            swarm_coordinator_id: None,
+            swarm_member_id: None,
+            swarm_member_name: None,
+            swarm_policy: None,
             paused: false,
             closing: false,
             // Restored last-reported usage (see the PostgreSQL row).
@@ -149,6 +154,8 @@ impl SqliteStorage {
             )
             .await?;
             crate::store::subagents::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
+                .await?;
+            crate::store::swarms::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
                 .await?;
         }
         if fence.is_some() {

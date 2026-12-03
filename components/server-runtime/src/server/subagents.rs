@@ -201,7 +201,7 @@ pub fn parent_supports_subagent_worktrees(state: &AppState, parent_session_id: &
     };
     if info.meta.closing
         || info.meta.trashed_at_ms.is_some()
-        || info.meta.subagent_parent_id.is_some()
+        || info.meta.is_orchestrated_child()
         || state.hub.is_managed_child(parent_session_id)
     {
         return false;
@@ -232,7 +232,7 @@ pub async fn define_subagent(
     parent_session_id: &str,
     req: DefineSubagentRequest,
 ) -> Result<SubagentDefinitionRecord, SubagentError> {
-    if state.hub.is_subagent_child(parent_session_id)
+    if state.hub.is_orchestrated_child(parent_session_id)
         || state.hub.is_managed_child(parent_session_id)
     {
         return Err(SubagentError::new(

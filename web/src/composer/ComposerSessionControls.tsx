@@ -37,6 +37,13 @@ import {
 } from "../sessionSettingsOpen";
 import { ConfirmSheet } from "../Sheet";
 import { requestStickToBottom, setSticky, useSticky } from "../stickyStore";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
+import {
+  autoScrollToggleAction,
+  transcriptScrollerDistanceFromLatest,
+} from "../transcriptScrollAnchor";
+import { useReliableTouchTap } from "../useReliableTouchTap";
+import { releaseMobileComposerFocus } from "./mobileComposerFocus";
 import {
   cancelTurn,
   resetSession,
@@ -45,8 +52,6 @@ import {
   submitPrompt,
   useComposerSessionStoreSlice,
 } from "./useComposerStoreController";
-import { desktopSize, glyphSize } from "../surface/desktopSize";
-import { releaseMobileComposerFocus } from "./mobileComposerFocus";
 
 
 function CompactReading({
@@ -249,6 +254,28 @@ export function StopConfirmDialog({
   );
 }
 
+const TOUCH_HOVER_LATCH_SX = {
+  "&[data-touch-activated='true']:hover, &[data-touch-activated='true'].Mui-focusVisible": {
+    bgcolor: "transparent",
+  },
+  "&[data-touch-activated='true']:active": {
+    bgcolor: "action.selected",
+  },
+};
+
+function latchTouchHover(event: React.PointerEvent<HTMLElement>): void {
+  if (event.pointerType === "touch") event.currentTarget.dataset.touchActivated = "true";
+  else if (event.pointerType === "mouse") delete event.currentTarget.dataset.touchActivated;
+}
+
+function clearTouchHoverOnMouse(event: React.PointerEvent<HTMLElement>): void {
+  if (event.pointerType === "mouse") delete event.currentTarget.dataset.touchActivated;
+}
+
+function clearTouchHoverOnKey(event: React.KeyboardEvent<HTMLElement>): void {
+  delete event.currentTarget.dataset.touchActivated;
+}
+
 // Mobile keeps the combined auto-scroll + Stop controls. Desktop moves Following
 // into the Conversation header and Stop into the Prompt's delivery row.
 export function AutoScrollAndStop({
@@ -268,11 +295,35 @@ export function AutoScrollAndStop({
   const busy = status === "busy";
   const following = projection === "history" ? sticky : sticky && exploreAtTail && busy;
   const size = dense ? "small" : "medium";
+  // Commit stationary touch taps on pointerup: iOS WebKit frequently drops the
+  // synthetic click when a tap arrests transcript momentum or rolls a few px.
+  const followTap = useReliableTouchTap<HTMLButtonElement>((): void => {
+    haptic();
+    const action = autoScrollToggleAction({
+      projection,
+      sticky,
+      fromBottom: transcriptScrollerDistanceFromLatest(sessionId),
+    });
+    if (action === "explore_page_bottom") {
+      globalThis.dispatchEvent(
+        new CustomEvent("cowboy:explore-current-page-bottom", {
+          detail: { sessionId },
+        }),
+      );
+      return;
+    }
+    if (action === "pause_follow") setSticky(sessionId, false);
+    else requestStickToBottom(sessionId);
+  });
+  const stopTap = useReliableTouchTap<HTMLButtonElement>((): void => {
+    if (busy) setCancelOpen(true);
+  });
   return (
     <>
       {/* Auto-scroll / follow toggle. Default ON (primary = following the latest);
-          tap while inactive → scroll to bottom + follow again; tap while active →
-          stop following. Hover-only tooltip so a tap doesn't pop the bubble. */}
+          tap while inactive (or drifted away from latest) → scroll to bottom +
+          follow again; tap while active at bottom → stop following. Hover-only
+          tooltip so a tap doesn't pop the bubble. */}
       <Tooltip
         title={
           following
@@ -294,19 +345,16 @@ export function AutoScrollAndStop({
                 : "auto-scroll off"
           }
           color={following ? "primary" : "default"}
-          onClick={(): void => {
-            haptic();
-            if (projection === "explore") {
-              globalThis.dispatchEvent(
-                new CustomEvent("cowboy:explore-current-page-bottom", {
-                  detail: { sessionId },
-                }),
-              );
-              return;
-            }
-            if (sticky) setSticky(sessionId, false);
-            else requestStickToBottom(sessionId);
+          onPointerDown={(event): void => {
+            latchTouchHover(event);
+            followTap.onPointerDown(event);
           }}
+          onPointerEnter={clearTouchHoverOnMouse}
+          onKeyDown={clearTouchHoverOnKey}
+          onPointerMove={followTap.onPointerMove}
+          onPointerUp={followTap.onPointerUp}
+          onPointerCancel={followTap.onPointerCancel}
+          onClick={followTap.onClick}
           sx={
             dense
               ? {
@@ -314,7 +362,7 @@ export function AutoScrollAndStop({
                   height: desktopSize(32),
                   "& .MuiSvgIcon-root": { fontSize: glyphSize(18) },
                 }
-              : undefined
+              : TOUCH_HOVER_LATCH_SX
           }
         >
           <VerticalAlignBottom fontSize={size} />
@@ -330,7 +378,11 @@ export function AutoScrollAndStop({
             color="error"
             aria-label="cancel"
             disabled={!busy}
-            onClick={(): void => setCancelOpen(true)}
+            onPointerDown={stopTap.onPointerDown}
+            onPointerMove={stopTap.onPointerMove}
+            onPointerUp={stopTap.onPointerUp}
+            onPointerCancel={stopTap.onPointerCancel}
+            onClick={stopTap.onClick}
             sx={
               dense
                 ? {

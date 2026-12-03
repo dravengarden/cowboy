@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
+use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
 /// Cap retained failed fire-and-forget items and payload bytes so a sustained
@@ -23,51 +24,6 @@ const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
 const QUARANTINED_WRITE_ERROR: &str =
     "session creation conflicted with an existing session; write discarded";
-
-fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
-    match write {
-        StoreWrite::InsertSession(meta) | StoreWrite::ReloadProvider(meta) => Some(&meta.id),
-        StoreWrite::AppendEvent(env) => Some(&env.session_id),
-        StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
-        StoreWrite::UpdateStatus { session_id, .. }
-        | StoreWrite::RecordSessionError { session_id, .. }
-        | StoreWrite::UpdateTitle { session_id, .. }
-        | StoreWrite::UpdateCwd { session_id, .. }
-        | StoreWrite::SetAgentSessionId { session_id, .. }
-        | StoreWrite::ClearAgentSession { session_id, .. }
-        | StoreWrite::UpdateConfigOptions { session_id, .. }
-        | StoreWrite::UpdateConfigPreferences { session_id, .. }
-        | StoreWrite::UpdateSessionUsage { session_id, .. }
-        | StoreWrite::ClearEvents { session_id, .. }
-        | StoreWrite::DeleteSession(session_id)
-        | StoreWrite::FreezeLineagePrefix { session_id, .. }
-        | StoreWrite::UpdatePending { session_id, .. }
-        | StoreWrite::UpdateMobileReviewState { session_id, .. }
-        | StoreWrite::UpsertWakeup { session_id, .. }
-        | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
-        StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
-        StoreWrite::PutSetting { key, .. } => crate::core::settings_keys::session_setting_id(key),
-        StoreWrite::Barrier { .. }
-        | StoreWrite::UpdateWorkspaceOrder { .. }
-        | StoreWrite::UpdateSessionOrder { .. }
-        | StoreWrite::ReplaceSessionFolders { .. }
-        | StoreWrite::UpdateSessionPlacement { .. }
-        | StoreWrite::SetSessionsTrashed { .. } => None,
-    }
-}
-
-fn fail_write_ack(write: &StoreWrite, acks: Option<&crate::core::StoreAckSink>, reason: &str) {
-    let ack_id = match write {
-        StoreWrite::Barrier { ack_id }
-        | StoreWrite::ClearEvents { ack_id, .. }
-        | StoreWrite::FreezeLineagePrefix { ack_id, .. }
-        | StoreWrite::UpdatePending { ack_id, .. } => *ack_id,
-        _ => None,
-    };
-    if let (Some(id), Some(acks)) = (ack_id, acks) {
-        acks.complete(id, Err(reason.to_owned()));
-    }
-}
 
 /// Coalesces adjacent idempotent per-session metadata updates (`status`,
 /// `agent_session_id`, `config_options`, `last_usage`) so reconnect/replay
@@ -488,6 +444,16 @@ impl PendingEventBatch {
     }
 
     async fn flush(&mut self, store: &Store, reducer: &mut EventReducer) -> BatchFlushOutcome {
+        let turn_ends: Vec<(String, String)> = self
+            .events
+            .values()
+            .filter_map(|env| match &env.event {
+                crate::agent_model::Event::TurnEnd { stop_reason, .. } => {
+                    Some((env.session_id.clone(), stop_reason.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         let outcome = flush_event_batch_classified(
             store,
             reducer,
@@ -497,6 +463,9 @@ impl PendingEventBatch {
             &mut self.occurrences,
         )
         .await;
+        if outcome == BatchFlushOutcome::Committed && !turn_ends.is_empty() {
+            super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
+        }
         if self.events.is_empty() {
             self.event_bytes.clear();
             self.bytes = 0;
@@ -1452,38 +1421,52 @@ async fn apply_store_batch_with_acks(
             StoreWrite::ClearEvents { .. } => {
                 ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
             }
-            StoreWrite::UpdatePending {
-                ref session_id,
-                ack_id: Some(id),
-                ..
-            } => {
-                let drain = queue.drain(store, reducer, acks).await;
-                ok &= drain.all_ok;
-                if queue.is_quarantined(session_id) {
-                    if let Some(acks) = acks {
-                        acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
-                    }
-                    ok = false;
-                } else if !queue.is_empty() {
-                    if let Some(acks) = acks {
-                        acks.complete(
-                            id,
-                            Err("Blocked by an earlier failed durable write; retry shortly"
-                                .to_owned()),
-                        );
-                    }
-                    ok = false;
-                } else {
-                    ok &= apply_non_event_write(store, &write, acks).await
-                        == NonEventWriteOutcome::Committed;
-                }
-            }
             other => {
-                queue.push_other(other);
+                if let (Some(session_id), Some(id)) =
+                    (store_write_session_id(&other), store_write_ack_id(&other))
+                    && !matches!(
+                        other,
+                        StoreWrite::Barrier { .. } | StoreWrite::FreezeLineagePrefix { .. }
+                    )
+                {
+                    ok &= drain_and_apply_acked_write(
+                        store, reducer, queue, session_id, id, &other, acks,
+                    )
+                    .await;
+                } else {
+                    queue.push_other(other);
+                }
             }
         }
     }
     ok &= queue.drain(store, reducer, acks).await.all_ok;
+    ok
+}
+
+async fn drain_and_apply_acked_write(
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    session_id: &str,
+    ack_id: u64,
+    write: &StoreWrite,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    let mut ok = queue.drain(store, reducer, acks).await.all_ok;
+    let blocked = if queue.is_quarantined(session_id) {
+        Some(QUARANTINED_WRITE_ERROR)
+    } else if !queue.is_empty() {
+        Some("Blocked by an earlier failed durable write; retry shortly")
+    } else {
+        None
+    };
+    if let Some(reason) = blocked {
+        if let Some(acks) = acks {
+            acks.complete(ack_id, Err(reason.to_owned()));
+        }
+        return false;
+    }
+    ok &= apply_non_event_write(store, write, acks).await == NonEventWriteOutcome::Committed;
     ok
 }
 

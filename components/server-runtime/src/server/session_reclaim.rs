@@ -232,6 +232,7 @@ pub fn candidates_in(
             let preferences = hub
                 .config_preferences(&session.id)
                 .unwrap_or_else(|| serde_json::json!({}));
+            let subagent = session.is_orchestrated_child();
             Some(Candidate {
                 holds_slot: holds_worker_slot(router, &session),
                 in_flight: hub.session_has_in_flight_prompt(&session.id),
@@ -245,7 +246,7 @@ pub fn candidates_in(
                 status: session.status,
                 background_tasks: session.background_tasks,
                 system: session.system,
-                subagent: session.subagent_parent_id.is_some(),
+                subagent,
             })
         })
         .collect()

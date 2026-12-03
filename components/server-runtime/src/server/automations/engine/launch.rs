@@ -1,4 +1,4 @@
-//! Automation run execution, Machine Protocol 59 preparation, atomic session
+//! Automation run execution, Machine Protocol 60 preparation, atomic session
 //! binding, single-use prompt dispatch, turn observation, and settlement
 //! (`docs/automations.md` §5.2–§5.4).
 

@@ -190,7 +190,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.44",
+      "version": "1.0.46",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -213,6 +213,7 @@
         "subagent-definitions.mjs",
         "subagent-durable.mjs",
         "subagents.mjs",
+        "swarm-durable.mjs",
         "usage.mjs",
         "hooks.json",
         "settings.json"

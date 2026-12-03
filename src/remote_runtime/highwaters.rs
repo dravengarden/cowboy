@@ -131,10 +131,11 @@ fn project_admitted_worker_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
-) -> Option<notice_recovery::PendingUndeliveredNotice> {
+) -> Option<notice_recovery::PendingUndelivered> {
     let (session_id, worker_epoch) = (&key.0, &key.1);
     let mut undelivered_ack =
-        notice_recovery::suppressed_undelivered(key, runtime_seq, event, true);
+        notice_recovery::suppressed_undelivered(key, runtime_seq, event, true)
+            .map(notice_recovery::PendingUndelivered::Notice);
     // Account signals and uncertain effects of an admitted epoch are observed
     // even while its transcript is not projected (a reset). A turn ending
     // retires its own pending prompt by turn id, also when Clear fences the

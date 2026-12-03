@@ -184,6 +184,84 @@ pub(super) fn is_child_allowed_extension_tool(
     true
 }
 
+/// Strict allowlist for `tools/list` on a Stage 3 Swarm worker.
+/// Swarm workers always receive `cowboy` MCP (`cowboy_status`, `cowboy_read`,
+/// `cowboy_receipt`, and depth-scoped `cowboy_execute` for `swarm.*` only),
+/// while Matrix read-only tools and user MCP servers require `enable_mcp_tools`.
+#[must_use]
+pub(super) fn is_swarm_worker_allowed_list_tool(
+    server: &str,
+    original_tool: &str,
+    is_memory: bool,
+    is_user_server: bool,
+    allow_mcp: bool,
+) -> bool {
+    if is_memory || server == "matrix" {
+        return allow_mcp
+            && matches!(
+                original_tool,
+                "memory_search" | "memory_get" | "memory_read"
+            );
+    }
+    if is_user_server {
+        return allow_mcp;
+    }
+    if server == "cowboy" {
+        return matches!(
+            original_tool,
+            "cowboy_status" | "cowboy_read" | "cowboy_receipt" | "cowboy_execute"
+        );
+    }
+    allow_mcp
+}
+
+/// Strict depth-scoped allowlist for `tools/call` on a Stage 3 Swarm worker.
+/// Rejects every non-`swarm.*` `cowboy_execute` action (`calls.*`, `subagents.*`,
+/// `commands.*`, `control.apply`, etc.) and every coordinator-only Swarm action
+/// (`swarm.title`, `swarm.plan`, `swarm.close`, `swarm.stop`, `swarm.resume`),
+/// and restricts depth-2 helpers from spawning or killing workers.
+#[must_use]
+pub(super) fn is_swarm_worker_allowed_call(
+    server: &str,
+    original_tool: &str,
+    is_memory: bool,
+    is_user_server: bool,
+    policy: &crate::runtime_wire::SwarmLaunchPolicy,
+    arguments: &Value,
+) -> bool {
+    if !is_swarm_worker_allowed_list_tool(
+        server,
+        original_tool,
+        is_memory,
+        is_user_server,
+        policy.enable_mcp_tools,
+    ) {
+        return false;
+    }
+    if server == "cowboy" && original_tool == "cowboy_execute" {
+        let Some(action) = arguments.get("action").and_then(Value::as_str) else {
+            return false;
+        };
+        return matches!(
+            (policy.depth, action),
+            (
+                1,
+                "swarm.read"
+                    | "swarm.post"
+                    | "swarm.claim"
+                    | "swarm.complete_task"
+                    | "swarm.add"
+                    | "swarm.kill"
+                    | "swarm.model",
+            ) | (
+                2,
+                "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task",
+            )
+        );
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +383,174 @@ mod tests {
             "query_docs",
             false
         ));
+    }
+
+    #[test]
+    fn swarm_worker_extension_allowlist_enforces_depth_and_mcp_gate() {
+        let depth1_no_mcp = crate::runtime_wire::SwarmLaunchPolicy {
+            swarm_id: "swarm-1".to_owned(),
+            coordinator_session_id: "coord-1".to_owned(),
+            member_id: "mem-1".to_owned(),
+            member_name: "worker-1".to_owned(),
+            depth: 1,
+            enable_write_tools: false,
+            enable_mcp_tools: false,
+        };
+        assert!(depth1_no_mcp.validate().is_ok());
+
+        // Depth 1 allowed Swarm actions.
+        for action in [
+            "swarm.post",
+            "swarm.claim",
+            "swarm.complete_task",
+            "swarm.add",
+            "swarm.kill",
+            "swarm.model",
+        ] {
+            assert!(
+                is_swarm_worker_allowed_call(
+                    "cowboy",
+                    "cowboy_execute",
+                    false,
+                    false,
+                    &depth1_no_mcp,
+                    &json!({"action": action}),
+                ),
+                "depth 1 should allow {action}"
+            );
+        }
+
+        // Coordinator-only & non-swarm actions blocked even at depth 1.
+        for action in [
+            "swarm.title",
+            "swarm.plan",
+            "swarm.close",
+            "swarm.stop",
+            "swarm.resume",
+            "calls.start",
+            "subagents.start",
+            "commands.start",
+            "control.apply",
+        ] {
+            assert!(
+                !is_swarm_worker_allowed_call(
+                    "cowboy",
+                    "cowboy_execute",
+                    false,
+                    false,
+                    &depth1_no_mcp,
+                    &json!({"action": action}),
+                ),
+                "depth 1 must block {action}"
+            );
+        }
+
+        // Depth 2 blocks swarm.add and swarm.kill, still allows post/claim/complete_task/model.
+        let mut depth2_with_mcp = depth1_no_mcp.clone();
+        depth2_with_mcp.depth = 2;
+        depth2_with_mcp.enable_mcp_tools = true;
+        assert!(depth2_with_mcp.validate().is_ok());
+        assert!(is_swarm_worker_allowed_call(
+            "cowboy",
+            "cowboy_execute",
+            false,
+            false,
+            &depth2_with_mcp,
+            &json!({"action": "swarm.post"}),
+        ));
+        assert!(!is_swarm_worker_allowed_call(
+            "cowboy",
+            "cowboy_execute",
+            false,
+            false,
+            &depth2_with_mcp,
+            &json!({"action": "swarm.add"}),
+        ));
+        assert!(!is_swarm_worker_allowed_call(
+            "cowboy",
+            "cowboy_execute",
+            false,
+            false,
+            &depth2_with_mcp,
+            &json!({"action": "swarm.kill"}),
+        ));
+
+        // MCP gating: enable_mcp_tools=false blocks Matrix & user servers; true allows read-only Matrix & user servers.
+        assert!(!is_swarm_worker_allowed_call(
+            "matrix",
+            "memory_search",
+            true,
+            false,
+            &depth1_no_mcp,
+            &json!({}),
+        ));
+        assert!(!is_swarm_worker_allowed_call(
+            "custom_mcp",
+            "query",
+            false,
+            true,
+            &depth1_no_mcp,
+            &json!({}),
+        ));
+        assert!(is_swarm_worker_allowed_call(
+            "matrix",
+            "memory_search",
+            true,
+            false,
+            &depth2_with_mcp,
+            &json!({}),
+        ));
+        assert!(!is_swarm_worker_allowed_call(
+            "matrix",
+            "memory_put",
+            true,
+            false,
+            &depth2_with_mcp,
+            &json!({}),
+        ));
+        assert!(is_swarm_worker_allowed_call(
+            "custom_mcp",
+            "query",
+            false,
+            true,
+            &depth2_with_mcp,
+            &json!({}),
+        ));
+    }
+
+    #[test]
+    fn swarm_launch_policy_validation_rejects_reserved_names_and_bad_depth() {
+        for bad_name in [
+            "",
+            "all",
+            "coordinator",
+            "coordinator-1",
+            "Upper",
+            "-bad",
+            "a".repeat(25).as_str(),
+        ] {
+            let p = crate::runtime_wire::SwarmLaunchPolicy {
+                swarm_id: "s1".to_owned(),
+                coordinator_session_id: "c1".to_owned(),
+                member_id: "m1".to_owned(),
+                member_name: bad_name.to_owned(),
+                depth: 1,
+                enable_write_tools: true,
+                enable_mcp_tools: false,
+            };
+            assert!(p.validate().is_err(), "expected invalid name: {bad_name:?}");
+        }
+        for bad_depth in [0u8, 3, 255] {
+            let p = crate::runtime_wire::SwarmLaunchPolicy {
+                swarm_id: "s1".to_owned(),
+                coordinator_session_id: "c1".to_owned(),
+                member_id: "m1".to_owned(),
+                member_name: "worker-1".to_owned(),
+                depth: bad_depth,
+                enable_write_tools: true,
+                enable_mcp_tools: false,
+            };
+            assert!(p.validate().is_err(), "expected invalid depth: {bad_depth}");
+        }
     }
 }

@@ -181,6 +181,7 @@ export function createScrollCoreHelpers(
   const detach = (trigger?: TranscriptScrollTrigger): void => {
     const was = stick.current;
     stick.current = false;
+    state.directManipulationShouldFollow = false;
     setFollowingLive(false);
     setSticky(sessionIdRef.current, false);
     if (was && trigger) tracker.onFollowChanged(false, trigger, sGeom(), sCtx());

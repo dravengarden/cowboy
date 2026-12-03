@@ -75,8 +75,8 @@ impl Drop for FolderTxGuard {
 fn trash_refusal(meta: &super::SessionMeta, in_flight: bool) -> Option<&'static str> {
     if meta.closing {
         Some("is being deleted")
-    } else if meta.subagent_parent_id.is_some() {
-        Some("is a subagent child managed by its parent session")
+    } else if meta.is_orchestrated_child() {
+        Some("is an orchestrated child managed by its parent session")
     } else if meta.system && meta.status != Status::Crashed {
         Some("is a system session")
     } else if in_flight || meta.status == Status::Busy {
@@ -147,7 +147,7 @@ impl Hub {
                         .is_some_and(|binding| binding.managed().is_some());
                     if session.meta.trashed_at_ms.is_some()
                         || managed
-                        || session.meta.subagent_parent_id.is_some()
+                        || session.meta.is_orchestrated_child()
                         || targets.iter().any(|(target, _)| target == id)
                     {
                         continue;

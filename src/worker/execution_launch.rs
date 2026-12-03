@@ -94,8 +94,16 @@ pub(super) async fn prepare(
         binding.clone(),
         notify_tx.clone(),
     );
+    anyhow::ensure!(
+        !(args.subagent_policy.is_some() && args.swarm_policy.is_some()),
+        "execution launch cannot carry both subagent_policy and swarm_policy"
+    );
     if let Some(policy) = args.subagent_policy.clone() {
         client.set_subagent_policy(policy);
+    }
+    if let Some(policy) = args.swarm_policy.clone() {
+        policy.validate().map_err(anyhow::Error::msg)?;
+        client.set_swarm_policy(policy);
     }
     let mut managed_round = None;
     if let Some(profile) = binding_profile {
@@ -135,15 +143,8 @@ pub(super) async fn prepare(
                 frozen.is_some(),
                 &args.session_id,
             );
-            if let Some(memory) = &extensions.memory {
-                client.set_memory(memory.clone());
-            }
-            client.set_extensions(crate::worker_execution::ExtensionBroker::start(
-                &client,
-                extensions.plan,
-                extensions.memory,
-            ));
-            Some(extensions.summary)
+            let summary_val = wire_child_memory_policy(&client, extensions);
+            Some(summary_val)
         } else {
             client.set_extensions(crate::worker_execution::ExtensionBroker::start(
                 &client,
@@ -283,13 +284,11 @@ pub(super) fn finalize_sigterm_cutoff(shared: &super::Shared) {
     }
 }
 
-/// Atomically verify epoch, workspace identity, and (when negotiated via
-/// `Some(ack)`) uncertainty sequence, opening the execution ledger turn under
-/// the ledger lock before ACP delivery or `TurnStarted` emission.
-/// `None` preserves legacy Controller / legacy Broker hops without lockout.
-pub(super) fn admit_prompt_turn(
+/// Verify epoch, workspace identity, and (when negotiated via `Some(ack)`)
+/// uncertainty sequence at command admission without overwriting an active
+/// turn's ledger state before `prompt_lock` is acquired.
+pub(super) fn check_prompt_admission(
     shared: &super::Shared,
-    turn_id: &str,
     expected_worker_epoch: Option<&str>,
     acknowledged_uncertain_sequence: Option<u64>,
 ) -> std::result::Result<(), String> {
@@ -315,8 +314,74 @@ pub(super) fn admit_prompt_turn(
     if let Some(execution) = shared.execution.as_ref()
         && let Some(ledger) = execution.ledger()
     {
+        ledger.check_uncertain(acknowledged_uncertain_sequence)?;
+    }
+    Ok(())
+}
+
+/// Atomically re-verify workspace identity and uncertainty sequence and open
+/// `turn_id` in the execution ledger right when the prompt starts running.
+pub(super) fn begin_prompt_turn(
+    shared: &super::Shared,
+    turn_id: &str,
+    acknowledged_uncertain_sequence: Option<u64>,
+) -> std::result::Result<(), String> {
+    if let Some(message) = shared.workspace_replaced() {
+        return Err(message);
+    }
+    if let Some(acknowledged) = acknowledged_uncertain_sequence
+        && let Some(snap) = shared.snapshot.lock().uncertain_effect.clone()
+    {
+        let required = snap.sequence.max(1);
+        if required > acknowledged {
+            return Err(format!(
+                "Target {} outcome is uncertain (sequence {required}); review and acknowledge before continuing",
+                snap.method
+            ));
+        }
+    }
+    if let Some(execution) = shared.execution.as_ref()
+        && let Some(ledger) = execution.ledger()
+    {
         ledger.try_begin_turn(turn_id, acknowledged_uncertain_sequence)?;
         execution.reconcile_fenced_processes();
     }
     Ok(())
+}
+
+fn wire_child_memory_policy(
+    client: &Arc<Client>,
+    extensions: super::sandbox_extensions::SandboxExtensions,
+) -> serde_json::Value {
+    let is_child_worker = client.swarm_policy().is_some() || client.subagent_policy().is_some();
+    let allow_memory = client
+        .swarm_policy()
+        .is_none_or(|policy| policy.enable_mcp_tools);
+    let mut memory_bridge = if allow_memory {
+        extensions.memory
+    } else {
+        None
+    };
+    if is_child_worker && let Some(memory) = &mut memory_bridge {
+        memory.disable_observe();
+    }
+    if let Some(memory) = &memory_bridge {
+        client.set_memory(memory.clone());
+    }
+    let mut summary_val = extensions.summary;
+    if !allow_memory && let Some(obj) = summary_val.as_object_mut() {
+        obj.insert("memory".to_owned(), serde_json::Value::Null);
+    } else if is_child_worker
+        && let Some(mem_obj) = summary_val
+            .get_mut("memory")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        mem_obj.insert("observe".to_owned(), serde_json::Value::Bool(false));
+    }
+    client.set_extensions(crate::worker_execution::ExtensionBroker::start(
+        client,
+        extensions.plan,
+        memory_bridge,
+    ));
+    summary_val
 }

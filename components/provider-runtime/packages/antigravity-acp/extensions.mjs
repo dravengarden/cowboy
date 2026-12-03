@@ -61,6 +61,10 @@ export class Extensions {
       this.routes.has("cowboy_execute") &&
       this.routes.has("cowboy_read");
     this.subagentWorktrees = this.durableSubagents && capabilities?.subagentWorktrees === true;
+    this.cowboySwarm =
+      capabilities?.cowboySwarm === true &&
+      this.routes.has("cowboy_execute") &&
+      this.routes.has("cowboy_read");
     this.experimental =
       capabilities?.experimental &&
       typeof capabilities.experimental === "object" &&
@@ -76,6 +80,7 @@ export class Extensions {
       this.orchestratorAccepted ||
       this.durableSubagents ||
       this.subagentWorktrees ||
+      this.cowboySwarm ||
       capabilities?.confirmed === true;
     this._capabilitySyncPromise = null;
   }
@@ -118,6 +123,7 @@ export class Extensions {
         const prevOrch = this.orchestratorAccepted;
         const prevSub = this.durableSubagents;
         const prevWt = this.subagentWorktrees;
+        const prevSwarm = this.cowboySwarm;
         this.backgroundCommands =
           status.commands?.enabled === true && this.routes.has("cowboy_execute");
         this.orchestratorAccepted = status.orchestrator_accepted === true;
@@ -126,12 +132,17 @@ export class Extensions {
           this.routes.has("cowboy_execute") &&
           this.routes.has("cowboy_read");
         this.subagentWorktrees = this.durableSubagents && status.subagents?.worktrees === true;
+        this.cowboySwarm =
+          status.swarm?.enabled === true &&
+          this.routes.has("cowboy_execute") &&
+          this.routes.has("cowboy_read");
         this.capabilitiesSynced = true;
         return (
           this.backgroundCommands !== prevBg ||
           this.orchestratorAccepted !== prevOrch ||
           this.durableSubagents !== prevSub ||
-          this.subagentWorktrees !== prevWt
+          this.subagentWorktrees !== prevWt ||
+          this.cowboySwarm !== prevSwarm
         );
       } catch {
         return false;
@@ -160,6 +171,11 @@ export class Extensions {
   /** Whether Controller advertised isolated worktree (`share`/`branch`) subagents. */
   supportsSubagentWorktrees() {
     return this.subagentWorktrees;
+  }
+
+  /** Whether Controller and Machine 59 advertised Stage 3 Cowboy-hosted Swarm. */
+  supportsSwarm() {
+    return this.cowboySwarm;
   }
 
   /** Bounded experimental capabilities forwarded from Cowboy MCP initialize. */

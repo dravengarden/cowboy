@@ -3,10 +3,12 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   applyScrollbackReplacement,
+  autoScrollToggleAction,
   binarySearchRowNearY,
   columnReverseAwayDirection,
   columnReverseDistanceFromLatest,
   createFreezeAnchor,
+  pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
   shouldTriggerSessionNonce,
   unobscuredReadingMidY,
@@ -241,4 +243,96 @@ test("loadOlder coalesces concurrent calls and desktop wheel-up triggers scrollb
   assertEquals(wheelStart > 0 && wheelEnd > wheelStart, true);
   const wheelBody = transcriptSrc.slice(wheelStart, wheelEnd);
   assertEquals(wheelBody.includes("requestOlderPageRef.current()"), true);
+});
+
+test("autoScrollToggleAction jumps to bottom when detached or drifted even if sticky is true", () => {
+  assertEquals(
+    autoScrollToggleAction({ projection: "history", sticky: false, fromBottom: 0 }),
+    "follow_bottom",
+  );
+  assertEquals(
+    autoScrollToggleAction({ projection: "history", sticky: false, fromBottom: 420 }),
+    "follow_bottom",
+  );
+  // Drifted away from live edge while sticky is still true must jump to bottom, not detach.
+  assertEquals(
+    autoScrollToggleAction({ projection: "history", sticky: true, fromBottom: 24 }),
+    "follow_bottom",
+  );
+  // Already pinned at the live bottom edge while sticky pauses auto-scroll.
+  assertEquals(
+    autoScrollToggleAction({ projection: "history", sticky: true, fromBottom: 0 }),
+    "pause_follow",
+  );
+  assertEquals(
+    autoScrollToggleAction({ projection: "history", sticky: true, fromBottom: 1 }),
+    "pause_follow",
+  );
+  assertEquals(
+    autoScrollToggleAction({ projection: "explore", sticky: true, fromBottom: 0 }),
+    "explore_page_bottom",
+  );
+});
+
+test("pinTranscriptStoppingMomentum briefly collapses overflowY to arrest iOS momentum only when drifted", () => {
+  const anchor = createFreezeAnchor();
+  const overflowWrites: string[] = [];
+  let layoutFlushes = 0;
+  let scrollToCalls = 0;
+  let scrollTop = 0;
+  let overflowY = "auto";
+  const el = {
+    get scrollTop() {
+      return scrollTop;
+    },
+    set scrollTop(v: number) {
+      scrollTop = v;
+    },
+    get offsetHeight() {
+      layoutFlushes += 1;
+      return 640;
+    },
+    style: {
+      get overflowY() {
+        return overflowY;
+      },
+      set overflowY(v: string) {
+        overflowY = v;
+        overflowWrites.push(v);
+      },
+    },
+    scrollTo({ top }: { top: number }) {
+      scrollToCalls += 1;
+      scrollTop = top;
+    },
+  } as unknown as HTMLElement;
+
+  // Already at live edge: no momentum kill, no leaked anchor.self.
+  pinTranscriptStoppingMomentum(el, anchor);
+  assertEquals(overflowWrites, []);
+  assertEquals(layoutFlushes, 0);
+  assertEquals(scrollToCalls, 0);
+  assertEquals(anchor.self, false);
+
+  // Scrolled up: briefly collapses overflowY with layout flush, restores it, and pins to 0.
+  scrollTop = -640;
+  pinTranscriptStoppingMomentum(el, anchor);
+  assertEquals(overflowWrites, ["hidden", "auto"]);
+  assertEquals(layoutFlushes, 1);
+  assertEquals(scrollToCalls, 1);
+  assertEquals(scrollTop, 0);
+  assertEquals(overflowY, "auto");
+  assertEquals(anchor.self, true);
+});
+
+test("mobile auto-scroll control commits on touch pointerup and cancels conflicting restore/drawer state", async () => {
+  const [controlsSrc, transcriptSrc] = await Promise.all([
+    readFile(new URL("./composer/ComposerSessionControls.tsx", import.meta.url), "utf8"),
+    readTranscriptSource(),
+  ]);
+  assertEquals(controlsSrc.includes("const followTap = useReliableTouchTap<HTMLButtonElement>("), true);
+  assertEquals(controlsSrc.includes("autoScrollToggleAction("), true);
+  assertEquals(transcriptSrc.includes("refs.viewportRestoreActiveRef.current = false;"), true);
+  assertEquals(transcriptSrc.includes("refs.prepareExplicitFollowRef.current();"), true);
+  assertEquals(transcriptSrc.includes("state.directManipulationShouldFollow = false;"), true);
 });

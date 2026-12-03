@@ -255,14 +255,34 @@ impl Hub {
     /// used to tag a dispatched prompt's user-message echo so the originating
     /// client reconciles its optimistic bubble (see Envelope::cmid).
     pub fn push_tagged(&self, session_id: &str, event: Event, cmid: Option<String>) {
-        self.push_tagged_inner(session_id, event, cmid, false);
+        let _ = self.push_tagged_inner(session_id, event, cmid, false, None);
     }
 
     /// Like [`Self::push_tagged`] for live worker-emitted events: any
     /// `user_message_chunk` not backed by a Controller dispatch fails closed as
     /// non-owner.
     pub fn push_tagged_from_worker(&self, session_id: &str, event: Event, cmid: Option<String>) {
-        self.push_tagged_inner(session_id, event, cmid, true);
+        let _ = self.push_tagged_inner(session_id, event, cmid, true, None);
+    }
+
+    /// Atomically check `active_turn_id` under `sessions.lock()` before pushing
+    /// `Event::TurnEnd`, so a superseded `TurnEnded` never clears root permission
+    /// attention, compaction state, or records a newer reply as completed (R5-M6).
+    /// Returns `true` when `Event::TurnEnd` was pushed, or `false` when fenced.
+    pub fn push_turn_end_if_current(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        stop_reason: String,
+        usage: Option<crate::agent_model::TurnUsage>,
+    ) -> bool {
+        self.push_tagged_inner(
+            session_id,
+            Event::TurnEnd { stop_reason, usage },
+            None,
+            true,
+            Some(turn_id),
+        )
     }
 
     fn push_tagged_inner(
@@ -271,24 +291,32 @@ impl Hub {
         event: Event,
         mut cmid: Option<String>,
         from_worker: bool,
-    ) {
+        expected_turn_id: Option<&str>,
+    ) -> bool {
         let mut event = self.prepare_attention_event(session_id, event);
         // A subagent snapshot is fenced by its producer identity (I4) before
         // it receives a seq: an exact duplicate or an older revision of the
         // same worker incarnation never becomes a newer observation.
         let subagent_child = live_subagent_child(&event).map(str::to_owned);
         let mut subagent_anchor = None;
-        let (envelope, attention_changed, native_wait_started) = {
+        let (envelope, attention_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
-                return;
+                return false;
             };
+            if let Some(tid) = expected_turn_id
+                && s.active_turn_id
+                    .as_deref()
+                    .is_some_and(|active| active != tid)
+            {
+                return false;
+            }
             let seq = s.next_seq;
             let mut subagent_ending = None;
             if let (Some(child), Event::Update { update }) = (&subagent_child, &event) {
                 match self.accept_subagent_snapshot(session_id, child, update, seq) {
                     Some(ending) => subagent_ending = Some(ending),
-                    None => return,
+                    None => return false,
                 }
             }
             Self::annotate_dispatched_prompt(s, &mut event, &mut cmid, from_worker);
@@ -305,10 +333,13 @@ impl Hub {
             if let Event::PermissionResolved { request_id, .. } = &event
                 && permission_already_resolved(s.log.iter().map(|entry| &entry.event), request_id)
             {
-                return;
+                return false;
             }
+            let mut cleared_handoff = false;
             if matches!(event, Event::TurnEnd { .. }) {
                 s.active_turn_compacting = false;
+                cleared_handoff |=
+                    Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
             }
             s.pending_actions.observe(&event);
             let attention = s.pending_actions.summary();
@@ -344,13 +375,22 @@ impl Hub {
             }
             if is_user_message_chunk(&envelope)
                 && let Some(cmid) = envelope.cmid.as_deref()
-                && let Some(dispatched) =
-                    s.dispatched_cmids.iter_mut().find(|seen| seen.cmid == cmid)
             {
-                // The bounded hot transcript can evict this echo before a
-                // disconnected sender retries. Keep delivery evidence for as
-                // long as its dispatch record still prevents re-execution.
-                dispatched.echoed = true;
+                if let Some(dispatched) =
+                    s.dispatched_cmids.iter_mut().find(|seen| seen.cmid == cmid)
+                {
+                    // The bounded hot transcript can evict this echo before a
+                    // disconnected sender retries. Keep delivery evidence for as
+                    // long as its dispatch record still prevents re-execution.
+                    dispatched.echoed = true;
+                }
+                if s.durable_handoff_head
+                    .as_ref()
+                    .is_some_and(|(_, row)| row.cmid.as_deref() == Some(cmid))
+                {
+                    s.durable_handoff_head = None;
+                    cleared_handoff = true;
+                }
             }
             if let Some(canonical) = self.inner.history_reducer.lock().reduce(envelope.clone()) {
                 if subagent_child.is_some() {
@@ -368,49 +408,66 @@ impl Hub {
             {
                 s.reached_start = false;
             }
-            let durable_agent_session_id = is_user_message_chunk(&envelope)
-                .then(|| s.meta.agent_session_id.clone())
-                .flatten();
-            let turn_completion = if matches!(envelope.event, Event::TurnEnd { .. }) {
-                Self::extract_turn_completion_in_session(session_id, s, envelope.seq)
-            } else {
-                None
-            };
-            // Enqueue transcript writes under the same sessions lock that
-            // allocated `seq` so a concurrent `pin_and_freeze_source` barrier
-            // can never overtake an `AppendEvent` inside its captured cutoff.
-            if let Some(tx) = self.inner.store_tx.as_ref() {
-                if !tx.send(StoreWrite::AppendEvent(envelope.clone())) {
-                    s.unpersisted_min_seq = Some(
-                        s.unpersisted_min_seq
-                            .map_or(seq, |existing| existing.min(seq)),
-                    );
-                }
-                if let Some(completion) = turn_completion {
-                    let _ = tx.send(StoreWrite::RecordTurnCompletion(completion));
-                }
-                if let Some(agent_session_id) = durable_agent_session_id {
-                    if agent_session_id.contains('\0') {
-                        tracing::warn!(
-                            session = %session_id,
-                            "skipping malformed durable agent_session_id containing NUL byte"
-                        );
-                    } else {
-                        let _ = tx.send(StoreWrite::SetAgentSessionId {
-                            session_id: session_id.to_owned(),
-                            agent_session_id: Some(agent_session_id),
-                        });
-                    }
-                }
-            }
+            self.persist_pushed_envelope_locked(session_id, s, seq, &envelope);
             if let (Some(child), Some(anchor), Event::Update { update }) =
                 (subagent_child, subagent_anchor, &envelope.event)
             {
                 self.record_subagent_observation(session_id, child, anchor, update.clone());
             }
-            (envelope, attention_changed, native_wait_started)
+            (
+                envelope,
+                attention_changed,
+                native_wait_started,
+                cleared_handoff,
+            )
         };
+        if cleared_handoff {
+            self.emit_pending(session_id);
+        }
         self.finish_pushed_event(session_id, envelope, attention_changed, native_wait_started);
+        true
+    }
+
+    fn persist_pushed_envelope_locked(
+        &self,
+        session_id: &str,
+        s: &mut Session,
+        seq: u64,
+        envelope: &Envelope,
+    ) {
+        let durable_agent_session_id = is_user_message_chunk(envelope)
+            .then(|| s.meta.agent_session_id.clone())
+            .flatten();
+        let turn_completion = if matches!(envelope.event, Event::TurnEnd { .. }) {
+            Self::extract_turn_completion_in_session(session_id, s, envelope.seq)
+        } else {
+            None
+        };
+        let Some(tx) = self.inner.store_tx.as_ref() else {
+            return;
+        };
+        if !tx.send(StoreWrite::AppendEvent(envelope.clone())) {
+            s.unpersisted_min_seq = Some(
+                s.unpersisted_min_seq
+                    .map_or(seq, |existing| existing.min(seq)),
+            );
+        }
+        if let Some(completion) = turn_completion {
+            let _ = tx.send(StoreWrite::RecordTurnCompletion(completion));
+        }
+        if let Some(agent_session_id) = durable_agent_session_id {
+            if agent_session_id.contains('\0') {
+                tracing::warn!(
+                    session = %session_id,
+                    "skipping malformed durable agent_session_id containing NUL byte"
+                );
+            } else {
+                let _ = tx.send(StoreWrite::SetAgentSessionId {
+                    session_id: session_id.to_owned(),
+                    agent_session_id: Some(agent_session_id),
+                });
+            }
+        }
     }
 
     fn apply_canonical_hot_log(s: &mut Session, seq: u64, canonical: Envelope) {

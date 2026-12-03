@@ -2,18 +2,37 @@
 //! P2 initialize capability parsing/clamping, per-attempt nonce injection,
 //! and reliable-first `cowboy/wrapUpHint` dispatch.
 
-use agent_client_protocol::schema::v1::{PromptRequest, SessionId};
+use agent_client_protocol::schema::v1::{ContentBlock, PromptRequest, SessionId};
 use agent_client_protocol::{Agent, ConnectionTo, JsonRpcNotification};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::Notify;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::{Notify, oneshot};
 
 use crate::runtime_wire::{CURRENT_TURN_CAPABILITIES_UPDATE, DeliveryTarget};
 use crate::wrap_up::{
     ATTEMPT_NONCE_META_KEY, POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY, WRAP_UP_STEERING_CAPABILITY_KEY,
     clamp_delivery_capabilities_for_provider, is_antigravity_provider,
 };
+
+/// ACP `initialize` `_meta` capability negotiated with adapters that support
+/// clean turn-boundary recycling via `cowboy.recycle_worker: true`.
+pub const CLEAN_RECYCLE_CAPABILITY_KEY: &str = "cowboy.dev/cleanRecycle";
+
+/// Distinct `Status::Exited` detail published when a worker recycles cleanly
+/// after a successful turn so eligible unpaused queued follow-ups auto-revive.
+pub const CLEAN_RECYCLE_EXIT_DETAIL: &str = "provider_worker_recycled";
+
+/// Metadata attached to ACP `initialize` advertising clean-recycle support.
+#[must_use]
+pub(crate) fn clean_recycle_initialize_meta() -> Map<String, Value> {
+    let mut meta = Map::new();
+    meta.insert(
+        CLEAN_RECYCLE_CAPABILITY_KEY.to_owned(),
+        serde_json::json!({ "v": 1 }),
+    );
+    meta
+}
 
 /// Single-slot O(1) coalesced handoff from `worker.rs` to `src/acp.rs`.
 /// Newer targets overwrite older ones without growing any mailbox.
@@ -277,26 +296,210 @@ pub fn attach_prompt_meta(
     }
 }
 
-/// Receive the next reliable `AgentCommand` while giving `cmd_rx` strict
-/// `biased;` priority over coalesced best-effort wrap-up hints.
+/// Receive the next reliable `AgentCommand` while giving recycle exit and
+/// `cmd_rx` strict `biased;` priority over coalesced best-effort wrap-up hints.
 pub async fn recv_command_or_hint<T, F>(
     cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
     slot: Option<&WrapUpHintSlot>,
+    recycle_requested: &AtomicBool,
+    recycle_notify: &Notify,
     mut on_hint: F,
 ) -> Option<T>
 where
     F: FnMut(&WrapUpHintSlot),
 {
-    let Some(slot) = slot else {
-        return cmd_rx.recv().await;
-    };
     loop {
-        tokio::select! {
-            biased;
-            cmd = cmd_rx.recv() => return cmd,
-            () = slot.notified() => on_hint(slot),
+        let recycled = recycle_notify.notified();
+        tokio::pin!(recycled);
+        if recycle_requested.load(Ordering::Acquire) {
+            return None;
+        }
+        match slot {
+            None => {
+                tokio::select! {
+                    biased;
+                    () = &mut recycled => return None,
+                    cmd = cmd_rx.recv() => return cmd,
+                }
+            }
+            Some(slot) => {
+                tokio::select! {
+                    biased;
+                    () = &mut recycled => return None,
+                    cmd = cmd_rx.recv() => return cmd,
+                    () = slot.notified() => on_hint(slot),
+                }
+            }
         }
     }
+}
+
+pub(crate) type PendingPromptPayload = (
+    Vec<ContentBlock>,
+    Option<String>,
+    Option<String>,
+    Option<oneshot::Sender<Result<String, String>>>,
+);
+
+/// Convert ACP content blocks into `(text, json_values)` for durable requeue.
+pub(crate) fn prompt_blocks_to_requeue(blocks: &[ContentBlock]) -> (String, Vec<Value>) {
+    let content: Vec<Value> = blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or(Value::Null))
+        .collect();
+    let text = content
+        .iter()
+        .filter_map(|v| v.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, content)
+}
+
+/// Return one accepted but undispatched prompt to the durable queue with its
+/// original `cmid`, `command_id`, and content blocks (or resolve its oneshot caller).
+pub(crate) fn salvage_one_prompt(
+    blocks: Vec<ContentBlock>,
+    cmid: Option<String>,
+    command_id: Option<String>,
+    completion: Option<oneshot::Sender<Result<String, String>>>,
+    reason: &str,
+    requeue: impl FnOnce(String, Vec<Value>, Option<String>, Option<String>),
+) {
+    if let Some(tx) = completion {
+        let _ = tx.send(Err(reason.to_owned()));
+        return;
+    }
+    let (text, content) = prompt_blocks_to_requeue(&blocks);
+    requeue(text, content, cmid, command_id);
+}
+
+/// FIFO registry of prompts accepted from `cmd_rx` that have not yet acquired
+/// `prompt_lock` and started. Every still-armed entry is salvaged on teardown
+/// (clean recycle, crash, or shutdown) ahead of buffered `cmd_rx` prompts, and
+/// requeued in reverse order so front-insertion restores exact original order.
+pub(crate) type PeekedDispatchInputs = (Vec<ContentBlock>, Option<String>, Option<String>, bool);
+
+#[derive(Default)]
+pub(crate) struct UndispatchedPrompts {
+    next_seq: AtomicU64,
+    entries: Mutex<Vec<(u64, Option<u64>, PendingPromptPayload)>>,
+}
+
+impl UndispatchedPrompts {
+    #[cfg(test)]
+    pub(crate) fn push(&self, payload: PendingPromptPayload) -> u64 {
+        self.push_with_ack(payload, None)
+    }
+
+    pub(crate) fn push_with_ack(
+        &self,
+        payload: PendingPromptPayload,
+        ack_uncertain: Option<u64>,
+    ) -> u64 {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.entries.lock().push((seq, ack_uncertain, payload));
+        seq
+    }
+
+    /// Inspect an armed prompt's dispatch inputs without disarming it, keeping
+    /// the entry salvageable across async config/memory/steering waits (R4-#1).
+    pub(crate) fn peek_dispatch_inputs(&self, seq: u64) -> Option<PeekedDispatchInputs> {
+        let entries = self.entries.lock();
+        let (_, _, (blocks, cmid, command_id, completion)) =
+            entries.iter().find(|(id, _, _)| *id == seq)?;
+        Some((
+            blocks.clone(),
+            cmid.clone(),
+            command_id.clone(),
+            completion.is_some(),
+        ))
+    }
+
+    pub(crate) fn contains(&self, seq: u64) -> bool {
+        self.entries.lock().iter().any(|(id, _, _)| *id == seq)
+    }
+
+    pub(crate) fn take(&self, seq: u64) -> Option<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        let pos = entries.iter().position(|(id, _, _)| *id == seq)?;
+        Some(entries.remove(pos).2)
+    }
+
+    /// Atomically extract `seq` plus every subsequent armed prompt whose
+    /// admission check fails, in FIFO arrival order, so salvaging them in
+    /// reverse preserves exact queue ordering under `Hub::requeue_prompt` (R4-#13).
+    pub(crate) fn take_rejected_fifo(
+        &self,
+        seq: u64,
+        mut is_rejected: impl FnMut(Option<u64>) -> bool,
+    ) -> Vec<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        let Some(pos) = entries.iter().position(|(id, _, _)| *id == seq) else {
+            return Vec::new();
+        };
+        let mut rejected = vec![entries.remove(pos).2];
+        let mut idx = pos;
+        while idx < entries.len() {
+            if is_rejected(entries[idx].1) {
+                rejected.push(entries.remove(idx).2);
+            } else {
+                idx += 1;
+            }
+        }
+        rejected
+    }
+
+    pub(crate) fn drain_fifo(&self) -> Vec<PendingPromptPayload> {
+        let mut entries = self.entries.lock();
+        std::mem::take(&mut *entries)
+            .into_iter()
+            .map(|(_, _, payload)| payload)
+            .collect()
+    }
+}
+
+/// Salvage a FIFO slice of rejected/undispatched prompts in reverse order so
+/// `Hub::requeue_prompt`'s front-insertion restores exact original FIFO order.
+pub(crate) fn salvage_fifo_prompts(
+    fifo: Vec<PendingPromptPayload>,
+    reason: &str,
+    mut requeue: impl FnMut(String, Vec<Value>, Option<String>, Option<String>),
+) {
+    for (blocks, cmid, command_id, completion) in fifo.into_iter().rev() {
+        salvage_one_prompt(
+            blocks,
+            cmid,
+            command_id,
+            completion,
+            reason,
+            |t, c, id, cid| {
+                requeue(t, c, id, cid);
+            },
+        );
+    }
+}
+
+/// Close command admission BEFORE draining so racing senders fail with
+/// `SendError`, collect all armed `undispatched` prompts followed by all
+/// buffered `cmd_rx` prompts in FIFO arrival order (using `.recv().await` so
+/// concurrent sends that reserved a slot before `close()` cannot be skipped by
+/// `try_recv()` — R4-#2), and requeue them in reverse order so
+/// `Hub::requeue_prompt`'s front-insertion restores exact FIFO order.
+pub(crate) async fn salvage_all_prompts<T>(
+    cmd_rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+    undispatched: &UndispatchedPrompts,
+    reason: &str,
+    mut extract: impl FnMut(T) -> Option<PendingPromptPayload>,
+    requeue: impl FnMut(String, Vec<Value>, Option<String>, Option<String>),
+) {
+    cmd_rx.close();
+    let mut fifo = undispatched.drain_fifo();
+    while let Some(cmd) = cmd_rx.recv().await {
+        if let Some(payload) = extract(cmd) {
+            fifo.push(payload);
+        }
+    }
+    salvage_fifo_prompts(fifo, reason, requeue);
 }
 
 /// Drain the coalesced 1-slot wrap-up hint and forward `cowboy/wrapUpHint` to
@@ -374,6 +577,101 @@ pub(crate) fn proxy_uncertain_effect_from_error_data(data: Option<&Value>) -> Op
     validate_uncertain_effect_method(raw)
 }
 
+/// Extract reconciled multi-attempt usage carried in typed ACP error metadata
+/// (`error.data.cowboy.turn_usage`) when an adapter fails after consuming tokens.
+pub(crate) fn turn_usage_from_error_data(
+    provider: &str,
+    data: Option<&Value>,
+) -> Option<crate::agent_model::TurnUsage> {
+    let raw = data?.get("cowboy")?.get("turn_usage")?;
+    let usage: agent_client_protocol::schema::v1::Usage =
+        serde_json::from_value(raw.clone()).ok()?;
+    crate::agent_model::TurnUsage::from_acp_for_provider(provider, &usage)
+}
+
+/// True when an ACP prompt response `_meta` carries `cowboy.recycle_worker: true`,
+/// asking the worker to treat the adapter's subsequent clean idle exit as `Exited`.
+pub(crate) fn meta_requests_worker_recycle(meta: Option<&Map<String, Value>>) -> bool {
+    meta.and_then(|map| map.get("cowboy"))
+        .and_then(|cowboy| cowboy.get("recycle_worker"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Latch `recycle_requested` synchronously before publishing turn completion.
+pub(crate) fn latch_recycle_meta(
+    meta: Option<&Map<String, Value>>,
+    recycle_requested: &AtomicBool,
+) -> bool {
+    let recycle = meta_requests_worker_recycle(meta);
+    if recycle {
+        recycle_requested.store(true, Ordering::Release);
+    }
+    recycle
+}
+
+/// Either wake the session loop to exit cleanly for worker recycle or transition
+/// back to `Running` to drain the next queued prompt.
+pub(crate) fn finish_or_recycle(
+    recycle: bool,
+    recycle_notify: &Notify,
+    set_running: impl FnOnce(),
+) {
+    if recycle {
+        recycle_notify.notify_waiters();
+    } else {
+        set_running();
+    }
+}
+
+/// Complete a prompt cancelled before native ACP dispatch.
+pub(crate) fn finish_prestart_cancelled(
+    completion: Option<oneshot::Sender<Result<String, String>>>,
+    on_done: impl FnOnce(),
+) {
+    if let Some(tx) = completion {
+        let _ = tx.send(Err("prompt cancelled before it started".to_owned()));
+    }
+    on_done();
+}
+
+/// Evaluate a subprocess exit after draining any buffered terminal ACP reply.
+pub(crate) async fn settle_subprocess_exit<F, E>(
+    conn: F,
+    clean_exit: bool,
+    status: &str,
+    has_prompt: impl Fn() -> bool,
+    recycle_requested: &AtomicBool,
+    last_terminal_reply: &AtomicBool,
+    record_unconfirmed: impl FnOnce(),
+) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = Result<(), E>>,
+{
+    let had_prompt = has_prompt();
+    if had_prompt || (clean_exit && !recycle_requested.load(Ordering::Acquire)) {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), conn).await;
+    }
+    if !has_prompt() && clean_exit && recycle_requested.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if had_prompt && (has_prompt() || !last_terminal_reply.load(Ordering::Acquire)) {
+        record_unconfirmed();
+    }
+    Err(anyhow::anyhow!(
+        "agent subprocess exited mid-session ({status})"
+    ))
+}
+
+/// Whether an ACP `session/update` represents genuine turn progress rather than
+/// a capability/heartbeat frame.
+pub(crate) fn is_turn_progress_update(update: &Value) -> bool {
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("usage_update" | "session_info_update" | "available_commands_update") => false,
+        Some(_) | None => true,
+    }
+}
+
 /// True when an ACP `Error` indicates a transport/pipe failure rather than a
 /// terminal JSON-RPC error response from the peer or proxy (Finding 8).
 pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bool {
@@ -400,6 +698,7 @@ pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn antigravity_clamps_current_turn_and_gates_wrap_up_on_signed_launch() {
@@ -553,6 +852,233 @@ mod tests {
         assert_eq!(
             begin_attempt_for_diagnostics(&compacting, false, true),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn turn_usage_from_error_data_and_worker_recycle_meta_parse_strictly() {
+        let valid_err = serde_json::json!({
+            "cowboy": {
+                "turn_usage": {
+                    "totalTokens": 120,
+                    "inputTokens": 100,
+                    "outputTokens": 20,
+                    "cachedReadTokens": 40
+                }
+            }
+        });
+        let usage = turn_usage_from_error_data("antigravity", Some(&valid_err)).expect("valid");
+        assert_eq!(usage.total_tokens, 120);
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 20);
+        assert_eq!(usage.cached_input_tokens, Some(40));
+
+        let bad_err = serde_json::json!({
+            "cowboy": { "turn_usage": { "totalTokens": 10, "inputTokens": 99, "outputTokens": 20 } }
+        });
+        assert!(turn_usage_from_error_data("antigravity", Some(&bad_err)).is_none());
+        assert!(turn_usage_from_error_data("antigravity", None).is_none());
+
+        let mut recycle_meta = Map::new();
+        recycle_meta.insert(
+            "cowboy".to_owned(),
+            serde_json::json!({ "recycle_worker": true }),
+        );
+        assert!(meta_requests_worker_recycle(Some(&recycle_meta)));
+        assert!(!meta_requests_worker_recycle(None));
+    }
+
+    #[tokio::test]
+    async fn settle_subprocess_exit_drains_buffered_recycle_reply_and_rejects_unrequested_exit() {
+        let prompt_open = Arc::new(AtomicBool::new(true));
+        let recycle = Arc::new(AtomicBool::new(false));
+        let terminal = Arc::new(AtomicBool::new(false));
+        let unconfirmed = Arc::new(AtomicBool::new(false));
+
+        let p_drain = Arc::clone(&prompt_open);
+        let r_drain = Arc::clone(&recycle);
+        let t_drain = Arc::clone(&terminal);
+        let conn = async move {
+            tokio::task::yield_now().await;
+            p_drain.store(false, Ordering::Release);
+            t_drain.store(true, Ordering::Release);
+            r_drain.store(true, Ordering::Release);
+            Ok::<(), ()>(())
+        };
+        let settled = settle_subprocess_exit(
+            conn,
+            true,
+            "exit status: 0",
+            || prompt_open.load(Ordering::Acquire),
+            &recycle,
+            &terminal,
+            || unconfirmed.store(true, Ordering::Release),
+        )
+        .await;
+        assert!(
+            settled.is_ok(),
+            "clean recycle reply buffered in conn must settle Ok(())"
+        );
+        assert!(!unconfirmed.load(Ordering::Acquire));
+
+        // Clean exit without recycle_worker must still error as unexpected exit.
+        let idle = AtomicBool::new(false);
+        let no_recycle = AtomicBool::new(false);
+        let no_terminal = AtomicBool::new(false);
+        let err = settle_subprocess_exit(
+            async { Ok::<(), ()>(()) },
+            true,
+            "exit status: 0",
+            || idle.load(Ordering::Acquire),
+            &no_recycle,
+            &no_terminal,
+            || {},
+        )
+        .await;
+        assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn salvage_all_prompts_closes_rx_salvages_armed_and_preserves_fifo_order() {
+        let undispatched = UndispatchedPrompts::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let block = |s: &str| {
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(s),
+            )]
+        };
+        let seq_disarmed = undispatched.push((
+            block("started"),
+            Some("cmid-0".into()),
+            Some("cmd-0".into()),
+            None,
+        ));
+        let seq_b = undispatched.push((
+            block("prompt-B"),
+            Some("cmid-B".into()),
+            Some("cmd-B".into()),
+            None,
+        ));
+        let _seq_c = undispatched.push((block("prompt-C"), None, Some("cmd-C".into()), None));
+        // Prompt 0 started and disarmed itself before teardown; B and C stay armed.
+        assert!(undispatched.take(seq_disarmed).is_some());
+        assert!(undispatched.take(seq_disarmed).is_none());
+        let _ = seq_b;
+        // Prompts D and E remain buffered in cmd_rx.
+        tx.send((
+            block("prompt-D"),
+            Some("cmid-D".into()),
+            Some("cmd-D".into()),
+            None,
+        ))
+        .unwrap();
+        tx.send((block("prompt-E"), None, Some("cmd-E".into()), None))
+            .unwrap();
+
+        // Simulate Hub::requeue_prompt front-insertion into a queue that already has F.
+        let mut durable_queue = vec![(
+            "prompt-F".to_owned(),
+            Some("cmid-F".to_owned()),
+            Some("cmd-F".to_owned()),
+        )];
+        salvage_all_prompts(
+            &mut rx,
+            &undispatched,
+            "teardown",
+            Some,
+            |text, _content, cmid, cmd_id| {
+                durable_queue.insert(0, (text, cmid, cmd_id));
+            },
+        )
+        .await;
+        // R3-#1: cmd_rx MUST be closed so any racing send fails with SendError.
+        assert!(
+            tx.send((block("late"), None, Some("cmd-late".into()), None))
+                .is_err(),
+            "salvage_all_prompts must close cmd_rx before returning"
+        );
+        // R3-#2 & R3-#19: Armed prompts + rx prompts restored in exact original FIFO order ahead of F.
+        assert_eq!(
+            durable_queue,
+            vec![
+                (
+                    "prompt-B".to_owned(),
+                    Some("cmid-B".to_owned()),
+                    Some("cmd-B".to_owned())
+                ),
+                ("prompt-C".to_owned(), None, Some("cmd-C".to_owned())),
+                (
+                    "prompt-D".to_owned(),
+                    Some("cmid-D".to_owned()),
+                    Some("cmd-D".to_owned())
+                ),
+                ("prompt-E".to_owned(), None, Some("cmd-E".to_owned())),
+                (
+                    "prompt-F".to_owned(),
+                    Some("cmid-F".to_owned()),
+                    Some("cmd-F".to_owned())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn undispatched_prompts_peek_keeps_entry_armed_and_rejected_batch_preserves_fifo() {
+        let undispatched = UndispatchedPrompts::default();
+        let block = |s: &str| {
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(s),
+            )]
+        };
+        let seq_b = undispatched.push_with_ack(
+            (
+                block("B"),
+                Some("cmid-B".into()),
+                Some("cmd-B".into()),
+                None,
+            ),
+            Some(0),
+        );
+        let seq_c =
+            undispatched.push_with_ack((block("C"), None, Some("cmd-C".into()), None), Some(0));
+        let seq_d = undispatched.push_with_ack(
+            (
+                block("D"),
+                Some("cmid-D".into()),
+                Some("cmd-D".into()),
+                None,
+            ),
+            Some(2),
+        );
+
+        // R4-#1: peeking dispatch inputs must leave entry armed for teardown salvage.
+        let (peek_blocks, peek_cmid, peek_cmd, has_comp) =
+            undispatched.peek_dispatch_inputs(seq_b).expect("armed B");
+        assert_eq!(peek_blocks.len(), 1);
+        assert_eq!(peek_cmid.as_deref(), Some("cmid-B"));
+        assert_eq!(peek_cmd.as_deref(), Some("cmd-B"));
+        assert!(!has_comp);
+        assert!(undispatched.contains(seq_b));
+
+        // R4-#13: failing admission at B extracts B and subsequent failing C atomically,
+        // leaving D (ack=2 >= 1) armed, and reverse salvage preserves exact FIFO order.
+        let rejected = undispatched.take_rejected_fifo(seq_b, |ack| ack.unwrap_or(0) < 1);
+        assert_eq!(rejected.len(), 2);
+        assert!(!undispatched.contains(seq_b));
+        assert!(!undispatched.contains(seq_c));
+        assert!(undispatched.contains(seq_d));
+
+        let mut durable_queue = vec![("tail".to_owned(), None, None)];
+        salvage_fifo_prompts(rejected, "uncertain", |text, _content, cmid, cmd_id| {
+            durable_queue.insert(0, (text, cmid, cmd_id));
+        });
+        assert_eq!(
+            durable_queue,
+            vec![
+                ("B".to_owned(), Some("cmid-B".into()), Some("cmd-B".into())),
+                ("C".to_owned(), None, Some("cmd-C".into())),
+                ("tail".to_owned(), None, None),
+            ]
         );
     }
 }

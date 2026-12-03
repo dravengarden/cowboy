@@ -207,6 +207,36 @@ export async function readDescriptor(credentials, descriptorPath) {
       throw new Error("unsupported execution descriptor subagent_policy");
     }
   }
+  if (descriptor.swarm_policy !== undefined) {
+    if (descriptor.subagent_policy !== undefined) {
+      throw new Error("execution descriptor cannot carry both subagent_policy and swarm_policy");
+    }
+    const policy = descriptor.swarm_policy;
+    const validId = (v) =>
+      typeof v === "string" && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
+    const validName = (v) =>
+      typeof v === "string" &&
+      v.length > 0 &&
+      v.length <= 24 &&
+      /^[a-z0-9][a-z0-9_-]*$/.test(v) &&
+      v !== "all" &&
+      v !== "coordinator" &&
+      !v.startsWith("coordinator-");
+    if (
+      !policy ||
+      typeof policy !== "object" ||
+      Array.isArray(policy) ||
+      !validId(policy.swarm_id) ||
+      !validId(policy.coordinator_session_id) ||
+      !validId(policy.member_id) ||
+      !validName(policy.member_name) ||
+      (policy.depth !== 1 && policy.depth !== 2) ||
+      typeof policy.read_only !== "boolean" ||
+      typeof policy.allow_mcp !== "boolean"
+    ) {
+      throw new Error("unsupported execution descriptor swarm_policy");
+    }
+  }
   return descriptor;
 }
 
@@ -679,8 +709,15 @@ async function connectedRuntime({
     throw new Error("An ordinary Antigravity session cannot carry a managed_session_id");
   }
   const subagentPolicy = descriptor.subagent_policy ?? undefined;
+  const swarmPolicy = descriptor.swarm_policy ?? undefined;
   if (managed && subagentPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a subagent_policy");
+  }
+  if (managed && swarmPolicy !== undefined) {
+    throw new Error("A managed Antigravity session cannot carry a swarm_policy");
+  }
+  if (subagentPolicy !== undefined && swarmPolicy !== undefined) {
+    throw new Error("An Antigravity session cannot carry both subagent_policy and swarm_policy");
   }
   const managedResumeSessionId = managed ? (descriptor.managed_session_id ?? undefined) : undefined;
   const diagnostics =
@@ -701,26 +738,36 @@ async function connectedRuntime({
         : { allowed: false, reason: "Antigravity proxy is not ready." },
     managed,
     subagentPolicy,
+    swarmPolicy,
     diagnostics,
     postEditInlineWaitMs: 350,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const expectedTools = managed
     ? MANAGED_FACADE_TOOLS
-    : subagentPolicy
-      ? subagentPolicy.read_only
-        ? READ_ONLY_SUBAGENT_TOOLS
-        : WRITABLE_SUBAGENT_TOOLS
-      : EXPECTED_TOOLS;
+    : swarmPolicy
+      ? [
+          ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+          ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
+          "SwarmBoard",
+        ]
+      : subagentPolicy
+        ? subagentPolicy.read_only
+          ? READ_ONLY_SUBAGENT_TOOLS
+          : WRITABLE_SUBAGENT_TOOLS
+        : EXPECTED_TOOLS;
   const listed = facade.tools().map((tool) => tool.name);
   if (JSON.stringify(listed) !== JSON.stringify(expectedTools)) {
     throw new Error("facade tool set differs");
   }
   // Memory's client is local; the worker's extension servers start on
   // their own and the first session waits for them, not `initialize`. A
-  // managed child or a Tier B subagent with allow_mcp=false has neither.
+  // managed child or a Tier B subagent with allow_mcp=false has neither;
+  // Swarm workers always keep Extensions open for Cowboy Swarm MCP while
+  // gating local Matrix memory on `swarmPolicy.allow_mcp`.
   const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
-  const memory = disableExtensions
+  const disableMemory = disableExtensions || swarmPolicy?.allow_mcp === false;
+  const memory = disableMemory
     ? null
     : await openMemory(connection, descriptor.extensions, {
         home,
@@ -755,6 +802,7 @@ async function connectedRuntime({
     connection,
     managed,
     subagentPolicy,
+    swarmPolicy,
     urlFetchConfined,
     managedResumeSessionId,
     server,
@@ -796,7 +844,10 @@ async function connectedRuntime({
           runtime.skills = skills;
         },
       });
-      return [subagentPolicy ? childProjection(built) : built, extensionGuidance(await extensions)]
+      return [
+        subagentPolicy || swarmPolicy ? childProjection(built) : built,
+        extensionGuidance(await extensions),
+      ]
         .filter(Boolean)
         .join("\n\n");
     },
@@ -1049,9 +1100,30 @@ export async function runProxy({
       agent: write(agy.stdin),
       client: write(output),
       runtime,
+      recoveryStateDir:
+        typeof env.HOME === "string" && env.HOME.length > 0
+          ? join(env.HOME, ".cowboy-step-recovery")
+          : undefined,
       log: (line) => process.stderr.write(`cowboy: ${line}\n`),
       // Nothing can show that a subagent `agy` did not stop has stopped: end it.
       terminate: () => agy.kill("SIGKILL"),
+      // Cleanly recycle `agy` at an idle turn boundary when a child hit a local
+      // model-catalog cache miss so the next prompt starts a fresh process.
+      recycle: () => {
+        try {
+          agy.stdin.end();
+        } catch {
+          // stdin may already be closed.
+        }
+        const timer = setTimeout(() => {
+          try {
+            agy.kill("SIGTERM");
+          } catch {
+            // Child already exited.
+          }
+        }, 250);
+        timer.unref?.();
+      },
     });
     let readyRuntime;
     runtime.then(
@@ -1150,6 +1222,7 @@ export async function runProxy({
       });
     }
     ready?.connection.close();
+    if (proxy.recycleRequested && !proxy.hasOpenPrompts()) return 0;
     return signal ? 1 : (code ?? 1);
   } finally {
     if (owner) await owner.close().catch(() => {});

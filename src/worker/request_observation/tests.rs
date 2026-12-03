@@ -37,6 +37,7 @@ pub(super) fn fixture_input(provider: &str) -> (WorkerArgs, PreparedLaunch) {
         fallback_for: None,
         execution_binding: None,
         subagent_policy: None,
+        swarm_policy: None,
     };
     (
         args,

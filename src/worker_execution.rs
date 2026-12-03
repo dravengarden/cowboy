@@ -81,6 +81,8 @@ pub struct Client {
     extensions: OnceLock<Arc<ExtensionBroker>>,
     /// Trusted subagent launch policy for durable Tier B subagent workers.
     subagent_policy: OnceLock<crate::runtime_wire::SubagentLaunchPolicy>,
+    /// Trusted Swarm worker launch policy for Stage 3 Cowboy-hosted Swarm workers.
+    swarm_policy: OnceLock<crate::runtime_wire::SwarmLaunchPolicy>,
     /// Relays whose reply the unit is still owed (design L1c).
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
@@ -95,9 +97,18 @@ impl Client {
         let _ = self.subagent_policy.set(policy);
     }
 
+    pub fn set_swarm_policy(&self, policy: crate::runtime_wire::SwarmLaunchPolicy) {
+        let _ = self.swarm_policy.set(policy);
+    }
+
     #[must_use]
     pub fn subagent_policy(&self) -> Option<&crate::runtime_wire::SubagentLaunchPolicy> {
         self.subagent_policy.get()
+    }
+
+    #[must_use]
+    pub fn swarm_policy(&self) -> Option<&crate::runtime_wire::SwarmLaunchPolicy> {
+        self.swarm_policy.get()
     }
 
     #[must_use]
@@ -105,6 +116,17 @@ impl Client {
         self.subagent_policy
             .get()
             .is_some_and(|policy| !policy.enable_write_tools)
+    }
+
+    /// True when either a Stage 2 subagent or Stage 3 Swarm worker has
+    /// `enable_write_tools == false` and must be gated by `read_only_gate`.
+    #[must_use]
+    pub fn read_only_enforced(&self) -> bool {
+        self.subagent_read_only()
+            || self
+                .swarm_policy
+                .get()
+                .is_some_and(|policy| !policy.enable_write_tools)
     }
 
     #[must_use]
@@ -135,6 +157,7 @@ impl Client {
             memory: OnceLock::new(),
             extensions: OnceLock::new(),
             subagent_policy: OnceLock::new(),
+            swarm_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
         })
@@ -751,6 +774,17 @@ impl Endpoint {
         if let Some(policy) = client.subagent_policy() {
             descriptor_value["subagent_policy"] = json!({
                 "parent_session_id": policy.parent_session_id,
+                "read_only": !policy.enable_write_tools,
+                "allow_mcp": policy.enable_mcp_tools,
+            });
+        }
+        if let Some(policy) = client.swarm_policy() {
+            descriptor_value["swarm_policy"] = json!({
+                "swarm_id": policy.swarm_id,
+                "coordinator_session_id": policy.coordinator_session_id,
+                "member_id": policy.member_id,
+                "member_name": policy.member_name,
+                "depth": policy.depth,
                 "read_only": !policy.enable_write_tools,
                 "allow_mcp": policy.enable_mcp_tools,
             });

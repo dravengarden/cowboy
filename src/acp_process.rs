@@ -93,11 +93,11 @@ impl AgentProcess {
         }
     }
 
-    /// Resolves once the Provider process is gone, describing how.
-    pub(super) async fn exited(&mut self) -> String {
+    /// Resolves once the Provider process is gone, returning `(clean_exit_zero, detail)`.
+    pub(super) async fn exited(&mut self) -> (bool, String) {
         match self.child.wait().await {
-            Ok(status) => status.to_string(),
-            Err(error) => format!("wait failed: {error}"),
+            Ok(status) => (status.success(), status.to_string()),
+            Err(error) => (false, format!("wait failed: {error}")),
         }
     }
 

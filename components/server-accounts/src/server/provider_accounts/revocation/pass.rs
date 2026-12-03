@@ -33,6 +33,8 @@ pub struct Report {
     background_commands_stopped: bool,
     #[serde(skip)]
     subagents_stopped: bool,
+    #[serde(skip)]
+    swarms_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
 }
@@ -51,13 +53,17 @@ impl Report {
     pub fn subagents_stopped(&self) -> bool {
         self.subagents_stopped
     }
+
+    pub fn swarms_stopped(&self) -> bool {
+        self.swarms_stopped
+    }
 }
 
-/// The caller supplies its owner-authorized login canceller and subagent
-/// stopper. Each stage still performs its own admission checks; this initial
-/// snapshot is not authority.
+/// The caller supplies its owner-authorized login canceller, subagent stopper,
+/// and swarm stopper. Each stage still performs its own admission checks; this
+/// initial snapshot is not authority.
 #[allow(clippy::too_many_arguments)]
-pub async fn run<F, Fut, S, SubFut>(
+pub async fn run<F, Fut, S, SubFut, W, SwarmFut>(
     store: &Store,
     router: &RuntimeRouter,
     machine_control: &crate::machine_control::MachineControl,
@@ -66,12 +72,15 @@ pub async fn run<F, Fut, S, SubFut>(
     operation: &str,
     cancel_login: F,
     stop_subagents: S,
+    stop_swarms: W,
 ) -> Result<Report>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<()>>,
     S: FnOnce(String) -> SubFut,
     SubFut: Future<Output = bool>,
+    W: FnOnce(String) -> SwarmFut,
+    SwarmFut: Future<Output = bool>,
 {
     let receipt = store
         .provider_account_receipt(owner, operation)
@@ -123,7 +132,7 @@ where
             },
         }
     });
-    let (logins, sessions, bg_stopped, subagents_stopped) = tokio::join!(
+    let (logins, sessions, bg_stopped, subagents_stopped, swarms_stopped) = tokio::join!(
         logins,
         batch::stop_sessions(store, router, owner, operation),
         crate::machine_control::background_command::stop_account_background_commands(
@@ -132,7 +141,8 @@ where
             receipt.account_id.as_str(),
             "account_revoking",
         ),
-        stop_subagents(receipt.account_id.as_str().to_owned())
+        stop_subagents(receipt.account_id.as_str().to_owned()),
+        stop_swarms(receipt.account_id.as_str().to_owned())
     );
     let sessions: Vec<_> = sessions?
         .into_iter()
@@ -147,11 +157,12 @@ where
         })
         .collect();
     // Do not erase central grant material while a planned session, any Target
-    // Machine background command, or any durable subagent for this account may
-    // still be active or unconfirmed.
+    // Machine background command, any durable subagent, or any Swarm worker
+    // for this account may still be active or unconfirmed.
     let local_grants = if sessions.iter().all(|target| target.state == State::Stopped)
         && bg_stopped
         && subagents_stopped
+        && swarms_stopped
     {
         grants::revoke_local_grants(store, vault, owner, operation)
             .await?
@@ -190,6 +201,7 @@ where
         sessions,
         background_commands_stopped: bg_stopped,
         subagents_stopped,
+        swarms_stopped,
         local_grants,
         native_logout: State::Pending,
     })

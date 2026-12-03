@@ -601,31 +601,17 @@ pub struct StartSession {
     /// optional Cowboy MCP, so read-only and MCP restrictions fail closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_policy: Option<SubagentLaunchPolicy>,
+    /// Trusted Stage 3 Cowboy-hosted Swarm worker launch policy (Machine
+    /// protocol 59+). Mutually exclusive with `subagent_policy`; delivered
+    /// through worker CLI args -> 0600 execution descriptor, never optional
+    /// Cowboy MCP, so read-only, depth, and MCP restrictions fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_policy: Option<Box<SwarmLaunchPolicy>>,
 }
 
-/// Trusted per-child launch policy for a Tier B durable subagent session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SubagentLaunchPolicy {
-    pub parent_session_id: String,
-    pub enable_write_tools: bool,
-    pub enable_mcp_tools: bool,
-}
-
-impl SubagentLaunchPolicy {
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.parent_session_id.is_empty()
-            || self.parent_session_id.len() > 128
-            || !self
-                .parent_session_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err("invalid subagent launch policy parent_session_id");
-        }
-        Ok(())
-    }
-}
+pub use crate::launch_policy::{
+    SubagentLaunchPolicy, SwarmLaunchPolicy, is_valid_swarm_member_name,
+};
 
 /// Source of a native fork. Both identities belong to the same account and
 /// runtime Machine as the session being started.

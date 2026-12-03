@@ -95,6 +95,8 @@ pub const BG_COMMAND_NOTICE_PREFIX: &str = "bg-command-notice:";
 /// Shares the exact durable delivery state machine and deduplication semantics
 /// as [`CALL_NOTICE_PREFIX`].
 pub const SUBAGENT_NOTICE_PREFIX: &str = "subagent-notice:";
+/// Durable Cowboy-hosted Swarm wakeup notice prefix (`swarm-notice:<swarm_id>:<participant_id>:<wake_generation>`).
+pub const SWARM_NOTICE_PREFIX: &str = "swarm-notice:";
 
 /// Exhaustive classification of Controller-tracked durable completion notices.
 /// Using an enum ensures every notice-routing, recovery, and origin site
@@ -104,6 +106,7 @@ pub enum NoticeKind {
     Call,
     BackgroundCommand,
     Subagent,
+    Swarm,
 }
 
 impl NoticeKind {
@@ -115,6 +118,8 @@ impl NoticeKind {
             Some(Self::BackgroundCommand)
         } else if cmid.starts_with(SUBAGENT_NOTICE_PREFIX) {
             Some(Self::Subagent)
+        } else if cmid.starts_with(SWARM_NOTICE_PREFIX) {
+            Some(Self::Swarm)
         } else {
             None
         }
@@ -126,6 +131,7 @@ impl NoticeKind {
             Self::Call => CALL_NOTICE_PREFIX,
             Self::BackgroundCommand => BG_COMMAND_NOTICE_PREFIX,
             Self::Subagent => SUBAGENT_NOTICE_PREFIX,
+            Self::Swarm => SWARM_NOTICE_PREFIX,
         }
     }
 
@@ -135,6 +141,7 @@ impl NoticeKind {
             Self::Call => "call-notice:%",
             Self::BackgroundCommand => "bg-command-notice:%",
             Self::Subagent => "subagent-notice:%",
+            Self::Swarm => "swarm-notice:%",
         }
     }
 }

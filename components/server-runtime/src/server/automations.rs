@@ -221,6 +221,31 @@ pub fn check_trusted_unattended_placement(
     Ok(())
 }
 
+/// Fail-closed coordinator gate for `automation_run` sessions (including
+/// malformed records claiming `phase == "automation_run"`): blocks workspace
+/// MCP relay (`Action::Mcp`) and direct `calls.*`; allows only Agent API calls.
+#[must_use]
+pub fn coordinator_action_allowed(
+    meta: &crate::core::SessionMeta,
+    action: &crate::managed_calls::protocol::Action,
+) -> bool {
+    let Some(binding) = meta.execution_binding.as_ref().filter(|b| {
+        b.record().get("phase").and_then(serde_json::Value::as_str)
+            == Some(crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE)
+    }) else {
+        return true;
+    };
+    binding
+        .automation_run()
+        .is_some_and(|r| r.validate().is_ok())
+        && matches!(
+            action,
+            crate::managed_calls::protocol::Action::AgentStatus {}
+                | crate::managed_calls::protocol::Action::AgentRead { .. }
+                | crate::managed_calls::protocol::Action::AgentInvoke { .. }
+        )
+}
+
 /// Phase 1A defers split execution/runtime Machine placement until multi-Machine
 /// staging and transport are specified. Every staging, approval, and launch gate
 /// rejects split placement fail-closed.

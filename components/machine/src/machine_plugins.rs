@@ -334,6 +334,17 @@ pub struct MachinePluginStore {
     active_native_purges: account_sandbox::ActiveNativePurges,
     native_purge_fences: account_sandbox::NativePurgeFences,
     legacy_sandbox: std::sync::Arc<account_sandbox::LegacySandboxEnv>,
+    /// In-process portable replica carry evidence for active launches awaiting
+    /// systemd launch-gate token release (kept off schema-1 `WorkerExit` so
+    /// the pinned predecessor can still read exit receipts; R3-M18).
+    launch_portable_carry: std::sync::Arc<
+        parking_lot::Mutex<
+            std::collections::HashMap<
+                (String, uuid::Uuid),
+                account_stop::PortableReplicaCarryEvidence,
+            >,
+        >,
+    >,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
     #[cfg(test)]
@@ -353,6 +364,7 @@ struct ProviderActivationSnapshot {
 }
 
 mod account_stop;
+pub use account_stop::PortableReplicaCarryEvidence;
 pub use account_stop::SystemdWorker;
 pub use account_stop::VerifiedReleaseCarry;
 mod auth_candidate;
@@ -413,6 +425,7 @@ impl MachinePluginStore {
             active_native_purges: std::sync::Arc::default(),
             native_purge_fences: std::sync::Arc::default(),
             legacy_sandbox: std::sync::Arc::new(account_sandbox::LegacySandboxEnv::default()),
+            launch_portable_carry: std::sync::Arc::default(),
             #[cfg(test)]
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
@@ -883,15 +896,21 @@ impl MachinePluginStore {
             .transpose()?;
         let plugin_root = self.plugin_root(provider_id);
         let activation = Self::activate(&plugin_root, generation_name)?;
-        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth)
-            && let Err(error) = self.commit_prepared_auth(envelope, Some(package), prepared)
-        {
-            if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
-                bail!(
-                    "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth) {
+            let auth_guard = self.auth_candidates.lock();
+            if let Err(error) =
+                self.commit_prepared_auth(envelope, Some(package), prepared, &auth_guard)
+            {
+                drop(auth_guard);
+                if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
+                    bail!(
+                        "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+                    );
+                }
+                return Err(
+                    error.context("Provider reactivation failed; previous activation restored")
                 );
             }
-            return Err(error.context("Provider reactivation failed; previous activation restored"));
         }
         self.inventory_one(provider_id)?
             .context("reactivated Provider is missing from inventory")
@@ -1825,16 +1844,13 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
-        let home = self.launch_account(package, auth_generation, generation_digest, admission)?;
-        let mut environment = BTreeMap::new();
-        if let Some(current) = home.as_ref().and_then(|home| home.parent()) {
-            let env_path = current.join("environment.json");
-            if env_path.is_file() {
-                let projected: BTreeMap<String, String> =
-                    serde_json::from_slice(&fs::read(&env_path)?)?;
-                environment.extend(projected);
-            }
-        }
+        let (home, portable_auth_evidence, mut environment) = self
+            .launch_account_with_environment(
+                package,
+                auth_generation,
+                generation_digest,
+                admission,
+            )?;
         let mut component_commands = BTreeMap::new();
         let mut component_directories = BTreeSet::new();
         for component in &payload.private_components {
@@ -1849,41 +1865,13 @@ impl MachinePluginStore {
             crate::provider_behavior::COMPONENT_COMMANDS_ENV.to_owned(),
             serde_json::to_string(&component_commands)?,
         );
-        // One credential source is shared by every auth-generation runtime
-        // home. Bind its directory so a Provider CLI locks and re-reads
-        // rotations there instead of inside its private generation home.
-        let native =
-            auth_generation.is_some_and(|generation| self.native_session(package, generation));
-        let credential_directories = self.credential_directories(
+        self.apply_credential_directory_environment(
             package,
-            native.then_some(home.as_deref()).flatten(),
+            auth_generation,
+            home.as_deref(),
             admission,
+            &mut environment,
         )?;
-        if !credential_directories.is_empty() {
-            environment.insert(
-                crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV.to_owned(),
-                serde_json::to_string(&credential_directories)?,
-            );
-            // Plugin hosts (usage collectors) run the same authenticated CLI
-            // without the Provider runtime's value resolution, so resolve the
-            // Plugin's declared variables for them here too.
-            for (name, value) in &package.manifest.runtime.environment {
-                let cowboy_provider_sdk::RuntimeValue::Binding(
-                    cowboy_provider_sdk::RuntimeBinding::CredentialDirectory {
-                        bundle_key,
-                        prefix,
-                        suffix,
-                    },
-                ) = value
-                else {
-                    continue;
-                };
-                let directory = credential_directories
-                    .get(bundle_key)
-                    .context("Provider credential directory binding is unavailable")?;
-                environment.insert(name.clone(), format!("{prefix}{directory}{suffix}"));
-            }
-        }
         let mut provider_path = component_directories.into_iter().collect::<Vec<_>>();
         if let Some(inherited) = std::env::var_os("PATH") {
             provider_path.extend(std::env::split_paths(&inherited));
@@ -1921,6 +1909,7 @@ impl MachinePluginStore {
                 .clone(),
             home,
             network: package.manifest.runtime.network,
+            portable_auth_evidence,
         })
     }
 
@@ -1934,88 +1923,6 @@ impl MachinePluginStore {
             && package.manifest.authentication.native_accounts()
             && (crate::provider_account::native_only(&package.manifest.id)
                 || self.native_profile_bound(&package.manifest.id, generation))
-    }
-
-    pub(super) fn prepare_launch_auth_home_admitted(
-        &self,
-        provider_id: &str,
-        package: &ProviderPackage,
-        generation: u64,
-        generation_digest: &str,
-        admission: Option<&native_usage::HostAdmission>,
-    ) -> Result<PathBuf> {
-        if self.native_session(package, generation) {
-            self.ensure_native_release(package, generation, generation_digest)?;
-            return self.native_profile_home(package, generation);
-        }
-        crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
-            .map_err(anyhow::Error::msg)?;
-        let auth = &package.manifest.authentication;
-        let envelope = self
-            .latest_auth_envelope(provider_id)?
-            .context("session Provider auth replica is missing")?;
-        ensure!(
-            envelope.auth_generation >= generation,
-            "session Provider auth generation is ahead of the Machine replica"
-        );
-        ensure!(
-            envelope.action == ProviderAuthAction::Apply,
-            "session Provider auth replica has no credentials"
-        );
-        ensure!(
-            envelope.auth_contract_fingerprint == portable_contract::fingerprint(package)?
-                && envelope.projection_schema == auth.projection_schema,
-            "session Provider auth replica uses a different contract"
-        );
-        let plaintext = self.encryption.open(&envelope)?;
-        let bundle: PortableCredentialBundle = serde_json::from_slice(&plaintext)
-            .context("decoding Provider runtime credential bundle")?;
-        validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
-        if let Some(admission) = admission {
-            admission.remaining()?;
-        }
-        let materialized = self
-            .auth_provider_root(provider_id)
-            .join("materialized/generations")
-            .join(generation.to_string());
-        if envelope.auth_generation == generation {
-            // Repair the current immutable materialization before admitting the
-            // session when the durable sealed replica is ahead of projections.
-            self.materialize_bundle(package, generation, &bundle)?;
-            ensure!(
-                self.materialization_is_current(package, &envelope)?,
-                "session Provider auth generation is missing projected credentials"
-            );
-        } else {
-            // Rebuild only this historical runtime directory so `current` never
-            // moves backwards for new sessions.
-            validate_materialization_metadata(&materialized, package, generation)
-                .context("validating historical Provider auth materialization")?;
-            if let Some(admission) = admission {
-                admission.remaining()?;
-            }
-            self.ensure_runtime_projection(package, generation, &bundle)?;
-        }
-        let runtime = self
-            .auth_provider_root(provider_id)
-            .join("runtime/generations")
-            .join(generation.to_string());
-        let migrated_entries =
-            migrate_legacy_runtime_state(auth, &materialized.join("home"), &runtime.join("home"))
-                .context("migrating legacy Provider runtime state")?;
-        if migrated_entries > 0 {
-            tracing::info!(
-                provider = %provider_id,
-                auth_generation = generation,
-                migrated_entries,
-                "migrated legacy Provider state into the writable runtime projection"
-            );
-        }
-        validate_materialization_metadata(&runtime, package, generation)
-            .context("validating Provider runtime credential projection")?;
-        projected_credential_bundle(auth, &runtime, &bundle.method_id)
-            .context("validating Provider runtime credentials")?;
-        Ok(runtime.join("home"))
     }
 
     pub fn discard_auth_candidate(&self, provider_id: &str, request_id: &str) -> Result<()> {
@@ -2168,6 +2075,9 @@ impl MachinePluginStore {
                 0o600,
             )?;
         }
+        // Serialize replica publication and wipes against named worker launch
+        // reservations and systemd launch-gate token release (`auth_candidates`).
+        let auth_guard = self.auth_candidates.lock();
         crate::provider_account::prepare_private_directory(&provider_auth_root.join("replicas"))?;
         atomic_write(
             &provider_auth_root
@@ -2183,7 +2093,8 @@ impl MachinePluginStore {
         )?;
 
         let prepared = self.prepare_auth_inner(envelope, package.as_ref())?;
-        let materialization = self.commit_prepared_auth(envelope, package.as_ref(), prepared)?;
+        let materialization =
+            self.commit_prepared_auth(envelope, package.as_ref(), prepared, &auth_guard)?;
         prune_auth_replicas(
             &provider_auth_root.join("replicas"),
             envelope.auth_generation,
@@ -2264,10 +2175,11 @@ impl MachinePluginStore {
         envelope: &SealedProviderAuth,
         package: Option<&ProviderPackage>,
         prepared: PreparedProviderAuth,
+        _auth_guard: &parking_lot::MutexGuard<'_, ()>,
     ) -> Result<ProviderMaterializationState> {
         match prepared {
             PreparedProviderAuth::Wipe => {
-                self.revoke_native_profiles(&envelope.provider_id)?;
+                self.revoke_native_profiles_locked(&envelope.provider_id)?;
                 let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
                 for directory in WIPED_PROJECTIONS {
                     let path = provider_auth_root.join(directory);
@@ -2278,20 +2190,40 @@ impl MachinePluginStore {
             PreparedProviderAuth::NotInstalled => Ok(ProviderMaterializationState::NotInstalled),
             PreparedProviderAuth::Apply(bundle) => {
                 let package = package.context("Provider disappeared before auth activation")?;
-                self.materialize_bundle(package, envelope.auth_generation, &bundle)?;
+                self.materialize_bundle_for_envelope(package, envelope, &bundle)?;
                 Ok(ProviderMaterializationState::Current)
             }
         }
     }
 
+    fn materialize_bundle_for_envelope(
+        &self,
+        package: &ProviderPackage,
+        envelope: &SealedProviderAuth,
+        bundle: &PortableCredentialBundle,
+    ) -> Result<()> {
+        self.materialize_bundle_inner(package, envelope.auth_generation, bundle, Some(envelope))
+    }
+
     // The sealed Service materialization is immutable. Provider processes use
     // a separate writable runtime projection so token rotation can be observed
     // without letting runtime state silently redefine a signed generation.
+    #[cfg(test)]
     fn materialize_bundle(
         &self,
         package: &ProviderPackage,
         auth_generation: u64,
         bundle: &PortableCredentialBundle,
+    ) -> Result<()> {
+        self.materialize_bundle_inner(package, auth_generation, bundle, None)
+    }
+
+    fn materialize_bundle_inner(
+        &self,
+        package: &ProviderPackage,
+        auth_generation: u64,
+        bundle: &PortableCredentialBundle,
+        envelope: Option<&SealedProviderAuth>,
     ) -> Result<()> {
         let auth = &package.manifest.authentication;
         validate_portable_bundle(&portable_contract::contract(package), bundle)?;
@@ -2371,15 +2303,24 @@ impl MachinePluginStore {
             }
             result?;
         }
-        activate_link(&materialized_root, &auth_generation.to_string())?;
-        if !migrated_legacy_refresh
-            && previous_generation.is_none_or(|previous| previous < auth_generation)
-        {
+        let needs_reconcile = !migrated_legacy_refresh
+            && (previous_generation.is_none_or(|previous| previous < auth_generation)
+                || envelope.is_some_and(|env| {
+                    self.runtime_requires_reconcile_for_envelope(package, env, bundle)
+                }));
+        if needs_reconcile {
             self.reconcile_runtime_projections(package, bundle)?;
         } else {
             self.repair_runtime_projections(package, bundle)?;
         }
-        self.ensure_runtime_projection(package, auth_generation, bundle)
+        self.ensure_runtime_projection(package, auth_generation, bundle)?;
+        if let Some(envelope) = envelope {
+            self.write_reconciled_envelope(envelope)?;
+        }
+        // Commit `materialized/current` last so any interrupted apply before
+        // canonical runtime projection finishes leaves the generation incomplete
+        // and forces reconciliation on retry (R3-H3).
+        activate_link(&materialized_root, &auth_generation.to_string())
     }
 
     fn ensure_runtime_projection(
@@ -2832,10 +2773,16 @@ impl MachinePluginStore {
         if envelope.action != ProviderAuthAction::Apply {
             return Ok(false);
         }
-        let generation = self
+        let materialized_root = self
             .auth_provider_root(&package.manifest.id)
-            .join("materialized/generations")
-            .join(envelope.auth_generation.to_string());
+            .join("materialized");
+        let generation_name = envelope.auth_generation.to_string();
+        if read_link_name(&materialized_root.join("current")).as_deref()
+            != Some(generation_name.as_str())
+        {
+            return Ok(false);
+        }
+        let generation = materialized_root.join("generations").join(&generation_name);
         let metadata = fs::read(generation.join("metadata.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<MaterializationMetadata>(&bytes).ok());

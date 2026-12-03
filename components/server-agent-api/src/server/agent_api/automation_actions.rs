@@ -315,7 +315,7 @@ pub(super) async fn read(
 
 /// Capture an Automation context directory strictly on the caller's execution
 /// Machine: remote sessions execute `CaptureAutomationBundle` over Machine
-/// Protocol 59 (never touching the Controller's filesystem), while Controller-
+/// Protocol 60 (never touching the Controller's filesystem), while Controller-
 /// local sessions confine reads beneath `state.supervisor.workspace_root()`.
 async fn capture_dir_on_caller_machine(
     state: &AppState,

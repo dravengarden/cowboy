@@ -13,9 +13,11 @@ mod explicit_intent;
 mod retry;
 mod submit;
 pub use submit::AutomationDispatchToken;
+mod turn_lifecycle;
 
 pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
+pub(in crate::core) use turn_lifecycle::ExitFlags;
 
 /// The wait of a prompt the full dispatch channel returned.
 const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
@@ -113,7 +115,8 @@ impl Hub {
         self.edit_resource_wait(&req.session_id, |current| {
             Some(next_wait(current.as_ref(), DISPATCH_FULL_WAIT))
         });
-        self.requeue_dispatch(
+        let expected_epoch = req.ownership.epoch();
+        self.requeue_dispatch_inner(
             &req.session_id,
             req.text,
             req.content,
@@ -121,6 +124,8 @@ impl Hub {
             req.origin,
             req.initiator,
             req.explicit,
+            Some(expected_epoch),
+            false,
         );
         self.broadcast_error(
             Some(req.session_id),
@@ -345,8 +350,8 @@ impl Hub {
             {
                 return;
             }
-            let effective_revive =
-                allow_revive || (s.hibernated && s.meta.status == Status::Exited);
+            let effective_revive = allow_revive
+                || (s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited);
             let decision = Self::drain_decision(s, effective_revive, manual, |cmid| {
                 self.context_allows_dispatch(session_id, cmid)
             });
@@ -400,10 +405,21 @@ impl Hub {
                 .clone()
                 .unwrap_or_else(|| crate::prompt_origin::DeliveryOrigin::cowboy("legacy_queue"));
             let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(head.cmid.take());
+            let handoff_row = QueuedMessage {
+                id: head.id.clone(),
+                text: head.text.clone(),
+                content: head.content.clone(),
+                cmid: Some(dispatch_cmid.clone()),
+                schedule: head.schedule.clone(),
+                origin: head.origin.clone(),
+                initiator: effective_trigger.clone(),
+                explicit: head.explicit.clone(),
+            };
             let carried = s.take_dispatch_intent(&mut head, &dispatch_cmid, command);
             s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
             s.in_flight = true;
             s.dispatch_pending = Some(s.in_flight_epoch);
+            s.durable_handoff_head = Some((s.in_flight_epoch, handoff_row));
             Self::note_dispatched(s, Some(&dispatch_cmid));
             DispatchReq {
                 ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
@@ -486,76 +502,20 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
-        {
+        let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
                 s.in_flight = false;
                 s.dispatch_pending = None;
+                Self::clear_durable_handoff_head_if_matching(s, None)
+            } else {
+                false
             }
+        };
+        if cleared_handoff {
+            self.emit_pending(session_id);
         }
         self.try_drain(session_id);
-    }
-
-    /// Complete one agent turn and release at most one dispatch guard.
-    ///
-    /// Runtime transports publish both `TurnEnded` and a trailing idle status.
-    /// The first completion drains the next prompt; the second must be a no-op
-    /// until that prompt reports its own `Busy` start, otherwise two queued
-    /// prompts can be handed to the same worker at once.
-    pub fn complete_turn(&self, session_id: &str) {
-        let first_completion = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.turn_completion_latched || s.dispatch_pending.is_some() {
-                false
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.turn_completion_latched = true;
-                true
-            }
-        };
-        if first_completion {
-            self.try_drain(session_id);
-        }
-    }
-
-    /// Reconcile an authoritative runtime snapshot that says the worker is idle.
-    ///
-    /// Remote worker lifecycle events can straddle a Machine broker reconnect.
-    /// If Cowboy missed the Busy -> Running edge, the Hub may still retain the
-    /// dispatch guard even though the worker snapshot proves that no turn is
-    /// active. Callers must first prove that no prompt command is still pending
-    /// in the controller; otherwise a Running snapshot can merely predate a
-    /// prompt that is still travelling to the worker.
-    pub fn reconcile_runtime_idle(&self, session_id: &str, expected_epoch: u64) {
-        let released = {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.meta.status != Status::Running
-                || !s.in_flight
-                || s.in_flight_epoch != expected_epoch
-                || s.dispatch_pending.is_some()
-            {
-                false
-            } else {
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                s.turn_completion_latched = true;
-                true
-            }
-        };
-        if released {
-            tracing::warn!(
-                session = %session_id,
-                "authoritative idle runtime snapshot released stale in-flight guard"
-            );
-            self.try_drain(session_id);
-        }
     }
 
     /// Put a dispatched-but-never-run prompt BACK on the queue front.
@@ -599,6 +559,50 @@ impl Hub {
         origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: Option<crate::prompt_origin::DeliveryOrigin>,
         explicit: bool,
+    ) {
+        self.requeue_dispatch_inner(
+            session_id, text, content, cmid, origin, initiator, explicit, None, true,
+        );
+    }
+
+    /// Requeue a prompt while releasing `in_flight` / `dispatch_pending` ONLY if
+    /// `expected_in_flight_epoch` still owns the session guard (R5-M7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn requeue_prompt_for_epoch(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        origin: Option<crate::prompt_origin::DeliveryOrigin>,
+        initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+        expected_in_flight_epoch: Option<u64>,
+    ) {
+        self.requeue_dispatch_inner(
+            session_id,
+            text,
+            content,
+            cmid,
+            origin,
+            initiator,
+            false,
+            expected_in_flight_epoch,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn requeue_dispatch_inner(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        origin: Option<crate::prompt_origin::DeliveryOrigin>,
+        initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+        explicit: bool,
+        expected_in_flight_epoch: Option<u64>,
+        unconditional_clear: bool,
     ) {
         if let Some(id) = cmid
             .as_deref()
@@ -644,15 +648,22 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            // The in-flight turn is over (it crashed); free the guard so the queue
-            // can drain again once an agent is alive.
-            s.in_flight = false;
-            s.dispatch_pending = None;
-            // The prompt never ran: it is no longer "delivered", so the drain (or
-            // a client resend) may hand it to a worker again.
-            if let Some(c) = cmid.as_deref() {
-                s.dispatched_cmids.retain(|seen| seen.cmid != c);
-                hub_dispatch_origin::remove_pending_echo(s, c);
+            if unconditional_clear {
+                // Direct caller owns the current dispatch attempt; release guard and
+                // drop any unhanded durable_handoff_head since the row is returning.
+                s.in_flight = false;
+                s.dispatch_pending = None;
+                Self::clear_durable_handoff_head_if_matching(s, None);
+                if let Some(c) = cmid.as_deref() {
+                    s.dispatched_cmids.retain(|seen| seen.cmid != c);
+                    hub_dispatch_origin::remove_pending_echo(s, c);
+                }
+            } else {
+                Self::release_matching_in_flight_guard(
+                    s,
+                    cmid.as_deref(),
+                    expected_in_flight_epoch,
+                );
             }
             if let Some(index) = cmid
                 .as_deref()

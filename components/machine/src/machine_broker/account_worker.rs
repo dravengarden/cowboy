@@ -93,17 +93,25 @@ pub(super) fn spawn_bound(
     session: &crate::runtime_wire::StartSession,
     containment: Option<&crate::cgroup::ContainmentIdentity>,
     carry: Option<&crate::machine_plugins::VerifiedReleaseCarry>,
+    launch_portable: Option<&crate::machine_plugins::PortableReplicaCarryEvidence>,
 ) -> Result<(Child, Option<uuid::Uuid>)> {
-    let launch = (!session.provider_account_id.is_default())
-        .then(|| store.begin_contained_account_worker_with_carry(session, containment, carry))
-        .transpose()?;
-    spawn_reserved(
-        command,
-        store,
-        &session.session_id,
-        &session.provider_account_id,
-        launch,
-    )
+    if session.provider_account_id.is_default() {
+        return command
+            .spawn()
+            .context("spawning account worker")
+            .map(|child| (child, None));
+    }
+    let (child, launch) = store.begin_and_spawn_contained_account_worker(
+        session,
+        containment,
+        carry,
+        launch_portable,
+        |launch| {
+            command.env(super::systemd_exit::LAUNCH_ENV, launch.to_string());
+            command.spawn().context("spawning account worker")
+        },
+    )?;
+    Ok((child, Some(launch)))
 }
 
 /// Offload retained-Provider binding verification off the broker's `sessions`
@@ -192,6 +200,7 @@ pub(super) fn spawn(
     spawn_reserved(command, store, session, account, launch)
 }
 
+#[cfg(test)]
 fn spawn_reserved(
     command: &mut Command,
     store: &MachinePluginStore,
@@ -224,6 +233,7 @@ fn spawn_reserved(
 pub(super) async fn prepare_carry_async(
     store: &std::sync::Arc<MachinePluginStore>,
     session: &StartSession,
+    launch_portable: Option<crate::machine_plugins::PortableReplicaCarryEvidence>,
 ) -> Result<Option<crate::machine_plugins::VerifiedReleaseCarry>> {
     if session.provider_account_id.is_default() {
         return Ok(None);
@@ -231,7 +241,10 @@ pub(super) async fn prepare_carry_async(
     let store = std::sync::Arc::clone(store);
     let session_owned = session.clone();
     tokio::task::spawn_blocking(move || {
-        store.prepare_contained_account_worker_carry(&session_owned)
+        store.prepare_contained_account_worker_carry_for_launch(
+            &session_owned,
+            launch_portable.as_ref(),
+        )
     })
     .await
     .context("worker release carry verification task failed")?

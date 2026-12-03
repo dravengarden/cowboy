@@ -13,6 +13,8 @@ const NATIVE: &str = "retained-native-thread";
 const CWD: &str = "/fixture/workspace";
 const FORKED: &str = "forked-native-thread";
 
+type RequeuedPromptRecord = (String, Vec<Value>, Option<String>);
+
 struct HubSink {
     hub: Hub,
     managed_read_only: AtomicBool,
@@ -20,6 +22,8 @@ struct HubSink {
     prompt_starts: Mutex<Vec<Option<String>>>,
     prompt_completions: Mutex<Vec<(Option<String>, String)>>,
     native_cycles: Mutex<Vec<Option<String>>>,
+    allow_requeue: AtomicBool,
+    requeued_prompts: Mutex<Vec<RequeuedPromptRecord>>,
 }
 
 impl AgentSink for HubSink {
@@ -82,8 +86,12 @@ impl AgentSink for HubSink {
     fn broadcast_error(&self, id: Option<String>, message: String) {
         self.hub.broadcast_error(id, message);
     }
-    fn requeue_prompt(&self, _: &str, _: String, _: Vec<Value>, _: Option<String>) {
-        panic!("session startup must not send or requeue a prompt");
+    fn requeue_prompt(&self, _: &str, text: String, content: Vec<Value>, cmid: Option<String>) {
+        assert!(
+            self.allow_requeue.load(Ordering::SeqCst),
+            "session startup must not send or requeue a prompt"
+        );
+        self.requeued_prompts.lock().push((text, content, cmid));
     }
 }
 
@@ -120,6 +128,8 @@ fn fixture_state(resume: bool) -> (Arc<ClientState>, Arc<HubSink>) {
         prompt_starts: Mutex::default(),
         prompt_completions: Mutex::default(),
         native_cycles: Mutex::default(),
+        allow_requeue: AtomicBool::new(false),
+        requeued_prompts: Mutex::default(),
     });
     let (prompt_cancellation, _) = watch::channel(0);
     let state = Arc::new(ClientState {
@@ -136,6 +146,10 @@ fn fixture_state(resume: bool) -> (Arc<ClientState>, Arc<HubSink>) {
         steering_gate: tokio::sync::Mutex::new(()),
         active_prompt: Mutex::new(None),
         last_prompt_terminal_reply: AtomicBool::new(false),
+        recycle_requested: Arc::new(AtomicBool::new(false)),
+        recycle_error_detail: Arc::new(Mutex::new(None)),
+        undispatched_prompts: Arc::new(crate::acp_wrap_up::UndispatchedPrompts::default()),
+        recycle_notify: tokio::sync::Notify::new(),
         activity: Mutex::new(SessionActivity::default()),
         native_cycle: Mutex::new(None),
         prompt_cancellation,
@@ -2472,4 +2486,525 @@ fn child_terminal_tool_update_retires_only_matching_child_request() {
         })
         .collect();
     assert_eq!(resolved, vec!["req-c1".to_owned()]);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // End-to-end duplex ACP wire conformance for worker recycle.
+async fn recycle_worker_reply_skips_running_exits_cleanly_and_requeues_undispatched_prompt() {
+    let (state, sink) = activity_fixture("antigravity");
+    sink.allow_requeue.store(true, Ordering::SeqCst);
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let main_state = state.clone();
+    let client = Client.builder().connect_with(
+        ByteStreams::new(client_write.compat_write(), client_read.compat()),
+        async move |cx: ConnectionTo<Agent>| {
+            run_session(
+                &main_state,
+                cx,
+                None.into(),
+                PathBuf::from(CWD),
+                &mut command_rx,
+                "antigravity",
+                &startup,
+            )
+            .await
+        },
+    );
+    let peer = async {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":initialize["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}}),
+        )
+        .await;
+        let new: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":NATIVE}}),
+        )
+        .await;
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        let text_blocks = |text: &str| {
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(text),
+            )]
+        };
+        command_tx
+            .send(AgentCommand::Prompt(
+                text_blocks("first prompt"),
+                Some("cmid-first".into()),
+                None,
+            ))
+            .unwrap();
+        let first_prompt: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(first_prompt["method"], "session/prompt");
+
+        // Enqueue TWO prompts while the first is in flight (before recycle arrives).
+        command_tx
+            .send(AgentCommand::TurnPrompt {
+                turn_id: "turn-second".into(),
+                command_id: "cmd-second".into(),
+                acknowledged_uncertain_sequence: None,
+                blocks: text_blocks("second prompt"),
+                cmid: Some("cmid-second".into()),
+            })
+            .unwrap();
+        // Give run_session a chance to accept the queued prompt onto prompt_lock.
+        tokio::task::yield_now().await;
+        command_tx
+            .send(AgentCommand::TurnPrompt {
+                turn_id: "turn-third".into(),
+                command_id: "cmd-third".into(),
+                acknowledged_uncertain_sequence: None,
+                blocks: text_blocks("third prompt"),
+                cmid: Some("cmid-third".into()),
+            })
+            .unwrap();
+
+        // First prompt finishes requesting clean worker recycle.
+        send_json(
+            &mut writer,
+            json!({
+                "jsonrpc":"2.0",
+                "id":first_prompt["id"],
+                "result":{
+                    "stopReason":"end_turn",
+                    "_meta":{"cowboy":{"recycle_worker":true}}
+                }
+            }),
+        )
+        .await;
+
+        // Keep command_tx alive: run_session MUST close cmd_rx before returning
+        // and exit on recycle_notify without dispatching the queued prompts over ACP.
+        let next = tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await;
+        assert!(
+            matches!(next, Ok(Ok(None))),
+            "recycling run_session must close ACP without dispatching queued prompt, got {next:?}"
+        );
+        // R3-#1: cmd_rx MUST already be closed so a racing send is rejected rather than acked and lost.
+        assert!(
+            command_tx
+                .send(AgentCommand::TurnPrompt {
+                    turn_id: "turn-late".into(),
+                    command_id: "cmd-late".into(),
+                    acknowledged_uncertain_sequence: None,
+                    blocks: text_blocks("late prompt"),
+                    cmid: Some("cmid-late".into()),
+                })
+                .is_err(),
+            "cmd_rx must be closed before run_session finishes draining"
+        );
+        drop(command_tx);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(client, peer);
+        assert!(
+            result.is_ok(),
+            "recycling run_session must exit Ok(()): {result:?}"
+        );
+    })
+    .await
+    .expect("bounded recycle conformance fixture");
+
+    assert!(state.recycle_requested.load(Ordering::Acquire));
+    assert!(state.recycle_error_detail.lock().is_none());
+    // Verify the status NEVER returned to Running after Turn 1's Busy edge.
+    let events = sink.hub.snapshot(SESSION).unwrap().0;
+    let first_busy_idx = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e.event,
+                Event::Lifecycle {
+                    status: Status::Busy,
+                    ..
+                }
+            )
+        })
+        .expect("Turn 1 entered Busy");
+    let running_after_busy = events[first_busy_idx + 1..].iter().any(|e| {
+        matches!(
+            e.event,
+            Event::Lifecycle {
+                status: Status::Running,
+                ..
+            }
+        )
+    });
+    assert!(
+        !running_after_busy,
+        "recycling turn must never publish Status::Running"
+    );
+    let echoed_second = events
+        .iter()
+        .any(|e| e.cmid.as_deref() == Some("cmid-second"));
+    assert!(
+        !echoed_second,
+        "undispatched queued prompt must never be echoed into transcript"
+    );
+    // R3-#19: Requeue calls happen in reverse arrival order (third then second)
+    // so Hub::requeue_prompt's front-insertion restores exact [second, third] FIFO order.
+    let requeued = sink.requeued_prompts.lock().clone();
+    assert_eq!(requeued.len(), 2, "both queued prompts must be requeued");
+    assert_eq!(requeued[0].0, "third prompt");
+    assert_eq!(requeued[0].2.as_deref(), Some("cmid-third"));
+    assert_eq!(requeued[1].0, "second prompt");
+    assert_eq!(requeued[1].2.as_deref(), Some("cmid-second"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // End-to-end duplex ACP wire conformance for R3-#11, #14, #18.
+async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
+    // 1. R3-#14 & R3-#11: initialize advertises cleanRecycle v1; refusal error reply with
+    //    recycle_worker:true overrides keep_worker_alive, records Crashed + recycle_error_detail,
+    //    and exits run_session cleanly.
+    let (state, sink) = activity_fixture("antigravity");
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let main_state = state.clone();
+    let client = Client.builder().connect_with(
+        ByteStreams::new(client_write.compat_write(), client_read.compat()),
+        async move |cx: ConnectionTo<Agent>| {
+            run_session(
+                &main_state,
+                cx,
+                None.into(),
+                PathBuf::from(CWD),
+                &mut command_rx,
+                "antigravity",
+                &startup,
+            )
+            .await
+        },
+    );
+    let peer = async {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            initialize["params"]["_meta"][crate::acp_wrap_up::CLEAN_RECYCLE_CAPABILITY_KEY]["v"],
+            json!(1),
+            "initialize must advertise cleanRecycle capability v1"
+        );
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":initialize["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}}),
+        )
+        .await;
+        let new: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":NATIVE}}),
+        )
+        .await;
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        let text_blocks = |text: &str| {
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(text),
+            )]
+        };
+        command_tx
+            .send(AgentCommand::Prompt(
+                text_blocks("refusal+recycle"),
+                Some("cmid-ref".into()),
+                None,
+            ))
+            .unwrap();
+        let p: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        // Reply with Antigravity refusal (which normally keeps worker alive) PLUS recycle_worker:true.
+        send_json(
+            &mut writer,
+            json!({
+                "jsonrpc":"2.0",
+                "id":p["id"],
+                "error":{
+                    "code":-32001,
+                    "message":"antigravity_refusal:rate_limited",
+                    "data":{
+                        "message":"Antigravity rate limited.",
+                        "cowboy":{
+                            "recycle_worker":true,
+                            "antigravity_backend":{"class":"rate_limited","successes":0,"barrier":false,"prompts":1,"dispatches":1,"transient":0,"refusals":[]}
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        let next = tokio::time::timeout(Duration::from_millis(500), lines.next_line()).await;
+        assert!(
+            matches!(next, Ok(Ok(None))),
+            "refusal with recycle_worker:true must close ACP instead of keeping stale worker alive, got {next:?}"
+        );
+        drop(command_tx);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(client, peer);
+        assert!(result.is_ok());
+    })
+    .await
+    .expect("bounded error-recycle fixture");
+    assert!(state.recycle_requested.load(Ordering::Acquire));
+    assert!(
+        state.recycle_error_detail.lock().is_some(),
+        "error-reply recycle must latch recycle_error_detail so run_agent publishes Crashed, not Exited(clean_recycle)"
+    );
+    assert_eq!(sink.hub.status(SESSION), Some(Status::Crashed));
+
+    // 2. R3-#18: Stop arriving during retry (cancelled_during_retry) with a confirmed
+    //    multi-attempt usage report on an error reply preserves TurnEnd.usage instead of None.
+    let (state2, sink2) = activity_fixture("antigravity");
+    let (client_io2, peer_io2) = tokio::io::duplex(64 * 1024);
+    let (client_read2, client_write2) = tokio::io::split(client_io2);
+    let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel();
+    let (startup2, mut phase2) = watch::channel(StartupPhase::Initialize);
+    let main_state2 = state2.clone();
+    let client2 = Client.builder().connect_with(
+        ByteStreams::new(client_write2.compat_write(), client_read2.compat()),
+        async move |cx: ConnectionTo<Agent>| {
+            run_session(
+                &main_state2,
+                cx,
+                None.into(),
+                PathBuf::from(CWD),
+                &mut cancel_rx,
+                "antigravity",
+                &startup2,
+            )
+            .await
+        },
+    );
+    let peer2 = async {
+        let (reader, mut writer) = tokio::io::split(peer_io2);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":initialize["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}}),
+        )
+        .await;
+        let new: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        send_json(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":NATIVE}}),
+        )
+        .await;
+        phase2
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        let (done_tx, done_rx) = oneshot::channel();
+        cancel_tx
+            .send(AgentCommand::Prompt(
+                vec![ContentBlock::Text(
+                    agent_client_protocol::schema::v1::TextContent::new("cancel with usage"),
+                )],
+                Some("cmid-cancel".into()),
+                Some(done_tx),
+            ))
+            .unwrap();
+        let p: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        cancel_tx.send(AgentCommand::Cancel).unwrap();
+        // Wait for session/cancel notification to reach peer so cancelled_during_retry is latched.
+        let cancel_msg: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(cancel_msg["method"], "session/cancel");
+        // Reply with non-governed error carrying confirmed whole-turn `cowboy.turn_usage`.
+        send_json(
+            &mut writer,
+            json!({
+                "jsonrpc":"2.0",
+                "id":p["id"],
+                "error":{
+                    "code":-32001,
+                    "message":"antigravity_turn_error",
+                    "data":{
+                        "message":"cancelled after attempt 1",
+                        "cowboy":{
+                            "turn_usage":{"totalTokens":120,"inputTokens":90,"outputTokens":30}
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        let _ = done_rx.await;
+        drop(cancel_tx);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(client2, peer2);
+        assert!(result.is_ok());
+    })
+    .await
+    .expect("bounded cancelled-usage fixture");
+    let events2 = sink2.hub.snapshot(SESSION).unwrap().0;
+    let turn_end_usage = events2.iter().find_map(|env| match &env.event {
+        Event::TurnEnd {
+            stop_reason, usage, ..
+        } if stop_reason == "Cancelled" => *usage,
+        _ => None,
+    });
+    assert_eq!(
+        turn_end_usage.map(|u| (u.total_tokens, u.input_tokens, u.output_tokens)),
+        Some((120, 90, 30)),
+        "cancelled_during_retry must pass validated error-data usage into durable TurnEnd"
+    );
+}
+
+/// A model change can retire an option: Antigravity's Orchestrator offers no
+/// thinking level. The replayed preference for it is skipped instead of
+/// failing the prompt, and a mutation that already failed gates only the
+/// prompt that waited for it, never every later prompt
+/// (sess-1795622281782, 2026-12-03).
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One ACP transcript: retire, skip, reject, recover.
+async fn retired_or_failed_config_never_blocks_later_prompts() {
+    let (state, _sink) = fixture_state(true);
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let main_state = state.clone();
+    let client = Client.builder().connect_with(
+        ByteStreams::new(client_write.compat_write(), client_read.compat()),
+        async move |cx: ConnectionTo<Agent>| {
+            run_session(
+                &main_state,
+                cx,
+                Some(NATIVE.to_owned()).into(),
+                PathBuf::from(CWD),
+                &mut command_rx,
+                "fixture-provider",
+                &startup,
+            )
+            .await
+        },
+    );
+    let model_only = json!([{"id":"model", "name":"Model", "type":"select",
+        "currentValue":"saved-model",
+        "options":[{"value":"old-model","name":"Old"},{"value":"saved-model","name":"Saved"}]}]);
+    let peer = async {
+        let (read, mut write) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(read).lines();
+        let mut next = async || -> Value {
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        for method in ["initialize", "session/resume"] {
+            let request = next().await;
+            assert_eq!(request["method"], method);
+            let result = if method == "initialize" {
+                json!({"protocolVersion":1, "agentCapabilities":resume_and_load()})
+            } else {
+                json!({"configOptions":fixture_options("old-model", "high")})
+            };
+            send_json(
+                &mut write,
+                json!({"jsonrpc":"2.0", "id":request["id"], "result":result}),
+            )
+            .await;
+        }
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        let prompt = |text: &str, done| {
+            AgentCommand::Prompt(
+                vec![serde_json::from_value(json!({"type":"text", "text":text})).unwrap()],
+                Some(text.to_owned()),
+                Some(done),
+            )
+        };
+        // Replay: the model switch retires the reasoning option.
+        for (id, value) in [("model", "saved-model"), ("reasoning_effort", "high")] {
+            command_tx
+                .send(AgentCommand::SetConfigOption {
+                    config_id: id.to_owned(),
+                    value: json!(value),
+                })
+                .unwrap();
+        }
+        let (done, first) = oneshot::channel();
+        command_tx.send(prompt("first", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["params"]["configId"], "model");
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{
+                "configOptions":model_only
+            }}),
+        )
+        .await;
+        // No set_config_option for the retired option: the prompt goes next.
+        let request = next().await;
+        assert_eq!(request["method"], "session/prompt", "{request}");
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}}),
+        )
+        .await;
+        assert!(first.await.unwrap().is_ok());
+
+        // A rejected mutation fails the prompt that waited for it ...
+        command_tx
+            .send(AgentCommand::SetConfigOption {
+                config_id: "model".into(),
+                value: json!("old-model"),
+            })
+            .unwrap();
+        let (done, second) = oneshot::channel();
+        command_tx.send(prompt("second", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["params"]["configId"], "model");
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+                "code":-32602, "message":"fixture refuses the model"
+            }}),
+        )
+        .await;
+        assert!(
+            second
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("fixture refuses")
+        );
+
+        // ... and never the prompts submitted after it was reported.
+        let (done, third) = oneshot::channel();
+        command_tx.send(prompt("third", done)).unwrap();
+        let request = next().await;
+        assert_eq!(request["method"], "session/prompt", "{request}");
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}}),
+        )
+        .await;
+        assert!(third.await.unwrap().is_ok());
+        drop(command_tx);
+        assert!(lines.next_line().await.unwrap().is_none());
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, peer) })
+            .await
+            .unwrap();
+    assert!(result.is_ok(), "{result:?}");
 }

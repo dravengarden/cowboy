@@ -197,6 +197,11 @@ export default function createSdk(rawCall) {
         run_detail: keyed("run_id", ["id"]),
         triage: query,
       }),
+      swarm: namespace("swarm", {
+        status: none,
+        models: none,
+        read: query,
+      }),
       code: namespace("code", {
         search: (text, q) =>
           typeof text === "string" ? { ...q, query: text } : (text ?? {}),

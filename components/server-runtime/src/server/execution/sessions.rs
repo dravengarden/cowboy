@@ -492,10 +492,15 @@ pub(crate) fn schedule(state: &Arc<AppState>, session_id: &str) {
         let prepared = prepare(&state, &session_id).await;
         if prepared.is_ok() {
             let skip_mcp_defaults = state.hub.session_info(&session_id).is_some_and(|info| {
-                info.meta.subagent_parent_id.is_some()
+                info.meta.is_orchestrated_child()
                     && !info
                         .meta
                         .subagent_policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.enable_mcp_tools)
+                    && !info
+                        .meta
+                        .swarm_policy
                         .as_ref()
                         .is_some_and(|policy| policy.enable_mcp_tools)
             });
@@ -565,15 +570,26 @@ impl From<&str> for Failure {
     }
 }
 
-/// Fail closed if a durable Tier B subagent child did not receive an isolated
-/// Git worktree distinct from its parent's working tree.
-fn verify_subagent_isolation(
+/// Fail closed if a durable Tier B subagent child or write-capable Swarm worker
+/// did not receive an isolated Git worktree distinct from its parent/coordinator.
+fn verify_orchestrated_child_isolation(
     state: &AppState,
     session_id: &str,
-    subagent_parent_id: Option<&str>,
+    meta: &cowboy::core::SessionMeta,
     binding: &BindingV1,
 ) -> Result<(), Failure> {
-    let Some(parent_id) = subagent_parent_id else {
+    let parent_id = if let Some(parent_id) = meta.subagent_parent_id.as_deref() {
+        Some(parent_id)
+    } else if meta
+        .swarm_policy
+        .as_ref()
+        .is_some_and(|p| p.enable_write_tools)
+    {
+        meta.swarm_coordinator_id.as_deref()
+    } else {
+        None
+    };
+    let Some(parent_id) = parent_id else {
         return Ok(());
     };
     let parent_cwd = state.hub.session_info(parent_id).and_then(|parent| {
@@ -589,7 +605,7 @@ fn verify_subagent_isolation(
         || parent_cwd.as_deref() == Some(binding.workspace.cwd.as_str())
     {
         return Err(Failure::permanent(
-            "workspace_not_isolated: durable subagent requires an isolated Git worktree.",
+            "workspace_not_isolated: orchestrated child requires an isolated Git worktree.",
         ));
     }
     Ok(())
@@ -603,6 +619,7 @@ async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
     let expected = info
         .meta
         .execution_binding
+        .clone()
         .ok_or("No execution preparation")?;
     let intent = expected.preparation().ok_or("No execution preparation")?;
     let store = state
@@ -700,12 +717,7 @@ async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
         }
         resolved_source = Some(binding.workspace.source_path.clone());
     }
-    verify_subagent_isolation(
-        state,
-        session_id,
-        info.meta.subagent_parent_id.as_deref(),
-        &binding,
-    )?;
+    verify_orchestrated_child_isolation(state, session_id, &info.meta, &binding)?;
     let prepared = ExecutionBinding::from_record(
         serde_json::to_value(binding).map_err(|_| "Invalid execution binding")?,
     );
@@ -796,8 +808,8 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         .hub
         .session_info(session_id)
         .ok_or("Session no longer exists")?;
-    if info.meta.subagent_parent_id.is_some() {
-        return Err("subagent child sessions are managed by their parent session".into());
+    if info.meta.is_orchestrated_child() {
+        return Err("orchestrated child sessions are managed by their parent session".into());
     }
     let record = info
         .meta
@@ -869,11 +881,12 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         )
         .await;
         if let Some(store) = bg_store.as_ref() {
+            let now_ms = chrono::Utc::now().timestamp_millis();
             let _ = store
-                .mark_all_subagents_stopping_for_parent(
-                    &session_id,
-                    chrono::Utc::now().timestamp_millis(),
-                )
+                .mark_all_subagents_stopping_for_parent(&session_id, now_ms)
+                .await;
+            let _ = store
+                .mark_swarm_closing_for_coordinator(&session_id, now_ms)
                 .await;
         }
         if exec_closed && bg_stopped {
@@ -897,27 +910,36 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
 pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id: &str) -> bool {
     let maybe_info = state.hub.session_info(session_id);
     if let Some(info) = maybe_info {
-        let maybe_action = info.meta.execution_binding.as_ref().and_then(|record| {
-            if let Some(preparation) = record.preparation() {
-                Some((
-                    preparation.machine_id.clone(),
-                    Action::AbandonPreparation {
-                        session_id: session_id.to_owned(),
-                        preparation: Box::new(preparation),
-                    },
-                ))
-            } else {
-                record.decode().ok().map(|binding| {
-                    (
+        let maybe_action = match info.meta.execution_binding.as_ref() {
+            None => None,
+            Some(record) => {
+                if let Some(preparation) = record.preparation() {
+                    Some((
+                        preparation.machine_id.clone(),
+                        Action::AbandonPreparation {
+                            session_id: session_id.to_owned(),
+                            preparation: Box::new(preparation),
+                        },
+                    ))
+                } else if let Ok(binding) = record.decode() {
+                    Some((
                         binding.environment.machine_id.clone(),
                         Action::Close {
                             session_id: session_id.to_owned(),
                             binding: Box::new(binding),
                         },
-                    )
-                })
+                    ))
+                } else {
+                    // Fail closed on undecodable execution_binding: keep unconfirmed
+                    // rather than falsely confirming cleanup of an unknown remote resource.
+                    tracing::warn!(
+                        session = %session_id,
+                        "undecodable execution_binding blocks confirmed child cleanup"
+                    );
+                    return false;
+                }
             }
-        });
+        };
         state.hub.set_closing(session_id, true);
         if let Some((machine, action)) = maybe_action {
             let request = Request {
@@ -939,6 +961,8 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
         }
         state.supervisor.delete_session(session_id);
         state.hub.delete_session(session_id);
+    } else if state.supervisor.has_live_worker(session_id) {
+        state.supervisor.delete_session(session_id);
     }
     if let Some(store) = state.store.as_ref()
         && let Err(error) = store.delete_session(session_id).await

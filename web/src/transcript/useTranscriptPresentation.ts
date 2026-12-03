@@ -17,6 +17,8 @@ import {
 import type { Envelope, Status } from "../protocol";
 import { retainUnpresentedOptimistic } from "../sendImagePreviews";
 import { canonicalTimeline, type QueuedMessage, useStoreSelector } from "../store";
+import { useOutgoingTranscriptRows } from "../useOutgoingQueue";
+import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { advanceTimelinePresentation, revealHistoryPrepend } from "../timelinePresentation";
 import { toolRuns } from "../tools/runs";
 import {
@@ -137,14 +139,29 @@ function useOptimisticTranscriptMessages(
     lingeringOptimisticRef.current = { sessionId, messages: merged };
     return merged;
   }, [pendingMessages, presentedTimeline, timeline, sessionId, visibleItemKeys, liveTail]);
+  // Server-queued prompts the Hub sends next are mirrored here as outgoing
+  // messages naming their wait; the Queue panel keeps them too
+  // (docs/offline-first-sync.md).
+  const outgoing = useOutgoingTranscriptRows(sessionId, presentedTimeline);
+  const transcriptMsgs = useMemo((): readonly PendingTranscriptMessage[] => {
+    if (outgoing.rows.length === 0) return optimisticMsgs;
+    const local = new Set(optimisticMsgs.flatMap((message) => (message.cmid === undefined ? [] : [message.cmid])));
+    const rows = outgoing.rows
+      .filter(({ row }) => row.cmid === undefined || !local.has(row.cmid))
+      .map(({ row, departed }): PendingTranscriptMessage => ({
+        ...row,
+        outgoing: departed ? { label: "Sending…", tone: "progress", departed } : { ...outgoing.wait, departed },
+      }));
+    return rows.length === 0 ? optimisticMsgs : [...rows, ...optimisticMsgs];
+  }, [optimisticMsgs, outgoing]);
   const optimisticCmids = useMemo(() => {
     const ids = new Set<string>();
-    for (const message of optimisticMsgs) {
+    for (const message of transcriptMsgs) {
       if (message.cmid !== undefined) ids.add(message.cmid);
     }
     return ids;
-  }, [optimisticMsgs]);
-  return { pendingMessages, optimisticMsgs, optimisticCmids };
+  }, [transcriptMsgs]);
+  return { pendingMessages, optimisticMsgs: transcriptMsgs, optimisticCmids };
 }
 
 function useLiveTranscriptWindow(

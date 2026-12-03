@@ -166,7 +166,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 
 ## 5. Durable SQL, Admission, Fencing, Recovery & Bounds
 
-### 5.1 Additive Migrations (`0106_automations.sql` / `sqlite/0081_automations.sql`)
+### 5.1 Additive Migrations (`0107_automations.sql` / `sqlite/0082_automations.sql`)
 - Checksums registered in `src/migration_policy.rs`; all new tables registered in `components/store/src/store/copy.rs` in strict DAG order for the supported PostgreSQL-to-SQLite copy direction (`automations` holds nullable `active_revision_id`, `pending_revision_id`, `last_run_id` without circular FK constraints so `copy.rs` copies every table in one FK-safe pass verified by `PRAGMA foreign_key_check`).
 - Tables: `automations`, `automation_revisions`, `automation_runs`, `automation_run_descendants`, `automation_capacity_locks`, `automation_machine_fences`, `automation_approval_challenges`, `automation_operation_receipts`, `automation_notification_intents`, `automation_notification_deliveries`, `web_push_subscription_capabilities`, `automation_notification_prefs`.
 - Separate `automation_notification_prefs` and `web_push_subscription_capabilities` tables leave `web_push_subscriptions.preferences` untouched so predecessor Controllers and legacy clients never fail or clobber opt-outs on downgrade.
@@ -192,7 +192,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
   - **Mobile**: 2-page pager (`Agent <-> Review`) untouched; one stable >= 44px row mounted in the moving Sessions rail (`mobileSpatialDrawer.ts`, not the peek), badge updates deferred during `holdStorePresentation`, drawer settles before opening full-screen sheet (Inbox + Automations with Edit-with-Agent via Phase 1A `automations.stage`).
 - **Rollout Sequence**:
   - **Step 0 (Reader Floor)**: `cowboy-provider-sdk` additive `automation_profiles`, `ExecutionBinding` `phase = "automation_run"` reader & rejection floor, `Hub` exclusive prompt gate for `automation_run`, rollback-safe SW v2 decoder.
-  - **Phase 1A (Core MVP)**: Migrations `0106`/`sqlite/0081` + `migration_policy.rs` + `copy.rs`, behavioral `[automations]` TOML (`enabled = false`), JSONC parser/validator/cron/capture + CLI, Controller scheduler + single-use browser approval ceremony + `read_only_offline`/`trusted_unattended` + HTTP/MCP + Desktop/Mobile UI.
+  - **Phase 1A (Core MVP)**: Migrations `0107`/`sqlite/0082` + `migration_policy.rs` + `copy.rs`, behavioral `[automations]` TOML (`enabled = false`), JSONC parser/validator/cron/capture + CLI, Controller scheduler + single-use browser approval ceremony + `read_only_offline`/`trusted_unattended` + HTTP/MCP + Desktop/Mobile UI.
   - **Phase 1B**: NixOS `cowboy-automation-sandbox.service`, `interactive_approval`, `allow_calls` subtree delegation, Machine-serialized `Take Over`.
   - **Phase 2**: `workspace_write_unattended`, `rolling_window`.
   - **Phase 3**: Optional `@cowboy/automation-sdk` TS DSL compiling to `cowboy.automation/v1` JSON IR + event triggers.

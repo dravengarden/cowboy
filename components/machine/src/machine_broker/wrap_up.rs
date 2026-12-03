@@ -208,8 +208,11 @@ pub(super) fn spawn_core_command_loop(
             }
             let broker = Arc::clone(&broker);
             let _ = tokio::spawn(super::COMMAND_LEASE.scope(lease, async move {
+                let ensure_seq = guard.ensure_seq;
                 let _guard = guard;
-                super::handle_core_command(&broker, command).await
+                super::ENSURE_INGRESS_SEQ
+                    .scope(ensure_seq, super::handle_core_command(&broker, command))
+                    .await
             }))
             .await;
         }
@@ -253,7 +256,13 @@ pub(super) fn enqueue_leased_core_command(
             } => Some((session_id.clone(), command_id.clone())),
             _ => None,
         };
+        let ensure_seq = matches!(
+            command,
+            crate::runtime_wire::CoreCommand::EnsureSession { .. }
+        )
+        .then(|| broker.next_ensure_seq());
         let mut guard = broker.enter_pending_core_command(command.session_id().map(str::to_owned));
+        guard.ensure_seq = ensure_seq;
         if let Some((sid, cid)) = prompt_key {
             let mut dispatched = broker.dispatched_prompts.lock();
             dispatched.inc_core_queue(&sid, &cid);
@@ -263,7 +272,9 @@ pub(super) fn enqueue_leased_core_command(
         match command_tx.try_send((lease, command, guard)) {
             Ok(()) => None,
             Err(mpsc::error::TrySendError::Full((_, command, guard))) => {
+                let overflow_ensure_seq = guard.ensure_seq;
                 drop(guard);
+                broker.fence_overflow_adopt_declaration(&command, overflow_ensure_seq);
                 let is_prompt = matches!(command, crate::runtime_wire::CoreCommand::Prompt { .. });
                 let Some((session_id, command_id)) =
                     super::core_overflow::overflow_refusal(&command)
@@ -399,23 +410,6 @@ impl super::Broker {
         welcome
     }
 
-    pub(super) fn attach_worker_wrap_up(
-        &self,
-        session_id: &str,
-        connection_id: u64,
-        protocol: u16,
-        hint_tx: mpsc::Sender<Frame>,
-        diag_reply_tx: mpsc::Sender<Frame>,
-    ) {
-        if let Some(worker) = self.workers.lock().get_mut(session_id)
-            && worker.connection_id == connection_id
-        {
-            worker.negotiated_protocol = protocol;
-            worker.hint_tx = Some(hint_tx);
-            worker.diag_reply_tx = Some(diag_reply_tx);
-        }
-    }
-
     pub(super) fn sanitize_snapshot_for_controller_protocols(
         &self,
         worker: &mut WorkerSnapshot,
@@ -459,6 +453,7 @@ impl super::Broker {
             broker: Arc::clone(self),
             session_id,
             core_prompt: None,
+            ensure_seq: None,
         }
     }
 
@@ -836,6 +831,17 @@ impl DispatchedPrompts {
             rec.turn_id = Some(tid.to_owned());
         }
     }
+    pub(super) fn has_unacked_for_epoch(&self, session_id: &str, epoch: &str) -> bool {
+        self.count_unacked_for_epoch(session_id, epoch) > 0
+    }
+
+    pub(super) fn count_unacked_for_epoch(&self, session_id: &str, epoch: &str) -> u64 {
+        self.entries
+            .iter()
+            .filter(|((s, _), r)| s == session_id && !r.acked && r.epoch.as_deref() == Some(epoch))
+            .count() as u64
+    }
+
     pub(super) fn mark_acked_by_turn(&mut self, session_id: &str, epoch: &str, turn_id: &str) {
         for ((sid, _), rec) in &mut self.entries {
             if sid == session_id
@@ -1538,6 +1544,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: None,
@@ -1942,6 +1949,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2120,6 +2129,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2317,6 +2328,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2402,6 +2415,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2464,6 +2479,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2617,6 +2634,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2772,6 +2791,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -2963,6 +2984,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );
@@ -3071,6 +3094,8 @@ mod tests {
                 diag_reply_tx: None,
                 last_hinted_target: None,
                 crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
                 peer_pid: None,
             },
         );

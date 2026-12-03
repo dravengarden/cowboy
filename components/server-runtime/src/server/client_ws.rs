@@ -233,7 +233,8 @@ pub fn project_outbound(
         Outbound::SessionRemoved { .. } => principal.sees_every_session().then_some(message),
         Outbound::Snapshot { ref session_id, .. }
         | Outbound::ConfigOptions { ref session_id, .. }
-        | Outbound::CallApproval { ref session_id, .. } => {
+        | Outbound::CallApproval { ref session_id, .. }
+        | Outbound::SwarmUpdated { ref session_id, .. } => {
             session_is_visible(hub, principal, session_id).then_some(message)
         }
         Outbound::Event { ref envelope } => {

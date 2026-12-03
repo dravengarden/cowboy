@@ -55,6 +55,48 @@ pub trait AgentSink: Send + Sync + 'static {
         _meta: Option<&serde_json::Map<String, serde_json::Value>>,
     ) {
     }
+    /// Read-only check of turn admission (workspace + uncertainty sequence)
+    /// without mutating ledger state or emitting `TurnStarted`.
+    fn check_turn_admission(
+        &self,
+        _session_id: &str,
+        _acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Optional completion watch for a prior turn whose async execution-ledger
+    /// settlement has not yet emitted `TurnEnded`.
+    fn prior_turn_settlement(
+        &self,
+        _session_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+    /// Retire an accepted prompt command that settled before `begin_turn`
+    /// (for example, pre-start cancellation or configuration rejection).
+    fn retire_unstarted_prompt(&self, _session_id: &str, _command_id: Option<&str>) {}
+    /// Atomically open `turn_id` in the execution ledger and emit `TurnStarted`
+    /// once `prompt_lock` is acquired and recycle checks pass.
+    fn begin_turn(
+        &self,
+        _session_id: &str,
+        _turn_id: &str,
+        _command_id: &str,
+        _acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Publish turn completion bound explicitly to `turn_id` rather than reading
+    /// mutable shared snapshot state.
+    fn end_turn(
+        &self,
+        session_id: &str,
+        _turn_id: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        self.push(session_id, Event::TurnEnd { usage, stop_reason });
+    }
     fn set_status(&self, session_id: &str, status: Status, detail: Option<String>);
     fn push(&self, session_id: &str, event: Event);
     fn push_tagged(&self, session_id: &str, event: Event, cmid: Option<String>);
@@ -126,4 +168,16 @@ pub trait AgentSink: Send + Sync + 'static {
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
     );
+    /// Return an accepted prompt carrying its exact `WorkerCommand::Prompt`
+    /// `command_id` so reverse-order salvage preserves each prompt's identity.
+    fn requeue_prompt_with_command_id(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        _command_id: Option<String>,
+    ) {
+        self.requeue_prompt(session_id, text, content, cmid);
+    }
 }

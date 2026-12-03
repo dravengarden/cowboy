@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=2bcb9ad56372fcd4dd9b3ede8860a514d708cd71";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=a3c41f41f67ae7fd3808117936d3b2eaa207feb3";
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
@@ -375,6 +375,7 @@
         ./worker-generation.txt
         ./src/acp.rs
         ./src/acp_model_usage.rs
+        ./src/acp_prompt_finish.rs
         ./src/acp_subagent_routing.rs
         ./src/acp_process.rs
         ./src/acp_subagents.rs

@@ -1,6 +1,6 @@
 //! Machine-side Cowboy Automations execution staging, Device `[automations]`
 //! opt-in enforcement, CoW state checkpoints, stop fencing, and crash
-//! reconciliation (Machine Protocol 59+, `docs/automations.md` §2).
+//! reconciliation (Machine Protocol 60+, `docs/automations.md` §2).
 
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;

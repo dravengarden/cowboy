@@ -44,9 +44,17 @@ impl Broker {
         if session.mcp_plan.is_some() {
             super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
         }
+        anyhow::ensure!(
+            !(session.subagent_policy.is_some() && session.swarm_policy.is_some()),
+            "session cannot carry both subagent_policy and swarm_policy"
+        );
         if let Some(policy) = &session.subagent_policy {
             policy.validate().map_err(anyhow::Error::msg)?;
             super::mcp_launch::ensure_worker_accepts_subagent_policy(&worker).await?;
+        }
+        if let Some(policy) = &session.swarm_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            super::mcp_launch::ensure_worker_accepts_swarm_policy(&worker).await?;
         }
         if requires_managed_resume_worker(
             session,
@@ -83,6 +91,12 @@ impl Broker {
             policy.validate().map_err(anyhow::Error::msg)?;
             command
                 .arg("--subagent-policy")
+                .arg(serde_json::to_string(policy)?);
+        }
+        if let Some(policy) = &session.swarm_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            command
+                .arg("--swarm-policy")
                 .arg(serde_json::to_string(policy)?);
         }
         Ok(())

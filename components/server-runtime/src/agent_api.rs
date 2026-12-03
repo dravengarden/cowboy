@@ -82,6 +82,9 @@ pub const READ_OPERATIONS: &[&str] = &[
     "automations.runs",
     "automations.run_detail",
     "automations.triage",
+    "swarm.status",
+    "swarm.models",
+    "swarm.read",
     "preferences.schema",
     "preferences.get",
     "superagent.catalog",
@@ -130,6 +133,18 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "automations.run_now",
     "automations.mark_seen",
     "automations.report_outcome",
+    "swarm.read",
+    "swarm.add",
+    "swarm.post",
+    "swarm.claim",
+    "swarm.complete_task",
+    "swarm.model",
+    "swarm.kill",
+    "swarm.stop",
+    "swarm.resume",
+    "swarm.title",
+    "swarm.plan",
+    "swarm.close",
     "preferences.update",
     "superagent.follow_up",
     "superagent.propose",
@@ -419,12 +434,16 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "automations" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,AUTOMATIONS_SDK,AUTOMATIONS_TYPES].concat())}),
         ),
+        "swarm" => {
+            Some(json!({"api":API_VERSION,"types":([SDK_HEADER,SWARM_SDK,SWARM_TYPES].concat())}))
+        }
         "actions" | "review" | "receipts" => Some(
             // Account and preference actions live in their own topics; embedding
             // them here more than tripled the most common review discovery.
             json!({"api":API_VERSION,"types":ACTION_SDK,
                 "commands":"help(\"commands\")",
                 "subagents":"help(\"subagents\")",
+                "swarm":"help(\"swarm\")",
                 "preferences":"preferences.update: cowboy_read({help:\"preferences\"})",
                 "accounts":"accounts.* actions and logins: cowboy_read({help:\"accounts\"})"}),
         ),
@@ -615,46 +634,31 @@ export type Selected = {page:{path:string;kind:string;data:unknown;range:{offset
 // Objects/arrays: offset/limit, default50/max200 entries; strings: offset/chars, default1000/max4000 Unicode scalars.
 // selection_too_large -> deeper path or describe:true (32KiB/page). Live pages; no implicit refresh.
 "#,
-MACHINES_SDK: r#"
-export interface Cowboy {
-  machines: {
-    list(q?:{after?:string;limit?:number}):Promise<{machines:{id:string;name:string;status:string;connected:boolean;schedulable:boolean;health:unknown;capacity:unknown;active_sessions:number;resources:unknown;plugins:number;workspaces:number}[];next:string|null}>; // ID order, default20/max100
-    read(id:string, q?:Selection & {section?:"resources"|"plugins"|"workspaces"|"capabilities"}):Promise<Selected>;
-  };
-}
-// active_sessions counts workers, not saved history. Resource observations include timestamps; absence is unknown.
+MACHINES_SDK: r#"export interface Cowboy{machines: {list(q?:{after?:string;limit?:number}):Promise<{machines:{id:string;name:string;status:string;connected:boolean;schedulable:boolean;health:unknown;capacity:unknown;active_sessions:number;resources:unknown;plugins:number;workspaces:number}[];next:string|null}>;//ID order,default20/max100
+read(id:string,q?:Selection&{section?:"resources"|"plugins"|"workspaces"|"capabilities"}):Promise<Selected>}}
+// active_sessions=workers, not saved history. Resource observations carry timestamps; absence=unknown.
 "#,
-CONFIGURATION_SDK: r#"
-export interface Cowboy {
-  configuration: {
-    schema(scope:"service"|"device", q?:Selection):Promise<Selected>; // typed TOML registry, defaults/constraints/reload classes
-    read(scope:"service"|"session"|"tools"|"mcp", q?:Selection & {session_id?:string}):Promise<Selected & {revision:string}>;
-  };
-}
-// service: effective config-file fields + sources/reload classes. session: exact Provider options and DB preferences.
-// tools: effective Tools policy. mcp: bindings and policy/launch/worker/runtime readiness. Same-owner sessions only.
-// This read does not wake a worker. Discover preferences for existing scoped writes; never edit raw settings keys.
+CONFIGURATION_SDK: r#"export interface Cowboy{configuration: {schema(scope:"service"|"device",q?:Selection):Promise<Selected>;//TOML registry,defaults/constraints/reload
+read(scope:"service"|"session"|"tools"|"mcp",q?:Selection&{session_id?:string}):Promise<Selected&{revision:string}>}}
+// service: config-file fields+sources. session: Provider options+DB prefs. tools: Tools policy. mcp: bindings+readiness.
+// Same-owner sessions only; no worker wake. Discover preferences for writes; never edit raw settings keys.
 "#,
-DOCUMENTS_SDK: r#"
-export type DocumentMeta = {id:string;kind:"document"|"folder";title:string;parent_id:string|null;
-  revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
-export type Document = DocumentMeta & {body:string;attachments:number;range:TextRange};
-export interface Cowboy {
-  documents: { // owner's Drafts; id order; last id resumes, default50/max200
-    list(q?: {after?: string; limit?: number; include_deleted?: boolean}):Promise<DocumentMeta[]>;
-    read(id: string, q?: TextWindow & {include_deleted?: boolean}):Promise<Document>;
-  };
-}
-// Text pages carry body_revision: restart if it changes between reads.
-// page_required: pass {limit:50}; an unpaged list above 50 fails instead of truncating.
+DOCUMENTS_SDK: r#"export type DocumentMeta={id:string;kind:"document"|"folder";title:string;parent_id:string|null;revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
+export type Document=DocumentMeta&{body:string;attachments:number;range:TextRange};
+export interface Cowboy{documents: {//owner's Drafts;id order;last id resumes,default50/max200
+list(q?:{after?:string;limit?:number;include_deleted?:boolean}):Promise<DocumentMeta[]>;
+read(id:string,q?:TextWindow&{include_deleted?:boolean}):Promise<Document>}}
+// Text pages carry body_revision: restart if changed. page_required: pass {limit:50}; unpaged >50 fails.
 "#,
-WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?):any;read(id:string,q?:TextWindow):any}}//help("widgets")
+WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
-COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?):any;read(id:string,q?):any}}//help("commands")
+COMMANDS_SDK: r#"export interface Cowboy{commands: {list(q?:any):CodeP;read(id:string,q?:any):CodeP}}//help("commands")
 "#,
-SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():any;read(id:string):any}}//help("subagents")
+SUBAGENTS_SDK: r#"export interface Cowboy{subagents: {list():CodeP;read(id:string):CodeP}}//help("subagents")
 "#,
-AUTOMATIONS_SDK: r#"export interface Cowboy{automations: {list(q?):any;get(i):any;runs(i,q?):any;run_detail(i):any;triage(q?):any}}
+AUTOMATIONS_SDK: r#"export interface Cowboy{automations: {list(q?:any):CodeP;get(i:string,q?:any):CodeP;runs(i:string,q?:any):CodeP;run_detail(i:string):CodeP;triage(q?:any):CodeP}}//help("automations")
+"#,
+SWARM_SDK: r#"export interface Cowboy{swarm: {status():CodeP;models():CodeP;read(q?:any):CodeP}}//help("swarm")
 "#,
 CODE_SDK: r#"type CodeP=Promise<unknown>;export interface Cowboy{code: {search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP;checks():CodeP}}//help("code")
 "#,
@@ -707,6 +711,21 @@ export type DurableSubagent = {subagent_id:string;child_session_id:string;type_n
   active_turn_seq:number;report:string|null;error:string|null;created_at_ms:number;updated_at_ms:number};
 // Read-only: cowboy.subagents.list() -> {subagents:DurableSubagent[]}; cowboy.subagents.read(subagent_id) -> DurableSubagent.
 // Actions via cowboy_execute: subagents.{define,start,send,read,stop,kill}.
+"#;
+
+/// Complete `swarm` declarations and action signatures; discovered on demand.
+const SWARM_TYPES: &str = r#"
+// Read-only (side-effect-free): cowboy.swarm.status(), cowboy.swarm.models(), cowboy.swarm.read({channel?,since?,limit?}).
+// Actions via cowboy_execute:
+// - swarm.read (no operation): {channel?,since?,limit?,peek?} -> advances read cursors contiguously unless peek:true.
+// - swarm.add (operation): {name,brief,workspace?:"inherit"|"share"|"branch",n?,tasks?,model?,fork?,channel?,enable_write_tools?,enable_mcp_tools?}.
+// - swarm.post (operation): {channel?,body,mentions?,screenshot?}.
+// - swarm.claim (no operation): {channel?}.
+// - swarm.complete_task (no operation): {task_id,summary?}.
+// - swarm.model (operation): {name?,model}.
+// - swarm.kill (operation): {name}.
+// - swarm.stop / swarm.resume (operation, coordinator only): {name}.
+// - swarm.title / swarm.plan / swarm.close (operation, coordinator only).
 "#;
 
 /// Detailed preference results are discovered only by callers using this domain.

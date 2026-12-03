@@ -12,6 +12,10 @@ pub(super) struct PendingCoreCommandGuard {
     /// Prompt `(session_id, command_id)` counted in `queued_core_prompts`
     /// through routing/discard until this guard drops (R7-M2).
     pub(super) core_prompt: Option<(String, String)>,
+    /// Monotonic ingress sequence for `CoreCommand::EnsureSession`, used to
+    /// prevent an earlier queued declaration from clearing a later
+    /// overflowed adopt-only declaration's fence (R2-H5).
+    pub(super) ensure_seq: Option<u64>,
 }
 
 impl Drop for PendingCoreCommandGuard {
@@ -788,6 +792,8 @@ pub(super) fn new_registered_peer(
         last_hinted_target: None,
         crashed_drain_fenced: false,
         peer_pid: None,
+        pending_prompt_watermark_seq: 0,
+        validated_terminal_detail: None,
     }
 }
 
@@ -1520,6 +1526,7 @@ mod account_fence_tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             },
         );
         assert!(
@@ -1612,6 +1619,7 @@ mod account_fence_tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker.ensure_session(launch).await;
         assert!(
@@ -1695,6 +1703,7 @@ mod account_fence_tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         // R4-F9: A binding-less non-unlaunched exit receipt must fail closed.
         let mut legacy_decl = dormant.clone();
@@ -1856,6 +1865,7 @@ mod account_fence_tests {
             mcp_plan: None,
             native_fork: None,
             subagent_policy: None,
+            swarm_policy: None,
         };
         broker
             .sessions

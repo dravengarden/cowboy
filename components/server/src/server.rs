@@ -466,6 +466,12 @@ async fn serve_axum(
                 state.shutdown.clone(),
             ),
         ),
+        tokio::spawn(
+            cowboy_server_runtime::server::swarms::reconcile::run_reconciler(
+                Arc::clone(&state),
+                state.shutdown.clone(),
+            ),
+        ),
     ];
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(

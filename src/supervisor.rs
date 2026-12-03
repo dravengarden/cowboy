@@ -538,6 +538,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
         });
         Ok(())
     }
@@ -551,11 +552,12 @@ impl Supervisor {
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
         if self.hub.is_managed_child(session_id)
-            || self.hub.is_subagent_child(session_id)
+            || self.hub.is_orchestrated_child(session_id)
             || self.hub.is_automation_run(session_id)
         {
             return Err(
-                "managed, subagent, and automation run conversations do not accept steering".into(),
+                "managed, subagent, swarm, and automation run conversations do not accept steering"
+                    .into(),
             );
         }
         if self.hub.clear_pending(session_id) {
@@ -668,7 +670,6 @@ impl Supervisor {
         admission.map(|admit| admit(session_id)).transpose()
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_lines)]
     pub fn send_traced_after_execution_recovery(
         &self,
@@ -1057,6 +1058,7 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
         })
     }
 
@@ -1339,6 +1341,10 @@ impl Supervisor {
             .behavior
             .ok_or_else(|| "missing signed Provider behavior".to_owned())?;
         let mut launch = self.start_session(&expected.id)?;
+        // R3-H4: install the runtime reset fence BEFORE begin_provider_reload
+        // publishes the target release in Hub so no live worker snapshot can
+        // race into restart recovery in the interval.
+        let reload_fence = runtime.begin_reload_fence(&expected.id);
         self.hub.begin_provider_reload(
             expected,
             generation.version,
@@ -1353,6 +1359,7 @@ impl Supervisor {
             .clone_into(&mut launch.provider_generation_digest);
         launch.provider_behavior = Some(behavior.clone());
         runtime.reset(launch);
+        reload_fence.disarm();
         Ok(())
     }
 
@@ -1546,6 +1553,7 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),

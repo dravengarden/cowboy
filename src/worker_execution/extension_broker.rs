@@ -114,6 +114,8 @@ struct Discovery {
     durable_subagents: bool,
     /// True when the `cowboy` MCP server advertised worktree-capable durable subagents.
     subagent_worktrees: bool,
+    /// True when the `cowboy` MCP server advertised Stage 3 Cowboy-hosted Swarm support.
+    cowboy_swarm: bool,
     /// Bounded copy of `cowboy` MCP `capabilities.experimental` (<= 16 entries, <= 4 KiB).
     experimental: Option<serde_json::Map<String, Value>>,
     /// Set when a required server failed: the session must not start.
@@ -127,6 +129,7 @@ struct ServerInit {
     orchestrator_accepted: bool,
     durable_subagents: bool,
     subagent_worktrees: bool,
+    cowboy_swarm: bool,
     experimental: Option<serde_json::Map<String, Value>>,
 }
 
@@ -418,6 +421,9 @@ impl Broker {
                         if init.subagent_worktrees {
                             discovery.subagent_worktrees = true;
                         }
+                        if init.cowboy_swarm {
+                            discovery.cowboy_swarm = true;
+                        }
                         if init.experimental.is_some() {
                             discovery.experimental = init.experimental;
                         }
@@ -510,6 +516,7 @@ impl Broker {
                     "orchestratorAccepted": false,
                     "durableSubagents": false,
                     "subagentWorktrees": false,
+                    "cowboySwarm": false,
                 },
             }});
         }
@@ -521,23 +528,39 @@ impl Broker {
             .get("ackProtocol")
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let user_found = if ack_protocol >= 1 && client.binding.managed.is_none() {
+        let swarm_policy = client.swarm_policy();
+        let allow_user_mcp = swarm_policy.is_none_or(|policy| policy.enable_mcp_tools);
+        let user_found = if ack_protocol >= 1 && client.binding.managed.is_none() && allow_user_mcp
+        {
             self.discover_user_mcp_cached(client, &found).await
         } else {
             UserDiscovery::default()
         };
         let is_tier_b_child = client.subagent_policy().is_some();
+        let is_swarm_worker = swarm_policy.is_some();
+        let is_orchestrated_child = is_tier_b_child || is_swarm_worker;
         let tools: Vec<Value> = found
             .tools
             .iter()
             .chain(user_found.tools.iter())
             .filter(|tool| {
-                !is_tier_b_child
-                    || super::read_only_gate::is_child_allowed_extension_tool(
+                if let Some(swarm) = swarm_policy {
+                    super::read_only_gate::is_swarm_worker_allowed_list_tool(
+                        &tool.server,
+                        &tool.original,
+                        matches!(tool.route, Route::Memory),
+                        matches!(tool.route, Route::UserServer(_)),
+                        swarm.enable_mcp_tools,
+                    )
+                } else if is_tier_b_child {
+                    super::read_only_gate::is_child_allowed_extension_tool(
                         &tool.server,
                         &tool.original,
                         matches!(tool.route, Route::Memory),
                     )
+                } else {
+                    true
+                }
             })
             .map(|tool| {
                 json!({
@@ -556,18 +579,19 @@ impl Broker {
             .map(String::as_str)
             .collect();
         let mut capabilities = json!({
-            "backgroundCommands": !is_tier_b_child && found.background_commands,
-            "orchestratorAccepted": !is_tier_b_child && found.orchestrator_accepted,
-            "durableSubagents": !is_tier_b_child && found.durable_subagents,
-            "subagentWorktrees": !is_tier_b_child && found.subagent_worktrees,
+            "backgroundCommands": !is_orchestrated_child && found.background_commands,
+            "orchestratorAccepted": !is_orchestrated_child && found.orchestrator_accepted,
+            "durableSubagents": !is_orchestrated_child && found.durable_subagents,
+            "subagentWorktrees": !is_orchestrated_child && found.subagent_worktrees,
+            "cowboySwarm": !is_orchestrated_child && found.cowboy_swarm,
         });
-        if !is_tier_b_child && let Some(experimental) = &found.experimental {
+        if !is_orchestrated_child && let Some(experimental) = &found.experimental {
             capabilities["experimental"] = Value::Object(experimental.clone());
         }
         json!({"result": {
             "tools": tools,
             "instructions": instructions.join("\n\n"),
-            "guidance": if is_tier_b_child { Vec::<String>::new() } else { self.guidance.clone() },
+            "guidance": if is_orchestrated_child { Vec::<String>::new() } else { self.guidance.clone() },
             "capabilities": capabilities,
         }})
     }
@@ -630,26 +654,14 @@ impl Broker {
         let Some(tool) = tool else {
             return (refused("unknown extension tool"), None, AckState::None);
         };
-        let is_child_channel = client.subagent_policy().is_some()
-            || params.get("channelKind").and_then(Value::as_str) == Some("subagent");
-        if is_child_channel
-            && !super::read_only_gate::is_child_allowed_extension_tool(
-                &tool.server,
-                &tool.original,
-                matches!(tool.route, Route::Memory),
-            )
-        {
-            return (
-                refused("subagent channel is not permitted to call this extension tool"),
-                None,
-                AckState::None,
-            );
-        }
         let arguments = params
             .get("arguments")
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if let Some(err) = check_child_tool_policy(client, &tool, params, &arguments) {
+            return (refused(err), None, AckState::None);
+        }
 
         if let Route::UserServer(index) = tool.route {
             return self
@@ -722,6 +734,39 @@ impl Broker {
         let guard = ledger.guard_call(admitted);
         (reply, Some(guard), ack)
     }
+}
+
+fn check_child_tool_policy(
+    client: &Client,
+    tool: &Tool,
+    params: &Value,
+    arguments: &Value,
+) -> Option<&'static str> {
+    if let Some(swarm) = client.swarm_policy() {
+        if !super::read_only_gate::is_swarm_worker_allowed_call(
+            &tool.server,
+            &tool.original,
+            matches!(tool.route, Route::Memory),
+            matches!(tool.route, Route::UserServer(_)),
+            swarm,
+            arguments,
+        ) {
+            return Some("swarm worker is not permitted to call this extension tool or action");
+        }
+        return None;
+    }
+    let is_child_channel = client.subagent_policy().is_some()
+        || params.get("channelKind").and_then(Value::as_str) == Some("subagent");
+    if is_child_channel
+        && !super::read_only_gate::is_child_allowed_extension_tool(
+            &tool.server,
+            &tool.original,
+            matches!(tool.route, Route::Memory),
+        )
+    {
+        return Some("subagent channel is not permitted to call this extension tool");
+    }
+    None
 }
 
 fn add_tools(
@@ -878,6 +923,10 @@ impl Server {
             .pointer("/capabilities/experimental/cowboySubagents/worktrees")
             .and_then(Value::as_bool)
             == Some(true);
+        let cowboy_swarm = ready
+            .pointer("/capabilities/experimental/cowboySwarm/enabled")
+            .and_then(Value::as_bool)
+            == Some(true);
         let experimental = bounded_experimental(&ready);
         let tools = listed
             .get("tools")
@@ -891,6 +940,7 @@ impl Server {
             orchestrator_accepted,
             durable_subagents,
             subagent_worktrees,
+            cowboy_swarm,
             experimental,
         })
     }

@@ -1995,6 +1995,7 @@ impl Bridge {
             | Outbound::Usage { .. }
             | Outbound::AccountUsageChanged { .. }
             | Outbound::CallApproval { .. }
+            | Outbound::SwarmUpdated { .. }
             | Outbound::Settings { .. } => {}
         }
         Ok(())
@@ -2427,6 +2428,7 @@ fn apply_bootstrap_outbound(state: &Arc<Mutex<BridgeState>>, outbound: Outbound)
         | Outbound::Usage { .. }
         | Outbound::AccountUsageChanged { .. }
         | Outbound::CallApproval { .. }
+        | Outbound::SwarmUpdated { .. }
         | Outbound::CommandResult { .. }
         | Outbound::Error { .. } => {}
     }
@@ -2907,6 +2909,11 @@ mod tests {
             system: false,
             subagent_parent_id: None,
             subagent_policy: None,
+            swarm_id: None,
+            swarm_coordinator_id: None,
+            swarm_member_id: None,
+            swarm_member_name: None,
+            swarm_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

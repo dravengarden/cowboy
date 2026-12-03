@@ -1,6 +1,47 @@
 //! Provider generation pins on sessions: auth recovery, dormant and workerless repins, missing generations, native bindings, reloads and release reconciliation.
 
+mod reload_rollback;
+
 use super::*;
+pub(super) use reload_rollback::ProviderReloadRollbackSlot;
+pub(crate) use reload_rollback::{
+    CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
+    ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
+};
+use reload_rollback::{ProviderReloadRollback, ReloadDispatchPhase, rollback_setting_key};
+
+/// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
+/// so it stays beside the Hub rather than on the session record in `model`.
+pub(crate) trait ProviderReleaseTransition {
+    fn require_provider_release_transition(
+        &self,
+        version: &str,
+        digest: &str,
+        carry: Option<&NamedReleaseCarry>,
+    ) -> Result<(), String>;
+}
+
+impl ProviderReleaseTransition for SessionMeta {
+    fn require_provider_release_transition(
+        &self,
+        version: &str,
+        digest: &str,
+        carry: Option<&NamedReleaseCarry>,
+    ) -> Result<(), String> {
+        if !self.provider_account_id.is_default()
+            && (self.provider_version != version || self.provider_generation_digest != digest)
+            && !carry.is_some_and(|carry| {
+                carry.session_id == self.id
+                    && self.provider_auth_generation == Some(carry.auth_generation)
+                    && carry.version == version
+                    && carry.digest == digest
+            })
+        {
+            return Err("named account release change requires a verified login transition".into());
+        }
+        Ok(())
+    }
+}
 
 fn update_failure_key(machine_id: &str, provider: &str, digest: &str) -> String {
     format!(
@@ -282,6 +323,7 @@ impl Hub {
             session.provider_generation_missing = false;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
         }
+        self.clear_provider_reload_rollback(&expected.id);
         self.broadcast_session(&expected.id);
         Ok(())
     }
@@ -357,10 +399,12 @@ impl Hub {
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
             session.meta.clone()
         };
+        self.clear_provider_reload_rollback(&expected.id);
         if let Some(tx) = self.inner.store_tx.as_ref() {
             let _ = tx.send(StoreWrite::ReloadProvider(Box::new(meta)));
         }
         self.broadcast_session(&expected.id);
+        self.rebroadcast_config_options(&expected.id);
         Ok(())
     }
 
@@ -376,89 +420,95 @@ impl Hub {
         automatic: bool,
         carry: Option<&NamedReleaseCarry>,
     ) -> Result<(), String> {
-        let meta = {
+        let (rollback_key, rollback_value, resumes) = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
-            // Every live Provider reload (Web Reload, local Operator, automatic
-            // pass) starts a replacement worker here. A managed child serves one
-            // call on its parent's binding and has no execution recovery, so a
-            // replacement only crashes once its execution lifetime is gone.
-            if session
-                .meta
-                .execution_binding
-                .as_ref()
-                .is_some_and(|binding| binding.managed().is_some())
-            {
-                return Err(
-                    "managed child sessions keep their Provider release until they are retired"
-                        .to_owned(),
-                );
-            }
-            if session.in_flight || matches!(session.meta.status, Status::Busy | Status::Starting) {
-                return Err(
-                    "wait for the current turn to finish before loading a new Provider version"
-                        .to_owned(),
-                );
-            }
-            if session.meta.provider != expected.provider
-                || session.meta.provider_account_id != expected.provider_account_id
-                || session.meta.status != expected.status
-                || session.meta.provider_version != expected.provider_version
-                || session.meta.provider_generation_digest != expected.provider_generation_digest
-                || session.meta.provider_auth_generation != expected.provider_auth_generation
-                || session.meta.agent_session_id != expected.agent_session_id
-                || session.meta.machine_id != expected.machine_id
-                || session.meta.cwd != expected.cwd
-                || session.meta.execution_binding != expected.execution_binding
-            {
-                return Err("session changed while preparing reload; try again".to_owned());
-            }
-            if !provider_version_portable(session) {
-                return Err(
-                    "a saved native session is required to reload a new Provider version"
-                        .to_owned(),
-                );
-            }
-            // Background work lives in the worker an unattended update would
-            // replace; an explicit Reload is the user's own decision.
-            if automatic && session.meta.background_tasks > 0 {
-                return Err("session has background work in progress".to_owned());
-            }
-            session
-                .meta
-                .require_provider_release_transition(version, digest, carry)?;
-            if session.meta.execution_binding.is_some() {
-                let mut candidate = session.meta.clone();
-                candidate.provider_version = version.to_owned();
-                candidate.provider_generation_digest = digest.to_owned();
-                candidate.provider_behavior = Some(behavior.clone());
-                candidate.require_runtime_launch()?;
-            }
-            session.meta.provider_update = Some(ProviderUpdate {
+            validate_provider_reload_session(
+                session, expected, version, digest, behavior, automatic, carry,
+            )?;
+            let rollback = ProviderReloadRollback {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                version: session.meta.provider_version.clone(),
+                digest: session.meta.provider_generation_digest.clone(),
+                behavior: session.meta.provider_behavior.clone(),
+                target_version: version.to_owned(),
+                target_digest: digest.to_owned(),
+                phase: ReloadDispatchPhase::BeforeStopAttempt,
+                stop_command_id: None,
+            };
+            let rollback_key = rollback_setting_key(&expected.id);
+            let rollback_value = serde_json::to_value(&rollback)
+                .map_err(|error| format!("serializing Provider reload rollback: {error}"))?;
+            let mut candidate = session.meta.clone();
+            candidate.provider_update = Some(ProviderUpdate {
                 from: session.meta.provider_version.clone(),
                 to: version.to_owned(),
                 automatic,
                 started_at_ms: now_ms(),
             });
-            session.meta.provider_version = version.to_owned();
-            session.meta.provider_generation_digest = digest.to_owned();
-            session.meta.provider_behavior = Some(behavior.clone());
-            session.config_previews.initial = None;
+            candidate.provider_version = version.to_owned();
+            candidate.provider_generation_digest = digest.to_owned();
+            candidate.provider_behavior = Some(behavior.clone());
             // Auth generation owns the native runtime home. Never replace it
             // with the active installation's credential generation here.
-            session.meta.status = Status::Starting;
+            candidate.status = Status::Starting;
+            let (commit_ack, commit_confirmed) = if let Some(tx) = self.inner.store_tx.as_ref() {
+                let (ack_id, rx) = self.inner.store_acks.allocate();
+                // Commit the rollback intent and target release pin in ONE
+                // acknowledged store transaction BEFORE mutating Hub so the
+                // target release can never persist without recovery evidence
+                // under queue pressure (R2-H7).
+                let sent = tx.send(StoreWrite::ReloadProviderWithRollback {
+                    meta: Box::new(candidate.clone()),
+                    rollback_key: rollback_key.clone(),
+                    rollback_value: rollback_value.clone(),
+                    ack_id: Some(ack_id),
+                });
+                if !sent {
+                    self.inner.store_acks.cancel(ack_id);
+                    return Err(
+                        "session persistence queue is temporarily full; retry reload".to_owned(),
+                    );
+                }
+                (Some(Arc::new(tokio::sync::Mutex::new(Some(rx)))), false)
+            } else {
+                (None, true)
+            };
+            session.meta = candidate;
+            session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.inner.provider_reload_rollbacks.lock().insert(
+                expected.id.clone(),
+                ProviderReloadRollbackSlot {
+                    rollback,
+                    restored: false,
+                    in_flight: false,
+                    uncertain: false,
+                    commit_ack,
+                    commit_confirmed,
+                    commit_failed: None,
+                    commit_unknown: None,
+                    commit_wake_spawned: false,
+                    stop_attempt_ack: None,
+                    stop_attempt_confirmed: None,
+                    stop_attempt_wake_spawned: false,
+                },
+            );
             (
-                session.meta.clone(),
+                rollback_key,
+                rollback_value,
                 current_context_has_user_message(session),
             )
         };
-        let (meta, resumes) = meta;
-        if let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::ReloadProvider(Box::new(meta)));
-        }
+        // Mirror the rollback setting into Hub's in-memory settings cache
+        // without enqueuing a second PutSetting (persistence rides inside the
+        // atomic ReloadProviderWithRollback transaction above).
+        self.inner
+            .settings
+            .lock()
+            .insert(rollback_key, rollback_value);
         self.push(
             &expected.id,
             Event::Lifecycle {
@@ -489,7 +539,10 @@ impl Hub {
     /// the session's bound execution/provider tuple.
     pub fn matches_runtime_snapshot_binding(&self, worker: &WorkerSnapshot) -> bool {
         !self.session_info(&worker.session_id).is_some_and(|info| {
-            (info.meta.execution_binding.is_some() || !info.meta.provider_account_id.is_default())
+            let enforce_binding = info.meta.execution_binding.is_some()
+                || !info.meta.provider_account_id.is_default()
+                || self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &info.meta);
+            enforce_binding
                 && !worker.launch.as_ref().is_some_and(|launch| {
                     launch.execution_binding == info.meta.execution_binding
                         && launch.provider == info.meta.provider
@@ -529,6 +582,13 @@ impl Hub {
             let Some(session) = sessions.get_mut(&worker.session_id) else {
                 return;
             };
+            // R3-H5: apply the durable StopAttempted / uncertain rollback phase
+            // fence to default-account reconciliation as well so a still-live
+            // old worker never rewrites the pin while Machine may already be
+            // processing the reset.
+            if self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &session.meta) {
+                return;
+            }
             if session.meta.provider != launch.provider
                 || session.meta.provider_account_id != launch.provider_account_id
                 || session
@@ -563,8 +623,24 @@ impl Hub {
                 .meta
                 .provider_behavior
                 .clone_from(&launch.provider_behavior);
-            session.meta.clone()
+            let abandoned_update = session.meta.provider_update.take();
+            (session.meta.clone(), abandoned_update)
         };
+        let (reconciled, abandoned_update) = reconciled;
+        self.clear_provider_reload_rollback(&worker.session_id);
+        if let Some(update) = abandoned_update {
+            let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
+            tracing::warn!(
+                session = %worker.session_id,
+                machine = %reconciled.machine_id,
+                from = %update.from,
+                to = %update.to,
+                automatic = update.automatic,
+                elapsed_ms,
+                reconciled_version = %reconciled.provider_version,
+                "Provider update abandoned after reconciling surviving worker"
+            );
+        }
         tracing::warn!(session = %worker.session_id, version = %reconciled.provider_version,
             digest = %reconciled.provider_generation_digest,
             "reconciled interrupted Provider reload with surviving native worker");
@@ -573,4 +649,62 @@ impl Hub {
         }
         self.broadcast_session(&worker.session_id);
     }
+}
+
+fn validate_provider_reload_session(
+    session: &Session,
+    expected: &SessionMeta,
+    version: &str,
+    digest: &str,
+    behavior: &cowboy_provider_sdk::ProviderBehaviorContract,
+    automatic: bool,
+    carry: Option<&NamedReleaseCarry>,
+) -> Result<(), String> {
+    if session
+        .meta
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.managed().is_some())
+    {
+        return Err(
+            "managed child sessions keep their Provider release until they are retired".to_owned(),
+        );
+    }
+    if session.in_flight || matches!(session.meta.status, Status::Busy | Status::Starting) {
+        return Err(
+            "wait for the current turn to finish before loading a new Provider version".to_owned(),
+        );
+    }
+    if session.meta.provider != expected.provider
+        || session.meta.provider_account_id != expected.provider_account_id
+        || session.meta.status != expected.status
+        || session.meta.provider_version != expected.provider_version
+        || session.meta.provider_generation_digest != expected.provider_generation_digest
+        || session.meta.provider_auth_generation != expected.provider_auth_generation
+        || session.meta.agent_session_id != expected.agent_session_id
+        || session.meta.machine_id != expected.machine_id
+        || session.meta.cwd != expected.cwd
+        || session.meta.execution_binding != expected.execution_binding
+    {
+        return Err("session changed while preparing reload; try again".to_owned());
+    }
+    if !provider_version_portable(session) {
+        return Err(
+            "a saved native session is required to reload a new Provider version".to_owned(),
+        );
+    }
+    if automatic && session.meta.background_tasks > 0 {
+        return Err("session has background work in progress".to_owned());
+    }
+    session
+        .meta
+        .require_provider_release_transition(version, digest, carry)?;
+    if session.meta.execution_binding.is_some() {
+        let mut candidate = session.meta.clone();
+        candidate.provider_version = version.to_owned();
+        candidate.provider_generation_digest = digest.to_owned();
+        candidate.provider_behavior = Some(behavior.clone());
+        candidate.require_runtime_launch()?;
+    }
+    Ok(())
 }

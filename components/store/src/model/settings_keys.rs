@@ -114,6 +114,10 @@ pub const SESSION_CONFIG_REVERT_PREFIX: &str = "session_config_revert:";
 /// One-shot request to adopt the installed Provider release once the session
 /// is idle; the session id follows.
 pub const SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX: &str = "session_provider_update_when_idle:";
+/// Durable pre-reload release pin recorded before a cross-release Provider
+/// reload commits so a cancelled or crash-interrupted reload can safely roll
+/// back to the surviving worker; the session id follows.
+pub const SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX: &str = "session_provider_reload_rollback:";
 /// Product-neutral external Trigger run metadata; the session id follows.
 pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
 /// Deferred `call-notice:` undelivered receipts awaiting durable
@@ -123,6 +127,16 @@ pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_un
 pub const SESSION_SUBAGENT_PARENT_PREFIX: &str = "session_subagent_parent:";
 /// Trusted launch policy JSON of a durable Tier B subagent child; the child id follows.
 pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
+/// Immutable worker identity JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_IDENTITY_PREFIX: &str = "session_swarm_identity:";
+/// Trusted launch policy JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_POLICY_PREFIX: &str = "session_swarm_policy:";
+/// Durable failure/refusal hold surviving repeated clean-exit snapshots and
+/// Controller restarts; cleared only when a new attempt starts (`Starting`/`Busy`).
+pub const SESSION_FAILURE_HOLD_PREFIX: &str = "session_failure_hold:";
+/// Controller-owned in-flight prompts awaiting worker confirmation or salvage;
+/// the session id follows.
+pub const SESSION_IN_FLIGHT_PROMPTS_PREFIX: &str = "session_in_flight_prompts:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -169,8 +183,13 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+    SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
     SESSION_SUBAGENT_PARENT_PREFIX,
     SESSION_SUBAGENT_POLICY_PREFIX,
+    SESSION_SWARM_IDENTITY_PREFIX,
+    SESSION_SWARM_POLICY_PREFIX,
+    SESSION_FAILURE_HOLD_PREFIX,
+    SESSION_IN_FLIGHT_PROMPTS_PREFIX,
 ];
 
 #[must_use]
@@ -213,11 +232,16 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_TRIGGER_PREFIX,
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
             SESSION_SUBAGENT_PARENT_PREFIX,
             SESSION_SUBAGENT_POLICY_PREFIX,
+            SESSION_SWARM_IDENTITY_PREFIX,
+            SESSION_SWARM_POLICY_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -267,11 +291,16 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_MCP_BINDINGS_PREFIX}sess-1"),
         format!("{SESSION_MCP_DEFAULT_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX}sess-1"),
+        format!("{SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX}sess-1"),
         format!("{SESSION_CONFIG_REVERT_PREFIX}sess-1"),
         format!("{SESSION_TRIGGER_PREFIX}sess-1"),
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_PARENT_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_IDENTITY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
+        format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
     ]
 }
 
@@ -301,9 +330,12 @@ mod tests {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_TRIGGER_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ] {
             assert!(!is_persisted_setting_key(key), "{key}");
         }

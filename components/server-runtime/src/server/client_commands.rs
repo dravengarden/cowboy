@@ -112,6 +112,20 @@ pub fn refuse_command(
         return true;
     }
     if let Some(sid) = &session_id_for_err
+        && super::swarms::is_external_child_command_blocked(cmd)
+        && state.hub.is_orchestrated_child(sid)
+    {
+        let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";
+        if let Some(cmid) = &authored_cmid {
+            state
+                .hub
+                .command_result(sid, cmid, CommandOutcome::Rejected, message);
+        } else {
+            state.hub.broadcast_error(Some(sid.clone()), message.into());
+        }
+        return true;
+    }
+    if let Some(sid) = &session_id_for_err
         && matches!(
             cmd,
             Inbound::Prompt { .. }
@@ -325,10 +339,9 @@ pub fn submit_command(
     wrap_up_target: Option<crate::send_delivery::DeliveryTarget>,
 ) -> ControlFlow<bool, Result<(), String>> {
     ControlFlow::Continue({
-        if state.hub.is_subagent_child(&session_id) {
+        if state.hub.is_orchestrated_child(&session_id) {
             return ControlFlow::Continue(Err(
-                "durable subagent child sessions only accept prompts via subagents.start/send"
-                    .to_owned(),
+                "orchestrated child sessions do not accept direct external prompts".to_owned(),
             ));
         }
         // Only an authorized, exact session can create runtime correlation
@@ -1413,7 +1426,7 @@ pub(crate) fn refuse_move_draft_target_in(
     if info.meta.closing
         || info.meta.system
         || hub.is_managed_child(to_session)
-        || hub.is_subagent_child(to_session)
+        || hub.is_orchestrated_child(to_session)
     {
         return reject(
             CommandOutcome::Rejected,

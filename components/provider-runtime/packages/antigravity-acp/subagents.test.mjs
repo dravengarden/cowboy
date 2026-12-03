@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classify,
+  isIncompleteObservation,
+  markIncompleteObservation,
+  markObservedCatalogMiss,
+  markObservedStepFailure,
+  markSettledEndOffset,
   markTerminalStepFailure,
+  observedCatalogMissesFor,
+  observedStepFailuresFor,
   parseRecords,
+  settledEndOffsetFor,
   terminalStepFailureFor,
 } from "./evidence.mjs";
 import { Facade, renderSubagent, ToolError } from "./facade.mjs";
@@ -40,6 +48,7 @@ function unit({
   backend = () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
   subagents = { settleMs: 40, requestMs: 1000 },
   projection = async (cwd) => `PROJECTION ${cwd}`,
+  stepRetryDelaysMs = [0, 0],
 } = {}) {
   /** What the fake `agy` does besides answering every request. */
   const control = {
@@ -78,6 +87,8 @@ function unit({
         if (control.endTurnDelay && options?.cancelled) {
           await new Promise((done) => setTimeout(done, control.endTurnDelay));
         }
+        if (control.endTurnResult) return control.endTurnResult(id, options);
+        return { ok: true, unresolved: undefined };
       },
       session: (id) => ({
         turn: { id, uncertain: undefined, mark: (value) => uncertain.push([id, value]) },
@@ -106,8 +117,8 @@ function unit({
         if (control.settleDelay) {
           await new Promise((done) => setTimeout(done, control.settleDelay));
         }
-        const raw = backend(sessionId);
-        return markTerminalStepFailure(
+        const raw = backend(sessionId, cursor);
+        const result = markTerminalStepFailure(
           {
             ...raw,
             cursor,
@@ -116,6 +127,16 @@ function unit({
           },
           terminalStepFailureFor(raw),
         );
+        for (const miss of observedCatalogMissesFor(raw)) {
+          markObservedCatalogMiss(result, miss);
+        }
+        for (const stepFail of observedStepFailuresFor(raw)) {
+          markObservedStepFailure(result, stepFail);
+        }
+        const offset = settledEndOffsetFor(raw);
+        if (offset !== undefined) markSettledEndOffset(result, offset);
+        if (isIncompleteObservation(raw)) markIncompleteObservation(result);
+        return result;
       },
     },
   };
@@ -162,6 +183,7 @@ function unit({
     runtime: Promise.resolve(runtime),
     terminate: (reason) => terminated.push(reason),
     subagents,
+    stepRetryDelaysMs,
   });
   return {
     proxy,
@@ -2481,10 +2503,24 @@ test("Subagent model override allows confirmed same-quota-group models and refus
   );
 });
 
-test("a subagent terminated by a backend 404 step failure fails only the child, leaving the parent healthy", async () => {
+test("subagents decline concurrent auto-retry on shared log, fail cleanly on corroborated 404/MODEL_NOT_FOUND, and keep parent healthy", async () => {
   const log404 =
     "E1201 14:15:17.817513 24675 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const logOk =
+    "I1201 14:16:00.000000 24675 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x2 ResponseID: R2";
+  const warn404 = {
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "text",
+      text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
+    },
+  };
+
+  // 1. Even when a child emits a 404 warning matching the shared log (or prose
+  // shaped like one while a sibling logged a 404), automatic retry is declined
+  // because the shared log has no session ID and agyNotice is not provider-owned.
   const made = await parent({
+    stepRetryDelaysMs: [0, 0],
     backend: (sessionId) =>
       sessionId === "s"
         ? { class: "ok", successes: 2, barrier: true, refusals: [] }
@@ -2492,21 +2528,15 @@ test("a subagent terminated by a backend 404 step failure fails only the child, 
   });
   const { proxy, agent, client } = made;
   const childId = await startChild(made, { prompt: "check docs", description: "Check docs" });
-  const childPrompt = sent(agent, "session/prompt").find((m) => m.params.sessionId === childId);
-  await proxy.fromAgent(
-    childUpdate(childId, {
-      sessionUpdate: "agent_message_chunk",
-      content: {
-        type: "text",
-        text: "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n",
-      },
-    }),
+  const p1 = sent(agent, "session/prompt").find((m) => m.params.sessionId === childId);
+  await proxy.fromAgent(childUpdate(childId, warn404));
+  await proxy.fromAgent({ jsonrpc: "2.0", id: p1.id, result: { stopReason: "end_turn" } });
+  await flush();
+  assert.equal(
+    sent(agent, "session/prompt").filter((m) => m.params.sessionId === childId).length,
+    1,
+    "subagent must decline automatic recovery in shared process log",
   );
-  await proxy.fromAgent({
-    jsonrpc: "2.0",
-    id: childPrompt.id,
-    result: { stopReason: "end_turn" },
-  });
   const result = await proxy.subagents.wait("s", childId, 1);
   assert.equal(result.state, "failed");
   assert.equal(result.error, "Antigravity backend error (NOT_FOUND, HTTP 404).");
@@ -2515,4 +2545,318 @@ test("a subagent terminated by a backend 404 step failure fails only the child, 
   const parentReply = client.find((m) => m.id === 9);
   assert.equal(parentReply?.error, undefined);
   assert.equal(parentReply?.result?.stopReason, "end_turn");
+
+  // 2. Warning-shaped prose with a clean log never fails a healthy child or sends an extra prompt.
+  const proseOnly = await parent({
+    stepRetryDelaysMs: [0, 0],
+    backend: () => classify(parseRecords(logOk)),
+  });
+  const childId2 = await startChild(proseOnly, { prompt: "summarize", description: "Summarize" });
+  const p2 = sent(proseOnly.agent, "session/prompt").find((m) => m.params.sessionId === childId2);
+  await proseOnly.proxy.fromAgent(childUpdate(childId2, warn404));
+  await proseOnly.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p2.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  assert.equal(
+    sent(proseOnly.agent, "session/prompt").filter((m) => m.params.sessionId === childId2).length,
+    1,
+  );
+  assert.equal((await proseOnly.proxy.subagents.wait("s", childId2, 1)).state, "completed");
+
+  // 3. Local MODEL_NOT_FOUND catalog miss fails the child without retrying and installs a process-wide catalog fence.
+  const logModelMissing =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const missing = await parent({
+    stepRetryDelaysMs: [0, 0],
+    backend: (sessionId) =>
+      sessionId === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(logModelMissing)),
+  });
+  const childId4 = await startChild(missing, {
+    prompt: "check catalog",
+    description: "Check catalog",
+  });
+  const p4 = sent(missing.agent, "session/prompt").find((m) => m.params.sessionId === childId4);
+  await missing.proxy.fromAgent(
+    childUpdate(childId4, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+      },
+    }),
+  );
+  await missing.proxy.fromAgent({ jsonrpc: "2.0", id: p4.id, result: { stopReason: "end_turn" } });
+  await flush();
+  assert.equal(
+    sent(missing.agent, "session/prompt").filter((m) => m.params.sessionId === childId4).length,
+    1,
+    "MODEL_NOT_FOUND must not auto-retry inside the stale agy process",
+  );
+  const missingResult = await missing.proxy.subagents.wait("s", childId4, 1);
+  assert.equal(missingResult.state, "failed");
+  assert.equal(
+    missingResult.error,
+    "Antigravity lost the selected model from its local catalog (MODEL_NOT_FOUND).",
+  );
+  assert.equal(
+    missing.proxy.staleModelCatalog,
+    true,
+    "child MODEL_NOT_FOUND must latch staleModelCatalog",
+  );
+  assert.equal(
+    missing.proxy.isModelCatalogStale("gemini-3-pro"),
+    true,
+    "unattributed shared-log catalog miss must install a process-wide fence",
+  );
+  await assert.rejects(
+    () => startChild(missing, { prompt: "retry stale", description: "Retry stale" }),
+    /MODEL_NOT_FOUND/,
+    "subsequent child start on stale catalog must be blocked",
+  );
+});
+
+test("R2 subagent hardening: reserved reopen invalidated by Stop/Kill/eviction, late stale catalog closes unused child, and overlapping catalog keys keep corroboration", async () => {
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const logModelMissingA =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const logModelMissingB =
+    "E1202 05:50:18.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M999: model not found";
+  const warnCatalogA = {
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "text",
+      text: "\n\u26a0 agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+    },
+  };
+
+  // 1. Overlapping catalog misses (M532 followed by M999 and a sibling 404) preserve M532 corroboration.
+  const overlapping = await parent({
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(`${logModelMissingA}\n${logModelMissingB}\n${log404}`)),
+  });
+  const c1 = await startChild(overlapping, { prompt: "work", description: "Work" });
+  const p1 = sent(overlapping.agent, "session/prompt").find((m) => m.params.sessionId === c1);
+  await overlapping.proxy.fromAgent(childUpdate(c1, warnCatalogA));
+  await overlapping.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p1.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  const r1 = await overlapping.proxy.subagents.wait("s", c1, 1);
+  assert.equal(r1.state, "failed");
+  assert.match(r1.error, /MODEL_NOT_FOUND/);
+  assert.equal(overlapping.proxy.staleModelKeys.has("MODEL_PLACEHOLDER_M532"), true);
+  assert.equal(overlapping.proxy.staleModelKeys.has("MODEL_PLACEHOLDER_M999"), true);
+  assert.equal(overlapping.proxy.isModelCatalogStale("any-other-model"), true);
+
+  // 2. Reserved reopen invalidated by Stop while awaiting evidence.mark() never dispatches.
+  const stopReopen = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c2 = await startChild(stopReopen, { prompt: "first", description: "First" });
+  const p2 = sent(stopReopen.agent, "session/prompt").find((m) => m.params.sessionId === c2);
+  await stopReopen.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p2.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  stopReopen.control.markDelay = 50;
+  const reopenPromise = stopReopen.proxy.subagents.reopen("s", c2, "after stop");
+  await new Promise((r) => setTimeout(r, 10));
+  await stopReopen.proxy.subagents.stop("s", c2);
+  await assert.rejects(() => reopenPromise, /ended/);
+  assert.equal(
+    sent(stopReopen.agent, "session/prompt").filter((m) => m.params.sessionId === c2).length,
+    1,
+    "stopped reopen reservation must never dispatch",
+  );
+  stopReopen.control.markDelay = 0;
+
+  // 3. Reserved reopen invalidated by Kill while awaiting evidence.mark() never dispatches on closed child.
+  const killReopen = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c3 = await startChild(killReopen, { prompt: "first", description: "First" });
+  const p3 = sent(killReopen.agent, "session/prompt").find((m) => m.params.sessionId === c3);
+  await killReopen.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p3.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  killReopen.control.markDelay = 50;
+  const reopenKill = killReopen.proxy.subagents.reopen("s", c3, "after kill");
+  await new Promise((r) => setTimeout(r, 10));
+  await killReopen.proxy.subagents.kill("s", c3);
+  await assert.rejects(() => reopenKill, /ended/);
+  assert.equal(
+    sent(killReopen.agent, "session/prompt").filter((m) => m.params.sessionId === c3).length,
+    1,
+    "killed reopen reservation must never dispatch on retired child",
+  );
+  killReopen.control.markDelay = 0;
+
+  // 4. Concurrent reopen() still rejects synchronously while first reopen awaits cursor.
+  const conc = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c4 = await startChild(conc, { prompt: "first", description: "First" });
+  const p4 = sent(conc.agent, "session/prompt").find((m) => m.params.sessionId === c4);
+  await conc.proxy.fromAgent({ jsonrpc: "2.0", id: p4.id, result: { stopReason: "end_turn" } });
+  await flush();
+  conc.control.markDelay = 40;
+  const rA = conc.proxy.subagents.reopen("s", c4, "follow-up A");
+  await assert.rejects(
+    () => conc.proxy.subagents.reopen("s", c4, "follow-up B"),
+    /currently running/,
+  );
+  await rA;
+  conc.control.markDelay = 0;
+
+  // 5. Catalog becoming stale while start() awaits evidence.mark() refuses dispatch and closes the unused child.
+  const lateStale = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  lateStale.control.markDelay = 50;
+  const starting = lateStale.proxy.subagents.start("s", {
+    prompt: "late stale",
+    description: "Late stale",
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  lateStale.proxy.markModelCatalogStale("MODEL_PLACEHOLDER_M532");
+  await assert.rejects(() => starting, /MODEL_NOT_FOUND/);
+  assert.equal(
+    sent(lateStale.agent, "session/prompt").filter((m) => m.params.sessionId !== "s").length,
+    0,
+    "start() must not dispatch prompt once catalog went stale during prep",
+  );
+  assert.ok(
+    sent(lateStale.agent, "session/close").length >= 1,
+    "unused native session opened before stale latch must be closed",
+  );
+  lateStale.control.markDelay = 0;
+});
+
+test("R3 subagent hardening: invalidated reopen clears reopening flag, long warning avoids display truncation, and unparseable corroborated warning fails child", async () => {
+  // 1. R3-#15: Stopping a reserved reopen clears `child.reopening` so future reopens work and `hasAnyLive()` returns false.
+  const r15 = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const c1 = await startChild(r15, { prompt: "first", description: "First" });
+  const p1 = sent(r15.agent, "session/prompt").find((m) => m.params.sessionId === c1);
+  await r15.proxy.fromAgent({ jsonrpc: "2.0", id: p1.id, result: { stopReason: "end_turn" } });
+  await flush();
+  r15.control.markDelay = 50;
+  const abortedReopen = r15.proxy.subagents.reopen("s", c1, "aborted");
+  await new Promise((r) => setTimeout(r, 10));
+  await r15.proxy.subagents.stop("s", c1);
+  await assert.rejects(() => abortedReopen, /ended/);
+  assert.equal(r15.proxy.subagents.hasAnyLive(), false, "invalidated reopen must clear reopening");
+  r15.control.markDelay = 0;
+  // Child was left idle when stopped before dispatch (or finished cleanly); if still idle, reopen must not reject with `currently running`.
+  const childObj = r15.proxy.subagents.childOf(c1);
+  assert.equal(childObj?.reopening, false);
+
+  // 2. R3-#16: Long model key (valid <=128 chars) pushing `model not found` past 160-char display truncation still fails child with MODEL_NOT_FOUND.
+  const longKey = `MODEL_PLACEHOLDER_${"X".repeat(100)}`;
+  const logLongMiss = `E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key ${longKey}: model not found`;
+  const r16a = await parent({
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(logLongMiss)),
+  });
+  const c2 = await startChild(r16a, { prompt: "long", description: "Long" });
+  const p2 = sent(r16a.agent, "session/prompt").find((m) => m.params.sessionId === c2);
+  await r16a.proxy.fromAgent(
+    childUpdate(c2, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: `\n\u26a0 agent executor error: generating and executing: unknown model key ${longKey}: model not found\n`,
+      },
+    }),
+  );
+  await r16a.proxy.fromAgent({ jsonrpc: "2.0", id: p2.id, result: { stopReason: "end_turn" } });
+  await flush();
+  const res2 = await r16a.proxy.subagents.wait("s", c2, 1);
+  assert.equal(res2.state, "failed");
+  assert.match(res2.error, /MODEL_NOT_FOUND/);
+
+  // 3. R3-#16: Unparseable terminal warning corroborated by an anchored step failure fails child instead of completing.
+  const log404 =
+    "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.";
+  const r16b = await parent({
+    backend: (sid) =>
+      sid === "s"
+        ? { class: "ok", successes: 1, barrier: true, refusals: [] }
+        : classify(parseRecords(log404)),
+  });
+  const c3 = await startChild(r16b, { prompt: "unparseable", description: "Unparseable" });
+  const p3 = sent(r16b.agent, "session/prompt").find((m) => m.params.sessionId === c3);
+  await r16b.proxy.fromAgent(
+    childUpdate(c3, {
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\u26a0 Something unexpected failed inside the backend.\n",
+      },
+    }),
+  );
+  await r16b.proxy.fromAgent({ jsonrpc: "2.0", id: p3.id, result: { stopReason: "end_turn" } });
+  await flush();
+  const res3 = await r16b.proxy.subagents.wait("s", c3, 1);
+  assert.equal(res3.state, "failed");
+  assert.match(res3.error, /backend warning/);
+});
+
+test("R4-#18: retired child still latches process-wide staleModelCatalog before ownership exit", async () => {
+  const logMiss =
+    "E1202 05:50:17.047414 44330 errorreport.go:282] agent executor error: generating and executing: unknown model key MODEL_RETIRED_CHILD: model not found";
+  let releaseSettle;
+  const settleGate = new Promise((resolve) => {
+    releaseSettle = resolve;
+  });
+  const made = await parent({
+    backend: () => ({ class: "ok", successes: 1, barrier: true, refusals: [] }),
+  });
+  const childId = await startChild(made, { prompt: "work", description: "Work" });
+  const rt = await made.proxy.runtime;
+  const origSettle = rt.evidence.settle;
+  rt.evidence.settle = async (cursor, sid, stopReason) => {
+    if (sid !== childId) return origSettle(cursor, sid, stopReason);
+    await settleGate;
+    return classify(parseRecords(logMiss));
+  };
+  const p = sent(made.agent, "session/prompt").find((m) => m.params.sessionId === childId);
+  // Reply arrives and enters settle(), which blocks on settleGate.
+  const settlePromise = made.proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: p.id,
+    result: { stopReason: "end_turn" },
+  });
+  await flush();
+  // Parent retires/kills the child while settle is still pending.
+  await made.proxy.subagents.kill("s", childId);
+  assert.equal(made.proxy.staleModelCatalog, false);
+  // Evidence settle now resolves with a MODEL_NOT_FOUND catalog miss.
+  releaseSettle();
+  await settlePromise;
+  await flush();
+  assert.equal(
+    made.proxy.staleModelCatalog,
+    true,
+    "process-wide catalog miss must latch even when the child was retired before settle resolved",
+  );
+  assert.equal(made.proxy.staleModelKeys.has("MODEL_RETIRED_CHILD"), true);
 });

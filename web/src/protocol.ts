@@ -255,6 +255,11 @@ export interface SessionMeta {
   /** Display username for `owner_user_id`. Absent when the session is unowned
    *  or the username is not yet joined. */
   owner_username?: string;
+  /** Worker-only Stage 3 Swarm identity fields (never present on coordinators). */
+  swarm_id?: string;
+  swarm_coordinator_id?: string;
+  swarm_member_id?: string;
+  swarm_member_name?: string;
 }
 
 // A serialized ACP SessionUpdate. Internally tagged on `sessionUpdate`.
@@ -497,6 +502,7 @@ export type Outbound =
       outcome: "not_found" | "rejected" | "stale";
       message: string;
     }
+  | { type: "swarm_updated"; session_id: string; swarm_id: string }
   // Absent for a global error; Controllers before 2026-11-05 sent null.
   | { type: "error"; session_id?: string | null; message: string };
 
