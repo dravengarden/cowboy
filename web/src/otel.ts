@@ -41,7 +41,13 @@ import {
   type OtlpSignal,
   OtlpTransport,
 } from "./otelTransport.ts";
-import type { PerformanceSample } from "./services/performanceMonitor";
+import {
+  type PerformanceMilestone,
+  type PerformanceOperation,
+  type PerformanceOperationDefinition,
+  type PerformanceSample,
+  performanceOperations,
+} from "./services/performanceMonitor";
 import {
   cleanTelemetryAttributes,
   cleanTelemetryMessage,
@@ -110,31 +116,25 @@ function labels(input: Record<string, string>): Attributes {
   );
 }
 
-function recordPerformanceSample(
-  sample: PerformanceSample,
-  surface: string,
-  stopped: boolean,
-  getHistogram: () => Histogram,
-): void {
-  if (stopped || sample.surface !== surface || sample.operation !== "session.switch") return;
-  const points = [
-    ["end", sample.durationMs],
-    ["shell", sample.milestones.transcript_shell_committed],
-    ["history", sample.milestones.history_committed],
-  ] as const;
-  for (const [milestone, ms] of points) {
-    if (ms !== undefined && Number.isFinite(ms) && ms >= 0 && ms <= 1_800_000) {
-      getHistogram().record(ms / 1000, { milestone, outcome: sample.outcome });
+function performanceRecorder(meter: Meter, surface: string, stopped: () => boolean) {
+  const histograms: Partial<Record<PerformanceOperation, Histogram>> = {};
+  return (sample: PerformanceSample): void => {
+    if (stopped() || sample.surface !== surface) return;
+    const definition: PerformanceOperationDefinition = performanceOperations[sample.operation];
+    const record = (milestone: string, ms: number): void => {
+      if (!Number.isFinite(ms) || ms < 0 || ms > 1_800_000) return;
+      const histogram = (histograms[sample.operation] ??= meter.createHistogram(definition.metric, { unit: "s" }));
+      histogram.record(ms / 1000, { milestone, outcome: sample.outcome });
+    };
+    record("end", sample.durationMs);
+    for (const [key, milestone] of Object.entries(definition.milestones)) {
+      const ms = sample.milestones[key as PerformanceMilestone];
+      if (ms === undefined) continue;
+      const interval = definition.intervalsToEnd?.[key];
+      record(milestone, ms);
+      if (interval) record(interval, sample.durationMs - ms);
     }
-  }
-}
-
-function sessionSwitchHistogram(meter: Meter): () => Histogram {
-  let histogram: Histogram | undefined;
-  return () => histogram ??= meter.createHistogram(
-    "cowboy.client.performance.session_switch.duration",
-    { unit: "s" },
-  );
+  };
 }
 
 function durationRecorder(durations: Record<Duration, Histogram>, stopped: () => boolean) {
@@ -300,7 +300,6 @@ export function createClientOtel(
       meter.createHistogram(`cowboy.client.${name}.duration`, { unit: "s" }),
     ]),
   ) as Record<Duration, ReturnType<typeof meter.createHistogram>>;
-  const getSessionSwitchHistogram = sessionSwitchHistogram(meter);
   const logger = loggerProvider.getLogger("cowboy.web", "1");
   const tracer = tracerProvider.getTracer("cowboy.web", "1");
   const propagator = new W3CTraceContextPropagator();
@@ -309,8 +308,7 @@ export function createClientOtel(
   return {
     transport,
     duration,
-    recordPerformanceSample: (sample: PerformanceSample) =>
-      recordPerformanceSample(sample, identity.surface, stopped, getSessionSwitchHistogram),
+    recordPerformanceSample: performanceRecorder(meter, identity.surface, () => stopped),
     metric(
       name: string,
       value: number,

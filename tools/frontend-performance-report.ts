@@ -1,8 +1,13 @@
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  type PerformanceOperation,
+  type PerformanceOperationDefinition,
+  performanceOperations,
+} from "../web/src/services/performanceMonitor.ts";
 import { Command } from "./lib/command.ts";
 
-export const SWITCH_METRIC = "cowboy.client.performance.session_switch.duration";
+const DEFAULT_OPERATION = "session.switch";
 const BOUNDS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120];
 const PAGE_SIZE = 128;
 const MAX_PAGES = 16;
@@ -44,7 +49,7 @@ function dimension(attrs: ObjectValue, key: string, allowed: readonly string[]):
   return typeof value === "string" && allowed.includes(value) ? value : null;
 }
 
-function addRecord(state: Rollup, raw: unknown): void {
+function addRecord(state: Rollup, raw: unknown, instrument: string, milestones: string[]): void {
   const entry = object(raw);
   // Logs can use the same event name as an instrument.
   if (entry.signal === "logs" || entry.signal === "traces") return;
@@ -57,8 +62,8 @@ function addRecord(state: Rollup, raw: unknown): void {
   const count = bucketCount(point.count);
   if (
     entry.signal !== "metrics" ||
-    entry.event !== SWITCH_METRIC ||
-    metric.name !== SWITCH_METRIC ||
+    entry.event !== instrument ||
+    metric.name !== instrument ||
     metric.unit !== "s" ||
     histogram.aggregationTemporality !== 1 ||
     !Array.isArray(bounds) ||
@@ -73,7 +78,7 @@ function addRecord(state: Rollup, raw: unknown): void {
   const attrs = object(entry.attributes);
   const platform = dimension(attrs, "platform", ["web", "macos", "ios", "other"]);
   const surface = dimension(attrs, "surface", ["desktop", "tablet", "mobile", "other"]);
-  const milestone = dimension(attrs, "milestone", ["shell", "history", "end"]);
+  const milestone = dimension(attrs, "milestone", milestones);
   const outcome = dimension(attrs, "outcome", [
     "completed",
     "failed",
@@ -109,7 +114,19 @@ function p95(group: Group): number | null {
 
 type QueryPage = (after?: string) => Promise<unknown>;
 
-export async function performanceReport(read: QueryPage, from: number, to: number) {
+export async function performanceReport(
+  read: QueryPage,
+  from: number,
+  to: number,
+  operation: PerformanceOperation = DEFAULT_OPERATION,
+) {
+  const definition: PerformanceOperationDefinition = performanceOperations[operation];
+  const milestones = [
+    "end",
+    ...Object.values(definition.milestones),
+    ...Object.values(definition.intervalsToEnd ?? {}),
+  ];
+  const prefix = operation.replace(".", "_");
   const state: Rollup = { groups: {}, issues: new Set(), records: 0 };
   const cursors = new Set<string>();
   let after: string | undefined;
@@ -136,7 +153,7 @@ export async function performanceReport(read: QueryPage, from: number, to: numbe
         typeof issue === "string" && LOCAL_ISSUES.has(issue) ? issue : "local_evidence_incomplete",
       );
     }
-    for (const item of page.items) addRecord(state, item);
+    for (const item of page.items) addRecord(state, item, definition.metric, milestones);
     if (state.issues.has("query_budget_exhausted")) break;
 
     const cursor = page.next_cursor;
@@ -171,20 +188,20 @@ export async function performanceReport(read: QueryPage, from: number, to: numbe
       ts_ms: to,
       level: "info",
       service: "cowboy-frontend-performance",
-      code,
+      code: `${prefix}.${code}`,
       msg,
       fields: payload,
     };
   };
   return [
-    row("session_switch.coverage", "Session switch evidence coverage", {
+    row("coverage", `${definition.label} evidence coverage`, {
       histogram_records: state.records,
       issues: [...state.issues].sort().join(",") || null,
     }),
     ...Object.entries(state.groups)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([, group]) =>
-        row("session_switch.histogram", "Session switch duration distribution", {
+        row("histogram", `${definition.label} duration distribution`, {
           ...group.labels,
           samples: group.count,
           p95_upper_bound_ms: complete && group.count >= MIN_P95_SAMPLES ? p95(group) : null,
@@ -200,6 +217,7 @@ async function main(): Promise<void> {
     options: {
       directory: { type: "string" },
       cowboy: { type: "string", default: "cowboy" },
+      operation: { type: "string", default: DEFAULT_OPERATION },
       "from-ms": { type: "string" },
       "to-ms": { type: "string" },
     },
@@ -208,6 +226,12 @@ async function main(): Promise<void> {
   if (!directory || !isAbsolute(directory)) {
     throw new Error("Pass --directory with the absolute Cowboy local logs path");
   }
+  if (!Object.hasOwn(performanceOperations, values.operation)) {
+    throw new Error(
+      `Pass --operation with one of ${Object.keys(performanceOperations).join(", ")}`,
+    );
+  }
+  const operation = values.operation as PerformanceOperation;
   const now = Date.now();
   const today = Math.floor(now / DAY_MS) * DAY_MS;
   const to = values["to-ms"] === undefined ? today : Number(values["to-ms"]);
@@ -233,7 +257,7 @@ async function main(): Promise<void> {
           directory,
           "query",
           "--event",
-          SWITCH_METRIC,
+          performanceOperations[operation].metric,
           "--service",
           "cowboy-web",
           "--from",
@@ -252,6 +276,7 @@ async function main(): Promise<void> {
     },
     from,
     to,
+    operation,
   );
   for (const row of rows) console.log(JSON.stringify(row));
 }

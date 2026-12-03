@@ -115,26 +115,28 @@ def main():
         checks.append("short retention config resolves rotation and supports idle maintenance")
         performance_logs = root / "performance"
         subprocess.run(
-            [str(fixture), "--exact", "observability::tests::session_switch_report_fixture", "--ignored"],
+            [str(fixture), "--exact", "observability::tests::frontend_performance_report_fixture", "--ignored"],
             env=dict(environment, COWBOY_TEST_LOG_DIRECTORY=str(performance_logs)),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=True,
         )
         now = time.time_ns() // 1_000_000
-        report = subprocess.check_output([
-            "bun", str(Path(__file__).with_name("frontend-performance-report.ts")),
-            "--cowboy", str(binary), "--directory", str(performance_logs),
-            "--from-ms", str(now - 60_000), "--to-ms", str(now),
-        ], timeout=30, text=True)
-        coverage, histogram = [json.loads(row) for row in report.splitlines()]
-        assert coverage["code"] == "session_switch.coverage", coverage
-        assert coverage["fields"]["local_query_complete"], coverage
-        assert coverage["fields"]["histogram_records"] == 140, coverage
-        assert coverage["fields"]["client_coverage"] == "unknown", coverage
-        assert histogram["code"] == "session_switch.histogram", histogram
-        assert histogram["fields"]["milestone"] == "history", histogram
-        assert histogram["fields"]["samples"] == 140, histogram
-        assert histogram["fields"]["p95_upper_bound_ms"] == 250, histogram
-        checks.append("frontend report merges real SQLite delta histogram pages into Clio rows")
+        for operation, milestone in [("session.switch", "history"), ("transcript.scrollback", "mount_wait")]:
+            report = subprocess.check_output([
+                "bun", str(Path(__file__).with_name("frontend-performance-report.ts")),
+                "--cowboy", str(binary), "--directory", str(performance_logs),
+                "--from-ms", str(now - 60_000), "--to-ms", str(now), "--operation", operation,
+            ], timeout=30, text=True)
+            coverage, histogram = [json.loads(row) for row in report.splitlines()]
+            prefix = operation.replace(".", "_")
+            assert coverage["code"] == f"{prefix}.coverage", coverage
+            assert coverage["fields"]["local_query_complete"], coverage
+            assert coverage["fields"]["histogram_records"] == 140, coverage
+            assert coverage["fields"]["client_coverage"] == "unknown", coverage
+            assert histogram["code"] == f"{prefix}.histogram", histogram
+            assert histogram["fields"]["milestone"] == milestone, histogram
+            assert histogram["fields"]["samples"] == 140, histogram
+            assert histogram["fields"]["p95_upper_bound_ms"] == 250, histogram
+            checks.append(f"{operation} report merges real SQLite delta histogram pages into Clio rows")
         if args.ssh:
             remote = document([*common, "--ssh", args.ssh, "--remote-command", str(binary), *query])
             assert remote["results"][0]["result"]["items"] == local["items"]

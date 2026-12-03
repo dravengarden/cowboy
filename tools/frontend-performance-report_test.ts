@@ -1,8 +1,9 @@
 import { test } from "bun:test";
 import { assertEquals } from "./test-assert.ts";
-import { performanceReport, SWITCH_METRIC } from "./frontend-performance-report.ts";
+import { performanceReport } from "./frontend-performance-report.ts";
 
 const bounds = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120];
+const SWITCH_METRIC = "cowboy.client.performance.session_switch.duration";
 
 function record(count: number, bucket: number, temporality = 1) {
   return {

@@ -47,7 +47,7 @@ test("unsampled traces do not suppress logs or metrics; stopping clears exports"
   assertEquals(transport.pendingItems, 0);
 });
 
-test("opt-in session switch samples produce a separate OTLP metric batch", async () => {
+test("opt-in session switch and scrollback samples stay in separate OTLP metric batches", async () => {
   const payloads: string[] = [];
   const transport = new OtlpTransport(async (_url, init) => {
     const body = init?.body as Uint8Array;
@@ -66,12 +66,24 @@ test("opt-in session switch samples produce a separate OTLP metric batch", async
     durationMs: 123,
     milestones: { transcript_shell_committed: 30, history_committed: 123 },
   });
+  client.recordPerformanceSample({
+    version: 1,
+    operation: "transcript.scrollback",
+    surface: "tablet",
+    outcome: "completed",
+    durationMs: 310,
+    milestones: { scrollback_page_applied: 110 },
+  });
   await client.collect();
   await transport.flush();
-  assertEquals(payloads.length, 2);
-  const perf = payloads.find((body) => body.includes("cowboy.client.performance.session_switch.duration"));
-  assert(perf?.includes("milestone"));
-  assert(perf?.includes("tablet"));
-  assert(!perf?.includes("cowboy.client.long_tasks"));
+  assertEquals(payloads.length, 3);
+  const switchBatch = payloads.find((body) => body.includes("cowboy.client.performance.session_switch.duration"));
+  const scrollbackBatch = payloads.find((body) => body.includes("cowboy.client.performance.transcript_scrollback.duration"));
+  assert(switchBatch?.includes("milestone"));
+  assert(scrollbackBatch?.includes("mount_wait"));
+  for (const batch of [switchBatch, scrollbackBatch]) {
+    assert(batch?.includes("tablet"));
+    assert(!batch?.includes("cowboy.client.long_tasks"));
+  }
   await client.stop();
 });

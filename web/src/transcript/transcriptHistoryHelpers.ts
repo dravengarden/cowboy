@@ -1,4 +1,5 @@
 import type React from "react";
+import type { PerformanceMonitor, PerformanceSurface } from "../services/performanceMonitor";
 import { loadOlder, loadPreviousQuestionPage } from "../store";
 import {
   applyScrollbackReplacement,
@@ -43,6 +44,7 @@ export interface ScrollbackRunArgs {
   baseScrollHeight: number;
   baseRowCount: number;
   refs: TranscriptSharedRefs;
+  performance: { monitor: PerformanceMonitor; surface: PerformanceSurface } | null;
   pagingRef: React.RefObject<SessionPaging>;
   scrollbackFillRunRef: React.MutableRefObject<number>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
@@ -51,6 +53,35 @@ export interface ScrollbackRunArgs {
   setScrollbackFailed: React.Dispatch<React.SetStateAction<boolean>>;
   setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
   setScrollbackFillHeight: React.Dispatch<React.SetStateAction<number>>;
+}
+
+type ScrollbackPageOutcome = "completed" | "failed" | "cancelled" | "timeout";
+
+async function loadScrollbackPage(
+  args: ScrollbackRunArgs,
+  stillCurrent: () => boolean,
+): Promise<ScrollbackPageOutcome> {
+  const { el, refs, performance, scrollbackRetryCountRef } = args;
+  const band = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
+  const previousContentHeight = Math.max(0, el.scrollHeight - (band?.getBoundingClientRect().height ?? 0));
+  const previousRowCount = el.querySelectorAll<HTMLElement>("[data-key]").length;
+  const handle = performance?.monitor.begin("transcript.scrollback", performance.surface);
+  let outcome: ScrollbackPageOutcome = "failed";
+  try {
+    const progressed = await loadOlder(refs.sessionIdRef.current);
+    if (stillCurrent() && progressed) {
+      scrollbackRetryCountRef.current = 0;
+      if (handle) performance?.monitor.mark(handle, "scrollback_page_applied");
+      // The store publishes before the corresponding DOM rows. Reuse the
+      // existing wait's observation, including its last check at the deadline.
+      const mounted = await waitForScrollbackMount(el, previousRowCount, previousContentHeight, stillCurrent);
+      outcome = mounted ? "completed" : "timeout";
+    }
+    if (!stillCurrent()) outcome = "cancelled";
+    return outcome;
+  } finally {
+    if (handle) performance?.monitor.end(handle, outcome);
+  }
 }
 
 function handleScrollbackNoProgress(args: ScrollbackRunArgs): void {
@@ -103,7 +134,6 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
     pagingRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
-    scrollbackRetryCountRef,
     setScrollbackLoading,
     setScrollbackFillHeight,
   } = args;
@@ -116,50 +146,28 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
     stick,
     freezeRef,
   } = refs;
+  const stillCurrent = () => scrollbackFillRunRef.current === run && parentRef.current === el;
   let mountedContent = false;
   try {
     // Give React/WebKit one paint with the promoted boundary before the
     // first network request can resolve and prepend rows.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (scrollbackFillRunRef.current !== run) return;
+    if (!stillCurrent()) return;
     for (let page = 0; page < SCROLLBACK_FILL_PAGE_LIMIT; page += 1) {
-      const previousBandHeight =
-        el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
-          .height ?? 0;
-      const previousRowCount = el.querySelectorAll<HTMLElement>("[data-key]").length;
-      const previousContentHeight = Math.max(0, el.scrollHeight - previousBandHeight);
-      const progressed = await loadOlder(sessionIdRef.current);
-      if (!progressed) {
+      const outcome = await loadScrollbackPage(args, stillCurrent);
+      if (outcome === "cancelled" || !stillCurrent()) return;
+      if (outcome === "failed") {
         handleScrollbackNoProgress(args);
         break;
       }
-      scrollbackRetryCountRef.current = 0;
-      // The store publishes as soon as HTTP completes, but iPhone render
-      // pacing can defer the corresponding React rows for several frames.
-      // Measure only after a real row or content-height change reaches DOM;
-      // otherwise the fetched page is mistaken for zero replacement.
-      await waitForScrollbackMount(
-        el,
-        previousRowCount,
-        previousContentHeight,
-        () => scrollbackFillRunRef.current === run,
-      );
-      const mountedRowCount = el.querySelectorAll<HTMLElement>("[data-key]").length;
-      const mountedBandHeight =
-        el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
-          .height ?? 0;
-      const mountedContentHeight = Math.max(0, el.scrollHeight - mountedBandHeight);
-      mountedContent =
-        mountedContent ||
-        mountedRowCount > previousRowCount ||
-        mountedContentHeight > previousContentHeight + 1;
+      mountedContent ||= outcome === "completed";
       await new Promise<void>((resolve) => {
         globalThis.setTimeout(
           () => requestAnimationFrame(() => resolve()),
           SCROLLBACK_FILL_SETTLE_MS,
         );
       });
-      if (scrollbackFillRunRef.current !== run) return;
+      if (!stillCurrent()) return;
       const bandHeight =
         el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
           .height ?? 0;
@@ -208,11 +216,11 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
       // then move only a reader who is still inside the boundary past it.
       // This is the missing replacement hand-off: fetched rows take the
       // old skeleton's place while the next skeleton remains just above.
-      if (mountedContent) {
+      if (mountedContent && stillCurrent()) {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
             if (
-              scrollbackFillRunRef.current !== run ||
+              !stillCurrent() ||
               nativeScrollActiveRef.current ||
               stick.current ||
               !parentRef.current

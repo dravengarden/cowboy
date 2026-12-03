@@ -1,10 +1,29 @@
-/** Versioned product measurements. Milestones describe commits, not paints. */
+export interface PerformanceOperationDefinition {
+  readonly metric: string;
+  readonly label: string;
+  readonly milestones: Readonly<Record<string, string>>;
+  readonly intervalsToEnd?: Readonly<Record<string, string>>;
+}
+
+/** Versioned product measurements. Milestones describe application work. */
 export const performanceOperations = {
-  "session.switch": ["transcript_shell_committed", "history_committed"],
-} as const;
+  "session.switch": {
+    metric: "cowboy.client.performance.session_switch.duration",
+    label: "Session switch",
+    milestones: { transcript_shell_committed: "shell", history_committed: "history" },
+  },
+  "transcript.scrollback": {
+    metric: "cowboy.client.performance.transcript_scrollback.duration",
+    label: "Transcript scrollback",
+    milestones: { scrollback_page_applied: "page" },
+    intervalsToEnd: { scrollback_page_applied: "mount_wait" },
+  },
+} as const satisfies Readonly<Record<string, PerformanceOperationDefinition>>;
 
 export type PerformanceOperation = keyof typeof performanceOperations;
-export type PerformanceMilestone = (typeof performanceOperations)[PerformanceOperation][number];
+export type PerformanceMilestone = {
+  [Operation in PerformanceOperation]: keyof (typeof performanceOperations)[Operation]["milestones"];
+}[PerformanceOperation];
 export type PerformanceOutcome = "completed" | "superseded" | "failed" | "cancelled" | "timeout";
 export type PerformanceSurface = "desktop" | "mobile" | "tablet";
 export type PerformanceHandle = object;
@@ -63,7 +82,7 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
     },
     mark(handle, milestone) {
       const entry = active.get(handle);
-      if (!entry || !performanceOperations[entry.operation].includes(milestone)) return;
+      if (!entry || !Object.hasOwn(performanceOperations[entry.operation].milestones, milestone)) return;
       entry.milestones[milestone] ??= now() - entry.started;
     },
     end(handle, outcome) {

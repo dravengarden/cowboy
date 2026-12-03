@@ -21,9 +21,11 @@ import {
   resetProviderCatalog,
 } from "./providerCatalogRegistry";
 import type { Envelope, SessionMeta } from "./protocol";
+import { requestStickToBottom } from "./stickyStore";
 import { getTranscriptViewport } from "./transcriptViewportStore";
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const olderPrompt = "Older fixture prompt";
 
 async function waitFor<T>(read: () => T | null | false, label: string): Promise<T> {
   for (let i = 0; i < 200; i++) {
@@ -107,6 +109,31 @@ async function verifyDetachedScroll(
     "Reader-owned scroll persists an exact anchor only on settle",
     "Switching sessions mid-scroll restores the outgoing reading position",
   ];
+}
+
+async function verifyScrollbackPerformance(
+  sessionId: string,
+  monitor: ReturnType<typeof createPerformanceMonitor>,
+  surface: "desktop" | "mobile",
+): Promise<string> {
+  const scroller = await waitFor(() => {
+    const el = document.querySelector<HTMLElement>(`[data-transcript-session="${sessionId}"]`);
+    return el && el.scrollHeight > el.clientHeight ? el : null;
+  }, "scrollable history boundary");
+  scroller.scrollTop = scroller.clientHeight - scroller.scrollHeight;
+  scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
+  const sample = await waitFor(
+    () => monitor.drain().samples.find((item) => item.operation === "transcript.scrollback") ?? null,
+    "older page performance sample",
+  );
+  const applied = sample.milestones.scrollback_page_applied;
+  if (sample.outcome !== "completed" || sample.surface !== surface || applied === undefined ||
+      applied < 100 || sample.durationMs <= applied || !scroller.textContent?.includes(olderPrompt)) {
+    throw new Error(`Unexpected scrollback performance sample: ${JSON.stringify(sample)}`);
+  }
+  requestStickToBottom(sessionId);
+  await waitFor(() => Math.abs(scroller.scrollTop) < 1, "follow live restored after scrollback");
+  return "Scrollback records page application before older rows mount";
 }
 
 async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Promise<string> {
@@ -211,7 +238,7 @@ export async function runDesktopViewportBrowserConformance(
   entry.publisher = entry.manifest.publisher;
   entry.manifest.authentication.required = false;
   entry.manifest.authentication.methods = [];
-  const timeline: Envelope[] = Array.from({ length: 80 }, (_, i) => ({
+  const timeline = Array.from({ length: 80 }, (_, i): Extract<Envelope, { kind: "update" }> => ({
     seq: i + 1,
     kind: "update",
     session_id: session.id,
@@ -219,6 +246,15 @@ export async function runDesktopViewportBrowserConformance(
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: `Paragraph ${i}: gyjp 中文末行\n\n` },
     },
+  }));
+  const scrollbackTimeline: Envelope[] = timeline.map((event, index) => ({
+    ...event,
+    seq: event.seq + 100,
+    session_id: otherSession.id,
+    update: index === 0 ? {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Second transcript marker\n\n" },
+    } : event.update,
   }));
   class FixtureSocket {
     static current: FixtureSocket;
@@ -284,16 +320,25 @@ export async function runDesktopViewportBrowserConformance(
         messages: [{
           type: "snapshot",
           session_id: other ? otherSession.id : session.id,
-          events: other ? [{
-            ...timeline[0],
-            session_id: otherSession.id,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: "Second transcript marker" },
-            },
-          }] : timeline,
-          reached_start: true,
+          events: other ? scrollbackTimeline : timeline,
+          reached_start: !other,
         }],
+      });
+    }
+    if (path.startsWith(`/api/history/${otherSession.id}?`)) {
+      await delay(120);
+      return Response.json({
+        events: [{
+          seq: 90,
+          kind: "update",
+          session_id: otherSession.id,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: olderPrompt },
+          },
+        }],
+        reached_start: true,
+        next_before_seq: null,
       });
     }
     if (path === "/api/usage") {
@@ -365,8 +410,16 @@ export async function runDesktopViewportBrowserConformance(
     );
     const monitoringResult = "Session selection records exactly one completed performance sample";
     const captureResult = await verifyIdlePerformanceCapture(mobile ? "mobile" : "desktop");
-    if (mobile) return [monitoringResult, captureResult];
-    results.push(monitoringResult, captureResult);
+    if (!mobile) {
+      await waitFor(() => [...container.querySelectorAll(
+        `[data-transcript-session="${otherSession.id}"] [data-message-copy-role="assistant"]`,
+      )].some((row) => row.querySelectorAll('[data-message-copy="rich"]').length === 2),
+      "tall completed message has both Copy buttons");
+      results.push("Initial layout supplies the top Copy button for a tall message");
+    }
+    const scrollbackResult = await verifyScrollbackPerformance(otherSession.id, monitor, mobile ? "mobile" : "desktop");
+    if (mobile) return [monitoringResult, captureResult, scrollbackResult];
+    results.push(monitoringResult, captureResult, scrollbackResult);
     for (
       let i = 0;
       i < 200 && !container.querySelector("[data-desktop-session-row]");

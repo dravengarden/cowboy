@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type React from "react";
 import type { RenderItem } from "../derive";
 import type { Envelope } from "../protocol";
+import { useServices } from "../services";
+import { SurfaceContext } from "../surface/SurfaceProfile";
 import { useStoreSelector } from "../store";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
 import { columnReverseDistanceFromLatest, pinTranscriptToLatest } from "../transcriptScrollAnchor";
@@ -19,6 +21,7 @@ import {
 import {
   evaluateViewportBackfillFrame,
   runScrollbackFillLoop,
+  type ScrollbackRunArgs,
   type SessionPagingSnapshot,
 } from "./transcriptHistoryHelpers";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
@@ -151,6 +154,7 @@ function useVisibleScrollbackBoundary(args: {
 
 function createOlderPageRequester(args: {
   refs: TranscriptSharedRefs;
+  performance: ScrollbackRunArgs["performance"];
   pagingRef: React.RefObject<SessionPaging>;
   scrollbackFillRunRef: React.MutableRefObject<number>;
   scrollbackFillActiveRef: React.MutableRefObject<boolean>;
@@ -162,6 +166,7 @@ function createOlderPageRequester(args: {
 }): () => void {
   const {
     refs,
+    performance,
     pagingRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,
@@ -208,6 +213,7 @@ function createOlderPageRequester(args: {
       baseScrollHeight,
       baseRowCount,
       refs,
+      performance,
       pagingRef,
       scrollbackFillRunRef,
       scrollbackFillActiveRef,
@@ -358,6 +364,8 @@ export interface UseTranscriptHistoryPagingInput {
 export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInput) {
   const { sessionId, pageId, managesScrollHistory, desktopNavigation, items, timeline, refs } =
     input;
+  const { performanceMonitor } = useServices();
+  const surface = useContext(SurfaceContext)?.kind ?? (desktopNavigation ? "desktop" : "mobile");
   const {
     managesScrollHistoryRef,
     viewportBackfillRafRef,
@@ -399,6 +407,7 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
   }, [backfillingViewport]);
   requestOlderPageRef.current = createOlderPageRequester({
     refs,
+    performance: performanceMonitor.enabled ? { monitor: performanceMonitor, surface } : null,
     pagingRef: refs.pagingRef,
     scrollbackFillRunRef,
     scrollbackFillActiveRef,

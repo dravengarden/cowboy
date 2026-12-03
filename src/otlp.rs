@@ -192,11 +192,26 @@ mod controller {
     }
 
     pub const SESSION_SWITCH_DURATION: &str = "cowboy.client.performance.session_switch.duration";
+    pub const TRANSCRIPT_SCROLLBACK_DURATION: &str =
+        "cowboy.client.performance.transcript_scrollback.duration";
 
-    fn session_switch_attributes(attrs: &mut Vec<KeyValue>, platform: &str, surface: &str) {
+    fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
+        match instrument {
+            SESSION_SWITCH_DURATION => Some(&["shell", "history", "end"]),
+            TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
+            _ => None,
+        }
+    }
+
+    fn performance_attributes(
+        attrs: &mut Vec<KeyValue>,
+        platform: &str,
+        surface: &str,
+        milestones: &[&str],
+    ) {
         let mut result = vec![text("platform", platform), text("surface", surface)];
         for (key, allowed) in [
-            ("milestone", &["shell", "history", "end"][..]),
+            ("milestone", milestones),
             (
                 "outcome",
                 &["completed", "superseded", "failed", "cancelled", "timeout"][..],
@@ -217,16 +232,16 @@ mod controller {
             metric.name.as_str(),
             "cowboy.client.websocket.reconnects" | "cowboy.client.long_tasks"
         );
-        let histogram = matches!(
-            metric.name.as_str(),
-            "cowboy.client.websocket.connect.duration"
-                | "cowboy.client.websocket.reconnect.duration"
-                | "cowboy.client.long_task.duration"
-                | "cowboy.client.navigation.duration"
-                | "cowboy.client.command.duration"
-                | "cowboy.client.first_output.duration"
-                | SESSION_SWITCH_DURATION
-        );
+        let histogram = performance_milestones(&metric.name).is_some()
+            || matches!(
+                metric.name.as_str(),
+                "cowboy.client.websocket.connect.duration"
+                    | "cowboy.client.websocket.reconnect.duration"
+                    | "cowboy.client.long_task.duration"
+                    | "cowboy.client.navigation.duration"
+                    | "cowboy.client.command.duration"
+                    | "cowboy.client.first_output.duration"
+            );
         ensure!(
             (counter && metric.unit == "{event}") || (histogram && metric.unit == "s"),
             "unknown OTLP instrument or unit"
@@ -411,6 +426,7 @@ mod controller {
                                         }
                                     }
                                     Some(metric::Data::Histogram(v)) if !counter => {
+                                        let performance = performance_milestones(&m.name);
                                         ensure!(
                                             v.aggregation_temporality == 1,
                                             "client histograms must be delta"
@@ -449,11 +465,12 @@ mod controller {
                                                     .min(p.time_unix_nano);
                                             p.exemplars.clear();
                                             p.flags = 0;
-                                            if m.name == SESSION_SWITCH_DURATION {
-                                                session_switch_attributes(
+                                            if let Some(milestones) = performance {
+                                                performance_attributes(
                                                     &mut p.attributes,
                                                     &platform,
                                                     &surface,
+                                                    milestones,
                                                 );
                                             } else {
                                                 finite_metric_attributes(
@@ -488,9 +505,9 @@ mod controller {
             let Some(first) = instruments.next() else {
                 return Ok(false);
             };
-            let local = first.name == SESSION_SWITCH_DURATION;
+            let local = performance_milestones(&first.name).is_some();
             ensure!(
-                instruments.all(|metric| (metric.name == SESSION_SWITCH_DURATION) == local),
+                instruments.all(|metric| performance_milestones(&metric.name).is_some() == local),
                 "local-only and exportable OTLP instruments must be submitted separately"
             );
             Ok(local)
@@ -723,7 +740,9 @@ mod controller {
 #[cfg(all(test, feature = "full"))]
 pub(crate) use controller::text as test_otlp_text;
 #[cfg(feature = "full")]
-pub use controller::{Aggregator, RequestControllerExt, SESSION_SWITCH_DURATION};
+pub use controller::{
+    Aggregator, RequestControllerExt, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,
+};
 
 #[cfg(feature = "full")]
 pub fn runtime_span(owner: &str, record: &crate::runtime_trace::SpanRecord) -> Request {

@@ -1579,7 +1579,10 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
-    fn session_switch_fixture_histogram() -> opentelemetry_proto::tonic::metrics::v1::Metric {
+    fn frontend_fixture_histogram(
+        instrument: &str,
+        milestone: &str,
+    ) -> opentelemetry_proto::tonic::metrics::v1::Metric {
         use opentelemetry_proto::tonic::metrics::v1::{
             Histogram, HistogramDataPoint, Metric, metric,
         };
@@ -1587,7 +1590,7 @@ mod tests {
         let mut bucket_counts = vec![0; bounds.len() + 1];
         bucket_counts[bounds.partition_point(|bound| *bound < 0.12)] = 1;
         Metric {
-            name: crate::otlp::SESSION_SWITCH_DURATION.into(),
+            name: instrument.into(),
             unit: "s".into(),
             data: Some(metric::Data::Histogram(Histogram {
                 aggregation_temporality: 1,
@@ -1597,7 +1600,7 @@ mod tests {
                     explicit_bounds: bounds.to_vec(),
                     bucket_counts,
                     attributes: vec![
-                        crate::otlp::test_otlp_text("milestone", "history"),
+                        crate::otlp::test_otlp_text("milestone", milestone),
                         crate::otlp::test_otlp_text("outcome", "completed"),
                         crate::otlp::test_otlp_text("session_id", "fixture-private"),
                     ],
@@ -1608,9 +1611,14 @@ mod tests {
         }
     }
 
+    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 2] = [
+        (crate::otlp::SESSION_SWITCH_DURATION, "history"),
+        (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
+    ];
+
     #[test]
     #[ignore = "local report fixture; invoked by logs-conformance"]
-    fn session_switch_report_fixture() {
+    fn frontend_performance_report_fixture() {
         use crate::logs::EvidenceSink as _;
 
         let directory = std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").expect("fixture directory");
@@ -1624,17 +1632,21 @@ mod tests {
         let crate::otlp::Request::Metrics(metrics) = &mut request else {
             unreachable!();
         };
-        metrics.resource_metrics[0].scope_metrics[0].metrics =
-            vec![session_switch_fixture_histogram()];
+        metrics.resource_metrics[0].scope_metrics[0].metrics = FRONTEND_FIXTURE_INSTRUMENTS
+            .iter()
+            .map(|(instrument, milestone)| frontend_fixture_histogram(instrument, milestone))
+            .collect();
         request.sanitize("fixture").unwrap();
         let records = request.records();
         let now = crate::logs::now_ms();
         store.write(&records, now - 120_000).unwrap();
-        store.write(&records.repeat(140), now - 1000).unwrap();
+        for _ in 0..2 {
+            store.write(&records.repeat(70), now - 1000).unwrap();
+        }
     }
 
     #[tokio::test]
-    async fn session_switch_histograms_remain_local_and_delta_with_an_exporter() {
+    async fn frontend_histograms_remain_local_and_delta_with_an_exporter() {
         use std::sync::atomic::AtomicUsize;
 
         let (path, file) = local_file();
@@ -1660,9 +1672,11 @@ mod tests {
         let crate::otlp::Request::Metrics(metrics) = &mut request else {
             panic!("metrics fixture");
         };
-        metrics.resource_metrics[0].scope_metrics[0]
-            .metrics
-            .push(session_switch_fixture_histogram());
+        metrics.resource_metrics[0].scope_metrics[0].metrics.extend(
+            FRONTEND_FIXTURE_INSTRUMENTS
+                .iter()
+                .map(|(instrument, milestone)| frontend_fixture_histogram(instrument, milestone)),
+        );
         let mixed = crate::otlp::Request::Metrics(metrics.clone())
             .export()
             .decode()
@@ -1676,7 +1690,11 @@ mod tests {
         );
         metrics.resource_metrics[0].scope_metrics[0]
             .metrics
-            .retain(|metric| metric.name == crate::otlp::SESSION_SWITCH_DURATION);
+            .retain(|metric| {
+                FRONTEND_FIXTURE_INSTRUMENTS
+                    .iter()
+                    .any(|(name, _)| metric.name == *name)
+            });
         let local = request.export().decode().unwrap().0;
         assert_eq!(
             writer.submit_otlp("owner", signal, "batch-1", &local),
@@ -1695,34 +1713,28 @@ mod tests {
         assert_eq!(writer.health().duplicate_batches(), 1);
         let data = std::fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
         assert!(!data.contains("fixture-private"));
-        assert!(data.contains("history"));
-        let points: Vec<serde_json::Value> = data
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .filter(|record| record["name"] == crate::otlp::SESSION_SWITCH_DURATION)
-            .collect();
-        assert_eq!(points.len(), 2);
-        assert!(points.iter().all(|record| {
-            let count = &record["point"]["histogram"]["count"];
-            record["point"]["aggregation_temporality"] == 1
-                && (count.as_u64() == Some(1) || count.as_str() == Some("1"))
-        }));
         let store = crate::logs::SqliteStore::open(sqlite_path, false).unwrap();
         let now = chrono::Utc::now().timestamp_millis();
-        let query = serde_json::from_value(serde_json::json!({
-            "from_ms": now - 60_000,
-            "to_ms": now + 1_000,
-            "event": crate::otlp::SESSION_SWITCH_DURATION,
-            "limit": 10,
-            "include_protobuf": true,
-        }))
-        .unwrap();
-        let page = store.query(&query).unwrap();
-        assert_eq!(page.items.len(), 2);
-        assert!(page.items.iter().all(|entry| {
-            let request = crate::otlp::Request::decode(signal, &entry.protobuf).unwrap();
-            request.records().contains("\"aggregation_temporality\":1")
-        }));
+        for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
+            let query = serde_json::from_value(serde_json::json!({
+                "from_ms": now - 60_000,
+                "to_ms": now + 1_000,
+                "event": instrument,
+                "limit": 10,
+                "include_protobuf": true,
+            }))
+            .unwrap();
+            let page = store.query(&query).unwrap();
+            assert_eq!(page.items.len(), 2);
+            for entry in page.items {
+                assert_eq!(entry.attributes["milestone"], milestone);
+                let request = crate::otlp::Request::decode(signal, &entry.protobuf).unwrap();
+                let record: serde_json::Value = serde_json::from_str(&request.records()).unwrap();
+                let count = &record["point"]["histogram"]["count"];
+                assert!(count.as_u64() == Some(1) || count.as_str() == Some("1"));
+                assert_eq!(record["point"]["aggregation_temporality"], 1);
+            }
+        }
         std::fs::remove_dir_all(path).unwrap();
     }
 

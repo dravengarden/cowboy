@@ -16,10 +16,20 @@ shell commit and the hydrated history commit. These are React commit markers.
 They do not measure a composited frame or the end of a Mobile drawer gesture.
 Superseded, cancelled, failed and timed-out operations are separate outcomes.
 
+Transcript scrollback measures each accepted older-page load on Desktop and
+Mobile. `page` includes fetching, decoding and applying the page to the local
+store. `mount_wait` is the additional time until the existing layout wait sees a
+new row or increased content height. It records the interval for each page before
+aggregation. `end` is the per-page total. A timeout means no DOM progress within
+the existing wait, which can happen on sparse pages. An attempt that makes no
+history progress is `failed`. Leaving the active scrollback run marks it `cancelled`.
+Sample once per page, including prefetch near the history boundary. Scroll and
+streaming callbacks outside a page load add no samples.
+
 The default port is inert. Browser fixtures inject a memory-only collector
 with bounded active operations and completed samples. An opt-in collector can
 record completed batches through the client's existing OTLP adapter. The
-Controller validates the session-switch histogram, stores its delta buckets
+Controller validates the performance histograms, stores their delta buckets
 through the existing local evidence writer, and excludes it from Plugin
 export. A request mixing local-only and exportable instruments is rejected.
 
@@ -49,7 +59,8 @@ iPhone for mobile gesture and IME behavior.
 ### Local Clio report
 
 `bun tools/frontend-performance-report.ts --directory /absolute/cowboy/logs`
-reads one closed UTC day of the local store by default. It emits bounded Clio
+reads one closed UTC day of session-switch data by default. Add
+`--operation transcript.scrollback` for a scrollback report. Both emit bounded Clio
 NDJSON rows with sample counts, merged delta buckets, and a p95 bucket upper
 bound when there are at least 20 samples and the local window is covered.
 Explicit Unix-millisecond `--from-ms` and `--to-ms` can select a shorter closed
