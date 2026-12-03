@@ -357,7 +357,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "configuration",
     "documents",
     "widgets",
-    "widgets.json-render",
+    "widgets.json_render",
     "commands",
     "automations",
     "preferences",
@@ -463,7 +463,7 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
     let topic = match topic.split_once('.') {
-        Some(("widgets", "json-render")) => "widgets.json-render",
+        Some(("widgets", "json_render" | "json-render")) => "widgets.json_render",
         Some((
             namespace @ ("accounts" | "preferences" | "superagent" | "commands" | "automations"),
             _,
@@ -516,7 +516,7 @@ pub fn help(topic: &str) -> Option<serde_json::Value> {
         "widgets" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TRANSPORT,WIDGETS_TYPES,WIDGET_NODE_FIELDS].concat())}),
         ),
-        "widgets.json-render" => Some(
+        "widgets.json_render" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,WIDGETS_SDK,WIDGETS_TRANSPORT,WIDGETS_JSON_RENDER,WIDGET_NODE_FIELDS].concat())}),
         ),
         "commands" => Some(
@@ -1027,6 +1027,19 @@ mod tests {
         // preference declarations are separate topics.
         let actions = serde_json::to_vec(&help("actions").unwrap()).unwrap().len();
         assert!(actions < 4096, "actions help: {actions} UTF-8 bytes");
+    }
+
+    #[test]
+    fn json_render_help_uses_a_shim_compatible_topic() {
+        let flat = help("widgets.json_render").unwrap();
+        assert!(HELP_TOPICS.contains(&"widgets.json_render"));
+        assert!(
+            flat["types"]
+                .as_str()
+                .unwrap()
+                .contains("cowboy.widget/json-render/1")
+        );
+        assert_eq!(help("widgets.json-render"), Some(flat));
     }
 
     #[test]
