@@ -287,7 +287,7 @@ fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
                     ""
                 };
                 return Err(refuse_owned(format!(
-                    "unknown argument key '{safe_key}'{hint}; accepted keys: {}",
+                    "unknown argument key '{safe_key}'{hint}; accepted keys: {}; see cowboy_read({{help:\"actions\"}})",
                     CALL_INPUT_KEYS.join(", ")
                 )));
             }
