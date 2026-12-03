@@ -337,14 +337,31 @@ async fn native_worker_execution() {
                 let write_reply_lost = Arc::clone(&relay_write_reply_lost);
                 let claude_reconnect = Arc::clone(&relay_claude_reconnect);
                 if let Command::Invoke { invocation, .. } = &request.command {
-                    if invocation.method == "process/start"
-                        && invocation.params["argv"][0]
+                    let argv = &invocation.params["argv"];
+                    if invocation.method == "process/start" {
+                        let direct_helper = argv[0]
                             .as_str()
-                            .is_some_and(|path| path.ends_with("/cowboy-execution-host"))
-                    {
-                        let bit = match invocation.params["argv"][1].as_str() {
-                            Some("snapshot") => 1,
-                            Some("read-range") => 2,
+                            .is_some_and(|path| path.ends_with("/cowboy-execution-host"));
+                        let bit = match (direct_helper, argv[1].as_str()) {
+                            (true, Some("snapshot")) => 1,
+                            (true, Some("read-range")) => 2,
+                            // The hook runs snapshot in a shell with delta staging and cleanup.
+                            // Look at the command whose status it captures, outside the delta.
+                            (false, Some("-c"))
+                                if argv[0] == argv[3]
+                                    && argv[4]
+                                        .as_str()
+                                        .and_then(|script| script.rsplit_once("\ns=$?\n"))
+                                        .and_then(|(script, _)| script.lines().next_back())
+                                        .and_then(|line| line.strip_prefix('\''))
+                                        .and_then(|line| line.split_once("' 'snapshot' '--' "))
+                                        .is_some_and(|(path, _)| {
+                                            path.starts_with('/')
+                                                && path.ends_with("/cowboy-execution-host")
+                                        }) =>
+                            {
+                                1
+                            }
                             _ => 0,
                         };
                         relay_file_helpers.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
@@ -353,7 +370,6 @@ async fn native_worker_execution() {
                     let filename = invocation.params["path"]
                         .as_str()
                         .and_then(|path| std::path::Path::new(path).file_name());
-                    let argv = &invocation.params["argv"];
                     if invocation.method == "process/start"
                         && argv[5]
                             .as_str()
