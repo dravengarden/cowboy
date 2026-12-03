@@ -14,6 +14,7 @@ import { requestPickSession } from "./sessionPickRequest";
 import { SurfaceScope } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
+import { setTranscriptProjection } from "./explore/exploreStore";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import {
@@ -22,6 +23,8 @@ import {
 } from "./providerCatalogRegistry";
 import type { Envelope, SessionMeta } from "./protocol";
 import { requestStickToBottom } from "./stickyStore";
+import { requestSessionReveal } from "./sessionReveal";
+import { TRANSCRIPT_LIVE_MOUNTED_ROWS } from "./transcriptLiveWindow";
 import { getTranscriptViewport } from "./transcriptViewportStore";
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -85,12 +88,25 @@ async function verifyDetachedScroll(
   }, "precise scroll checkpoint after settle");
 
   await scrollTo(-340);
+  const query = `[data-transcript-session="${otherId}"]`;
+  let firstRows = 0;
+  const observer = new MutationObserver(() => {
+    firstRows ||= document.querySelector(query)?.querySelectorAll("[data-key]").length ?? 0;
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
   selectOther();
-  await waitFor(
-    () => document.querySelector(`[data-transcript-session="${otherId}"]`)?.textContent
-      ?.includes("Second transcript marker") ?? false,
-    "incoming session's own transcript",
-  );
+  try {
+    await waitFor(
+      () => document.querySelector(query)?.textContent
+        ?.includes("Second transcript marker") ?? false,
+      "incoming session's own transcript",
+    );
+  } finally {
+    observer.disconnect();
+  }
+  if (firstRows !== TRANSCRIPT_LIVE_MOUNTED_ROWS) {
+    throw new Error(`Incoming session first painted ${firstRows} rows`);
+  }
   await delay(300);
   if (getTranscriptViewport(sessionId, "history")?.scrollOffset !== -340) {
     throw new Error("Switching sessions lost the outgoing reader's position");
@@ -205,6 +221,101 @@ async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Prom
 function PerformancePilotProbe(): React.JSX.Element {
   const { performanceMonitor } = useServices();
   return <span hidden data-performance-pilot={String(performanceMonitor.enabled)} />;
+const HISTORY_TOOL_ROWS = 45;
+
+function windowedTimeline(sessionId: string): Envelope[] {
+  const tools: Envelope[] = Array.from({ length: HISTORY_TOOL_ROWS }, (_, index) => ({
+    seq: index + 1,
+    kind: "update",
+    session_id: sessionId,
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: `viewport-tool-${index}`,
+      kind: "execute",
+      status: "completed",
+      title: `Viewport tool ${index}`,
+    },
+  }));
+  return [...tools, {
+    seq: HISTORY_TOOL_ROWS + 1,
+    kind: "update",
+    session_id: sessionId,
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Second transcript marker" },
+    },
+  }];
+}
+
+function rowVisible(scroller: HTMLElement, key: string): boolean {
+  const target = scroller.querySelector<HTMLElement>(`[data-key="${key}"]`);
+  if (!target) return false;
+  const bounds = scroller.getBoundingClientRect();
+  const row = target.getBoundingClientRect();
+  return row.top < bounds.bottom && row.bottom > bounds.top;
+}
+
+async function verifyUnderfilledHistory(session: SessionMeta, select: () => void): Promise<string> {
+  const selector = `[data-desktop-transcript-scroller][data-transcript-session="${session.id}"]`;
+  const style = document.createElement("style");
+  // Make the complete loaded page shorter than this reader, so it needs to
+  // expand the suffix and then page beyond the in-memory history.
+  style.textContent = `${selector} { flex: 0 0 5120px !important; }`;
+  document.head.append(style);
+  try {
+    select();
+    await waitFor(() => {
+      const scroller = document.querySelector(selector);
+      return scroller && !scroller.querySelector("[data-transcript-recycled-spacer]") &&
+        scroller.textContent?.includes("Older page loaded");
+    }, "short rows release the spacer and fetch older history");
+  } finally {
+    style.remove();
+  }
+  return "An underfilled History window grows and requests its next page";
+}
+
+async function verifyWindowNavigation(sessionId: string, select: () => void): Promise<string[]> {
+  select();
+  const scroller = await waitFor(
+    () => document.querySelector<HTMLElement>(`[data-transcript-session="${sessionId}"]`),
+    "windowed session",
+  );
+  const recycled = () => scroller.querySelector("[data-transcript-recycled-spacer]");
+  const nav = (action: string): void => {
+    scroller.dispatchEvent(new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }));
+  };
+  await waitFor(recycled, "recycled rows on a warm switch");
+  nav("half-page-up");
+  await waitFor(() => scroller.scrollTop < -20, "first keyboard navigation from the live window");
+  nav("latest");
+  await waitFor(() => recycled() && Math.abs(scroller.scrollTop) < 1, "follow after keyboard navigation");
+  requestSessionReveal(sessionId, undefined, 6);
+  await waitFor(() => rowVisible(scroller, "5"), "link to a recycled row");
+
+  nav("latest");
+  await waitFor(() => recycled() && Math.abs(scroller.scrollTop) < 1, "back at the live edge");
+  nav("oldest");
+  await waitFor(() => !recycled() && scroller.querySelector('[data-key="1"]') &&
+    Math.abs(scroller.scrollHeight - scroller.clientHeight + scroller.scrollTop) <= 1,
+  "oldest navigation uses the expanded extent");
+  nav("latest");
+  await waitFor(() => recycled() && Math.abs(scroller.scrollTop) < 1, "live edge before projection switch");
+  setTranscriptProjection(sessionId, "explore");
+  await waitFor(() => !scroller.isConnected, "Explore projection");
+  setTranscriptProjection(sessionId, "history", "5");
+  await waitFor(() => {
+    const history = document.querySelector<HTMLElement>(
+      `[data-desktop-transcript-scroller][data-transcript-session="${sessionId}"]`,
+    );
+    return history && rowVisible(history, "5");
+  }, "History projection restores an older anchor");
+  return [
+    "First keyboard navigation scrolls out of the live window",
+    "A linked row outside the live window is mounted and visible",
+    "Oldest navigation lands at the expanded history start",
+    "Returning to History restores a projection anchor outside the live window",
+  ];
 }
 
 export async function runDesktopViewportBrowserConformance(
@@ -234,6 +345,16 @@ export async function runDesktopViewportBrowserConformance(
     id: "desktop-viewport-other",
     title: "Second viewport session",
     status: "running",
+  };
+  const windowedSession: SessionMeta = {
+    ...otherSession,
+    id: "desktop-viewport-windowed",
+    title: "Windowed viewport history",
+  };
+  const shortSession: SessionMeta = {
+    ...otherSession,
+    id: "desktop-viewport-short",
+    title: "Short viewport history",
   };
   const entry = managementEntryFixture("example");
   entry.publisher = entry.manifest.publisher;
@@ -271,7 +392,7 @@ export async function runDesktopViewportBrowserConformance(
       FixtureSocket.current = this;
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "sessions", sessions: [session, otherSession] });
+        this.publish({ type: "sessions", sessions: [session, otherSession, windowedSession, shortSession] });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
@@ -315,14 +436,34 @@ export async function runDesktopViewportBrowserConformance(
         authentication_executors: [],
       });
     }
+    if (path.startsWith(`/api/history/${shortSession.id}?`)) {
+      return Response.json({
+        reached_start: true,
+        next_before_seq: null,
+        events: [{
+          seq: 1,
+          kind: "update",
+          session_id: shortSession.id,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Older page loaded" },
+          },
+        }],
+      });
+    }
     if (path.endsWith("/bootstrap")) {
+      const short = path.includes(shortSession.id);
       const other = path.includes(otherSession.id);
+      const windowed = path.includes(windowedSession.id);
+      const id = short ? shortSession.id : windowed ? windowedSession.id : other ? otherSession.id : session.id;
       return Response.json({
         messages: [{
           type: "snapshot",
-          session_id: other ? otherSession.id : session.id,
-          events: other ? scrollbackTimeline : timeline,
-          reached_start: !other,
+          session_id: id,
+          events: short
+            ? windowedTimeline(id).map((envelope) => ({ ...envelope, seq: envelope.seq + 100 }))
+            : windowed ? windowedTimeline(id) : other ? scrollbackTimeline : timeline,
+          reached_start: !short && !other,
         }],
       });
     }
@@ -509,10 +650,12 @@ export async function runDesktopViewportBrowserConformance(
     results.push(...await verifyDetachedScroll(
       scroller,
       session.id,
-      () => select(otherSession.title ?? ""),
+      () => select(windowedSession.title ?? ""),
       () => select(session.title ?? ""),
-      otherSession.id,
+      windowedSession.id,
     ));
+    results.push(...await verifyWindowNavigation(windowedSession.id, () => select(windowedSession.title ?? "")));
+    results.push(await verifyUnderfilledHistory(shortSession, () => select(shortSession.title ?? "")));
     return results;
   } finally {
     if (!keepFixture) {

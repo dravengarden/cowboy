@@ -54,6 +54,7 @@ export function liveTranscriptMountedRows(
   viewportHeight: number,
   keys: readonly string[],
   mountedHeights: ReadonlyMap<string, number>,
+  growTo?: number,
 ): number | null {
   if (viewportHeight <= 0) return null;
   let height = 0;
@@ -66,7 +67,9 @@ export function liveTranscriptMountedRows(
       );
     }
   }
-  return null;
+  // A seeded window can be shorter than the viewport. Grow only after
+  // every mounted row has reported, so missing measurements are not gaps.
+  return growTo !== undefined && keys.every((key) => mountedHeights.has(key)) ? growTo : null;
 }
 
 export function liveTranscriptWindow(

@@ -199,7 +199,10 @@ export function createScrollCoreHelpers(
     cancelHistoryRelease();
     if (!stick.current) return;
     stick.current = false;
-    if (trigger === "wheel" || trigger === "touch") refs.expandRecycledRowsRef.current(false);
+    if (
+      trigger === "wheel" || trigger === "touch" ||
+      (refs.initialHistory?.windowed && (trigger === "keyboard" || trigger === "desktop_nav"))
+    ) refs.expandRecycledRowsRef.current(false);
     setFollowingLive(false);
     setSticky(sessionIdRef.current, false);
     tracker.onFollowChanged(false, trigger, geom ?? sGeom(), sCtx());

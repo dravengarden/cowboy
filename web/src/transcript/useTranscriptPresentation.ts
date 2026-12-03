@@ -22,6 +22,7 @@ import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { advanceTimelinePresentation, revealHistoryPrepend } from "../timelinePresentation";
 import { toolRuns } from "../tools/runs";
 import {
+  TRANSCRIPT_LIVE_MOUNTED_ROWS,
   liveTranscriptMountedRows,
   liveTranscriptWindow,
   needsLiveTranscriptRowMeasurements,
@@ -183,14 +184,17 @@ function useLiveTranscriptWindow(
     nativeScrollActiveRef,
     drawerCatchupStep,
   } = refs;
-  const [liveMountedRows, setLiveMountedRows] = useState<number | null>(null);
+  const seeded = refs.initialHistory?.windowed === true;
+  const [liveMountedRows, setLiveMountedRows] = useState<number | null>(() =>
+    seeded ? TRANSCRIPT_LIVE_MOUNTED_ROWS : null
+  );
   const [expandingRows, setExpandingRows] = useState<number | null>(null);
   const mountedRows = (followingLive ? liveMountedRows : expandingRows) ?? items.length;
   const windowLive =
     shouldWindowLiveTranscript({
       following: followingLive || expandingRows !== null,
       rowCount: items.length,
-      overflowing: transcriptOverflowing,
+      overflowing: transcriptOverflowing || seeded,
       mountedRows,
     }) &&
     selectedToolKey === null &&
@@ -209,7 +213,7 @@ function useLiveTranscriptWindow(
   useLayoutEffect(() => {
     expandRecycledRowsRef.current = (immediate): void => {
       if (immediate) {
-        if (expandingRows !== null) setExpandingRows(null);
+        setExpandingRows(null);
       } else if (followingLive && windowLive) {
         setExpandingRows(mountedRows);
       }
@@ -268,7 +272,10 @@ function useLiveTranscriptWindow(
     const publishMountedRows = (): void => {
       measurementFrame = 0;
       if (nativeScrollActiveRef.current) return;
-      const needed = liveTranscriptMountedRows(viewportHeight, keys, mountedHeights);
+      const growTo = seeded && windowLive
+        ? Math.min(items.length, mountedRows + DETACH_ROWS_PER_FRAME)
+        : undefined;
+      const needed = liveTranscriptMountedRows(viewportHeight, keys, mountedHeights, growTo);
       if (needed !== null && (liveMountedRows === null || needed > liveMountedRows)) {
         // Keep a coverage floor through streaming so a growing row does not
         // cause older rows to disappear and reappear as its height changes.
@@ -518,5 +525,6 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
     mountedItems,
     mountedRowKeys,
     recycledHeight,
+    paintedItems,
   };
 }

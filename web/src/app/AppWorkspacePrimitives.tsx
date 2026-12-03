@@ -179,6 +179,7 @@ export const StoreTranscript = memo(function StoreTranscript({
         <Transcript
           key={sessionId}
           desktopNavigation={desktopNavigation}
+          seedHistoryWindow={desktopNavigation}
           sessionId={sessionId}
           timeline={timeline ?? EMPTY_TRANSCRIPT_TIMELINE}
           status={status}

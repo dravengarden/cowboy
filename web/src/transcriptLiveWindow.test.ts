@@ -111,3 +111,10 @@ test("typical recycled height is the median of measured rows", () => {
   );
   assertEquals(typicalTranscriptRowHeight(new Map()), TRANSCRIPT_RECYCLED_ROW_FALLBACK_PX);
 });
+
+test("a short seeded suffix grows only once its heights are known", () => {
+  const heights = new Map([["a", 20], ["b", 30]]);
+  assertEquals(liveTranscriptMountedRows(100, ["a", "b", "c"], heights, 28), null);
+  assertEquals(liveTranscriptMountedRows(100, ["a", "b"], heights, 28), 28);
+  assertEquals(liveTranscriptMountedRows(0, ["a", "b"], heights, 28), null);
+});
