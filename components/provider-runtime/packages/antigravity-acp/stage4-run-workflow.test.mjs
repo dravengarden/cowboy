@@ -286,8 +286,11 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
   assert.equal(writeDenied.isError, true);
   assert.match(writeDenied.content[0].text, /read_only_inherit/);
 
-  // Writable workflow child refuses Finish when git worktree is dirty, succeeds with HEAD when clean
+  // Writable workflow child refuses Finish when git worktree is dirty or verification
+  // fails (non-zero exit / non-40-hex SHA), and succeeds with verified 40-hex HEAD
+  // using the real chunked `process/read` cursor protocol.
   let gitOut = "DIRTY\n M foo.txt\n";
+  let gitExitCode = 3;
   const { facade: rwChild, seen: rwSeen } = makeFacade({
     workflowAgentPolicy: {
       workflow_id: "wf-1",
@@ -296,13 +299,23 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
       read_only: false,
       allow_mcp: false,
     },
-    onProcessCall: async (method) => {
+    onProcessCall: async (method, params) => {
       if (method === "process/start") return { processId: "p-git" };
-      return {
-        dataBase64: Buffer.from(gitOut, "utf8").toString("base64"),
-        exited: true,
-        closed: true,
-      };
+      if (params.afterSeq === null) {
+        return {
+          chunks: [
+            {
+              seq: 1,
+              stream: "stdout",
+              chunk: Buffer.from(gitOut, "utf8").toString("base64"),
+            },
+          ],
+          exited: true,
+          exitCode: gitExitCode,
+          closed: true,
+        };
+      }
+      return { chunks: [], exited: true, exitCode: gitExitCode, closed: true };
     },
   });
   rwChild.beginTurn("sess-child-rw", { turnNonce: "n-rw", workflowTurn: parsedTurn });
@@ -310,7 +323,7 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
   const dirtyRes = await rwChild.call(
     "sess-child-rw",
     "Finish",
-    { result: { ok: true } },
+    { result: { ok: true }, head_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
     undefined,
     { callId: "f1" },
   );
@@ -322,11 +335,30 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
     "dirty Finish must never invoke workflows.agent_finish",
   );
 
+  // Non-zero git verification exit must fail closed even if caller passed head_commit.
+  gitOut = "NOT_GIT\n";
+  gitExitCode = 2;
+  const nonGitRes = await rwChild.call(
+    "sess-child-rw",
+    "Finish",
+    { result: { ok: true }, head_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    undefined,
+    { callId: "f1b" },
+  );
+  assert.equal(nonGitRes.isError, true);
+  assert.match(nonGitRes.content[0].text, /git_verification_failed/);
+  assert.equal(
+    rwSeen.some((e) => e.method === "cowboy/extensionCall"),
+    false,
+    "failed git verification must never trust caller-supplied head_commit",
+  );
+
   gitOut = "CLEAN\t0123456789abcdef0123456789abcdef01234567\n";
+  gitExitCode = 0;
   const cleanRes = await rwChild.call(
     "sess-child-rw",
     "Finish",
-    { result: { ok: true } },
+    { result: { ok: true }, head_commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
     undefined,
     { callId: "f2" },
   );
@@ -341,25 +373,45 @@ test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check,
   );
 });
 
-test("Extensions.syncCapabilities, presentation, and planToolPolicy recognize Stage 4 workflow tools", async () => {
+test("Extensions.syncCapabilities refreshes workflows across rollout enablement and downgrade", async () => {
+  // Older capabilities already confirmed while workflows is still false (mixed-version rollout).
   const ext = new Extensions({
     tools: [
       { name: "cowboy_status", server: "cowboy", tool: "cowboy_status", inputSchema: {} },
       { name: "cowboy_read", server: "cowboy", tool: "cowboy_read", inputSchema: {} },
       { name: "cowboy_execute", server: "cowboy", tool: "cowboy_execute", inputSchema: {} },
     ],
-    capabilities: { cowboyWorkflows: false, confirmed: false },
+    capabilities: { backgroundCommands: true, cowboyWorkflows: false, confirmed: true },
   });
-  const changed = await ext.syncCapabilities({
+  assert.equal(ext.needsWorkflowCapabilityRefresh(1_000), true);
+  let workflowsFlag = true;
+  const conn = {
     async call() {
       return {
         isError: false,
-        content: [{ type: "text", text: JSON.stringify({ workflows: { enabled: true } }) }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              commands: { enabled: true },
+              workflows: { enabled: workflowsFlag },
+            }),
+          },
+        ],
       };
     },
-  });
-  assert.equal(changed, true);
+  };
+  const enabledChanged = await ext.syncCapabilities(conn, { nowMs: 1_000 });
+  assert.equal(enabledChanged, true);
   assert.equal(ext.supportsWorkflows(), true);
+  // Within cooldown window, refresh is not re-triggered.
+  assert.equal(ext.needsWorkflowCapabilityRefresh(10_000), false);
+  // After cooldown window, downgrade flips cowboyWorkflows back to false and signals change.
+  workflowsFlag = false;
+  assert.equal(ext.needsWorkflowCapabilityRefresh(40_000), true);
+  const downgradedChanged = await ext.syncCapabilities(conn, { nowMs: 40_000 });
+  assert.equal(downgradedChanged, true);
+  assert.equal(ext.supportsWorkflows(), false);
 
   const shownRun = presentToolCall({
     name: "mcp_cowboy_RunWorkflow",

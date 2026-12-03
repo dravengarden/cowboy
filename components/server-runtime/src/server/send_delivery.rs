@@ -378,7 +378,15 @@ async fn interrupt_once(
             release_hold(state, session, operation).await;
             return refuse("the captured turn could not be cancelled");
         }
-        "cancel_requested" => {}
+        "cancel_requested" => {
+            super::workflows::cancel_workflows_for_parent_ref(
+                state,
+                session,
+                false,
+                "parent_cancelled",
+            )
+            .await;
+        }
         _ => {
             return serde_json::json!({"status":"unknown","error":"Cancellation acknowledgement is unknown; queue held."});
         }

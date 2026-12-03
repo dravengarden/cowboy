@@ -1367,6 +1367,12 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     config
         .workflows
         .attach_controller_connection(protocol, &event_tx);
+    let _workflow_worker_policy_watcher = command_sessions::spawn_workflow_worker_policy_watcher(
+        protocol,
+        &config.workflows,
+        &config.providers,
+        &event_tx,
+    );
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
     let plugin_execution = Arc::new(PluginExecutionScope::new(
         config.service_id.as_deref(),

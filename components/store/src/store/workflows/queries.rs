@@ -5,12 +5,14 @@ use anyhow::Result;
 
 use super::types::{
     AdmitWorkflow, AdmitWorkflowOutcome, MAX_CONCURRENT_WORKFLOWS_PER_MACHINE,
-    MAX_CONCURRENT_WORKFLOWS_PER_SESSION, RecordWorkflowEvent, RecordWorkflowEventOutcome,
-    SettleWorkflowTerminal, SettleWorkflowTerminalOutcome, WORKFLOW_ERROR_MAX_BYTES,
-    WORKFLOW_EVENT_BODY_MAX_BYTES, WORKFLOW_NOTICE_TEXT_MAX_BYTES, WORKFLOW_OUTPUT_TAIL_MAX_BYTES,
-    WorkflowAgentRecord, WorkflowAgentState, WorkflowAgentWorkspaceMode, WorkflowCleanupState,
-    WorkflowEventKind, WorkflowEventRecord, WorkflowNoticeRecord, WorkflowRecord, WorkflowRpcKind,
-    WorkflowRpcReceiptRecord, WorkflowRpcState, WorkflowState, completion_id_for_workflow,
+    MAX_CONCURRENT_WORKFLOWS_PER_SESSION, MAX_WORKFLOW_EVENT_BYTES, MAX_WORKFLOW_EVENTS,
+    MAX_WORKFLOW_RECEIPTS, RecordWorkflowEvent, RecordWorkflowEventOutcome, SettleWorkflowTerminal,
+    SettleWorkflowTerminalOutcome, WORKFLOW_ERROR_MAX_BYTES, WORKFLOW_EVENT_BODY_MAX_BYTES,
+    WORKFLOW_NOTICE_TEXT_MAX_BYTES, WORKFLOW_OUTPUT_TAIL_MAX_BYTES, WorkflowAgentRecord,
+    WorkflowAgentState, WorkflowAgentWorkspaceMode, WorkflowCleanupState, WorkflowEventKind,
+    WorkflowEventRecord, WorkflowHandoffState, WorkflowNoticeRecord, WorkflowRecord,
+    WorkflowRpcKind, WorkflowRpcReceiptRecord, WorkflowRpcState, WorkflowState,
+    completion_id_for_workflow,
 };
 use crate::store::background_commands::sanitize_store_text;
 use crate::store::child_capacity::{
@@ -24,10 +26,10 @@ pub(super) const WORKFLOW_COLS: &str = "workflow_id, run_incarnation, parent_ses
     owner_user_id, provider_account_id, runtime_machine_id, target_machine_id, operation_id, \
     args_hash, description, cwd, script_path, admitted_mode_rev, plan_fence_pending, \
     parent_cutoff_seq, trajectory_snapshot_json, definitions_json, clear_generation, \
-    sync_wait_reserved, sync_wait_owner, sync_wait_lease_until_ms, state, cleanup_state, \
-    target_cleanup_confirmed, current_phase, exit_code, error_line, error_message, output_tail, \
-    output_total_bytes, output_truncated, deadline_ms, created_at_ms, started_at_ms, \
-    finished_at_ms, updated_at_ms";
+    sync_wait_reserved, sync_wait_owner, sync_wait_lease_until_ms, handoff_state, \
+    handoff_payload_json, state, cleanup_state, target_cleanup_confirmed, target_purged, \
+    current_phase, exit_code, error_line, error_message, output_tail, output_total_bytes, \
+    output_truncated, deadline_ms, created_at_ms, started_at_ms, finished_at_ms, updated_at_ms";
 
 pub(super) const EVENT_COLS: &str = "workflow_id, seq, kind, phase_name, body, created_at_ms";
 
@@ -71,9 +73,12 @@ pub(super) struct WorkflowRow {
     sync_wait_reserved: bool,
     sync_wait_owner: Option<String>,
     sync_wait_lease_until_ms: Option<i64>,
+    handoff_state: String,
+    handoff_payload_json: Option<String>,
     state: String,
     cleanup_state: String,
     target_cleanup_confirmed: bool,
+    target_purged: bool,
     current_phase: Option<String>,
     exit_code: Option<i32>,
     error_line: Option<i32>,
@@ -112,9 +117,12 @@ impl WorkflowRow {
             sync_wait_reserved: self.sync_wait_reserved,
             sync_wait_owner: self.sync_wait_owner,
             sync_wait_lease_until_ms: self.sync_wait_lease_until_ms,
+            handoff_state: WorkflowHandoffState::parse(&self.handoff_state)?,
+            handoff_payload_json: self.handoff_payload_json,
             state: WorkflowState::parse(&self.state)?,
             cleanup_state: WorkflowCleanupState::parse(&self.cleanup_state)?,
             target_cleanup_confirmed: self.target_cleanup_confirmed,
+            target_purged: self.target_purged,
             current_phase: self.current_phase,
             exit_code: self.exit_code,
             error_line: self.error_line,
@@ -519,13 +527,35 @@ macro_rules! workflow_queries_impl {
                     return Ok(RecordWorkflowEventOutcome::Replay(receipt));
                 }
 
+                let (ev_count, ev_bytes): (i64, i64) = sqlx::query_as(
+                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)), 0) \
+                     FROM workflow_events WHERE workflow_id = $1",
+                )
+                .bind(&req.workflow_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                let rcpt_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_rpc_receipts WHERE workflow_id = $1",
+                )
+                .bind(&req.workflow_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                let body = sanitize_store_text(&req.body, WORKFLOW_EVENT_BODY_MAX_BYTES);
+                if ev_count >= MAX_WORKFLOW_EVENTS
+                    || ev_bytes.saturating_add(i64::try_from(body.len()).unwrap_or(i64::MAX))
+                        > MAX_WORKFLOW_EVENT_BYTES
+                    || rcpt_count >= MAX_WORKFLOW_RECEIPTS
+                {
+                    tx.commit().await?;
+                    return Ok(RecordWorkflowEventOutcome::BudgetExceeded);
+                }
+
                 let next_seq: i64 = sqlx::query_scalar(
                     "SELECT COALESCE(MAX(seq), 0) + 1 FROM workflow_events WHERE workflow_id = $1",
                 )
                 .bind(&req.workflow_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                let body = sanitize_store_text(&req.body, WORKFLOW_EVENT_BODY_MAX_BYTES);
                 let phase_name = req
                     .phase_name
                     .as_deref()
@@ -584,6 +614,43 @@ macro_rules! workflow_queries_impl {
                 Ok(RecordWorkflowEventOutcome::Recorded(event.decode()?))
             }
 
+            async fn lock_parent_and_workflow_tx(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                workflow_id: &str,
+            ) -> Result<Option<(bool, WorkflowRecord)>> {
+                // Lock parent session BEFORE workflows to match Clear's lock order
+                // (`sessions -> workflows -> workflow_agents -> workflow_notices`).
+                let parent_id: Option<String> = sqlx::query_scalar(
+                    "SELECT parent_session_id FROM workflows WHERE workflow_id = $1",
+                )
+                .bind(workflow_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+                let Some(parent_id) = parent_id else {
+                    return Ok(None);
+                };
+                let sess_sql = format!(
+                    "SELECT ({} IS NOT NULL) FROM sessions WHERE id = $1{}",
+                    $deleted_col, $for_update
+                );
+                let parent_deleted: Option<bool> = sqlx::query_scalar(&sess_sql)
+                    .bind(&parent_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                let wf_sql = format!(
+                    "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
+                    $for_update
+                );
+                let Some(wf_row) = sqlx::query_as::<_, WorkflowRow>(&wf_sql)
+                    .bind(workflow_id)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some((parent_deleted.unwrap_or(true), wf_row.decode()?)))
+            }
+
             pub(super) async fn settle_workflow_terminal(
                 &self,
                 req: SettleWorkflowTerminal,
@@ -593,19 +660,12 @@ macro_rules! workflow_queries_impl {
                     "settle_workflow_terminal requires a terminal state"
                 );
                 let mut tx = self.pool.begin_with($begin_tx).await?;
-                let wf_sql = format!(
-                    "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
-                    $for_update
-                );
-                let Some(wf_row) = sqlx::query_as::<_, WorkflowRow>(&wf_sql)
-                    .bind(&req.workflow_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
+                let Some((parent_missing_or_trashed, existing)) =
+                    Self::lock_parent_and_workflow_tx(&mut tx, &req.workflow_id).await?
                 else {
                     tx.commit().await?;
                     return Ok(None);
                 };
-                let existing = wf_row.decode()?;
                 if existing.state.is_terminal() {
                     if req.target_cleanup_confirmed && !existing.target_cleanup_confirmed {
                         Self::confirm_terminal_target_cleanup_tx(
@@ -652,13 +712,24 @@ macro_rules! workflow_queries_impl {
                     "unconfirmed"
                 };
 
-                let use_pending_sync = !req.suppress_notice
+                // Decide notice suppression strictly under the sessions + workflow locks:
+                // any Clear (`clear_generation > 0`) or Trash/deletion suppresses notices.
+                let effective_suppress =
+                    req.suppress_notice || existing.clear_generation > 0 || parent_missing_or_trashed;
+                let use_pending_sync = !effective_suppress
                     && existing.sync_wait_reserved
                     && existing.sync_wait_owner.as_deref() == Some(req.current_boot_id.as_str())
                     && existing
                         .sync_wait_lease_until_ms
                         .is_some_and(|lease| lease > req.now_ms);
                 let keep_sync_reserved = use_pending_sync;
+                let handoff_state = if effective_suppress {
+                    "suppressed"
+                } else if use_pending_sync {
+                    "pending"
+                } else {
+                    "async_enqueued"
+                };
 
                 let error_message = req
                     .error_message
@@ -672,14 +743,15 @@ macro_rules! workflow_queries_impl {
                          cleanup_state = $3, \
                          target_cleanup_confirmed = $4, \
                          sync_wait_reserved = $5, \
-                         exit_code = $6, \
-                         error_line = $7, \
-                         error_message = $8, \
-                         output_tail = $9, \
-                         output_total_bytes = $10, \
-                         output_truncated = $11, \
-                         finished_at_ms = COALESCE(finished_at_ms, $12), \
-                         updated_at_ms = {}(updated_at_ms + 1, $12) \
+                         handoff_state = $6, \
+                         exit_code = $7, \
+                         error_line = $8, \
+                         error_message = $9, \
+                         output_tail = $10, \
+                         output_total_bytes = $11, \
+                         output_truncated = $12, \
+                         finished_at_ms = COALESCE(finished_at_ms, $13), \
+                         updated_at_ms = {}(updated_at_ms + 1, $13) \
                      WHERE workflow_id = $1 \
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
@@ -690,6 +762,7 @@ macro_rules! workflow_queries_impl {
                     .bind(cleanup_state)
                     .bind(target_confirmed)
                     .bind(keep_sync_reserved)
+                    .bind(handoff_state)
                     .bind(req.exit_code)
                     .bind(req.error_line)
                     .bind(error_message.as_deref())
@@ -701,7 +774,7 @@ macro_rules! workflow_queries_impl {
                     .await?;
                 let workflow = updated_wf.decode()?;
 
-                let notice = if req.suppress_notice {
+                let notice = if effective_suppress {
                     None
                 } else {
                     Self::insert_terminal_notice_tx(&mut tx, &workflow, &req, use_pending_sync)
@@ -788,6 +861,7 @@ macro_rules! workflow_queries_impl {
                 &self,
                 workflow_id: &str,
                 owner_boot_id: &str,
+                handoff_payload_json: &str,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
                 let mut tx = self.pool.begin_with($begin_tx).await?;
@@ -804,7 +878,9 @@ macro_rules! workflow_queries_impl {
                     return Ok(None);
                 };
                 let wf = wf_row.decode()?;
-                if wf.sync_wait_owner.as_deref() != Some(owner_boot_id) {
+                if wf.sync_wait_owner.as_deref() != Some(owner_boot_id)
+                    || wf.clear_generation > 0
+                {
                     tx.commit().await?;
                     return Ok(None);
                 }
@@ -828,13 +904,16 @@ macro_rules! workflow_queries_impl {
                     "UPDATE workflows \
                      SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
                          sync_wait_lease_until_ms = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                         handoff_state = 'sync_returned', \
+                         handoff_payload_json = $2, \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
                      WHERE workflow_id = $1 \
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
                 let updated: WorkflowRow = sqlx::query_as(&clear_wf)
                     .bind(workflow_id)
+                    .bind(handoff_payload_json)
                     .bind(now_ms)
                     .fetch_one(&mut *tx)
                     .await?;
@@ -849,21 +928,6 @@ macro_rules! workflow_queries_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let mut tx = self.pool.begin_with($begin_tx).await?;
-                let clear_wf = format!(
-                    "UPDATE workflows \
-                     SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
-                         sync_wait_lease_until_ms = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE workflow_id = $1 \
-                       AND (sync_wait_owner IS NULL OR sync_wait_owner = $2)",
-                    $max_fn
-                );
-                sqlx::query(&clear_wf)
-                    .bind(workflow_id)
-                    .bind(owner_boot_id)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
                 let promote_sql = format!(
                     "UPDATE workflow_notices \
                      SET state = 'enqueued', updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -875,8 +939,26 @@ macro_rules! workflow_queries_impl {
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
+                let did_promote = promoted.rows_affected() == 1;
+                let clear_wf = format!(
+                    "UPDATE workflows \
+                     SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
+                         sync_wait_lease_until_ms = NULL, \
+                         handoff_state = CASE WHEN $4 THEN 'async_enqueued' ELSE handoff_state END, \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE workflow_id = $1 \
+                       AND (sync_wait_owner IS NULL OR sync_wait_owner = $2)",
+                    $max_fn
+                );
+                sqlx::query(&clear_wf)
+                    .bind(workflow_id)
+                    .bind(owner_boot_id)
+                    .bind(now_ms)
+                    .bind(did_promote)
+                    .execute(&mut *tx)
+                    .await?;
                 tx.commit().await?;
-                Ok(promoted.rows_affected() == 1)
+                Ok(did_promote)
             }
 
             pub(super) async fn promote_orphaned_pending_sync_notices(
@@ -905,6 +987,7 @@ macro_rules! workflow_queries_impl {
                         "UPDATE workflows \
                          SET sync_wait_reserved = FALSE, sync_wait_owner = NULL, \
                              sync_wait_lease_until_ms = NULL, \
+                             handoff_state = 'async_enqueued', \
                              updated_at_ms = {}(updated_at_ms + 1, $2) \
                          WHERE workflow_id = $1 \
                            AND NOT (sync_wait_reserved = TRUE \
@@ -1283,6 +1366,66 @@ macro_rules! workflow_queries_impl {
                     sqlx::query_as(&sql).bind(limit).fetch_all(&self.pool).await?
                 };
                 rows.into_iter().map(WorkflowNoticeRow::decode).collect()
+            }
+
+            pub(super) async fn mark_workflow_target_purged(
+                &self,
+                workflow_id: &str,
+                now_ms: i64,
+            ) -> Result<()> {
+                let sql = format!(
+                    "UPDATE workflows \
+                     SET target_purged = TRUE, updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     WHERE workflow_id = $1",
+                    $max_fn
+                );
+                sqlx::query(&sql)
+                    .bind(workflow_id)
+                    .bind(now_ms)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(())
+            }
+
+            pub(super) async fn list_workflows_pending_target_purge(
+                &self,
+                limit: i64,
+            ) -> Result<Vec<WorkflowRecord>> {
+                let sql = format!(
+                    "SELECT {WORKFLOW_COLS} FROM workflows \
+                     WHERE state IN ('completed', 'failed', 'expired', 'stopped', 'interrupted') \
+                       AND cleanup_state = 'confirmed' \
+                       AND target_purged = FALSE \
+                     ORDER BY finished_at_ms ASC, workflow_id ASC \
+                     LIMIT $1"
+                );
+                let rows: Vec<WorkflowRow> = sqlx::query_as(&sql)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await?;
+                rows.into_iter().map(WorkflowRow::decode).collect()
+            }
+
+            pub(super) async fn release_stale_workflow_notice_claim(
+                &self,
+                completion_id: &str,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let sql = format!(
+                    "UPDATE workflow_notices \
+                     SET dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
+                         dispatch_worker_epoch = NULL, \
+                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     WHERE completion_id = $1 AND state = 'enqueued' \
+                       AND dispatch_started_at_ms IS NOT NULL",
+                    $max_fn
+                );
+                let res = sqlx::query(&sql)
+                    .bind(completion_id)
+                    .bind(now_ms)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(res.rows_affected() == 1)
             }
         }
     };

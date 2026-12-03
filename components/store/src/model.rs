@@ -716,11 +716,31 @@ impl SessionMeta {
     }
 
     fn require_runtime_environment(&self) -> Result<(), String> {
-        if self.subagent_policy.is_some() && self.swarm_policy.is_some() {
-            return Err("session cannot carry both subagent_policy and swarm_policy".into());
+        let policy_count = usize::from(self.subagent_policy.is_some())
+            + usize::from(self.swarm_policy.is_some())
+            + usize::from(self.workflow_agent_policy.is_some());
+        if policy_count > 1 {
+            return Err(
+                "session cannot carry more than one of subagent_policy, swarm_policy, and workflow_agent_policy".into(),
+            );
         }
-        if self.subagent_parent_id.is_some() && self.swarm_member_id.is_some() {
-            return Err("session cannot be both a subagent child and a swarm worker".into());
+        let has_any_subagent = self.subagent_parent_id.is_some() || self.subagent_policy.is_some();
+        let has_any_swarm_identity = self.swarm_id.is_some()
+            || self.swarm_coordinator_id.is_some()
+            || self.swarm_member_id.is_some()
+            || self.swarm_member_name.is_some()
+            || self.swarm_policy.is_some();
+        let has_any_workflow_identity = self.workflow_id.is_some()
+            || self.workflow_parent_id.is_some()
+            || self.workflow_agent_id.is_some()
+            || self.workflow_agent_policy.is_some();
+        let kind_count = usize::from(has_any_subagent)
+            + usize::from(has_any_swarm_identity)
+            + usize::from(has_any_workflow_identity);
+        if kind_count > 1 {
+            return Err(
+                "session cannot mix subagent, swarm worker, and workflow agent identities".into(),
+            );
         }
         if let Some(parent_id) = &self.subagent_parent_id {
             let valid = self
@@ -733,11 +753,6 @@ impl SessionMeta {
                 );
             }
         }
-        let has_any_swarm_identity = self.swarm_id.is_some()
-            || self.swarm_coordinator_id.is_some()
-            || self.swarm_member_id.is_some()
-            || self.swarm_member_name.is_some()
-            || self.swarm_policy.is_some();
         if has_any_swarm_identity {
             let valid = match (
                 &self.swarm_id,
@@ -758,6 +773,28 @@ impl SessionMeta {
             if !valid {
                 return Err(
                     "swarm worker session is missing a complete, valid swarm_policy".into(),
+                );
+            }
+        }
+        if has_any_workflow_identity {
+            let valid = match (
+                &self.workflow_id,
+                &self.workflow_parent_id,
+                &self.workflow_agent_id,
+                &self.workflow_agent_policy,
+            ) {
+                (Some(wid), Some(pid), Some(aid), Some(p)) => {
+                    p.validate().is_ok()
+                        && p.workflow_id == *wid
+                        && p.parent_session_id == *pid
+                        && p.agent_id == *aid
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(
+                    "workflow child session is missing a complete, valid workflow_agent_policy"
+                        .into(),
                 );
             }
         }

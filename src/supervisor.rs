@@ -1116,6 +1116,14 @@ impl Supervisor {
             .is_ok_and(|runtime| runtime.has_worker(session_id))
     }
 
+    /// Snapshot of the current live worker's `worker_epoch`, if any.
+    pub fn active_worker_epoch(&self, session_id: &str) -> Option<String> {
+        self.runtime_for_session(session_id)
+            .ok()?
+            .worker_snapshot(session_id)
+            .map(|w| w.worker_epoch)
+    }
+
     pub fn observed_configuration(&self, session_id: &str) -> Option<serde_json::Value> {
         self.runtime_for_session(session_id)
             .ok()?

@@ -69,6 +69,20 @@ impl MachineControl {
             .is_some_and(|conn| conn.protocol >= WORKFLOWS_PROTOCOL_VERSION)
     }
 
+    /// Whether `machine` speaks Machine 60+ and its active worker binary
+    /// verified `--workflow-agent-policy` support.
+    #[must_use]
+    pub fn worker_supports_workflow_policy(&self, machine: &str) -> bool {
+        let live = self.live.read();
+        live.connections.get(machine).is_some_and(|conn| {
+            conn.protocol >= WORKFLOWS_PROTOCOL_VERSION
+                && conn
+                    .workflows
+                    .as_ref()
+                    .is_some_and(|cap| cap.worker_policy_supported)
+        })
+    }
+
     /// List connected Machines speaking Machine 60+.
     #[must_use]
     pub fn connected_workflow_machines(&self) -> Vec<String> {

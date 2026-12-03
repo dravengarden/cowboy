@@ -197,21 +197,34 @@ async fn run_workflow_lifecycle_suite(store: &Store, suffix: &str) {
     // Wrong boot_id cannot consume; right boot_id consumes strictly once.
     assert!(
         store
-            .try_consume_sync_wait_notice(&wf1_id, "boot-other", 1_001_100)
+            .try_consume_sync_wait_notice(
+                &wf1_id,
+                "boot-other",
+                r#"{"state":"completed"}"#,
+                1_001_100
+            )
             .await
             .unwrap()
             .is_none()
     );
     let consumed_wf = store
-        .try_consume_sync_wait_notice(&wf1_id, "boot-a", 1_001_200)
+        .try_consume_sync_wait_notice(&wf1_id, "boot-a", r#"{"state":"completed"}"#, 1_001_200)
         .await
         .unwrap()
         .unwrap();
     assert!(!consumed_wf.sync_wait_reserved);
+    assert_eq!(
+        consumed_wf.handoff_state,
+        WorkflowHandoffState::SyncReturned
+    );
+    assert_eq!(
+        consumed_wf.handoff_payload_json.as_deref(),
+        Some(r#"{"state":"completed"}"#)
+    );
     // Second consumption must return None (exact rows_affected == 1 CAS).
     assert!(
         store
-            .try_consume_sync_wait_notice(&wf1_id, "boot-a", 1_001_300)
+            .try_consume_sync_wait_notice(&wf1_id, "boot-a", r#"{"state":"completed"}"#, 1_001_300)
             .await
             .unwrap()
             .is_none()
@@ -376,6 +389,7 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
             provider_account_id: String::new(),
             runtime_machine_id: format!("ovh-ag-{suffix}"),
             target_machine_id: target.clone(),
+            create_rpc_id: "rpc-create-1".to_owned(),
             rpc_id: "rpc-run-1".to_owned(),
             phase_name: Some("analyze".to_owned()),
             role: Some("Analyst".to_owned()),
@@ -412,7 +426,8 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
             .unwrap()
     );
 
-    // Wrong token rejected; right token accepted once; second Finish returns AlreadyFinished.
+    let valid_sha = "0123456789abcdef0123456789abcdef01234567".to_owned();
+    // Wrong token, missing worker_epoch, or short SHA rejected; valid Finish accepted once; second returns AlreadyFinished.
     assert_eq!(
         store
             .record_workflow_agent_finish(RecordWorkflowAgentFinish {
@@ -421,8 +436,23 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
                 turn_token: "wrong-tok".to_owned(),
                 worker_epoch: Some("ep-1".to_owned()),
                 finish_json: r#"{"ok":true}"#.to_owned(),
-                head_commit: Some("abc1234".to_owned()),
+                head_commit: Some(valid_sha.clone()),
                 now_ms: 1_000_240,
+            })
+            .await
+            .unwrap(),
+        RecordWorkflowAgentFinishOutcome::InvalidTurnOrToken
+    );
+    assert_eq!(
+        store
+            .record_workflow_agent_finish(RecordWorkflowAgentFinish {
+                agent_id: agent_id.clone(),
+                turn_seq: 1,
+                turn_token: "tok-1".to_owned(),
+                worker_epoch: None,
+                finish_json: r#"{"ok":true}"#.to_owned(),
+                head_commit: Some(valid_sha.clone()),
+                now_ms: 1_000_245,
             })
             .await
             .unwrap(),
@@ -436,7 +466,7 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
                 turn_token: "tok-1".to_owned(),
                 worker_epoch: Some("ep-1".to_owned()),
                 finish_json: r#"{"ok":true}"#.to_owned(),
-                head_commit: Some("abc1234".to_owned()),
+                head_commit: Some(valid_sha.clone()),
                 now_ms: 1_000_250,
             })
             .await
@@ -451,7 +481,7 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
                 turn_token: "tok-1".to_owned(),
                 worker_epoch: Some("ep-1".to_owned()),
                 finish_json: r#"{"ok":false}"#.to_owned(),
-                head_commit: None,
+                head_commit: Some(valid_sha),
                 now_ms: 1_000_260,
             })
             .await
@@ -476,7 +506,10 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
     let parsed: serde_json::Value =
         serde_json::from_str(settled_t1.response_json.as_deref().unwrap()).unwrap();
     assert_eq!(parsed["result"], json!({"ok": true}));
-    assert_eq!(parsed["head_commit"], json!("abc1234"));
+    assert_eq!(
+        parsed["head_commit"],
+        json!("0123456789abcdef0123456789abcdef01234567")
+    );
 
     // Turn 2 on multi-turn handle -> CancelRpc sets cancel_requested_turn_seq (handle stays usable!).
     assert_eq!(

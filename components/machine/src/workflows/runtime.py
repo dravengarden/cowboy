@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -150,7 +151,7 @@ class _BridgeClient:
         if track_cancel and active_set is not None:
             active_set.add(rpc_id)
         try:
-            for attempt in range(3):
+            for attempt in range(5):
                 await self._ensure_connected()
                 fut = loop.create_future()
                 self._pending[rpc_id] = fut
@@ -162,12 +163,21 @@ class _BridgeClient:
                 try:
                     async with self._write_lock:
                         await self._write_frame_raw(self._writer, frame)
-                    return await fut
+                    resp = await fut
+                    if (
+                        isinstance(resp, dict)
+                        and resp.get("kind") == "error"
+                        and resp.get("code") == "controller_disconnected"
+                        and attempt < 4
+                    ):
+                        await asyncio.sleep(min(0.5 * (attempt + 1), 2.0))
+                        continue
+                    return resp
                 except ConnectionError:
                     self._pending.pop(rpc_id, None)
-                    if attempt == 2:
+                    if attempt == 4:
                         raise
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(min(0.5 * (attempt + 1), 2.0))
         finally:
             if track_cancel and active_set is not None:
                 active_set.discard(rpc_id)
@@ -234,14 +244,18 @@ async def trajectory(last=None, types=None, tools=None, min_index=None, max_inde
     return [Step(dict(s)) for s in resp.get("steps", [])]
 
 
-def _schedule_agent_close(agent_id):
-    if not agent_id:
+def _schedule_agent_close(agent_id, create_rpc_id=None):
+    if not agent_id and not create_rpc_id:
         return
     try:
         loop = asyncio.get_running_loop()
         task = loop.create_task(
             _BRIDGE.call(
-                {"op": "agent_close", "agent_id": agent_id},
+                {
+                    "op": "agent_close",
+                    "agent_id": agent_id or "",
+                    "create_rpc_id": create_rpc_id,
+                },
                 track_cancel=False,
             )
         )
@@ -261,6 +275,7 @@ class AgentHandle:
         self._workspace = workspace
         self._model = model
         self._create_rpc_id = f"rpc-create-{uuid.uuid4().hex[:12]}"
+        self._attempted_turn = False
         self.agent_id = None
         self.branch_name = None
         self.head_commit = None
@@ -270,6 +285,11 @@ class AgentHandle:
     async def __call__(self, prompt, *, schema=None):
         if self._closed:
             raise RuntimeError("AgentHandle is already closed")
+        self._attempted_turn = True
+        if self._finalizer is None:
+            self._finalizer = weakref.finalize(
+                self, _schedule_agent_close, None, self._create_rpc_id
+            )
         use_schema = schema if schema is not None else self._default_schema
         req = {
             "op": "agent_turn",
@@ -287,7 +307,11 @@ class AgentHandle:
         resp = _unwrap_rpc(await _BRIDGE.call(req), "agent")
         if self.agent_id is None and resp.get("agent_id"):
             self.agent_id = resp.get("agent_id")
-            self._finalizer = weakref.finalize(self, _schedule_agent_close, self.agent_id)
+            if self._finalizer is not None:
+                self._finalizer.detach()
+            self._finalizer = weakref.finalize(
+                self, _schedule_agent_close, self.agent_id, self._create_rpc_id
+            )
         self.branch_name = resp.get("branch_name") or self.branch_name
         self.head_commit = resp.get("head_commit") or self.head_commit
         return resp.get("result")
@@ -298,9 +322,13 @@ class AgentHandle:
         self._closed = True
         if self._finalizer is not None:
             self._finalizer.detach()
-        if self.agent_id:
+        if self.agent_id or self._attempted_turn:
             await _BRIDGE.call(
-                {"op": "agent_close", "agent_id": self.agent_id},
+                {
+                    "op": "agent_close",
+                    "agent_id": self.agent_id or "",
+                    "create_rpc_id": self._create_rpc_id,
+                },
                 track_cancel=False,
             )
 
@@ -498,18 +526,25 @@ def _tool_search_files(pattern=None, path=".", glob=None, ignore_case=False):
     return "\n".join(matches)
 
 
-def _atomic_locked_write(real_path, new_bytes, tool_name, expected_digest=None):
+def _atomic_locked_write(real_path, transform_fn, tool_name, expected_digest=None):
     parent = os.path.dirname(real_path) or "."
     os.makedirs(parent, exist_ok=True)
+    # Place the advisory lock in the target file's parent directory (NOT private /tmp)
+    # so concurrent workflows operating on the same workspace path share one lock.
     lock_path = os.path.join(
-        tempfile.gettempdir(),
-        f"cowboy-wf-lock-{hashlib.sha256(real_path.encode('utf-8')).hexdigest()[:16]}.lock",
+        parent,
+        f".cowboy-wf-lock-{hashlib.sha256(os.path.basename(real_path).encode('utf-8')).hexdigest()[:16]}.lock",
     )
-    with open(lock_path, "w") as lock_f:
+    with open(lock_path, "a+") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        existing_mode = None
+        current_bytes = None
         if os.path.exists(real_path):
+            st = os.stat(real_path)
+            existing_mode = st.st_mode & 0o7777
             with open(real_path, "rb") as f:
-                cur_digest = _sha256_bytes(f.read())
+                current_bytes = f.read()
+            cur_digest = _sha256_bytes(current_bytes)
             if expected_digest is None:
                 raise ToolError(
                     tool_name,
@@ -520,12 +555,15 @@ def _atomic_locked_write(real_path, new_bytes, tool_name, expected_digest=None):
                     tool_name,
                     f"concurrent modification conflict on {real_path}: file changed since ReadFile",
                 )
+        new_bytes, summary = transform_fn(current_bytes)
         fd, tmp_path = tempfile.mkstemp(prefix=".cowboy-wf-tmp-", dir=parent)
         try:
             with os.fdopen(fd, "wb") as tf:
                 tf.write(new_bytes)
                 tf.flush()
                 os.fsync(tf.fileno())
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, real_path)
         except Exception:
             try:
@@ -534,14 +572,19 @@ def _atomic_locked_write(real_path, new_bytes, tool_name, expected_digest=None):
                 pass
             raise
     _READ_DIGESTS[real_path] = _sha256_bytes(new_bytes)
+    return summary
 
 
 def _tool_write_file(path, content):
     real = _resolve_workspace_path(path)
     expected = _READ_DIGESTS.get(real)
     data = str(content).encode("utf-8")
-    _atomic_locked_write(real, data, "WriteFile", expected_digest=expected)
-    return f"Wrote {len(data)} bytes to {real}"
+    return _atomic_locked_write(
+        real,
+        lambda _cur: (data, f"Wrote {len(data)} bytes to {real}"),
+        "WriteFile",
+        expected_digest=expected,
+    )
 
 
 def _tool_edit_file(path, old_string, new_string, replace_all=False):
@@ -552,28 +595,64 @@ def _tool_edit_file(path, old_string, new_string, replace_all=False):
             "EditFile",
             f"file {real} must be read with ReadFile before editing",
         )
+
+    def _apply_edit(current_bytes):
+        if current_bytes is None:
+            raise ToolError("EditFile", f"file {real} does not exist")
+        text = current_bytes.decode("utf-8")
+        count = text.count(old_string)
+        if count == 0:
+            raise ToolError("EditFile", "old_string not found in file")
+        if count > 1 and not replace_all:
+            raise ToolError(
+                "EditFile",
+                f"old_string matched {count} times; pass replace_all=True or disambiguate",
+            )
+        updated = (
+            text.replace(old_string, new_string)
+            if replace_all
+            else text.replace(old_string, new_string, 1)
+        )
+        return updated.encode("utf-8"), f"Updated {real} ({count if replace_all else 1} replacement(s))"
+
+    return _atomic_locked_write(real, _apply_edit, "EditFile", expected_digest=expected)
+
+
+async def _terminate_process_group(proc):
+    if proc.returncode is not None:
+        return
     try:
-        with open(real, "rb") as f:
-            raw = f.read()
-    except OSError as exc:
-        raise ToolError("EditFile", str(exc)) from exc
-    if _sha256_bytes(raw) != expected:
-        raise ToolError(
-            "EditFile",
-            f"concurrent modification conflict on {real}: file changed since ReadFile",
-        )
-    text = raw.decode("utf-8")
-    count = text.count(old_string)
-    if count == 0:
-        raise ToolError("EditFile", "old_string not found in file")
-    if count > 1 and not replace_all:
-        raise ToolError(
-            "EditFile",
-            f"old_string matched {count} times; pass replace_all=True or disambiguate",
-        )
-    updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
-    _atomic_locked_write(real, updated.encode("utf-8"), "EditFile", expected_digest=expected)
-    return f"Updated {real} ({count if replace_all else 1} replacement(s))"
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except OSError:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    if proc.stdout is not None:
+        try:
+            proc.stdout.feed_eof()
+        except Exception:
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+    except asyncio.TimeoutError:
+        pass
 
 
 async def _tool_run_command(command, timeout_seconds=120):
@@ -582,13 +661,16 @@ async def _tool_run_command(command, timeout_seconds=120):
         str(command),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError as exc:
-        proc.kill()
-        await proc.communicate()
+        await _terminate_process_group(proc)
         raise ToolError("RunCommand", f"command timed out after {timeout}s") from exc
+    except asyncio.CancelledError:
+        await _terminate_process_group(proc)
+        raise
     text = out.decode("utf-8", errors="replace")
     if proc.returncode != 0:
         raise ToolError("RunCommand", f"exit {proc.returncode}: {text[-4000:]}")
@@ -642,6 +724,41 @@ async def call_tool(name, **kwargs):
     )
 
 
+MAX_SCRIPT_PATH_FILE_BYTES = 512 * 1024
+
+
+def _load_workflow_script(meta):
+    mode = meta.get("script_source_mode")
+    if mode == "path":
+        raw_path = meta.get("script_path")
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+            raise ValueError("script_path is invalid")
+        candidate = raw_path if os.path.isabs(raw_path) else os.path.join(os.getcwd(), raw_path)
+        real = os.path.realpath(candidate)
+        allowed_roots = []
+        for ws in meta.get("workspaces") or []:
+            if isinstance(ws, str) and ws:
+                allowed_roots.append(os.path.realpath(ws))
+        ws_root = meta.get("workspace_root")
+        if isinstance(ws_root, str) and ws_root:
+            allowed_roots.append(os.path.realpath(ws_root))
+        if not allowed_roots:
+            allowed_roots.append(os.path.realpath(os.getcwd()))
+        if not any(os.path.commonpath([real, root]) == root for root in allowed_roots):
+            raise PermissionError(
+                f"script_path {raw_path!r} resolves outside authorized workspace"
+            )
+        if not os.path.isfile(real):
+            raise FileNotFoundError(f"script_path {raw_path!r} is not a regular file")
+        with open(real, "rb") as f:
+            raw_bytes = f.read(MAX_SCRIPT_PATH_FILE_BYTES + 1)
+        if len(raw_bytes) > MAX_SCRIPT_PATH_FILE_BYTES:
+            raise ValueError("script_path exceeds 512 KiB limit")
+        return raw_bytes.decode("utf-8")
+    with open(os.path.join(INPUTS_DIR, "script.py"), "r", encoding="utf-8") as f:
+        return f.read()
+
+
 def _compile_workflow_script(source, filename="<workflow>"):
     tree = ast.parse(source, filename=filename, mode="exec")
     body = list(tree.body)
@@ -650,11 +767,8 @@ def _compile_workflow_script(source, filename="<workflow>"):
         ret_node = ast.Return(value=last_expr.value)
         ast.copy_location(ret_node, last_expr)
         body.append(ret_node)
-    else:
-        ret_node = ast.Return(value=ast.Constant(value=None))
-        ret_node.lineno = body[-1].lineno if body else 1
-        ret_node.col_offset = 0
-        body.append(ret_node)
+    elif not body:
+        body.append(ast.Pass())
 
     fn_def = ast.AsyncFunctionDef(
         name="__cowboy_workflow_main__",
@@ -696,8 +810,6 @@ async def _run():
 
     with open(os.path.join(INPUTS_DIR, "meta.json"), "r", encoding="utf-8") as f:
         meta = json.load(f)
-    with open(os.path.join(INPUTS_DIR, "script.py"), "r", encoding="utf-8") as f:
-        script_source = f.read()
 
     _TRAJECTORY_DATA = list(meta.get("trajectory", []))
     _BRIDGE = _BridgeClient(
@@ -727,6 +839,7 @@ async def _run():
 
     exit_code = 0
     try:
+        script_source = _load_workflow_script(meta)
         code = _compile_workflow_script(script_source, filename="<workflow>")
         exec(code, script_globals)
         result = await script_globals["__cowboy_workflow_main__"]()
@@ -749,7 +862,7 @@ async def _run():
     finally:
         for ref in _AGENT_HANDLES:
             h = ref()
-            if h is not None and not h._closed and h.agent_id:
+            if h is not None and not h._closed and (h.agent_id or h._attempted_turn):
                 try:
                     await h.close()
                 except Exception:

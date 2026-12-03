@@ -9,12 +9,12 @@ use super::queries::{AGENT_COLS, RECEIPT_COLS, WorkflowAgentRow, WorkflowRpcRece
 use super::types::{
     AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
     CancelWorkflowRpcOutcome, MAX_ACTIVE_TURNS_PER_WORKFLOW, MAX_RETAINED_HANDLES_PER_WORKFLOW,
-    MAX_TOTAL_AGENTS_PER_WORKFLOW, MAX_TURNS_PER_WORKFLOW_AGENT, RecordWorkflowAgentFinish,
-    RecordWorkflowAgentFinishOutcome, RpcReserveOutcome, SettleWorkflowAgentTurnEnd,
-    SettleWorkflowAgentTurnEndOutcome, WORKFLOW_ERROR_MAX_BYTES, WORKFLOW_FINISH_JSON_MAX_BYTES,
-    WORKFLOW_RPC_RESPONSE_MAX_BYTES, WorkflowAgentCleanupOutcome, WorkflowAgentCloseOutcome,
-    WorkflowAgentRecord, WorkflowAgentState, WorkflowRpcKind, WorkflowRpcReceiptRecord,
-    WorkflowRpcState, WorkflowState,
+    MAX_TOTAL_AGENTS_PER_WORKFLOW, MAX_TURNS_PER_WORKFLOW_AGENT, MAX_WORKFLOW_RECEIPTS,
+    RecordWorkflowAgentFinish, RecordWorkflowAgentFinishOutcome, RpcReserveOutcome,
+    SettleWorkflowAgentTurnEnd, SettleWorkflowAgentTurnEndOutcome, WORKFLOW_ERROR_MAX_BYTES,
+    WORKFLOW_FINISH_JSON_MAX_BYTES, WORKFLOW_RPC_RESPONSE_MAX_BYTES, WorkflowAgentCleanupOutcome,
+    WorkflowAgentCloseOutcome, WorkflowAgentRecord, WorkflowAgentState, WorkflowRpcKind,
+    WorkflowRpcReceiptRecord, WorkflowRpcState, WorkflowState,
 };
 use crate::store::PostgresStorage;
 use crate::store::background_commands::sanitize_store_text;
@@ -91,8 +91,12 @@ fn classify_turn_end_outcome(
             Some(build_turn_error_response_json("turn_failed", msg)),
             Some(sanitize_store_text(msg, WORKFLOW_ERROR_MAX_BYTES)),
         )
-    } else if agent.active_schema_json.is_some() {
-        let msg = "workflow agent ended turn without calling Finish for required schema";
+    } else if agent.active_schema_json.is_some() || agent.enable_write_tools {
+        let msg = if agent.enable_write_tools {
+            "writable workflow agent ended turn without calling Finish with a clean committed HEAD"
+        } else {
+            "workflow agent ended turn without calling Finish for required schema"
+        };
         (
             WorkflowRpcState::Failed,
             Some(build_turn_error_response_json("missing_finish", msg)),
@@ -121,6 +125,7 @@ macro_rules! workflow_agent_queries_impl {
         $begin_tx:literal,
         $for_update:literal,
         $max_fn:literal,
+        $payload_text_col:literal,
         $lock_runtime_fn:path,
         $check_account_fn:path,
         $check_caps_fn:path,
@@ -169,6 +174,16 @@ macro_rules! workflow_agent_queries_impl {
                         return Ok(RpcReserveOutcome::Conflict);
                     }
                     return Ok(RpcReserveOutcome::Replay(receipt));
+                }
+                let rcpt_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_rpc_receipts WHERE workflow_id = $1",
+                )
+                .bind(workflow_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if rcpt_count >= MAX_WORKFLOW_RECEIPTS {
+                    tx.commit().await?;
+                    return Ok(RpcReserveOutcome::BudgetExceeded);
                 }
                 sqlx::query(
                     "INSERT INTO workflow_rpc_receipts \
@@ -248,7 +263,8 @@ macro_rules! workflow_agent_queries_impl {
                     return Ok(early);
                 }
 
-                let total_agents: i64 = sqlx::query_scalar(
+                let count_q = |sql: &'static str| sqlx::query_scalar::<_, i64>(sql);
+                let total_agents = count_q(
                     "SELECT COUNT(*) FROM workflow_agents WHERE workflow_id = $1",
                 )
                 .bind(&req.workflow_id)
@@ -258,8 +274,7 @@ macro_rules! workflow_agent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitWorkflowAgentOutcome::TotalAgentsLimitExceeded);
                 }
-
-                let retained_handles: i64 = sqlx::query_scalar(
+                let retained_handles = count_q(
                     "SELECT COUNT(*) FROM workflow_agents \
                      WHERE workflow_id = $1 AND state IN ('starting', 'running', 'waiting')",
                 )
@@ -270,8 +285,7 @@ macro_rules! workflow_agent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitWorkflowAgentOutcome::RetainedHandleLimitExceeded);
                 }
-
-                let active_turns: i64 = sqlx::query_scalar(
+                let active_turns = count_q(
                     "SELECT COUNT(*) FROM workflow_agents \
                      WHERE workflow_id = $1 AND state IN ('starting', 'running')",
                 )
@@ -284,29 +298,27 @@ macro_rules! workflow_agent_queries_impl {
                         reason: "workflow_active_turn_limit",
                     });
                 }
-
                 if let Some(rejection) =
                     $check_caps_fn(&mut tx, &req.runtime_machine_id, 1, 1).await?
                 {
-                    match rejection {
+                    let progressing = matches!(rejection, MachineChildCapRejection::TotalLimit)
+                        && $has_progressing_fn(&mut tx, &req.runtime_machine_id).await?;
+                    tx.rollback().await?;
+                    return Ok(match rejection {
                         MachineChildCapRejection::ActiveLimit => {
-                            tx.rollback().await?;
-                            return Ok(AdmitWorkflowAgentOutcome::RetryableCapacity {
+                            AdmitWorkflowAgentOutcome::RetryableCapacity {
                                 reason: "machine_active_child_limit",
-                            });
+                            }
+                        }
+                        MachineChildCapRejection::TotalLimit if progressing => {
+                            AdmitWorkflowAgentOutcome::RetryableCapacity {
+                                reason: "machine_total_child_limit",
+                            }
                         }
                         MachineChildCapRejection::TotalLimit => {
-                            let progressing =
-                                $has_progressing_fn(&mut tx, &req.runtime_machine_id).await?;
-                            tx.rollback().await?;
-                            if progressing {
-                                return Ok(AdmitWorkflowAgentOutcome::RetryableCapacity {
-                                    reason: "machine_total_child_limit",
-                                });
-                            }
-                            return Ok(AdmitWorkflowAgentOutcome::PermanentCapacityExhausted);
+                            AdmitWorkflowAgentOutcome::PermanentCapacityExhausted
                         }
-                    }
+                    });
                 }
 
                 let role = req.role.as_deref().map(|r| sanitize_store_text(r, 256));
@@ -330,7 +342,7 @@ macro_rules! workflow_agent_queries_impl {
                       created_at_ms, updated_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
                              $16, $17, $18, $19, $20, 'starting', FALSE, FALSE, FALSE, \
-                             'unconfirmed', 1, 1, $21, $9, 1, $22, $23, $23) \
+                             'unconfirmed', 1, 1, $21, $22, 1, $23, $24, $24) \
                      RETURNING {AGENT_COLS}"
                 );
                 let agent_row: WorkflowAgentRow = sqlx::query_as(&ins_sql)
@@ -342,7 +354,7 @@ macro_rules! workflow_agent_queries_impl {
                     .bind(&req.provider_account_id)
                     .bind(&req.runtime_machine_id)
                     .bind(&req.target_machine_id)
-                    .bind(&req.rpc_id)
+                    .bind(&req.create_rpc_id)
                     .bind(phase_name.as_deref())
                     .bind(role.as_deref())
                     .bind(&req.type_name)
@@ -355,6 +367,7 @@ macro_rules! workflow_agent_queries_impl {
                     .bind(system_prompt.as_deref())
                     .bind(req.single_shot)
                     .bind(&req.turn_token)
+                    .bind(&req.rpc_id)
                     .bind(req.schema_json.as_deref())
                     .bind(req.now_ms)
                     .fetch_one(&mut *tx)
@@ -546,7 +559,21 @@ macro_rules! workflow_agent_queries_impl {
                          active_dispatch_worker_epoch = COALESCE($4, active_dispatch_worker_epoch), \
                          updated_at_ms = {}(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 \
-                       AND state IN ('starting', 'running')",
+                       AND state IN ('starting', 'running') \
+                       AND (cancel_requested_turn_seq IS NULL OR cancel_requested_turn_seq <> active_turn_seq) \
+                       AND EXISTS ( \
+                           SELECT 1 FROM workflows w \
+                           WHERE w.workflow_id = workflow_agents.workflow_id \
+                             AND w.state IN ('starting', 'running') \
+                             AND w.plan_fence_pending = FALSE \
+                             AND w.clear_generation = 0 \
+                       ) \
+                       AND EXISTS ( \
+                           SELECT 1 FROM workflow_rpc_receipts r \
+                           WHERE r.workflow_id = workflow_agents.workflow_id \
+                             AND r.rpc_id = workflow_agents.active_rpc_id \
+                             AND r.state = 'pending' \
+                       )",
                     $max_fn
                 );
                 let res = sqlx::query(&sql)
@@ -613,17 +640,25 @@ macro_rules! workflow_agent_queries_impl {
                 }
                 if agent.active_turn_seq != req.turn_seq
                     || agent.active_turn_token.as_deref() != Some(req.turn_token.as_str())
+                    || agent.active_dispatch_command_id.is_none()
                 {
                     tx.commit().await?;
                     return Ok(RecordWorkflowAgentFinishOutcome::InvalidTurnOrToken);
                 }
-                if let (Some(expected_epoch), Some(actual_epoch)) = (
-                    agent.active_dispatch_worker_epoch.as_deref(),
-                    req.worker_epoch.as_deref(),
-                ) && expected_epoch != actual_epoch
+                if let Some(expected_epoch) = agent.active_dispatch_worker_epoch.as_deref()
+                    && req.worker_epoch.as_deref() != Some(expected_epoch)
                 {
                     tx.commit().await?;
                     return Ok(RecordWorkflowAgentFinishOutcome::InvalidTurnOrToken);
+                }
+                if agent.enable_write_tools {
+                    let valid_sha = req.head_commit.as_deref().is_some_and(|sha| {
+                        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    });
+                    if !valid_sha {
+                        tx.commit().await?;
+                        return Ok(RecordWorkflowAgentFinishOutcome::InvalidTurnOrToken);
+                    }
                 }
                 if agent.turn_finish_seq == Some(agent.active_turn_seq) {
                     tx.commit().await?;
@@ -1229,6 +1264,123 @@ macro_rules! workflow_agent_queries_impl {
                     .await?;
                 row.map(WorkflowRpcReceiptRow::decode).transpose()
             }
+
+            pub(super) async fn workflow_agent_by_create_rpc_id(
+                &self,
+                workflow_id: &str,
+                create_rpc_id: &str,
+            ) -> Result<Option<WorkflowAgentRecord>> {
+                let sql = format!(
+                    "SELECT {AGENT_COLS} FROM workflow_agents \
+                     WHERE workflow_id = $1 AND create_rpc_id = $2 \
+                     ORDER BY created_at_ms ASC LIMIT 1"
+                );
+                let row: Option<WorkflowAgentRow> = sqlx::query_as(&sql)
+                    .bind(workflow_id)
+                    .bind(create_rpc_id)
+                    .fetch_optional(&self.pool)
+                    .await?;
+                row.map(WorkflowAgentRow::decode).transpose()
+            }
+
+            pub(super) async fn running_workflow_agents_with_dispatch(
+                &self,
+            ) -> Result<Vec<WorkflowAgentRecord>> {
+                let sql = format!(
+                    "SELECT {AGENT_COLS} FROM workflow_agents \
+                     WHERE state IN ('starting', 'running', 'stopping') \
+                       AND active_rpc_id IS NOT NULL \
+                       AND active_dispatch_command_id IS NOT NULL \
+                     ORDER BY updated_at_ms ASC, agent_id ASC"
+                );
+                let rows: Vec<WorkflowAgentRow> = sqlx::query_as(&sql).fetch_all(&self.pool).await?;
+                rows.into_iter().map(WorkflowAgentRow::decode).collect()
+            }
+
+            pub(super) async fn fail_orphaned_pending_rpc_receipts(
+                &self,
+                older_than_ms: i64,
+                now_ms: i64,
+            ) -> Result<u64> {
+                let err_json = build_turn_error_response_json(
+                    "rpc_orphaned",
+                    "workflow RPC did not attach to an active child turn before Controller restart",
+                );
+                let sql = format!(
+                    "UPDATE workflow_rpc_receipts \
+                     SET state = 'failed', response_json = $2, \
+                         updated_at_ms = {}(updated_at_ms + 1, $3) \
+                     WHERE state = 'pending' \
+                       AND updated_at_ms < $1 \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM workflow_agents a \
+                           WHERE a.workflow_id = workflow_rpc_receipts.workflow_id \
+                             AND a.active_rpc_id = workflow_rpc_receipts.rpc_id \
+                             AND a.state IN ('starting', 'running', 'stopping') \
+                       )",
+                    $max_fn
+                );
+                let res = sqlx::query(&sql)
+                    .bind(older_than_ms)
+                    .bind(&err_json)
+                    .bind(now_ms)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(res.rows_affected())
+            }
+
+            pub(super) async fn settle_workflow_rpc_failure(
+                &self,
+                workflow_id: &str,
+                rpc_id: &str,
+                code: &str,
+                message: &str,
+                now_ms: i64,
+            ) -> Result<bool> {
+                let err_json = build_turn_error_response_json(code, message);
+                let sql = format!(
+                    "UPDATE workflow_rpc_receipts \
+                     SET state = 'failed', response_json = $3, \
+                         updated_at_ms = {}(updated_at_ms + 1, $4) \
+                     WHERE workflow_id = $1 AND rpc_id = $2 AND state = 'pending'",
+                    $max_fn
+                );
+                let res = sqlx::query(&sql)
+                    .bind(workflow_id)
+                    .bind(rpc_id)
+                    .bind(&err_json)
+                    .bind(now_ms)
+                    .execute(&self.pool)
+                    .await?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            pub(super) async fn durable_session_events_after(
+                &self,
+                session_id: &str,
+                after_seq: i64,
+                limit: i64,
+            ) -> Result<Vec<(i64, serde_json::Value)>> {
+                let sql = format!(
+                    "SELECT seq, {} FROM events \
+                     WHERE session_id = $1 AND seq > $2 \
+                     ORDER BY seq ASC LIMIT $3",
+                    $payload_text_col
+                );
+                let rows: Vec<(i64, String)> = sqlx::query_as(&sql)
+                    .bind(session_id)
+                    .bind(after_seq)
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for (seq, raw) in rows {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        out.push((seq, val));
+                    }
+                }
+                Ok(out)
+            }
         }
     };
 }
@@ -1239,6 +1391,7 @@ workflow_agent_queries_impl!(
     "BEGIN",
     " FOR UPDATE",
     "GREATEST",
+    "payload::text",
     lock_runtime_machine_cap_pg,
     check_account_active_pg,
     check_machine_child_caps_pg,
@@ -1251,6 +1404,7 @@ workflow_agent_queries_impl!(
     "BEGIN IMMEDIATE",
     "",
     "MAX",
+    "payload",
     lock_runtime_machine_cap_sqlite,
     check_account_active_sqlite,
     check_machine_child_caps_sqlite,

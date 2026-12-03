@@ -53,14 +53,38 @@ pub(crate) fn resolve_child_model(
     requested: Option<&str>,
 ) -> Result<(String, bool), WorkflowError> {
     if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        let valid = super::super::swarms::spawn::validate_model_against_coordinator(
-            state,
-            parent_session_id,
-            Some(raw),
-        )
-        .map_err(|e| WorkflowError::new("invalid_model", e.message))?
-        .unwrap_or_else(|| raw.to_owned());
-        return Ok((valid, true));
+        // Fail closed unless the parent's live account-scoped model options
+        // explicitly advertise `raw` as an allowed choice.
+        let options = state
+            .hub
+            .persisted_config_options(parent_session_id)
+            .ok_or_else(|| {
+                WorkflowError::new(
+                    "model_catalog_unavailable",
+                    "cannot validate explicit child model before parent model choices are observed",
+                )
+            })?;
+        let allowed = options
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|opt| opt.get("id").and_then(Value::as_str) == Some("model"))
+            })
+            .and_then(|opt| opt.get("options").and_then(Value::as_array))
+            .is_some_and(|choices| {
+                choices
+                    .iter()
+                    .any(|c| c.get("value").and_then(Value::as_str) == Some(raw))
+            });
+        if !allowed {
+            return Err(WorkflowError::new(
+                "invalid_model",
+                format!(
+                    "requested child model {raw:?} is not in the parent account's allowed model choices"
+                ),
+            ));
+        }
+        return Ok((raw.to_owned(), true));
     }
     let inherited = state
         .hub
@@ -128,12 +152,11 @@ async fn persist_workflow_agent_policy_before_register(
     Ok(policy)
 }
 
-async fn build_child_preparation(
+async fn prepare_child_runtime_location(
     state: &AppState,
     parent_meta: &SessionMeta,
-    parent_binding: &BindingV1,
     agent: &WorkflowAgentRecord,
-) -> Result<PreparationV1, WorkflowError> {
+) -> Result<crate::execution_environment::RuntimeLocation, WorkflowError> {
     let Response::RuntimePrepared { runtime: location } = state
         .machine_control
         .execution_request(
@@ -154,19 +177,7 @@ async fn build_child_preparation(
             "runtime Machine could not prepare private workflow child entry",
         ));
     };
-    let intent = PreparationV1 {
-        schema: 1,
-        phase: "preparing".to_owned(),
-        runtime: location,
-        machine_id: parent_binding.environment.machine_id.clone(),
-        workspace_id: parent_binding.workspace.id.clone(),
-        source_path: parent_binding.workspace.source_path.clone(),
-        executor_digest: parent_binding.environment.executor_digest.clone(),
-    };
-    intent
-        .validate()
-        .map_err(|e| WorkflowError::new("invalid_preparation", e))?;
-    Ok(intent)
+    Ok(location)
 }
 
 fn seed_child_workspace_context(
@@ -201,14 +212,49 @@ pub(crate) async fn prepare_workflow_agent_session(
     agent: &WorkflowAgentRecord,
     explicit_model_requested: bool,
 ) -> Result<BindingV1, WorkflowError> {
+    if !state
+        .machine_control
+        .worker_supports_workflow_policy(&parent_meta.machine_id)
+    {
+        return Err(WorkflowError::new(
+            "worker_upgrade_required",
+            "Runtime Machine active worker does not support --workflow-agent-policy",
+        ));
+    }
     let policy = persist_workflow_agent_policy_before_register(state, store, agent).await?;
+    let runtime_location = prepare_child_runtime_location(state, parent_meta, agent).await?;
+    let is_inherit = agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit;
 
-    let intent = build_child_preparation(state, parent_meta, parent_binding, agent).await?;
-    let prep_binding = ExecutionBinding::from_record(
-        serde_json::to_value(&intent)
-            .map_err(|e| WorkflowError::new("invalid_preparation", e.to_string()))?,
-    );
-    seed_child_workspace_context(state, parent_meta, agent);
+    let (initial_binding, direct_inherit_binding) = if is_inherit {
+        // `inherit` mounts the parent's exact live read-only workspace directly
+        // rather than forking a snapshot worktree.
+        let mut live_binding = parent_binding.clone();
+        live_binding.runtime = runtime_location.clone();
+        let encoded = ExecutionBinding::from_record(
+            serde_json::to_value(&live_binding)
+                .map_err(|e| WorkflowError::new("invalid_binding", e.to_string()))?,
+        );
+        (encoded, Some(live_binding))
+    } else {
+        let intent = PreparationV1 {
+            schema: 1,
+            phase: "preparing".to_owned(),
+            runtime: runtime_location.clone(),
+            machine_id: parent_binding.environment.machine_id.clone(),
+            workspace_id: parent_binding.workspace.id.clone(),
+            source_path: parent_binding.workspace.source_path.clone(),
+            executor_digest: parent_binding.environment.executor_digest.clone(),
+        };
+        intent
+            .validate()
+            .map_err(|e| WorkflowError::new("invalid_preparation", e))?;
+        seed_child_workspace_context(state, parent_meta, agent);
+        let encoded = ExecutionBinding::from_record(
+            serde_json::to_value(&intent)
+                .map_err(|e| WorkflowError::new("invalid_preparation", e.to_string()))?,
+        );
+        (encoded, None)
+    };
 
     let ws_ref = MachineWorkspace {
         id: parent_binding.workspace.id.clone(),
@@ -230,13 +276,13 @@ pub(crate) async fn prepare_workflow_agent_session(
         .prepare_session_on_with_id(
             &agent.session_id,
             &parent_meta.provider,
-            Some(intent.runtime.cwd.clone()),
+            Some(runtime_location.cwd.clone()),
             SessionOrigin::Api,
             false,
             crate::supervisor::SessionPlacement {
                 machine_id: &parent_meta.machine_id,
                 workspace: Some(&ws_ref),
-                execution_binding: Some(&prep_binding),
+                execution_binding: Some(&initial_binding),
             },
             crate::supervisor::ProviderGeneration {
                 account_id: Some(&parent_meta.provider_account_id),
@@ -285,18 +331,25 @@ pub(crate) async fn prepare_workflow_agent_session(
         ));
     }
 
-    super::super::execution::sessions::schedule(state, &agent.session_id);
-    let binding = await_worker_binding(state, &agent.session_id).await?;
+    let binding = if let Some(live_binding) = direct_inherit_binding {
+        live_binding
+    } else {
+        super::super::execution::sessions::schedule(state, &agent.session_id);
+        await_worker_binding(state, &agent.session_id).await?
+    };
 
     if explicit_model_requested && !agent.model.trim().is_empty() {
-        let _ = state.supervisor.send(
-            &agent.session_id,
-            AgentCommand::SetConfigOption {
-                config_id: "model".to_owned(),
-                value: Value::String(agent.model.clone()),
-            },
-        );
-        await_model_confirmed(state, &agent.session_id, &agent.model).await;
+        state
+            .supervisor
+            .send(
+                &agent.session_id,
+                AgentCommand::SetConfigOption {
+                    config_id: "model".to_owned(),
+                    value: Value::String(agent.model.clone()),
+                },
+            )
+            .map_err(|e| WorkflowError::new("model_switch_failed", e))?;
+        await_model_confirmed(state, &agent.session_id, &agent.model).await?;
     }
 
     Ok(binding)
@@ -334,7 +387,11 @@ async fn await_worker_binding(
     }
 }
 
-async fn await_model_confirmed(state: &AppState, session_id: &str, target_model: &str) {
+async fn await_model_confirmed(
+    state: &AppState,
+    session_id: &str,
+    target_model: &str,
+) -> Result<(), WorkflowError> {
     let deadline = Instant::now() + MODEL_CONFIRM_TIMEOUT;
     loop {
         if let Some(options) = state.hub.persisted_config_options(session_id)
@@ -344,10 +401,13 @@ async fn await_model_confirmed(state: &AppState, session_id: &str, target_model:
                     && opt.get("currentValue").and_then(Value::as_str) == Some(target_model)
             })
         {
-            return;
+            return Ok(());
         }
         if Instant::now() >= deadline {
-            return;
+            return Err(WorkflowError::new(
+                "model_switch_unconfirmed",
+                format!("workflow child worker did not confirm requested model {target_model:?}"),
+            ));
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -372,6 +432,13 @@ pub(crate) async fn dispatch_agent_turn(
     if let Some(role) = agent.role.as_deref().filter(|s| !s.is_empty()) {
         text.push_str(&format!("Role: {role}\n"));
     }
+    if agent.active_turn_seq == 1
+        && let Some(sys) = agent.system_prompt.as_deref().filter(|s| !s.is_empty())
+    {
+        text.push_str("Agent definition instructions:\n");
+        text.push_str(sys);
+        text.push('\n');
+    }
     if let Some(sp) = standing_prompt.filter(|s| !s.is_empty()) {
         text.push_str("Standing instructions:\n");
         text.push_str(sp);
@@ -383,13 +450,17 @@ pub(crate) async fn dispatch_agent_turn(
         );
     } else {
         text.push_str(
-            "Workspace access: WRITABLE isolated worktree. Before calling Finish, you MUST commit all changes cleanly to git so your HEAD commit can be handed back to the workflow.\n",
+            "Workspace access: WRITABLE isolated worktree. Before calling Finish, you MUST commit all changes cleanly to git and call the `Finish` tool so your verified HEAD commit can be handed back to the workflow.\n",
         );
     }
     if let Some(schema_json) = agent.active_schema_json.as_deref() {
         text.push_str(&format!(
             "REQUIRED OUTPUT: You MUST call the `Finish` tool with a `result` value strictly matching this JSON Schema (canonical JSON <= 240 KiB):\n{schema_json}\n"
         ));
+    } else if agent.enable_write_tools {
+        text.push_str(
+            "REQUIRED OUTPUT: You MUST call the `Finish` tool with your `result` after committing all worktree changes.\n",
+        );
     } else {
         text.push_str(
             "Call the `Finish` tool with your structured or text `result` when done (or reply concisely).\n",
@@ -399,15 +470,23 @@ pub(crate) async fn dispatch_agent_turn(
     text.push_str(prompt);
 
     let command_id = format!("wf-turn-{}-{}", agent.agent_id, agent.active_turn_seq);
-    let _ = store
+    let worker_epoch = state.supervisor.active_worker_epoch(&agent.session_id);
+    let claimed = store
         .record_workflow_agent_dispatch(
             &agent.agent_id,
             agent.active_turn_seq,
             &command_id,
-            None,
+            worker_epoch.as_deref(),
             now_ms(),
         )
-        .await;
+        .await
+        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?;
+    if !claimed {
+        return Err(WorkflowError::new(
+            "turn_cancelled",
+            "workflow agent turn was cancelled or fenced before prompt dispatch",
+        ));
+    }
 
     state
         .supervisor
@@ -423,39 +502,160 @@ pub(crate) async fn dispatch_agent_turn(
     Ok(())
 }
 
-/// Independent cleanup confirmation for a stopping/failed workflow child agent.
-pub async fn cleanup_workflow_agent(state: &Arc<AppState>, agent: &WorkflowAgentRecord) {
+/// Independent 3-flag cleanup confirmation (Runtime worker exit, Target
+/// worktree/keeper close, and durable session soft-delete) for a stopping or
+/// failed workflow child agent. Returns `true` iff all 3 flags are confirmed.
+pub async fn cleanup_workflow_agent(state: &Arc<AppState>, agent: &WorkflowAgentRecord) -> bool {
     let Some(store) = state.store.as_ref() else {
-        return;
+        return false;
     };
+    cleanup_workflow_agent_parts(
+        store,
+        &state.machine_control,
+        &state.supervisor,
+        &state.hub,
+        &state.service_id,
+        agent,
+    )
+    .await
+}
+
+/// Confirm all three cleanup dimensions (Target, Runtime, durable soft-delete)
+/// for one workflow child agent using explicit component handles so callers
+/// without `&Arc<AppState>` (e.g. session deletion tasks) can confirm cleanup.
+pub(crate) async fn cleanup_workflow_agent_parts(
+    store: &crate::store::Store,
+    machine_control: &crate::machine_control::MachineControl,
+    supervisor: &crate::supervisor::Supervisor,
+    hub: &crate::core::Hub,
+    service_id: &str,
+    agent: &WorkflowAgentRecord,
+) -> bool {
     if agent.cleanup_state == WorkflowCleanupState::Confirmed {
-        return;
+        return true;
     }
-    let _ = state
-        .supervisor
-        .send(&agent.session_id, AgentCommand::Cancel);
-    let confirmed = if state.hub.session_info(&agent.session_id).is_some() {
-        super::super::execution::sessions::close_and_delete_confirmed(state, &agent.session_id)
-            .await
-    } else {
+    let _ = supervisor.send(&agent.session_id, AgentCommand::Cancel);
+
+    // 1. Target cleanup: `inherit` children share the parent's live workspace
+    //    and own no isolated Target keeper; `share`/`branch` must close their
+    //    own Target worktree/preparation with positive Machine confirmation.
+    let target_confirmed = if agent.target_cleanup_confirmed {
         true
+    } else if agent.workspace_mode == WorkflowAgentWorkspaceMode::Inherit {
+        true
+    } else if let Some(info) = hub.session_info(&agent.session_id) {
+        close_child_target_binding_parts(
+            machine_control,
+            hub,
+            service_id,
+            &agent.session_id,
+            &info.meta,
+        )
+        .await
+    } else {
+        // Missing Hub session without prior Target confirmation cannot prove
+        // an isolated worktree was already closed unless already recorded.
+        false
     };
-    if !confirmed {
-        return;
-    }
+
+    // 2. Runtime worker shutdown: stop the Runtime worker and positively wait
+    //    until the supervisor reports no live worker for this child session.
+    let runtime_confirmed = if agent.runtime_cleanup_confirmed {
+        true
+    } else {
+        supervisor.delete_session(&agent.session_id);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if !supervisor.has_live_worker(&agent.session_id) {
+                break true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break false;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+
+    // 3. Durable soft-delete: remove from Hub and commit `sessions.deleted_at`
+    //    only after Runtime and Target cleanup are both confirmed.
+    let session_soft_deleted = if agent.session_soft_deleted {
+        true
+    } else if runtime_confirmed && target_confirmed {
+        hub.delete_session(&agent.session_id);
+        store.delete_session(&agent.session_id).await.is_ok()
+    } else {
+        false
+    };
+
     if let Ok(Some(out)) = store
-        .update_workflow_agent_cleanup_flags(&agent.agent_id, true, true, true, None, now_ms())
+        .update_workflow_agent_cleanup_flags(
+            &agent.agent_id,
+            runtime_confirmed,
+            target_confirmed,
+            session_soft_deleted,
+            None,
+            now_ms(),
+        )
         .await
     {
-        notify_machine_capacity(&agent.runtime_machine_id);
+        if out.agent.cleanup_state == WorkflowCleanupState::Confirmed {
+            notify_machine_capacity(&agent.runtime_machine_id);
+        }
         if out.workflow_confirmed
             && let Ok(Some(wf)) = store.get_workflow_by_id(&agent.workflow_id).await
         {
-            state.hub.broadcast_workflow_updated(
-                &wf.parent_session_id,
-                &wf.workflow_id,
-                wf.state.code(),
-            );
+            hub.broadcast_workflow_updated(&wf.parent_session_id, &wf.workflow_id, wf.state.code());
         }
+        return out.agent.cleanup_state == WorkflowCleanupState::Confirmed;
     }
+    false
+}
+
+async fn close_child_target_binding_parts(
+    machine_control: &crate::machine_control::MachineControl,
+    hub: &crate::core::Hub,
+    service_id: &str,
+    session_id: &str,
+    meta: &SessionMeta,
+) -> bool {
+    let maybe_action = match meta.execution_binding.as_ref() {
+        None => return true,
+        Some(record) => {
+            if let Some(preparation) = record.preparation() {
+                (
+                    preparation.machine_id.clone(),
+                    Action::AbandonPreparation {
+                        session_id: session_id.to_owned(),
+                        preparation: Box::new(preparation),
+                    },
+                )
+            } else if let Ok(binding) = record.decode() {
+                (
+                    binding.environment.machine_id.clone(),
+                    Action::Close {
+                        session_id: session_id.to_owned(),
+                        binding: Box::new(binding),
+                    },
+                )
+            } else {
+                // Fail closed on undecodable execution_binding.
+                return false;
+            }
+        }
+    };
+    hub.set_closing(session_id, true);
+    let (machine, action) = maybe_action;
+    let request = Request {
+        service_id: service_id.to_owned(),
+        machine_id: machine.clone(),
+        action,
+    };
+    let closed = matches!(
+        machine_control.execution_request(&machine, request).await,
+        Ok(Response::Closed)
+    );
+    if !closed {
+        hub.set_closing(session_id, false);
+    }
+    closed
 }

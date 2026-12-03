@@ -2767,7 +2767,8 @@ export class AcpProxy {
           !reserved.cancelled &&
           !this.closing &&
           !promptRecord.finalized &&
-          runtime.facade.extensions?.needsCapabilitySync?.()
+          (runtime.facade.extensions?.needsCapabilitySync?.() ||
+            runtime.facade.extensions?.needsWorkflowCapabilityRefresh?.())
         ) {
           const changed = await Promise.race([
             runtime.facade.syncCapabilities(),

@@ -13,13 +13,12 @@ use std::time::Duration;
 
 use chrono::Utc;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 
 use crate::agent_model::Event;
-use crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION;
 use crate::machine_protocol::background_command::Scope;
 use crate::machine_protocol::workflow::{
     Command as MachineWorkflowCommand, DEFAULT_LEASE_TTL_MS, DEFAULT_TIMEOUT_SECONDS,
@@ -29,8 +28,13 @@ use crate::machine_protocol::workflow::{
 use crate::store::NoticeDeliveryState;
 use crate::store::workflows::{
     AdmitWorkflow, AdmitWorkflowOutcome, SYNC_WAIT_LEASE_MS, SettleWorkflowTerminal,
-    WorkflowAgentRecord, WorkflowEventRecord, WorkflowRecord, WorkflowState,
+    WorkflowCleanupState, WorkflowHandoffState, WorkflowRecord, WorkflowState,
     completion_id_for_workflow,
+};
+
+pub use http::{
+    WorkflowAgentView, WorkflowDetailView, WorkflowSummaryView, get_workflow_detail_view,
+    list_workflows_view,
 };
 
 use super::AppState;
@@ -42,9 +46,12 @@ const STOP_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_TRAJECTORY_STEPS: usize = 200;
 const MAX_TRAJECTORY_BYTES: usize = 1024 * 1024;
 const MIN_ANTIGRAVITY_VERSION: (u64, u64, u64) = (0, 2, 59);
+const MIN_ANTIGRAVITY_ACP_VERSION: (u64, u64, u64) = (1, 0, 47);
 
 static BOOT_ID: OnceLock<String> = OnceLock::new();
 static SYNC_WAITERS: OnceLock<Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
+static IN_FLIGHT_STARTS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+static SESSION_MODE_REVS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 
 #[must_use]
 pub fn current_boot_id() -> &'static str {
@@ -53,6 +60,50 @@ pub fn current_boot_id() -> &'static str {
 
 fn sync_waiter_map() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
     SYNC_WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn in_flight_starts_map() -> &'static Mutex<HashMap<String, i64>> {
+    IN_FLIGHT_STARTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn session_mode_revs_map() -> &'static Mutex<HashMap<String, i64>> {
+    SESSION_MODE_REVS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn current_session_mode_rev(session_id: &str) -> i64 {
+    session_mode_revs_map()
+        .lock()
+        .get(session_id)
+        .copied()
+        .unwrap_or(1)
+}
+
+fn bump_session_mode_rev(session_id: &str) -> i64 {
+    let mut map = session_mode_revs_map().lock();
+    let next = map.get(session_id).copied().unwrap_or(1).saturating_add(1);
+    map.insert(session_id.to_owned(), next);
+    next
+}
+
+pub(crate) fn is_start_in_flight(workflow_id: &str) -> bool {
+    in_flight_starts_map().lock().contains_key(workflow_id)
+}
+
+struct InFlightStartGuard(String);
+
+impl InFlightStartGuard {
+    fn enter(workflow_id: &str) -> Self {
+        in_flight_starts_map()
+            .lock()
+            .insert(workflow_id.to_owned(), now_ms());
+        Self(workflow_id.to_owned())
+    }
+}
+
+impl Drop for InFlightStartGuard {
+    fn drop(&mut self) {
+        in_flight_starts_map().lock().remove(&self.0);
+    }
 }
 
 fn register_sync_waiter(workflow_id: &str) -> Arc<Notify> {
@@ -105,13 +156,15 @@ fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn version_meets_min(raw: Option<&str>) -> bool {
+fn version_meets(raw: Option<&str>, min: (u64, u64, u64)) -> bool {
     raw.and_then(parse_semver_tuple)
-        .is_some_and(|ver| ver >= MIN_ANTIGRAVITY_VERSION)
+        .is_some_and(|ver| ver >= min)
 }
 
 /// Returns `true` iff `session_id` is an eligible root Antigravity session on
-/// Protocol 60+ Target (`workflows_ready`) and Runtime (`>= 60` + `antigravity >= 0.2.59`).
+/// Protocol 60+ Target (`workflows_ready`), Runtime with verified
+/// `--workflow-agent-policy` worker support, and pinned `antigravity >= 0.2.59`
+/// with signed `cowboy-antigravity-acp >= 1.0.47`.
 #[must_use]
 pub fn session_supports_workflows(state: &AppState, session_id: &str) -> bool {
     let Some(info) = state.hub.session_info(session_id) else {
@@ -127,8 +180,16 @@ pub fn session_supports_workflows(state: &AppState, session_id: &str) -> bool {
         return false;
     }
     let pv = info.meta.provider_version.as_str();
-    if !version_meets_min((!pv.is_empty()).then_some(pv)) {
+    if !version_meets((!pv.is_empty()).then_some(pv), MIN_ANTIGRAVITY_VERSION) {
         return false;
+    }
+    if state.provider_catalog.has_provider_packages("antigravity") {
+        let acp_ver = state
+            .provider_catalog
+            .antigravity_acp_version(pv, &info.meta.provider_generation_digest);
+        if !version_meets(acp_ver.as_deref(), MIN_ANTIGRAVITY_ACP_VERSION) {
+            return false;
+        }
     }
     let Some(binding) = info
         .meta
@@ -146,7 +207,7 @@ pub fn session_supports_workflows(state: &AppState, session_id: &str) -> bool {
         .workflows_ready(&binding.environment.machine_id)
         && state
             .machine_control
-            .machine_supports(&info.meta.machine_id, WORKFLOWS_PROTOCOL_VERSION)
+            .worker_supports_workflow_policy(&info.meta.machine_id)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -165,113 +226,6 @@ pub struct StartWorkflowRequest {
     pub wait_ms_before_async: Option<u64>,
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkflowSummaryView {
-    pub workflow_id: String,
-    pub parent_session_id: String,
-    pub description: String,
-    pub cwd: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub script_path: Option<String>,
-    pub state: WorkflowState,
-    pub cleanup_state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_phase: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_line: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_message: Option<String>,
-    pub output_tail: String,
-    pub output_total_bytes: i64,
-    pub output_truncated: bool,
-    pub created_at_ms: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finished_at_ms: Option<i64>,
-    pub updated_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkflowAgentView {
-    pub agent_id: String,
-    pub session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub phase_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    pub type_name: String,
-    pub workspace_mode: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_head_commit: Option<String>,
-    pub model: String,
-    pub enable_write_tools: bool,
-    pub single_shot: bool,
-    pub state: String,
-    pub cleanup_state: String,
-    pub turn_count: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkflowDetailView {
-    pub workflow: WorkflowSummaryView,
-    pub events: Vec<WorkflowEventRecord>,
-    pub agents: Vec<WorkflowAgentView>,
-}
-
-pub(crate) fn summarize_workflow(rec: &WorkflowRecord) -> WorkflowSummaryView {
-    WorkflowSummaryView {
-        workflow_id: rec.workflow_id.clone(),
-        parent_session_id: rec.parent_session_id.clone(),
-        description: rec.description.clone(),
-        cwd: rec.cwd.clone(),
-        script_path: rec.script_path.clone(),
-        state: rec.state,
-        cleanup_state: rec.cleanup_state.code().to_owned(),
-        current_phase: rec.current_phase.clone(),
-        exit_code: rec.exit_code,
-        error_line: rec.error_line,
-        error_message: rec.error_message.clone(),
-        output_tail: rec.output_tail.clone(),
-        output_total_bytes: rec.output_total_bytes,
-        output_truncated: rec.output_truncated,
-        created_at_ms: rec.created_at_ms,
-        started_at_ms: rec.started_at_ms,
-        finished_at_ms: rec.finished_at_ms,
-        updated_at_ms: rec.updated_at_ms,
-    }
-}
-
-pub(crate) fn summarize_agent(rec: &WorkflowAgentRecord) -> WorkflowAgentView {
-    WorkflowAgentView {
-        agent_id: rec.agent_id.clone(),
-        session_id: rec.session_id.clone(),
-        phase_name: rec.phase_name.clone(),
-        role: rec.role.clone(),
-        type_name: rec.type_name.clone(),
-        workspace_mode: rec.workspace_mode.code().to_owned(),
-        branch_name: rec.branch_name.clone(),
-        last_head_commit: rec.last_head_commit.clone(),
-        model: rec.model.clone(),
-        enable_write_tools: rec.enable_write_tools,
-        single_shot: rec.single_shot,
-        state: rec.state.code().to_owned(),
-        cleanup_state: rec.cleanup_state.code().to_owned(),
-        turn_count: rec.turn_count,
-        last_error: rec.last_error.clone(),
-        created_at_ms: rec.created_at_ms,
-        updated_at_ms: rec.updated_at_ms,
-    }
 }
 
 fn sha256_hex(input: &[u8]) -> String {
@@ -404,6 +358,7 @@ pub async fn start_workflow(
     let Some(info) = state.hub.session_info(parent_session_id) else {
         return Err(WorkflowError::new("session_not_found", "session not found"));
     };
+    let mode_rev = current_session_mode_rev(parent_session_id);
     let mode = confirmed_session_mode(&state.hub, parent_session_id);
     if mode.as_deref() != Some("default") {
         return Err(WorkflowError::new(
@@ -431,25 +386,57 @@ pub async fn start_workflow(
         &binding,
         &req,
         operation_id,
+        mode_rev,
     )
     .await?;
     if let Some(replayed) = admitted.replayed_response {
         return Ok(replayed);
     }
     let wf = admitted.record;
-    dispatch_start_to_target(
-        state,
-        store,
-        parent_session_id,
-        &binding,
-        &wf,
-        req,
-        admitted.args_json,
-        admitted.description,
-        admitted.parent_cutoff_seq,
-        admitted.timeout_ms,
-    )
-    .await?;
+    // Re-check Plan-mode fence after durable admission before spawning on Target
+    // so a concurrent mode downgrade never slips past admission.
+    if current_session_mode_rev(parent_session_id) != mode_rev
+        || confirmed_session_mode(&state.hub, parent_session_id).as_deref() != Some("default")
+    {
+        unregister_sync_waiter(&wf.workflow_id);
+        let _ = store
+            .settle_workflow_terminal(SettleWorkflowTerminal {
+                workflow_id: wf.workflow_id.clone(),
+                terminal_state: WorkflowState::Stopped,
+                exit_code: None,
+                error_line: None,
+                error_message: Some("parent left default mode before Target spawn".to_owned()),
+                output_tail: String::new(),
+                output_total_bytes: 0,
+                output_truncated: false,
+                target_cleanup_confirmed: true,
+                notice_text: String::new(),
+                current_boot_id: current_boot_id().to_owned(),
+                suppress_notice: true,
+                now_ms: now_ms(),
+            })
+            .await;
+        return Err(WorkflowError::new(
+            "plan_mode_denied",
+            "session left default mode before workflow launch",
+        ));
+    }
+    {
+        let _in_flight = InFlightStartGuard::enter(&wf.workflow_id);
+        dispatch_start_to_target(
+            state,
+            store,
+            parent_session_id,
+            &binding,
+            &wf,
+            req,
+            admitted.args_json,
+            admitted.description,
+            admitted.parent_cutoff_seq,
+            admitted.timeout_ms,
+        )
+        .await?;
+    }
     finish_sync_or_async_start(
         state,
         store,
@@ -539,6 +526,7 @@ fn validate_start_inputs(
             "args": args_json,
             "cwd": req.cwd,
             "timeout_secs": timeout_secs,
+            "wait_ms_before_async": wait_ms,
         }))
         .unwrap_or_default(),
     );
@@ -551,6 +539,7 @@ fn validate_start_inputs(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn admit_start_workflow_record(
     state: &Arc<AppState>,
     store: &crate::store::Store,
@@ -559,6 +548,7 @@ async fn admit_start_workflow_record(
     binding: &crate::execution_environment::BindingV1,
     req: &StartWorkflowRequest,
     operation_id: &str,
+    admitted_mode_rev: i64,
 ) -> Result<(AdmittedStart, Option<Arc<Notify>>), WorkflowError> {
     let ValidatedStartInputs {
         description,
@@ -604,7 +594,7 @@ async fn admit_start_workflow_record(
                 .clone()
                 .unwrap_or_else(|| binding.workspace.cwd.clone()),
             script_path: req.script_path.clone(),
-            admitted_mode_rev: 1,
+            admitted_mode_rev,
             parent_cutoff_seq,
             trajectory_snapshot_json,
             definitions_json,
@@ -620,8 +610,14 @@ async fn admit_start_workflow_record(
     let (record, replayed_response) = match admit {
         AdmitWorkflowOutcome::Admitted(w) => (*w, None),
         AdmitWorkflowOutcome::IdempotentReplay(w) => {
-            let resp = if w.state.is_terminal() {
-                workflow_terminal_json(&w)
+            // Replay the persisted synchronous payload only if the original call
+            // actually returned synchronously; otherwise return async handoff so
+            // completion is never delivered both inline and as a [Cowboy] notice.
+            let resp = if w.handoff_state == WorkflowHandoffState::SyncReturned {
+                w.handoff_payload_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .unwrap_or_else(|| workflow_terminal_json(&w))
             } else {
                 workflow_async_json(&w)
             };
@@ -782,11 +778,22 @@ async fn finish_sync_or_async_start(
                 && cur.state.is_terminal()
             {
                 unregister_sync_waiter(&wf.workflow_id);
+                let sync_payload = workflow_terminal_json(&cur);
+                let sync_payload_json = sync_payload.to_string();
                 if let Ok(Some(consumed_wf)) = store
-                    .try_consume_sync_wait_notice(&wf.workflow_id, current_boot_id(), now_ms())
+                    .try_consume_sync_wait_notice(
+                        &wf.workflow_id,
+                        current_boot_id(),
+                        &sync_payload_json,
+                        now_ms(),
+                    )
                     .await
                 {
-                    return Ok(workflow_terminal_json(&consumed_wf));
+                    return Ok(consumed_wf
+                        .handoff_payload_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                        .unwrap_or(sync_payload));
                 }
                 return Ok(workflow_async_json(&cur));
             }
@@ -970,36 +977,45 @@ pub(crate) async fn stop_workflow_on_target_and_children(
     state: &Arc<AppState>,
     wf: &WorkflowRecord,
     reason: &str,
-) {
+) -> bool {
     let Some(store) = state.store.as_ref() else {
-        return;
+        return false;
     };
-    if let Ok(agents) = store.list_workflow_agents(&wf.workflow_id).await {
-        for agent in agents {
-            if agent.cleanup_state != crate::store::workflows::WorkflowCleanupState::Confirmed {
-                spawn::cleanup_workflow_agent(state, &agent).await;
-            }
-        }
-    }
-    if let Ok(MachineWorkflowResponse::Stopped {
-        cleanup_confirmed,
-        terminal,
-        ..
-    }) = state
-        .machine_control
-        .workflow_command(
-            &wf.target_machine_id,
-            MachineWorkflowCommand::Stop {
-                workflow_id: wf.workflow_id.clone(),
-                reason: reason.to_owned(),
-            },
-            STOP_RPC_TIMEOUT,
-        )
+    let agents = store
+        .list_workflow_agents(&wf.workflow_id)
         .await
-    {
+        .unwrap_or_default();
+
+    // Issue Target Stop concurrently with workflow child cleanup so slow child
+    // teardown never delays stopping the Target Python runner (M4).
+    let target_fut = async {
+        if wf.target_cleanup_confirmed {
+            return true;
+        }
+        let Ok(MachineWorkflowResponse::Stopped {
+            cleanup_confirmed,
+            terminal,
+            ..
+        }) = state
+            .machine_control
+            .workflow_command(
+                &wf.target_machine_id,
+                MachineWorkflowCommand::Stop {
+                    workflow_id: wf.workflow_id.clone(),
+                    reason: reason.to_owned(),
+                },
+                STOP_RPC_TIMEOUT,
+            )
+            .await
+        else {
+            return false;
+        };
         if let Some(report) = terminal {
+            let confirmed = report.cleanup_confirmed;
             handle_terminal_report(state, &wf.target_machine_id, *report).await;
-        } else if cleanup_confirmed {
+            return confirmed;
+        }
+        if cleanup_confirmed {
             let _ = store
                 .settle_workflow_terminal(SettleWorkflowTerminal {
                     workflow_id: wf.workflow_id.clone(),
@@ -1021,8 +1037,98 @@ pub(crate) async fn stop_workflow_on_target_and_children(
                 .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, now_ms())
                 .await;
             notify_sync_waiter(&wf.workflow_id);
+            return true;
         }
+        false
+    };
+
+    let children_fut = async {
+        let mut join_set = tokio::task::JoinSet::new();
+        for agent in agents {
+            if agent.cleanup_state != WorkflowCleanupState::Confirmed {
+                let st = Arc::clone(state);
+                join_set.spawn(async move { spawn::cleanup_workflow_agent(&st, &agent).await });
+            }
+        }
+        let mut all_ok = true;
+        while let Some(res) = join_set.join_next().await {
+            if !res.unwrap_or(false) {
+                all_ok = false;
+            }
+        }
+        all_ok
+    };
+
+    let (target_ok, children_ok) = tokio::join!(target_fut, children_fut);
+    target_ok && children_ok
+}
+
+/// Cancel all active workflows for a parent session when caller only holds
+/// `&AppState` (e.g. interrupt-and-send delivery in `send_delivery.rs`).
+pub async fn cancel_workflows_for_parent_ref(
+    state: &AppState,
+    parent_session_id: &str,
+    set_plan_fence: bool,
+    reason: &str,
+) {
+    let Some(store) = state.store.clone() else {
+        return;
+    };
+    let Ok(wfs) = store
+        .mark_workflows_cancelling_for_parent(parent_session_id, set_plan_fence, now_ms())
+        .await
+    else {
+        return;
+    };
+    if wfs.is_empty() {
+        return;
     }
+    for wf in &wfs {
+        state
+            .hub
+            .broadcast_workflow_updated(parent_session_id, &wf.workflow_id, "cancelling");
+    }
+    let control = Arc::clone(&state.machine_control);
+    let supervisor = Arc::clone(&state.supervisor);
+    let hub = state.hub.clone();
+    let service_id = state.service_id.clone();
+    let sid = parent_session_id.to_owned();
+    let why = reason.to_owned();
+    tokio::spawn(async move {
+        let mut machines = std::collections::BTreeSet::new();
+        for wf in &wfs {
+            machines.insert(wf.target_machine_id.clone());
+        }
+        for machine_id in machines {
+            let _ = control
+                .workflow_command(
+                    &machine_id,
+                    MachineWorkflowCommand::StopScope {
+                        scope: Scope::Session(sid.clone()),
+                        reason: why.clone(),
+                    },
+                    STOP_RPC_TIMEOUT,
+                )
+                .await;
+        }
+        for wf in &wfs {
+            if let Ok(agents) = store.list_workflow_agents(&wf.workflow_id).await {
+                for agent in &agents {
+                    if agent.cleanup_state != WorkflowCleanupState::Confirmed {
+                        let _ = spawn::cleanup_workflow_agent_parts(
+                            &store,
+                            &control,
+                            &supervisor,
+                            &hub,
+                            &service_id,
+                            agent,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Cancel all active workflows for a parent session (used by Cancel, Clear,
@@ -1049,52 +1155,218 @@ pub async fn cancel_workflows_for_parent(
         let st = Arc::clone(state);
         let r = reason.to_owned();
         tokio::spawn(async move {
-            stop_workflow_on_target_and_children(&st, &wf, &r).await;
+            let _ = stop_workflow_on_target_and_children(&st, &wf, &r).await;
         });
     }
 }
 
-/// Cancel all active workflows for an account (used by Account Stop and Revocation).
-pub async fn cancel_workflows_for_account(state: &Arc<AppState>, account_id: &str, reason: &str) {
+/// Stop and positively confirm every workflow and workflow child agent owned by
+/// `account_id` (used by Account Stop and Account Revocation). Returns `true`
+/// iff zero active or unconfirmed workflows and zero unconfirmed workflow child
+/// agents remain for `account_id`.
+pub async fn stop_account_workflows_confirmed(
+    state: &Arc<AppState>,
+    account_id: &str,
+    reason: &str,
+) -> bool {
     let Some(store) = state.store.as_ref() else {
-        return;
+        return false;
     };
-    let Ok(wfs) = store
+    if let Ok(marked) = store
         .mark_workflows_cancelling_for_account(account_id, now_ms())
         .await
-    else {
-        return;
-    };
-    for wf in &wfs {
-        state
-            .hub
-            .broadcast_workflow_updated(&wf.parent_session_id, &wf.workflow_id, "cancelling");
+    {
+        for wf in &marked {
+            state.hub.broadcast_workflow_updated(
+                &wf.parent_session_id,
+                &wf.workflow_id,
+                "cancelling",
+            );
+        }
     }
+    let mut scope_set = tokio::task::JoinSet::new();
     for machine_id in state.machine_control.connected_workflow_machines() {
-        let _ = state
-            .machine_control
+        let control = Arc::clone(&state.machine_control);
+        let acct = account_id.to_owned();
+        let why = reason.to_owned();
+        scope_set.spawn(async move {
+            let _ = control
+                .workflow_command(
+                    &machine_id,
+                    MachineWorkflowCommand::StopScope {
+                        scope: Scope::Account(acct),
+                        reason: why,
+                    },
+                    STOP_RPC_TIMEOUT,
+                )
+                .await;
+        });
+    }
+    while scope_set.join_next().await.is_some() {}
+
+    let Ok(wfs) = store
+        .active_or_unconfirmed_workflows_for_account(account_id)
+        .await
+    else {
+        return false;
+    };
+    let mut wf_set = tokio::task::JoinSet::new();
+    for wf in wfs {
+        let st = Arc::clone(state);
+        let why = reason.to_owned();
+        wf_set.spawn(async move { stop_workflow_on_target_and_children(&st, &wf, &why).await });
+    }
+    while wf_set.join_next().await.is_some() {}
+
+    let Ok(agents) = store
+        .active_or_unconfirmed_workflow_agents_for_account(account_id)
+        .await
+    else {
+        return false;
+    };
+    let mut agent_set = tokio::task::JoinSet::new();
+    for agent in agents {
+        let st = Arc::clone(state);
+        agent_set.spawn(async move { spawn::cleanup_workflow_agent(&st, &agent).await });
+    }
+    while agent_set.join_next().await.is_some() {}
+
+    let remaining_wfs = store
+        .active_or_unconfirmed_workflows_for_account(account_id)
+        .await
+        .map_or(1, |v| v.len());
+    let remaining_agents = store
+        .active_or_unconfirmed_workflow_agents_for_account(account_id)
+        .await
+        .map_or(1, |v| v.len());
+    remaining_wfs == 0 && remaining_agents == 0
+}
+
+/// Stop and positively confirm all Target workflows and workflow child agents
+/// for `session_id` BEFORE closing its parent execution environment.
+pub async fn stop_for_session_delete(
+    store: Option<&crate::store::Store>,
+    control: &crate::machine_control::MachineControl,
+    supervisor: &crate::supervisor::Supervisor,
+    hub: &crate::core::Hub,
+    service_id: &str,
+    session_id: &str,
+) -> bool {
+    let Some(store) = store else {
+        return true;
+    };
+    let _ = store
+        .mark_workflows_cancelling_for_parent(session_id, false, now_ms())
+        .await;
+    let Ok(wfs) = store.list_workflows(session_id).await else {
+        return false;
+    };
+    let unconfirmed: Vec<WorkflowRecord> = wfs
+        .into_iter()
+        .filter(|w| !w.state.is_terminal() || w.cleanup_state != WorkflowCleanupState::Confirmed)
+        .collect();
+    if unconfirmed.is_empty() {
+        return true;
+    }
+
+    let mut target_machines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for wf in &unconfirmed {
+        target_machines.insert(wf.target_machine_id.clone());
+    }
+    for machine_id in target_machines {
+        let _ = control
             .workflow_command(
                 &machine_id,
                 MachineWorkflowCommand::StopScope {
-                    scope: Scope::Account(account_id.to_owned()),
-                    reason: reason.to_owned(),
+                    scope: Scope::Session(session_id.to_owned()),
+                    reason: "parent_session_deleted".to_owned(),
                 },
                 STOP_RPC_TIMEOUT,
             )
             .await;
     }
-    for wf in wfs {
-        let st = Arc::clone(state);
-        let r = reason.to_owned();
-        tokio::spawn(async move {
-            stop_workflow_on_target_and_children(&st, &wf, &r).await;
-        });
+
+    let mut all_ok = true;
+    for wf in &unconfirmed {
+        if !wf.target_cleanup_confirmed {
+            let stopped_ok = match control
+                .workflow_command(
+                    &wf.target_machine_id,
+                    MachineWorkflowCommand::Stop {
+                        workflow_id: wf.workflow_id.clone(),
+                        reason: "parent_session_deleted".to_owned(),
+                    },
+                    STOP_RPC_TIMEOUT,
+                )
+                .await
+            {
+                Ok(MachineWorkflowResponse::Stopped {
+                    cleanup_confirmed,
+                    terminal,
+                    ..
+                }) => {
+                    let confirmed = terminal
+                        .as_ref()
+                        .map_or(cleanup_confirmed, |r| r.cleanup_confirmed);
+                    if confirmed {
+                        let _ = store
+                            .settle_workflow_terminal(SettleWorkflowTerminal {
+                                workflow_id: wf.workflow_id.clone(),
+                                terminal_state: WorkflowState::Stopped,
+                                exit_code: terminal.as_ref().and_then(|r| r.exit_code),
+                                error_line: terminal.as_ref().and_then(|r| r.error_line),
+                                error_message: Some("parent_session_deleted".to_owned()),
+                                output_tail: String::new(),
+                                output_total_bytes: 0,
+                                output_truncated: false,
+                                target_cleanup_confirmed: true,
+                                notice_text: String::new(),
+                                current_boot_id: current_boot_id().to_owned(),
+                                suppress_notice: true,
+                                now_ms: now_ms(),
+                            })
+                            .await;
+                        let _ = store
+                            .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, now_ms())
+                            .await;
+                        notify_sync_waiter(&wf.workflow_id);
+                    }
+                    confirmed
+                }
+                _ => false,
+            };
+            if !stopped_ok {
+                all_ok = false;
+            }
+        }
+        let Ok(agents) = store.list_workflow_agents(&wf.workflow_id).await else {
+            all_ok = false;
+            continue;
+        };
+        for agent in &agents {
+            if agent.cleanup_state != WorkflowCleanupState::Confirmed
+                && !spawn::cleanup_workflow_agent_parts(
+                    store, control, supervisor, hub, service_id, agent,
+                )
+                .await
+            {
+                all_ok = false;
+            }
+        }
     }
+    all_ok
 }
 
-/// Live Plan-mode downgrade fence: if a root session switches out of confirmed
-/// `default` mode, immediately cancel all its active workflows.
+/// Cancel all active workflows for an account (used by Account Stop and Revocation).
+pub async fn cancel_workflows_for_account(state: &Arc<AppState>, account_id: &str, reason: &str) {
+    let _ = stop_account_workflows_confirmed(state, account_id, reason).await;
+}
+
+/// Live Plan-mode downgrade fence: bump monotonic session mode revision and, if
+/// a root session switches out of confirmed `default` mode, immediately cancel
+/// all its active workflows.
 pub async fn on_parent_config_updated(state: &Arc<AppState>, parent_session_id: &str) {
+    let _ = bump_session_mode_rev(parent_session_id);
     let mode = confirmed_session_mode(&state.hub, parent_session_id);
     if mode.as_deref() != Some("default") {
         cancel_workflows_for_parent(
@@ -1105,52 +1377,4 @@ pub async fn on_parent_config_updated(state: &Arc<AppState>, parent_session_id: 
         )
         .await;
     }
-}
-
-pub async fn list_workflows_view(
-    state: &AppState,
-    parent_session_id: &str,
-) -> Result<Vec<WorkflowSummaryView>, WorkflowError> {
-    let Some(store) = state.store.as_ref() else {
-        return Err(WorkflowError::new(
-            "storage_unavailable",
-            "storage unavailable",
-        ));
-    };
-    let rows = store
-        .list_workflows(parent_session_id)
-        .await
-        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?;
-    Ok(rows.iter().map(summarize_workflow).collect())
-}
-
-pub async fn get_workflow_detail_view(
-    state: &AppState,
-    parent_session_id: &str,
-    workflow_id: &str,
-) -> Result<WorkflowDetailView, WorkflowError> {
-    let Some(store) = state.store.as_ref() else {
-        return Err(WorkflowError::new(
-            "storage_unavailable",
-            "storage unavailable",
-        ));
-    };
-    let wf = store
-        .get_workflow(parent_session_id, workflow_id)
-        .await
-        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?
-        .ok_or_else(|| WorkflowError::new("workflow_not_found", "workflow not found"))?;
-    let events = store
-        .list_workflow_events(workflow_id, 200)
-        .await
-        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?;
-    let agents = store
-        .list_workflow_agents(workflow_id)
-        .await
-        .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?;
-    Ok(WorkflowDetailView {
-        workflow: summarize_workflow(&wf),
-        events,
-        agents: agents.iter().map(summarize_agent).collect(),
-    })
 }

@@ -497,7 +497,11 @@ async fn dispatch(
                     &action,
                     arguments,
                     operation.as_deref(),
-                    super::super::agent_api_bridge::Invocation::of(clear_epoch, grant),
+                    super::super::agent_api_bridge::Invocation::of(
+                        clear_epoch,
+                        grant,
+                        super::cleared_workers::current_worker(state, &meta.id),
+                    ),
                 )
                 .await
         }

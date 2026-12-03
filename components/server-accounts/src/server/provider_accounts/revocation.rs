@@ -184,146 +184,184 @@ async fn stop_account_swarms(state: &Arc<super::super::AppState>, account_id: &s
         .is_ok_and(|remaining| remaining.is_empty())
 }
 
+fn unix_now_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+async fn cleanup_workflow_agent_for_account(
+    state: &Arc<super::super::AppState>,
+    store: &crate::store::Store,
+    agent: &crate::store::workflows::WorkflowAgentRecord,
+) {
+    let confirmed =
+        if agent.workspace_mode == crate::store::workflows::WorkflowAgentWorkspaceMode::Inherit {
+            // `inherit` mounts the parent's live read-only workspace directly and
+            // owns no isolated Target worktree to close; only stop its worker and
+            // delete the child session record.
+            state.supervisor.delete_session(&agent.session_id);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            let runtime_done = loop {
+                if !state.supervisor.has_live_worker(&agent.session_id) {
+                    break true;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break false;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            };
+            if runtime_done {
+                state.hub.delete_session(&agent.session_id);
+                store.delete_session(&agent.session_id).await.is_ok()
+            } else {
+                false
+            }
+        } else {
+            close_and_delete_child_confirmed(state, &agent.session_id).await
+        };
+    if confirmed {
+        let _ = store
+            .update_workflow_agent_cleanup_flags(
+                &agent.agent_id,
+                true,
+                true,
+                true,
+                None,
+                unix_now_ms(),
+            )
+            .await;
+    }
+}
+
 /// Stop and confirm cleanup for every active or unconfirmed Stage 4
 /// Target-hosted workflow and workflow child agent belonging to `account_id`
-/// so account revocation cannot wipe grants while a workflow is still alive.
-async fn stop_account_workflows(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
+/// so account stop/revocation cannot proceed while a workflow is still alive.
+pub(super) async fn stop_account_workflows_confirmed(
+    state: &Arc<super::super::AppState>,
+    account_id: &str,
+    reason: &str,
+) -> bool {
     let Some(store) = state.store.as_ref() else {
-        return false;
+        return true;
     };
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let Ok(wfs) = store
+    let now_ms = unix_now_ms();
+    if let Ok(marked) = store
         .mark_workflows_cancelling_for_account(account_id, now_ms)
         .await
-    else {
-        return false;
-    };
-    let Ok(unconfirmed_wfs) = store
+    {
+        for wf in &marked {
+            state.hub.broadcast_workflow_updated(
+                &wf.parent_session_id,
+                &wf.workflow_id,
+                "cancelling",
+            );
+        }
+    }
+    let mut scope_set = tokio::task::JoinSet::new();
+    for machine_id in state.machine_control.connected_workflow_machines() {
+        let control = Arc::clone(&state.machine_control);
+        let acct = account_id.to_owned();
+        let why = reason.to_owned();
+        scope_set.spawn(async move {
+            let _ = control
+                .workflow_command(
+                    &machine_id,
+                    crate::machine_protocol::workflow::Command::StopScope {
+                        scope: crate::machine_protocol::background_command::Scope::Account(acct),
+                        reason: why,
+                    },
+                    std::time::Duration::from_secs(20),
+                )
+                .await;
+        });
+    }
+    while scope_set.join_next().await.is_some() {}
+
+    let Ok(wfs) = store
         .active_or_unconfirmed_workflows_for_account(account_id)
         .await
     else {
         return false;
     };
+    for wf in &wfs {
+        if wf.target_cleanup_confirmed {
+            continue;
+        }
+        if let Ok(crate::machine_protocol::workflow::Response::Stopped {
+            cleanup_confirmed,
+            terminal,
+            ..
+        }) = state
+            .machine_control
+            .workflow_command(
+                &wf.target_machine_id,
+                crate::machine_protocol::workflow::Command::Stop {
+                    workflow_id: wf.workflow_id.clone(),
+                    reason: reason.to_owned(),
+                },
+                std::time::Duration::from_secs(20),
+            )
+            .await
+        {
+            let confirmed = terminal
+                .as_ref()
+                .map_or(cleanup_confirmed, |r| r.cleanup_confirmed);
+            if confirmed {
+                let _ = store
+                    .settle_workflow_terminal(crate::store::workflows::SettleWorkflowTerminal {
+                        workflow_id: wf.workflow_id.clone(),
+                        terminal_state: crate::store::workflows::WorkflowState::Stopped,
+                        exit_code: terminal.as_ref().and_then(|r| r.exit_code),
+                        error_line: terminal.as_ref().and_then(|r| r.error_line),
+                        error_message: Some(reason.to_owned()),
+                        output_tail: String::new(),
+                        output_total_bytes: 0,
+                        output_truncated: false,
+                        target_cleanup_confirmed: true,
+                        notice_text: format!(
+                            "[Cowboy] Workflow {} stopped ({reason})",
+                            wf.workflow_id
+                        ),
+                        current_boot_id: "account-control".to_owned(),
+                        suppress_notice: true,
+                        now_ms: unix_now_ms(),
+                    })
+                    .await;
+                let _ = store
+                    .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, unix_now_ms())
+                    .await;
+            }
+        }
+    }
+
     let Ok(agents) = store
         .active_or_unconfirmed_workflow_agents_for_account(account_id)
         .await
     else {
         return false;
     };
-    if wfs.is_empty() && unconfirmed_wfs.is_empty() && agents.is_empty() {
-        return true;
+    for agent in &agents {
+        cleanup_workflow_agent_for_account(state, store, agent).await;
     }
 
-    let mut target_machines = std::collections::BTreeSet::new();
-    for wf in wfs.iter().chain(unconfirmed_wfs.iter()) {
-        target_machines.insert(wf.target_machine_id.clone());
-    }
-    for machine_id in &target_machines {
-        let _ = state
-            .machine_control
-            .workflow_command(
-                machine_id,
-                crate::machine_protocol::workflow::Command::StopScope {
-                    scope: crate::machine_protocol::background_command::Scope::Account(
-                        account_id.to_owned(),
-                    ),
-                    reason: "account_revoking".to_owned(),
-                },
-                std::time::Duration::from_secs(10),
-            )
-            .await;
-    }
-
-    let mut all_confirmed = true;
-    for wf in unconfirmed_wfs {
-        let stopped_on_target = matches!(
-            state
-                .machine_control
-                .workflow_command(
-                    &wf.target_machine_id,
-                    crate::machine_protocol::workflow::Command::Stop {
-                        workflow_id: wf.workflow_id.clone(),
-                        reason: "account_revoking".to_owned(),
-                    },
-                    std::time::Duration::from_secs(10),
-                )
-                .await,
-            Ok(crate::machine_protocol::workflow::Response::Stopped {
-                cleanup_confirmed: true,
-                ..
-            })
-        );
-        if stopped_on_target {
-            if !wf.state.is_terminal() {
-                let _ = store
-                    .settle_workflow_terminal(crate::store::workflows::SettleWorkflowTerminal {
-                        workflow_id: wf.workflow_id.clone(),
-                        terminal_state: crate::store::workflows::WorkflowState::Stopped,
-                        exit_code: None,
-                        error_line: None,
-                        error_message: Some("account_revoking".to_owned()),
-                        output_tail: String::new(),
-                        output_total_bytes: 0,
-                        output_truncated: false,
-                        target_cleanup_confirmed: true,
-                        notice_text: String::new(),
-                        current_boot_id: String::new(),
-                        suppress_notice: true,
-                        now_ms,
-                    })
-                    .await;
-            }
-            if store
-                .mark_workflow_target_cleanup_confirmed(&wf.workflow_id, now_ms)
-                .await
-                .is_err()
-            {
-                all_confirmed = false;
-            }
-        } else {
-            all_confirmed = false;
-        }
-    }
-
-    for agent in agents {
-        let _ = state
-            .supervisor
-            .send(&agent.session_id, cowboy::acp::AgentCommand::Cancel);
-        if !close_and_delete_child_confirmed(state, &agent.session_id).await {
-            all_confirmed = false;
-            continue;
-        }
-        if store
-            .update_workflow_agent_cleanup_flags(
-                &agent.agent_id,
-                true,
-                true,
-                true,
-                Some("account_revoking"),
-                now_ms,
-            )
-            .await
-            .is_err()
-        {
-            all_confirmed = false;
-        }
-    }
-
-    if !all_confirmed {
-        return false;
-    }
-    let wfs_empty = store
+    let remaining_wfs = store
         .active_or_unconfirmed_workflows_for_account(account_id)
         .await
-        .is_ok_and(|remaining| remaining.is_empty());
-    let agents_empty = store
+        .map_or(1, |v| v.len());
+    let remaining_agents = store
         .active_or_unconfirmed_workflow_agents_for_account(account_id)
         .await
-        .is_ok_and(|remaining| remaining.is_empty());
-    wfs_empty && agents_empty
+        .map_or(1, |v| v.len());
+    remaining_wfs == 0 && remaining_agents == 0
+}
+
+async fn stop_account_workflows(state: &Arc<super::super::AppState>, account_id: &str) -> bool {
+    stop_account_workflows_confirmed(state, account_id, "account_revoking").await
 }
 
 async fn close_and_delete_child_confirmed(
@@ -331,27 +369,30 @@ async fn close_and_delete_child_confirmed(
     session_id: &str,
 ) -> bool {
     if let Some(info) = state.hub.session_info(session_id) {
-        let maybe_action = info.meta.execution_binding.as_ref().and_then(|record| {
-            if let Some(preparation) = record.preparation() {
-                Some((
-                    preparation.machine_id.clone(),
-                    crate::machine_protocol::execution::Action::AbandonPreparation {
-                        session_id: session_id.to_owned(),
-                        preparation: Box::new(preparation),
-                    },
-                ))
-            } else {
-                record.decode().ok().map(|binding| {
-                    (
+        let maybe_action = match info.meta.execution_binding.as_ref() {
+            None => None,
+            Some(record) => {
+                if let Some(preparation) = record.preparation() {
+                    Some((
+                        preparation.machine_id.clone(),
+                        crate::machine_protocol::execution::Action::AbandonPreparation {
+                            session_id: session_id.to_owned(),
+                            preparation: Box::new(preparation),
+                        },
+                    ))
+                } else if let Ok(binding) = record.decode() {
+                    Some((
                         binding.environment.machine_id.clone(),
                         crate::machine_protocol::execution::Action::Close {
                             session_id: session_id.to_owned(),
                             binding: Box::new(binding),
                         },
-                    )
-                })
+                    ))
+                } else {
+                    return false;
+                }
             }
-        });
+        };
         state.hub.set_closing(session_id, true);
         if let Some((machine, action)) = maybe_action {
             let request = crate::machine_protocol::execution::Request {
@@ -372,7 +413,23 @@ async fn close_and_delete_child_confirmed(
             }
         }
         state.supervisor.delete_session(session_id);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.supervisor.has_live_worker(session_id) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         state.hub.delete_session(session_id);
+    } else if state.supervisor.has_live_worker(session_id) {
+        state.supervisor.delete_session(session_id);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.supervisor.has_live_worker(session_id) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
     if let Some(store) = state.store.as_ref()
         && store.delete_session(session_id).await.is_err()

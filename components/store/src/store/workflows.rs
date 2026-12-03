@@ -23,8 +23,9 @@ pub use types::{
     WORKFLOW_NOTICE_TEXT_MAX_BYTES, WORKFLOW_OUTPUT_TAIL_MAX_BYTES,
     WORKFLOW_RPC_RESPONSE_MAX_BYTES, WorkflowAgentCleanupOutcome, WorkflowAgentCloseOutcome,
     WorkflowAgentRecord, WorkflowAgentState, WorkflowAgentWorkspaceMode, WorkflowCleanupState,
-    WorkflowEventKind, WorkflowEventRecord, WorkflowNoticeRecord, WorkflowRecord, WorkflowRpcKind,
-    WorkflowRpcReceiptRecord, WorkflowRpcState, WorkflowState, completion_id_for_workflow,
+    WorkflowEventKind, WorkflowEventRecord, WorkflowHandoffState, WorkflowNoticeRecord,
+    WorkflowRecord, WorkflowRpcKind, WorkflowRpcReceiptRecord, WorkflowRpcState, WorkflowState,
+    completion_id_for_workflow,
 };
 
 /// Fast DB-only Clear under `order_session_clear` (PostgreSQL).
@@ -41,6 +42,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
              sync_wait_reserved = FALSE, \
              sync_wait_owner = NULL, \
              sync_wait_lease_until_ms = NULL, \
+             handoff_state = CASE WHEN handoff_state = 'pending' THEN 'suppressed' ELSE handoff_state END, \
              state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
              updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
          WHERE parent_session_id = $1",
@@ -97,6 +99,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
              sync_wait_reserved = 0, \
              sync_wait_owner = NULL, \
              sync_wait_lease_until_ms = NULL, \
+             handoff_state = CASE WHEN handoff_state = 'pending' THEN 'suppressed' ELSE handoff_state END, \
              state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
              updated_at_ms = MAX(updated_at_ms + 1, ?2) \
          WHERE parent_session_id = ?1",
@@ -185,11 +188,12 @@ impl Store {
         &self,
         workflow_id: &str,
         owner_boot_id: &str,
+        handoff_payload_json: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
         dispatch!(
             self,
-            try_consume_sync_wait_notice(workflow_id, owner_boot_id, now_ms)
+            try_consume_sync_wait_notice(workflow_id, owner_boot_id, handoff_payload_json, now_ms)
         )
     }
 
@@ -510,5 +514,79 @@ impl Store {
         rpc_id: &str,
     ) -> Result<Option<WorkflowRpcReceiptRecord>> {
         dispatch!(self, workflow_rpc_receipt(workflow_id, rpc_id))
+    }
+
+    pub async fn mark_workflow_target_purged(&self, workflow_id: &str, now_ms: i64) -> Result<()> {
+        dispatch!(self, mark_workflow_target_purged(workflow_id, now_ms))
+    }
+
+    pub async fn list_workflows_pending_target_purge(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<WorkflowRecord>> {
+        dispatch!(self, list_workflows_pending_target_purge(limit))
+    }
+
+    pub async fn release_stale_workflow_notice_claim(
+        &self,
+        completion_id: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            release_stale_workflow_notice_claim(completion_id, now_ms)
+        )
+    }
+
+    pub async fn workflow_agent_by_create_rpc_id(
+        &self,
+        workflow_id: &str,
+        create_rpc_id: &str,
+    ) -> Result<Option<WorkflowAgentRecord>> {
+        dispatch!(
+            self,
+            workflow_agent_by_create_rpc_id(workflow_id, create_rpc_id)
+        )
+    }
+
+    pub async fn running_workflow_agents_with_dispatch(&self) -> Result<Vec<WorkflowAgentRecord>> {
+        dispatch!(self, running_workflow_agents_with_dispatch())
+    }
+
+    pub async fn fail_orphaned_pending_rpc_receipts(
+        &self,
+        older_than_ms: i64,
+        now_ms: i64,
+    ) -> Result<u64> {
+        dispatch!(
+            self,
+            fail_orphaned_pending_rpc_receipts(older_than_ms, now_ms)
+        )
+    }
+
+    pub async fn settle_workflow_rpc_failure(
+        &self,
+        workflow_id: &str,
+        rpc_id: &str,
+        code: &str,
+        message: &str,
+        now_ms: i64,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            settle_workflow_rpc_failure(workflow_id, rpc_id, code, message, now_ms)
+        )
+    }
+
+    pub async fn durable_session_events_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+        limit: i64,
+    ) -> Result<Vec<(i64, serde_json::Value)>> {
+        dispatch!(
+            self,
+            durable_session_events_after(session_id, after_seq, limit)
+        )
     }
 }

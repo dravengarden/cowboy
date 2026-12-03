@@ -8,6 +8,7 @@
 //! and in-unit relative lease deadline self-fencing.
 
 pub mod bridge;
+mod probe;
 pub mod storage;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::Result;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -28,22 +29,20 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use crate::background_commands::storage::{
     ExtraRoMount, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, sanitize_str, write_atomic_json,
 };
-use crate::background_commands::systemd::{
-    UnitState, query_unit_state, start_unit, stop_unit, verify_background_slice_configured,
-};
+use crate::background_commands::systemd::{UnitState, query_unit_state, start_unit, stop_unit};
 use crate::background_commands::{TargetContext, validate};
 use crate::machine_protocol::MachineEvent;
 use crate::machine_protocol::background_command::Scope;
 use crate::machine_protocol::background_command::TerminalStatus as BgTerminalStatus;
 use crate::machine_protocol::workflow::{
     Capability, Command, DEFAULT_LEASE_TTL_MS, MAX_ARGS_JSON_BYTES, MAX_DESCRIPTION_BYTES,
-    MAX_INLINE_SCRIPT_BYTES, MAX_SCRIPT_PATH_FILE_BYTES, ReconcileEntry, Response, RpcRequest,
-    RpcResponse, TerminalReport, TerminalStatus, valid_workflow_id,
+    MAX_INLINE_SCRIPT_BYTES, ReconcileEntry, Response, RpcResponse, TerminalReport, TerminalStatus,
+    valid_workflow_id,
 };
 use bridge::{PendingRpcMap, WorkflowBridge};
 use storage::{
     CONTAINER_BRIDGE_DIR, CONTAINER_INPUTS_DIR, CONTAINER_LEASE_DIR, ClaimKind, WorkflowManifestV1,
-    WorkflowStore, resolve_python3, unix_ms, workflow_probe_unit_name, workflow_unit_name,
+    WorkflowStore, unix_ms, workflow_unit_name,
 };
 
 /// Default Machine-wide concurrent workflow cap matching design §2.6.
@@ -86,57 +85,6 @@ pub struct Manager {
     events_tx: Arc<Mutex<Option<mpsc::UnboundedSender<MachineEvent>>>>,
 }
 
-#[cfg(target_os = "linux")]
-const SELF_PROBE_SCRIPT: &str = r#"
-import errno, json, os, socket, struct, sys
-
-for d in ("/tmp/cowboy-wf/inputs", "/tmp/cowboy-wf/bridge", "/tmp/cowboy-wf/lease"):
-    try:
-        with open(os.path.join(d, "probe-write"), "w") as f:
-            f.write("x")
-        sys.stderr.write(f"expected read-only mount at {d}\n")
-        sys.exit(2)
-    except OSError as exc:
-        if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
-            raise
-
-with open("/tmp/cowboy-wf/lease/deadline", "r") as f:
-    int(f.read().strip())
-
-with open("/tmp/cowboy-wf/inputs/meta.json", "r") as f:
-    meta = json.load(f)
-
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect("/tmp/cowboy-wf/bridge/s")
-def send_f(obj):
-    b = json.dumps(obj).encode("utf-8")
-    s.sendall(struct.pack(">I", len(b)) + b)
-def recv_f():
-    hdr = b""
-    while len(hdr) < 4:
-        c = s.recv(4 - len(hdr))
-        if not c:
-            raise RuntimeError("eof")
-        hdr += c
-    (n,) = struct.unpack(">I", hdr)
-    buf = b""
-    while len(buf) < n:
-        c = s.recv(n - len(buf))
-        if not c:
-            raise RuntimeError("eof")
-        buf += c
-    return json.loads(buf.decode("utf-8"))
-
-send_f({"type": "auth", "workflow_id": meta["workflow_id"], "run_incarnation": meta["run_incarnation"], "rpc_token": meta["rpc_token"]})
-ack = recv_f()
-assert ack.get("ok") is True, f"bad auth ack: {ack}"
-send_f({"type": "rpc", "rpc_id": "probe-rpc-1", "request": {"op": "log", "body": "probe-ok"}})
-rep = recv_f()
-assert rep.get("response", {}).get("kind") == "ok", f"bad reply: {rep}"
-s.close()
-print("workflow-probe-ok")
-"#;
-
 impl Manager {
     pub fn new(config: ManagerConfig) -> Result<Arc<Self>> {
         let store = WorkflowStore::open(&config.state_dir, &config.service_id, &config.machine_id)?;
@@ -145,6 +93,7 @@ impl Manager {
             max_concurrent: config.max_concurrent,
             python_version: None,
             detail: Some("workflow self-probe pending".to_owned()),
+            worker_policy_supported: false,
         };
         Ok(Arc::new(Self {
             config,
@@ -190,6 +139,23 @@ impl Manager {
         self.capability.lock().clone()
     }
 
+    /// Update whether this Machine's active worker binary supports
+    /// `--workflow-agent-policy` and advertise the change to the Controller.
+    pub fn set_worker_policy_supported(&self, supported: bool) {
+        let updated = {
+            let mut cap = self.capability.lock();
+            if cap.worker_policy_supported == supported {
+                return;
+            }
+            cap.worker_policy_supported = supported;
+            cap.clone()
+        };
+        self.emit_event(MachineEvent::WorkflowCapability {
+            capability: updated,
+            observed_at_ms: unix_ms(),
+        });
+    }
+
     fn emit_event(&self, event: MachineEvent) {
         if let Some(tx) = self.events_tx.lock().as_ref() {
             let _ = tx.send(event);
@@ -230,6 +196,7 @@ impl Manager {
             return;
         }
         *self.events_tx.lock() = Some(events.clone());
+        bridge::fail_pending_rpcs_on_disconnect(&self.pending_rpcs);
         let _ = events.send(MachineEvent::WorkflowCapability {
             capability: self.capability(),
             observed_at_ms: unix_ms(),
@@ -249,14 +216,16 @@ impl Manager {
             return;
         };
         for mut manifest in manifests {
-            if manifest.terminal.is_some() {
+            if manifest
+                .terminal
+                .as_ref()
+                .is_some_and(|t| t.cleanup_confirmed)
+            {
                 continue;
             }
             let wf_id = manifest.workflow_id.clone();
-            let state = query_unit_state(&manifest.unit_name)
-                .await
-                .unwrap_or(UnitState::Inactive);
-            if state == UnitState::Active {
+            let state = query_unit_state(&manifest.unit_name).await;
+            if matches!(state, Ok(UnitState::Active) | Err(_)) {
                 let socket_path = match self.store.bridge_socket_path(&wf_id) {
                     Ok(p) => p,
                     Err(_) => continue,
@@ -267,6 +236,7 @@ impl Manager {
                     wf_id.clone(),
                     manifest.run_incarnation.clone(),
                     manifest.rpc_token.clone(),
+                    manifest.unit_name.clone(),
                     Arc::clone(&self.pending_rpcs),
                     Arc::clone(&self.events_tx),
                     None,
@@ -284,8 +254,8 @@ impl Manager {
                 tokio::spawn(async move {
                     mgr.monitor_unit(wf_id).await;
                 });
-            } else {
-                let report = self.import_terminal_report(&mut manifest, state);
+            } else if let Ok(st) = state {
+                let report = self.import_terminal_report(&mut manifest, Some(st));
                 let _ = self.store.write_manifest(&manifest);
                 self.emit_event(MachineEvent::WorkflowTerminal {
                     report: Box::new(report),
@@ -300,13 +270,14 @@ impl Manager {
             match self.run_self_probe().await {
                 Ok((py_path, py_ver)) => {
                     *self.python_path.lock() = Some(py_path);
-                    let cap = Capability {
-                        ready: true,
-                        max_concurrent: self.config.max_concurrent,
-                        python_version: Some(py_ver),
-                        detail: None,
+                    let cap = {
+                        let mut guard = self.capability.lock();
+                        guard.ready = true;
+                        guard.max_concurrent = self.config.max_concurrent;
+                        guard.python_version = Some(py_ver);
+                        guard.detail = None;
+                        guard.clone()
                     };
-                    *self.capability.lock() = cap.clone();
                     self.emit_event(MachineEvent::WorkflowCapability {
                         capability: cap,
                         observed_at_ms: unix_ms(),
@@ -314,13 +285,14 @@ impl Manager {
                     return;
                 }
                 Err(err) => {
-                    let cap = Capability {
-                        ready: false,
-                        max_concurrent: self.config.max_concurrent,
-                        python_version: None,
-                        detail: Some(sanitize_str(&format!("{err:#}"))),
+                    let cap = {
+                        let mut guard = self.capability.lock();
+                        guard.ready = false;
+                        guard.max_concurrent = self.config.max_concurrent;
+                        guard.python_version = None;
+                        guard.detail = Some(sanitize_str(&format!("{err:#}")));
+                        guard.clone()
                     };
-                    *self.capability.lock() = cap.clone();
                     self.emit_event(MachineEvent::WorkflowCapability {
                         capability: cap,
                         observed_at_ms: unix_ms(),
@@ -329,148 +301,6 @@ impl Manager {
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                 }
             }
-        }
-    }
-
-    async fn run_self_probe(&self) -> Result<(PathBuf, String)> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            anyhow::bail!("Target-hosted workflows require Linux");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            verify_background_slice_configured().await?;
-            let (py_path, py_ver) = resolve_python3().await?;
-
-            let probe_id = format!(
-                "wf-probe-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..8]
-            );
-            let probe_root = self.store.root().join("probes").join(&probe_id);
-            let inputs_dir = probe_root.join("inputs");
-            let lease_dir = probe_root.join("lease");
-            let bridge_dir = self.store.bridge_dir(&probe_id)?;
-            for d in [&probe_root, &inputs_dir, &lease_dir, &bridge_dir] {
-                crate::background_commands::storage::ensure_private_dir(d)?;
-            }
-
-            let rpc_token = format!("tok-{}", uuid::Uuid::new_v4().simple());
-            let lease_file = lease_dir.join("deadline");
-            crate::background_commands::storage::write_atomic_bytes(
-                &lease_file,
-                format!("{}\n", unix_ms() + 30_000).as_bytes(),
-            )?;
-
-            crate::background_commands::storage::write_atomic_bytes(
-                &inputs_dir.join("probe.py"),
-                SELF_PROBE_SCRIPT.as_bytes(),
-            )?;
-            write_atomic_json(
-                &inputs_dir.join("meta.json"),
-                &serde_json::json!({
-                    "workflow_id": probe_id,
-                    "run_incarnation": "probe-inc",
-                    "rpc_token": rpc_token,
-                }),
-            )?;
-
-            let sock_path = bridge_dir.join(storage::BRIDGE_SOCKET_NAME);
-            let probe_bridge = WorkflowBridge::start(
-                &bridge_dir,
-                sock_path,
-                probe_id.clone(),
-                "probe-inc".to_owned(),
-                rpc_token,
-                Arc::new(Mutex::new(HashMap::new())),
-                Arc::clone(&self.events_tx),
-                Some(Arc::new(|_req: &RpcRequest| RpcResponse::Ok {
-                    seq: Some(1),
-                })),
-            )?;
-
-            let out_path = probe_root.join("probe.out");
-            let res_path = probe_root.join("probe.result.json");
-            let spec_path = probe_root.join("probe.spec.json");
-            let env = validate::build_environment(
-                &self.config.extra_environment,
-                std::collections::BTreeMap::new(),
-            )?;
-            let spec = RunnerSpecV1 {
-                schema: SCHEMA_VERSION,
-                command_id: probe_id.clone(),
-                session_id: "workflow-self-probe".to_owned(),
-                account_id: String::new(),
-                workspace_root: probe_root.clone(),
-                source_path: None,
-                cwd: probe_root.clone(),
-                shell: py_path.clone(),
-                command: String::new(),
-                environment: env,
-                deadline_ms: unix_ms() + 15_000,
-                state_dir: self.config.state_dir.clone(),
-                machine_tmpdir: self.config.machine_tmpdir.clone(),
-                gate_slots_dir: self.config.gate_slots_dir.clone(),
-                external_sockets: self.config.external_sockets.clone(),
-                output_path: out_path,
-                result_path: res_path.clone(),
-                test_cgroup_root: None,
-                extra_ro_mounts: vec![
-                    ExtraRoMount {
-                        host_dir: inputs_dir,
-                        target_dir: PathBuf::from(CONTAINER_INPUTS_DIR),
-                    },
-                    ExtraRoMount {
-                        host_dir: bridge_dir.clone(),
-                        target_dir: PathBuf::from(CONTAINER_BRIDGE_DIR),
-                    },
-                    ExtraRoMount {
-                        host_dir: lease_dir,
-                        target_dir: PathBuf::from(CONTAINER_LEASE_DIR),
-                    },
-                ],
-                argv_override: Some(vec![
-                    py_path.to_string_lossy().into_owned(),
-                    "-u".to_owned(),
-                    format!("{CONTAINER_INPUTS_DIR}/probe.py"),
-                ]),
-                lease_file: Some(lease_file),
-            };
-            write_atomic_json(&spec_path, &spec)?;
-
-            let unit_name = workflow_probe_unit_name(self.store.namespace_tag(), &probe_id);
-            let started = start_unit(&self.config.runner_binary, &unit_name, &spec_path).await;
-            let probe_result = match started {
-                Ok(unit) => {
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-                    loop {
-                        if res_path.exists() {
-                            let bytes = fs::read(&res_path)?;
-                            let res: RunnerResultV1 = serde_json::from_slice(&bytes)?;
-                            ensure!(
-                                res.status == BgTerminalStatus::Completed
-                                    && res.exit_code == Some(0),
-                                "workflow self-probe failed: status={:?} exit={:?} reason={:?} out={:?}",
-                                res.status,
-                                res.exit_code,
-                                res.reason,
-                                res.output_tail
-                            );
-                            break Ok(());
-                        }
-                        if tokio::time::Instant::now() >= deadline {
-                            let _ = stop_unit(&unit).await;
-                            break Err(anyhow::anyhow!("workflow self-probe timed out"));
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                }
-                Err(err) => Err(err),
-            };
-            probe_bridge.stop();
-            let _ = fs::remove_dir_all(&probe_root);
-            let _ = fs::remove_dir_all(&bridge_dir);
-            probe_result?;
-            Ok((py_path, py_ver))
         }
     }
 
@@ -542,12 +372,18 @@ impl Manager {
             }
             Command::RpcReply {
                 workflow_id,
-                run_incarnation: _,
+                run_incarnation,
                 rpc_id,
                 response,
             } => {
-                if let Some(tx) = self.pending_rpcs.lock().remove(&(workflow_id, rpc_id)) {
-                    let _ = tx.send(*response);
+                if let Some(waiters) =
+                    self.pending_rpcs
+                        .lock()
+                        .remove(&(workflow_id, run_incarnation, rpc_id))
+                {
+                    for tx in waiters {
+                        let _ = tx.send((*response).clone());
+                    }
                 }
                 Response::Ack
             }
@@ -602,7 +438,7 @@ impl Manager {
         &self,
         args: &StartArgs,
         target: &TargetContext,
-    ) -> std::result::Result<(validate::VerifiedWorkspace, String, i64), Response> {
+    ) -> std::result::Result<(validate::VerifiedWorkspace, Option<String>, i64), Response> {
         let verified = validate::validate_workspace_and_cwd(
             &self.config.state_dir,
             target.bound_workspace.clone(),
@@ -614,15 +450,22 @@ impl Manager {
         )
         .map_err(|err| refused("invalid_cwd", &format!("{err:#}")))?;
 
-        let script_source = match (&args.script, &args.script_path) {
+        let inline_script = match (&args.script, &args.script_path) {
             (Some(inline), None) => {
                 if inline.len() > MAX_INLINE_SCRIPT_BYTES {
                     return Err(refused("script_too_large", "inline script exceeds 256 KiB"));
                 }
-                inline.clone()
+                Some(inline.clone())
             }
-            (None, Some(path_str)) => load_script_from_path(path_str, &verified.cwd)
-                .map_err(|err| refused("invalid_script_path", &format!("{err:#}")))?,
+            (None, Some(path_str)) => {
+                // Never read ScriptPath in the resident host daemon before
+                // containment: runtime.py opens, verifies workspace bounds, and
+                // size-bounds ScriptPath strictly inside the confined namespace.
+                if path_str.trim().is_empty() || path_str.len() > 4096 || path_str.contains('\0') {
+                    return Err(refused("invalid_script_path", "script_path is invalid"));
+                }
+                None
+            }
             _ => {
                 return Err(refused(
                     "invalid_script",
@@ -665,7 +508,7 @@ impl Manager {
             .store
             .try_claim(&args.workflow_id, ClaimKind::Active, now)
         {
-            Ok(true) => Ok((verified, script_source, now)),
+            Ok(true) => Ok((verified, inline_script, now)),
             Ok(false) => {
                 self.release_reserved_slot(&args.workflow_id);
                 Err(refused(
@@ -691,7 +534,7 @@ impl Manager {
         };
         let id_lock = self.lock_for(&args.workflow_id);
         let _guard = id_lock.lock().await;
-        let (verified, script_source, now) = match self.validate_and_claim_workflow(&args, &target)
+        let (verified, inline_script, now) = match self.validate_and_claim_workflow(&args, &target)
         {
             Ok(v) => v,
             Err(resp) => return resp,
@@ -719,7 +562,12 @@ impl Manager {
             res_path,
             spec_path,
             verified_path,
-        ) = match self.prepare_workflow_start_files(&args, &verified, &script_source, &rpc_token) {
+        ) = match self.prepare_workflow_start_files(
+            &args,
+            &verified,
+            inline_script.as_deref(),
+            &rpc_token,
+        ) {
             Ok(paths) => paths,
             Err(err) => {
                 self.release_reserved_slot(&args.workflow_id);
@@ -727,12 +575,15 @@ impl Manager {
             }
         };
 
+        let deadline_ms = now.saturating_add(i64::try_from(args.timeout_ms).unwrap_or(1_800_000));
+        let unit = workflow_unit_name(self.store.namespace_tag(), &args.workflow_id);
         let bridge = match WorkflowBridge::start(
             &bridge_dir,
             sock_path,
             args.workflow_id.clone(),
             args.run_incarnation.clone(),
             rpc_token.clone(),
+            unit.clone(),
             Arc::clone(&self.pending_rpcs),
             Arc::clone(&self.events_tx),
             None,
@@ -744,8 +595,6 @@ impl Manager {
             }
         };
 
-        let deadline_ms = now.saturating_add(i64::try_from(args.timeout_ms).unwrap_or(1_800_000));
-        let unit = workflow_unit_name(self.store.namespace_tag(), &args.workflow_id);
         if let Err(resp) = self.write_workflow_spec_and_manifest(
             &args,
             &verified,
@@ -799,7 +648,7 @@ impl Manager {
         &self,
         args: &StartArgs,
         verified: &validate::VerifiedWorkspace,
-        script_source: &str,
+        inline_script: Option<&str>,
         rpc_token: &str,
     ) -> Result<(
         PathBuf,
@@ -819,6 +668,11 @@ impl Manager {
         } else {
             args.workspaces.clone()
         };
+        let script_source_mode = if inline_script.is_some() {
+            "inline"
+        } else {
+            "path"
+        };
         let meta_json = serde_json::json!({
             "workflow_id": args.workflow_id,
             "run_incarnation": args.run_incarnation,
@@ -827,6 +681,8 @@ impl Manager {
             "conversation_id": args.conversation_id,
             "step_index": args.step_index,
             "workspaces": workspaces_list,
+            "workspace_root": verified.workspace_root.display().to_string(),
+            "script_source_mode": script_source_mode,
             "script_path": args.script_path,
         });
         let lease_ttl = if args.lease_ttl_ms == 0 {
@@ -836,7 +692,7 @@ impl Manager {
         };
         let inputs_dir = self
             .store
-            .write_inputs(&args.workflow_id, script_source, &meta_json)?;
+            .write_inputs(&args.workflow_id, inline_script, &meta_json)?;
         let lease_file = self
             .store
             .write_lease_deadline(&args.workflow_id, lease_ttl)?;
@@ -1004,25 +860,27 @@ impl Manager {
             Err(_) => return,
         };
         loop {
-            let state = query_unit_state(&unit_name)
-                .await
-                .unwrap_or(UnitState::Inactive);
-            if state != UnitState::Active || res_path.exists() {
-                break;
+            match query_unit_state(&unit_name).await {
+                Ok(state) if state != UnitState::Active => break,
+                _ if res_path.exists() => break,
+                _ => {}
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let id_lock = self.lock_for(&workflow_id);
         let _guard = id_lock.lock().await;
         let Ok(Some(mut manifest)) = self.store.read_manifest(&workflow_id) else {
+            self.teardown_live_entry(&workflow_id);
             return;
         };
-        if manifest.terminal.is_some() {
+        if manifest
+            .terminal
+            .as_ref()
+            .is_some_and(|t| t.cleanup_confirmed)
+        {
             return;
         }
-        let state = query_unit_state(&manifest.unit_name)
-            .await
-            .unwrap_or(UnitState::Inactive);
+        let state = query_unit_state(&manifest.unit_name).await.ok();
         let report = self.import_terminal_report(&mut manifest, state);
         let _ = self.store.write_manifest(&manifest);
         self.teardown_live_entry(&workflow_id);
@@ -1038,45 +896,74 @@ impl Manager {
         let id_lock = self.lock_for(workflow_id);
         let _guard = id_lock.lock().await;
 
-        let existing_manifest = self.store.read_manifest(workflow_id).ok().flatten();
-        let Some(mut manifest) = existing_manifest else {
-            // Stop-before-Start fence: atomically write Tombstone claim BEFORE
-            // confirming cleanup so a racing late Start is always refused.
-            let _ = self
-                .store
-                .try_claim(workflow_id, ClaimKind::Tombstone, unix_ms());
-            return Response::Stopped {
-                workflow_id: workflow_id.to_owned(),
-                cleanup_confirmed: true,
-                terminal: None,
-            };
+        let mut manifest = match self.store.read_manifest(workflow_id) {
+            Ok(Some(m)) => m,
+            Ok(None) => {
+                // Stop-before-Start fence: atomically write Tombstone claim BEFORE
+                // confirming cleanup so a racing late Start is always refused.
+                if let Err(err) = self
+                    .store
+                    .try_claim(workflow_id, ClaimKind::Tombstone, unix_ms())
+                {
+                    return refused(
+                        "storage_error",
+                        &format!("writing tombstone failed: {err:#}"),
+                    );
+                }
+                return Response::Stopped {
+                    workflow_id: workflow_id.to_owned(),
+                    cleanup_confirmed: true,
+                    terminal: None,
+                };
+            }
+            Err(err) => {
+                return refused(
+                    "storage_error",
+                    &format!("reading manifest failed: {err:#}"),
+                );
+            }
         };
 
-        if let Some(term) = manifest.terminal.clone() {
+        if let Some(term) = manifest.terminal.clone()
+            && term.cleanup_confirmed
+        {
             self.teardown_live_entry(workflow_id);
             return Response::Stopped {
                 workflow_id: workflow_id.to_owned(),
-                cleanup_confirmed: term.cleanup_confirmed,
+                cleanup_confirmed: true,
                 terminal: Some(Box::new(term)),
             };
         }
 
-        let _ = stop_unit(&manifest.unit_name).await;
+        let stop_res = stop_unit(&manifest.unit_name).await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        let state = loop {
-            let st = query_unit_state(&manifest.unit_name)
-                .await
-                .unwrap_or(UnitState::Inactive);
-            if st != UnitState::Active || tokio::time::Instant::now() >= deadline {
-                break st;
+        let observed_state: Option<UnitState> = loop {
+            match query_unit_state(&manifest.unit_name).await {
+                Ok(st) if st != UnitState::Active => break Some(st),
+                Ok(st) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        break Some(st);
+                    }
+                }
+                Err(_) => {
+                    // Never substitute Inactive on query error/timeout; preserve uncertainty.
+                    if tokio::time::Instant::now() >= deadline {
+                        break None;
+                    }
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        let mut report = self.import_terminal_report(&mut manifest, state);
-        if state != UnitState::Active {
-            report.cleanup_confirmed = true;
-            manifest.terminal = Some(report.clone());
-        }
+        // Positive proof requires an explicit non-Active query response.
+        let positive_inactive = matches!(observed_state, Some(st) if st != UnitState::Active)
+            && (stop_res.is_ok()
+                || matches!(
+                    observed_state,
+                    Some(UnitState::Inactive | UnitState::FailedOther | UnitState::FailedOom)
+                ));
+        let mut report = self.import_terminal_report(&mut manifest, observed_state);
+        report.cleanup_confirmed = positive_inactive;
+        manifest.terminal = Some(report.clone());
         let _ = self.store.write_manifest(&manifest);
         self.teardown_live_entry(workflow_id);
         self.emit_event(MachineEvent::WorkflowTerminal {
@@ -1097,7 +984,7 @@ impl Manager {
         let mut stopped_ids = Vec::new();
         let mut all_confirmed = true;
         for m in manifests {
-            if m.terminal.is_some() {
+            if m.terminal.as_ref().is_some_and(|t| t.cleanup_confirmed) {
                 continue;
             }
             let matches = match &scope {
@@ -1139,7 +1026,9 @@ impl Manager {
             }
             let id_lock = self.lock_for(&wf_id);
             let _guard = id_lock.lock().await;
-            entries.push(self.reconcile_one(&wf_id).await);
+            if let Some(entry) = self.reconcile_one(&wf_id).await {
+                entries.push(entry);
+            }
         }
         let mut all_manifests = Vec::new();
         if include_all_manifests && let Ok(manifests) = self.store.list_manifests() {
@@ -1153,68 +1042,87 @@ impl Manager {
         }
     }
 
-    async fn reconcile_one(&self, workflow_id: &str) -> ReconcileEntry {
-        if let Ok(Some(mut manifest)) = self.store.read_manifest(workflow_id) {
-            if let Some(term) = manifest.terminal {
-                return ReconcileEntry::Terminal(Box::new(term));
+    async fn reconcile_one(&self, workflow_id: &str) -> Option<ReconcileEntry> {
+        match self.store.read_manifest(workflow_id) {
+            Ok(Some(mut manifest)) => {
+                if let Some(term) = manifest.terminal.clone()
+                    && term.cleanup_confirmed
+                {
+                    return Some(ReconcileEntry::Terminal(Box::new(term)));
+                }
+                match query_unit_state(&manifest.unit_name).await {
+                    Ok(UnitState::Active) | Err(_) => {
+                        let output_total_bytes = self
+                            .store
+                            .output_path(workflow_id)
+                            .ok()
+                            .and_then(|p| fs::metadata(p).ok())
+                            .map_or(0, |m| m.len());
+                        Some(ReconcileEntry::Running {
+                            workflow_id: manifest.workflow_id,
+                            run_incarnation: manifest.run_incarnation,
+                            session_id: manifest.session_id,
+                            started_at_ms: manifest.started_at_ms,
+                            output_total_bytes,
+                        })
+                    }
+                    Ok(st) => {
+                        let mut report = self.import_terminal_report(&mut manifest, Some(st));
+                        report.cleanup_confirmed = true;
+                        manifest.terminal = Some(report.clone());
+                        let _ = self.store.write_manifest(&manifest);
+                        self.teardown_live_entry(workflow_id);
+                        Some(ReconcileEntry::Terminal(Box::new(report)))
+                    }
+                }
             }
-            let state = query_unit_state(&manifest.unit_name)
-                .await
-                .unwrap_or(UnitState::Inactive);
-            if state == UnitState::Active {
-                let output_total_bytes = self
+            Ok(None) => {
+                if self
                     .store
-                    .output_path(workflow_id)
-                    .ok()
-                    .and_then(|p| fs::metadata(p).ok())
-                    .map_or(0, |m| m.len());
-                return ReconcileEntry::Running {
-                    workflow_id: manifest.workflow_id,
-                    run_incarnation: manifest.run_incarnation,
-                    session_id: manifest.session_id,
-                    started_at_ms: manifest.started_at_ms,
-                    output_total_bytes,
-                };
+                    .try_claim(workflow_id, ClaimKind::Tombstone, unix_ms())
+                    .is_ok()
+                {
+                    Some(ReconcileEntry::NotFoundTombstoned {
+                        workflow_id: workflow_id.to_owned(),
+                    })
+                } else {
+                    None
+                }
             }
-            let report = self.import_terminal_report(&mut manifest, state);
-            let _ = self.store.write_manifest(&manifest);
-            self.teardown_live_entry(workflow_id);
-            return ReconcileEntry::Terminal(Box::new(report));
-        }
-        let _ = self
-            .store
-            .try_claim(workflow_id, ClaimKind::Tombstone, unix_ms());
-        ReconcileEntry::NotFoundTombstoned {
-            workflow_id: workflow_id.to_owned(),
+            Err(_) => None,
         }
     }
 
     async fn entry_for_manifest(&self, manifest: &WorkflowManifestV1) -> ReconcileEntry {
-        if let Some(term) = &manifest.terminal {
+        if let Some(term) = &manifest.terminal
+            && term.cleanup_confirmed
+        {
             return ReconcileEntry::Terminal(Box::new(term.clone()));
         }
-        let state = query_unit_state(&manifest.unit_name)
-            .await
-            .unwrap_or(UnitState::Inactive);
-        if state == UnitState::Active {
-            let output_total_bytes = self
-                .store
-                .output_path(&manifest.workflow_id)
-                .ok()
-                .and_then(|p| fs::metadata(p).ok())
-                .map_or(0, |m| m.len());
-            ReconcileEntry::Running {
-                workflow_id: manifest.workflow_id.clone(),
-                run_incarnation: manifest.run_incarnation.clone(),
-                session_id: manifest.session_id.clone(),
-                started_at_ms: manifest.started_at_ms,
-                output_total_bytes,
+        match query_unit_state(&manifest.unit_name).await {
+            Ok(UnitState::Active) | Err(_) => {
+                let output_total_bytes = self
+                    .store
+                    .output_path(&manifest.workflow_id)
+                    .ok()
+                    .and_then(|p| fs::metadata(p).ok())
+                    .map_or(0, |m| m.len());
+                ReconcileEntry::Running {
+                    workflow_id: manifest.workflow_id.clone(),
+                    run_incarnation: manifest.run_incarnation.clone(),
+                    session_id: manifest.session_id.clone(),
+                    started_at_ms: manifest.started_at_ms,
+                    output_total_bytes,
+                }
             }
-        } else {
-            let mut copy = manifest.clone();
-            let report = self.import_terminal_report(&mut copy, state);
-            let _ = self.store.write_manifest(&copy);
-            ReconcileEntry::Terminal(Box::new(report))
+            Ok(st) => {
+                let mut copy = manifest.clone();
+                let mut report = self.import_terminal_report(&mut copy, Some(st));
+                report.cleanup_confirmed = true;
+                copy.terminal = Some(report.clone());
+                let _ = self.store.write_manifest(&copy);
+                ReconcileEntry::Terminal(Box::new(report))
+            }
         }
     }
 
@@ -1224,16 +1132,34 @@ impl Manager {
         }
         let id_lock = self.lock_for(workflow_id);
         let _guard = id_lock.lock().await;
-        if let Ok(Some(m)) = self.store.read_manifest(workflow_id)
-            && m.terminal.is_none()
-        {
-            return refused("workflow_active", "cannot purge an active workflow");
+        match self.store.read_manifest(workflow_id) {
+            Ok(Some(m)) => {
+                if !m.terminal.as_ref().is_some_and(|t| t.cleanup_confirmed) {
+                    return refused(
+                        "workflow_active",
+                        "cannot purge a workflow whose cleanup is unconfirmed",
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return refused(
+                    "storage_error",
+                    &format!("reading manifest failed: {err:#}"),
+                );
+            }
         }
         self.teardown_live_entry(workflow_id);
         let _ = self.store.remove_artifacts(workflow_id);
-        let _ = self
-            .store
-            .write_claim_overwrite(workflow_id, ClaimKind::Purged, unix_ms());
+        if let Err(err) =
+            self.store
+                .write_claim_overwrite(workflow_id, ClaimKind::Purged, unix_ms())
+        {
+            return refused(
+                "storage_error",
+                &format!("writing purge claim failed: {err:#}"),
+            );
+        }
         Response::Purged {
             workflow_id: workflow_id.to_owned(),
         }
@@ -1277,18 +1203,20 @@ impl Manager {
         }
         // Fail any orphaned pending RPC waiters for this workflow.
         let mut pending = self.pending_rpcs.lock();
-        let keys: Vec<(String, String)> = pending
+        let keys: Vec<bridge::PendingRpcKey> = pending
             .keys()
-            .filter(|(wf, _)| wf == workflow_id)
+            .filter(|(wf, _, _)| wf == workflow_id)
             .cloned()
             .collect();
         for key in keys {
-            if let Some(tx) = pending.remove(&key) {
-                let _ = tx.send(RpcResponse::Error {
-                    code: "workflow_stopped".to_owned(),
-                    message: "workflow terminated".to_owned(),
-                    denied: false,
-                });
+            if let Some(waiters) = pending.remove(&key) {
+                for tx in waiters {
+                    let _ = tx.send(RpcResponse::Error {
+                        code: "workflow_stopped".to_owned(),
+                        message: "workflow terminated".to_owned(),
+                        denied: false,
+                    });
+                }
             }
         }
     }
@@ -1296,9 +1224,14 @@ impl Manager {
     fn import_terminal_report(
         &self,
         manifest: &mut WorkflowManifestV1,
-        unit_state: UnitState,
+        unit_state: Option<UnitState>,
     ) -> TerminalReport {
-        if let Some(existing) = manifest.terminal.clone() {
+        let positive_inactive = matches!(unit_state, Some(st) if st != UnitState::Active);
+        if let Some(mut existing) = manifest.terminal.clone() {
+            if positive_inactive {
+                existing.cleanup_confirmed = true;
+                manifest.terminal = Some(existing.clone());
+            }
             return existing;
         }
         let parsed = self
@@ -1327,7 +1260,7 @@ impl Manager {
                 error_line,
                 error_message: error_message.or_else(|| res.reason.clone()),
                 reason: res.reason,
-                cleanup_confirmed: res.cleanup_confirmed && unit_state != UnitState::Active,
+                cleanup_confirmed: res.cleanup_confirmed && positive_inactive,
                 output_tail: cleaned_tail,
                 output_total_bytes: res.output_total_bytes,
                 output_truncated: res.output_truncated,
@@ -1335,7 +1268,9 @@ impl Manager {
             }
         } else {
             let (status, reason) = match unit_state {
-                UnitState::FailedOom => (TerminalStatus::Failed, Some("oom_killed".to_owned())),
+                Some(UnitState::FailedOom) => {
+                    (TerminalStatus::Failed, Some("oom_killed".to_owned()))
+                }
                 _ => (
                     TerminalStatus::Interrupted,
                     Some("workflow unit exited without terminal result".to_owned()),
@@ -1350,7 +1285,7 @@ impl Manager {
                 error_line: None,
                 error_message: reason.clone(),
                 reason,
-                cleanup_confirmed: unit_state != UnitState::Active,
+                cleanup_confirmed: positive_inactive,
                 output_tail: String::new(),
                 output_total_bytes: 0,
                 output_truncated: false,
@@ -1406,25 +1341,6 @@ pub(crate) fn extract_error_sentinel(output: &str) -> (Option<i32>, Option<Strin
         error_message,
         sanitize_str(&kept_lines.join("\n")),
     )
-}
-
-fn load_script_from_path(raw_path: &str, cwd: &Path) -> Result<String> {
-    let candidate = Path::new(raw_path);
-    let resolved = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        cwd.join(candidate)
-    };
-    let canonical = fs::canonicalize(&resolved)
-        .with_context(|| format!("canonicalizing script_path {}", resolved.display()))?;
-    let meta = fs::metadata(&canonical)?;
-    ensure!(meta.is_file(), "script_path must point to a regular file");
-    ensure!(
-        usize::try_from(meta.len()).unwrap_or(usize::MAX) <= MAX_SCRIPT_PATH_FILE_BYTES,
-        "script_path exceeds 512 KiB limit"
-    );
-    fs::read_to_string(&canonical)
-        .with_context(|| format!("reading script_path {}", canonical.display()))
 }
 
 fn refused(code: &str, message: &str) -> Response {

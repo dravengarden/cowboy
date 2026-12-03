@@ -52,7 +52,7 @@ pub fn valid_workflow_agent_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Target Machine capability advertisement for Target-hosted workflows.
+/// Target / Runtime Machine capability advertisement for Stage 4 workflows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capability {
     pub ready: bool,
@@ -61,6 +61,10 @@ pub struct Capability {
     pub python_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// True iff this Machine's active worker binary verified `--workflow-agent-policy`
+    /// support so workflow child agents can be launched/adopted safely.
+    #[serde(default)]
+    pub worker_policy_supported: bool,
 }
 
 /// Controller-to-Target Machine workflow RPC.
@@ -176,7 +180,10 @@ pub enum RpcRequest {
         phase_name: Option<String>,
     },
     AgentClose {
+        #[serde(default)]
         agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        create_rpc_id: Option<String>,
     },
     CancelRpc {
         target_rpc_id: String,
@@ -379,7 +386,8 @@ mod tests {
         );
         assert!(
             RpcRequest::AgentClose {
-                agent_id: "wfag-1".into()
+                agent_id: "wfag-1".into(),
+                create_rpc_id: None,
             }
             .is_control_lane()
         );

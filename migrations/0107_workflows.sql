@@ -26,6 +26,10 @@ CREATE TABLE workflows (
     sync_wait_reserved BOOLEAN NOT NULL DEFAULT FALSE,
     sync_wait_owner TEXT,
     sync_wait_lease_until_ms BIGINT,
+    handoff_state TEXT NOT NULL DEFAULT 'pending' CHECK (
+        handoff_state IN ('pending', 'sync_returned', 'async_enqueued', 'suppressed')
+    ),
+    handoff_payload_json TEXT,
     state TEXT NOT NULL CHECK (
         state IN (
             'starting',
@@ -42,6 +46,7 @@ CREATE TABLE workflows (
         cleanup_state IN ('unconfirmed', 'confirmed')
     ),
     target_cleanup_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+    target_purged BOOLEAN NOT NULL DEFAULT FALSE,
     current_phase TEXT,
     exit_code INTEGER,
     error_line INTEGER,

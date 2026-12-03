@@ -13,6 +13,9 @@ pub const MAX_ACTIVE_TURNS_PER_WORKFLOW: i64 = 6;
 pub const MAX_RETAINED_HANDLES_PER_WORKFLOW: i64 = 12;
 pub const MAX_TOTAL_AGENTS_PER_WORKFLOW: i64 = 48;
 pub const MAX_TURNS_PER_WORKFLOW_AGENT: i32 = 30;
+pub const MAX_WORKFLOW_EVENTS: i64 = 2_000;
+pub const MAX_WORKFLOW_EVENT_BYTES: i64 = 512 * 1024;
+pub const MAX_WORKFLOW_RECEIPTS: i64 = 2_500;
 pub const SYNC_WAIT_LEASE_MS: i64 = 15_000;
 pub const WORKFLOW_NOTICE_TEXT_MAX_BYTES: usize = 32 * 1024;
 pub const WORKFLOW_FINISH_JSON_MAX_BYTES: usize = 240 * 1024;
@@ -270,6 +273,37 @@ impl WorkflowRpcState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowHandoffState {
+    Pending,
+    SyncReturned,
+    AsyncEnqueued,
+    Suppressed,
+}
+
+impl WorkflowHandoffState {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::SyncReturned => "sync_returned",
+            Self::AsyncEnqueued => "async_enqueued",
+            Self::Suppressed => "suppressed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "pending" => Ok(Self::Pending),
+            "sync_returned" => Ok(Self::SyncReturned),
+            "async_enqueued" => Ok(Self::AsyncEnqueued),
+            "suppressed" => Ok(Self::Suppressed),
+            other => anyhow::bail!("unknown workflow handoff_state {other:?}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowRecord {
     pub workflow_id: String,
@@ -293,9 +327,12 @@ pub struct WorkflowRecord {
     pub sync_wait_reserved: bool,
     pub sync_wait_owner: Option<String>,
     pub sync_wait_lease_until_ms: Option<i64>,
+    pub handoff_state: WorkflowHandoffState,
+    pub handoff_payload_json: Option<String>,
     pub state: WorkflowState,
     pub cleanup_state: WorkflowCleanupState,
     pub target_cleanup_confirmed: bool,
+    pub target_purged: bool,
     pub current_phase: Option<String>,
     pub exit_code: Option<i32>,
     pub error_line: Option<i32>,
@@ -448,6 +485,7 @@ pub struct RecordWorkflowEvent {
 pub enum RecordWorkflowEventOutcome {
     Recorded(WorkflowEventRecord),
     Replay(WorkflowRpcReceiptRecord),
+    BudgetExceeded,
     Cancelled,
     Conflict,
     WorkflowNotRunning,
@@ -481,6 +519,7 @@ pub struct SettleWorkflowTerminalOutcome {
 pub enum RpcReserveOutcome {
     Reserved,
     Replay(WorkflowRpcReceiptRecord),
+    BudgetExceeded,
     Cancelled,
     Conflict,
     WorkflowNotRunning,
@@ -496,6 +535,7 @@ pub struct AdmitWorkflowAgentRun {
     pub provider_account_id: String,
     pub runtime_machine_id: String,
     pub target_machine_id: String,
+    pub create_rpc_id: String,
     pub rpc_id: String,
     pub phase_name: Option<String>,
     pub role: Option<String>,

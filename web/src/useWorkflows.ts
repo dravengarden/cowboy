@@ -128,17 +128,23 @@ function useWorkflowListFetch(
   return { workflows, loading, error };
 }
 
+interface KeyedWorkflowDetail {
+  sessionId: string;
+  workflowId: string;
+  detail: WorkflowDetailView;
+}
+
 function useWorkflowDetailFetch(
   sessionId: string,
   workflowId: string | null,
   enabled: boolean,
   nonce: number,
 ): WorkflowDetailView | null {
-  const [detail, setDetail] = useState<WorkflowDetailView | null>(null);
+  const [loaded, setLoaded] = useState<KeyedWorkflowDetail | null>(null);
 
   useEffect(() => {
     if (!enabled || !sessionId || !workflowId) {
-      setDetail(null);
+      setLoaded(null);
       return;
     }
     const controller = new AbortController();
@@ -146,7 +152,9 @@ function useWorkflowDetailFetch(
     void (async () => {
       try {
         const next = await fetchWorkflowDetail(sessionId, workflowId, controller.signal);
-        if (!cancelled) setDetail(next);
+        if (!cancelled) {
+          setLoaded(next ? { sessionId, workflowId, detail: next } : null);
+        }
       } catch {
         // List-level error surfaces connectivity failures; detail retries on next event.
       }
@@ -157,7 +165,10 @@ function useWorkflowDetailFetch(
     };
   }, [enabled, nonce, sessionId, workflowId]);
 
-  return detail;
+  if (!loaded || loaded.sessionId !== sessionId || loaded.workflowId !== workflowId) {
+    return null;
+  }
+  return loaded.detail;
 }
 
 export function useWorkflows(sessionId: string, enabled: boolean): UseWorkflowsResult {

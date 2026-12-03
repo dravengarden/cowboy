@@ -611,3 +611,37 @@ fn spawn_workflow_command(
         });
     });
 }
+
+pub(super) fn spawn_workflow_worker_policy_watcher(
+    protocol: u16,
+    workflows: &Arc<crate::workflows::Manager>,
+    providers: &Arc<crate::machine_plugins::MachinePluginStore>,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    (protocol >= crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION).then(|| {
+        let wf_mgr = Arc::clone(workflows);
+        let providers = Arc::clone(providers);
+        let conn_events = events.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if conn_events.is_closed() {
+                    return;
+                }
+                let supported = match providers.worker_command() {
+                    Some(worker) => {
+                        crate::machine_broker::mcp_launch::ensure_worker_accepts_workflow_agent_policy(
+                            &worker,
+                        )
+                        .await
+                        .is_ok()
+                    }
+                    None => false,
+                };
+                wf_mgr.set_worker_policy_supported(supported);
+            }
+        })
+    })
+}

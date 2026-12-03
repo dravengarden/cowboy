@@ -131,6 +131,7 @@ pub(super) async fn execute_agent_finish(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    worker_epoch: Option<String>,
 ) -> Result<Value, &'static str> {
     if meta.workflow_agent_id.is_none() {
         return Ok(refused(WorkflowError::new(
@@ -144,6 +145,7 @@ pub(super) async fn execute_agent_finish(
         &meta.id,
         parsed.turn_seq,
         &parsed.turn_token,
+        worker_epoch,
         &parsed.result,
         parsed.head_commit,
     )
@@ -168,14 +170,29 @@ pub(super) async fn receipt(
     let Some(wf) = maybe else {
         return Ok(success(json!({ "status": "unknown" })));
     };
-    Ok(success(json!({
+    let persisted_result =
+        if wf.handoff_state == crate::store::workflows::WorkflowHandoffState::SyncReturned {
+            wf.handoff_payload_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        } else {
+            None
+        };
+    let mut payload = json!({
         "status": "committed",
         "workflow_id": wf.workflow_id,
         "state": wf.state,
+        "handoff_state": wf.handoff_state.code(),
         "cleanup_state": wf.cleanup_state,
         "exit_code": wf.exit_code,
         "error_message": wf.error_message,
         "created_at_ms": wf.created_at_ms,
         "finished_at_ms": wf.finished_at_ms,
-    })))
+    });
+    if let Some(res) = persisted_result
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("result".to_owned(), res);
+    }
+    Ok(success(payload))
 }

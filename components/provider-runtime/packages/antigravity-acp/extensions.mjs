@@ -13,6 +13,8 @@ const ACK_PROTOCOL_VERSION = 1;
 const EXTENSIONS_DISCOVERY_TIMEOUT_MS = 70_000;
 // Safely below the worker's 15 s PendingAck deadline.
 const EXTENSION_ACK_TIMEOUT_MS = 12_000;
+// Re-probe live workflow availability across mixed-version Target/Runtime rollouts.
+const WORKFLOW_CAPABILITY_REFRESH_MS = 30_000;
 
 async function acknowledgeCall(connection, cowboyAck) {
   const callId = cowboyAck?.callId;
@@ -87,6 +89,7 @@ export class Extensions {
       this.cowboySwarm ||
       this.cowboyWorkflows ||
       capabilities?.confirmed === true;
+    this._lastWorkflowSyncAtMs = 0;
     this._capabilitySyncPromise = null;
   }
 
@@ -105,11 +108,35 @@ export class Extensions {
   }
 
   /**
+   * Whether workflow capability should be re-probed from `cowboy_status`
+   * independently of older confirmed capabilities (so mixed-version rollouts
+   * and degradations update `RunWorkflow`/`StopWorkflow` without proxy restart).
+   */
+  needsWorkflowCapabilityRefresh(nowMs = Date.now()) {
+    if (
+      !this.routes.has("cowboy_status") ||
+      !this.routes.has("cowboy_execute") ||
+      !this.routes.has("cowboy_read")
+    ) {
+      return false;
+    }
+    return (
+      this._lastWorkflowSyncAtMs === 0 ||
+      nowMs - this._lastWorkflowSyncAtMs >= WORKFLOW_CAPABILITY_REFRESH_MS
+    );
+  }
+
+  /**
    * Refresh capabilities from live `cowboy_status` once the session's call gateway
    * is active. Never throws; returns `true` when any advertised capability changed.
    */
-  async syncCapabilities(connection) {
-    if (!this.needsCapabilitySync() || !connection) return false;
+  async syncCapabilities(connection, { force = false, nowMs = Date.now() } = {}) {
+    if (
+      !connection ||
+      (!force && !this.needsCapabilitySync() && !this.needsWorkflowCapabilityRefresh(nowMs))
+    ) {
+      return false;
+    }
     if (this._capabilitySyncPromise) return await this._capabilitySyncPromise;
     this._capabilitySyncPromise = (async () => {
       try {
@@ -147,6 +174,7 @@ export class Extensions {
           this.routes.has("cowboy_execute") &&
           this.routes.has("cowboy_read");
         this.capabilitiesSynced = true;
+        this._lastWorkflowSyncAtMs = nowMs;
         return (
           this.backgroundCommands !== prevBg ||
           this.orchestratorAccepted !== prevOrch ||

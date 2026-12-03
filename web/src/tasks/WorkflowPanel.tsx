@@ -4,6 +4,7 @@ import {
   isWorkflowActive,
   type UseWorkflowsResult,
   type WorkflowAgentSummary,
+  type WorkflowDetailView,
   type WorkflowEventRecord,
   type WorkflowState,
   type WorkflowSummary,
@@ -23,8 +24,8 @@ function stateChipColor(
     case "stopping":
       return "warning";
     case "failed":
-    case "timed_out":
-    case "lost":
+    case "expired":
+    case "interrupted":
       return "error";
     default:
       return "default";
@@ -125,7 +126,7 @@ function WorkflowTimeline({ events }: { events: readonly WorkflowEventRecord[] }
             color="text.primary"
             sx={{ fontFamily: "monospace", whiteSpace: "pre-wrap", wordBreak: "break-word" }}
           >
-            {ev.message}
+            {ev.body}
           </Typography>
         </Stack>
       ))}
@@ -252,6 +253,23 @@ function WorkflowDetailSection({
   );
 }
 
+export function selectActiveWorkflowView(workflows: UseWorkflowsResult): {
+  summary: WorkflowSummary | null;
+  detail: WorkflowDetailView | null;
+} {
+  const selectedId = workflows.selectedId;
+  const matchedDetail =
+    selectedId && workflows.detail?.workflow.workflow_id === selectedId
+      ? workflows.detail
+      : null;
+  const summary =
+    matchedDetail?.workflow ??
+    (selectedId
+      ? workflows.workflows.find((wf) => wf.workflow_id === selectedId) ?? null
+      : null);
+  return { summary, detail: matchedDetail };
+}
+
 export function WorkflowPanel({
   workflows,
   onOpenChildSession,
@@ -259,10 +277,7 @@ export function WorkflowPanel({
   workflows: UseWorkflowsResult;
   onOpenChildSession: (sessionId: string) => void;
 }): React.JSX.Element {
-  const activeSummary =
-    workflows.detail?.workflow ??
-    workflows.workflows.find((wf) => wf.workflow_id === workflows.selectedId) ??
-    null;
+  const { summary: activeSummary, detail: matchedDetail } = selectActiveWorkflowView(workflows);
 
   if (workflows.workflows.length === 0) {
     return (
@@ -328,8 +343,8 @@ export function WorkflowPanel({
       {activeSummary && (
         <WorkflowDetailSection
           summary={activeSummary}
-          events={workflows.detail?.events ?? []}
-          agents={workflows.detail?.agents ?? []}
+          events={matchedDetail?.events ?? []}
+          agents={matchedDetail?.agents ?? []}
           stopping={workflows.busyId === activeSummary.workflow_id}
           onStop={(): void => {
             void workflows.stopWorkflow(activeSummary.workflow_id);

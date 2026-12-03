@@ -147,7 +147,7 @@ pub(super) async fn ensure_worker_accepts_swarm_policy(worker: &std::path::Path)
 /// Workers record `--workflow-agent-policy` in their CLI; probe each executable
 /// once and fail closed before spawning a Stage 4 workflow child agent on an
 /// older worker generation.
-pub(super) async fn ensure_worker_accepts_workflow_agent_policy(
+pub(crate) async fn ensure_worker_accepts_workflow_agent_policy(
     worker: &std::path::Path,
 ) -> Result<()> {
     static ACCEPTED: std::sync::LazyLock<

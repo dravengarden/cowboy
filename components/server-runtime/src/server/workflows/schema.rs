@@ -227,30 +227,112 @@ fn validate_string_bounds(
     Ok(())
 }
 
+fn json_number_as_i128(n: &serde_json::Number) -> Option<i128> {
+    n.as_i64()
+        .map(i128::from)
+        .or_else(|| n.as_u64().map(i128::from))
+}
+
+fn compare_int_with_f64(i: i128, f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if f.is_nan() {
+        return None;
+    }
+    if f.is_infinite() {
+        return Some(if f.is_sign_positive() {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
+    }
+    let trunc = f.trunc();
+    if trunc > (i128::MAX as f64) {
+        return Some(Ordering::Less);
+    }
+    if trunc < (i128::MIN as f64) {
+        return Some(Ordering::Greater);
+    }
+    let f_int = trunc as i128;
+    match i.cmp(&f_int) {
+        Ordering::Equal => {
+            let frac = f.fract();
+            if frac > 0.0 {
+                Some(Ordering::Less)
+            } else if frac < 0.0 {
+                Some(Ordering::Greater)
+            } else {
+                Some(Ordering::Equal)
+            }
+        }
+        other => Some(other),
+    }
+}
+
+fn compare_json_numbers(
+    a: &serde_json::Number,
+    b: &serde_json::Number,
+) -> Option<std::cmp::Ordering> {
+    match (json_number_as_i128(a), json_number_as_i128(b)) {
+        (Some(ai), Some(bi)) => Some(ai.cmp(&bi)),
+        (Some(ai), None) => compare_int_with_f64(ai, b.as_f64()?),
+        (None, Some(bi)) => compare_int_with_f64(bi, a.as_f64()?).map(std::cmp::Ordering::reverse),
+        (None, None) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+    }
+}
+
+fn json_values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(na), Value::Number(nb)) => {
+            compare_json_numbers(na, nb) == Some(std::cmp::Ordering::Equal)
+        }
+        (Value::Array(aa), Value::Array(ab)) => {
+            aa.len() == ab.len()
+                && aa
+                    .iter()
+                    .zip(ab.iter())
+                    .all(|(x, y)| json_values_equal(x, y))
+        }
+        (Value::Object(oa), Value::Object(ob)) => {
+            oa.len() == ob.len()
+                && oa
+                    .iter()
+                    .all(|(k, va)| ob.get(k).is_some_and(|vb| json_values_equal(va, vb)))
+        }
+        _ => a == b,
+    }
+}
+
 fn validate_number_bounds(
-    num: f64,
+    num: &serde_json::Number,
     obj: &serde_json::Map<String, Value>,
     path: &str,
 ) -> Result<(), String> {
-    if let Some(min) = obj.get("minimum").and_then(Value::as_f64)
-        && num < min
+    use std::cmp::Ordering;
+    if let Some(Value::Number(min)) = obj.get("minimum")
+        && compare_json_numbers(num, min) == Some(Ordering::Less)
     {
         return Err(format!("number at {path} ({num}) < minimum {min}"));
     }
-    if let Some(max) = obj.get("maximum").and_then(Value::as_f64)
-        && num > max
+    if let Some(Value::Number(max)) = obj.get("maximum")
+        && compare_json_numbers(num, max) == Some(Ordering::Greater)
     {
         return Err(format!("number at {path} ({num}) > maximum {max}"));
     }
-    if let Some(emin) = obj.get("exclusiveMinimum").and_then(Value::as_f64)
-        && num <= emin
+    if let Some(Value::Number(emin)) = obj.get("exclusiveMinimum")
+        && matches!(
+            compare_json_numbers(num, emin),
+            Some(Ordering::Less | Ordering::Equal)
+        )
     {
         return Err(format!(
             "number at {path} ({num}) <= exclusiveMinimum {emin}"
         ));
     }
-    if let Some(emax) = obj.get("exclusiveMaximum").and_then(Value::as_f64)
-        && num >= emax
+    if let Some(Value::Number(emax)) = obj.get("exclusiveMaximum")
+        && matches!(
+            compare_json_numbers(num, emax),
+            Some(Ordering::Greater | Ordering::Equal)
+        )
     {
         return Err(format!(
             "number at {path} ({num}) >= exclusiveMaximum {emax}"
@@ -275,32 +357,32 @@ fn validate_instance(
         .get("nullable")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if instance.is_null() && nullable {
-        return Ok(());
-    }
 
     if let Some(ty) = obj.get("type") {
-        let ok = match ty {
-            Value::String(s) => matches_type(instance, s),
-            Value::Array(arr) => arr
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|s| matches_type(instance, s)),
-            _ => false,
-        };
+        let ok = (nullable && instance.is_null())
+            || match ty {
+                Value::String(s) => matches_type(instance, s),
+                Value::Array(arr) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| matches_type(instance, s)),
+                _ => false,
+            };
         if !ok {
             return Err(format!("value at {path} does not match expected type {ty}"));
         }
     }
 
     if let Some(c) = obj.get("const")
-        && instance != c
+        && !json_values_equal(instance, c)
     {
         return Err(format!("value at {path} does not match const {c}"));
     }
 
     if let Some(en) = obj.get("enum").and_then(Value::as_array)
-        && !en.iter().any(|allowed| allowed == instance)
+        && !en
+            .iter()
+            .any(|allowed| json_values_equal(allowed, instance))
     {
         return Err(format!("value at {path} is not in enum"));
     }
@@ -308,7 +390,7 @@ fn validate_instance(
     if let Some(s) = instance.as_str() {
         validate_string_bounds(s, obj, path)?;
     }
-    if let Some(num) = instance.as_f64() {
+    if let Value::Number(num) = instance {
         validate_number_bounds(num, obj, path)?;
     }
 

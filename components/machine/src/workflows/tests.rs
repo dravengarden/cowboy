@@ -95,6 +95,7 @@ async fn runtime_py_bridge_ast_tools_parallel_cancel_and_multiturn() {
         wf_id.clone(),
         inc.clone(),
         token.clone(),
+        String::new(),
         Arc::new(Mutex::new(HashMap::new())),
         events_tx,
         Some(Arc::new(move |req: &RpcRequest| match req {
@@ -130,7 +131,7 @@ async fn runtime_py_bridge_ast_tools_parallel_cancel_and_multiturn() {
                     head_commit: None,
                 }
             }
-            RpcRequest::AgentClose { agent_id } => {
+            RpcRequest::AgentClose { agent_id, .. } => {
                 seen_cb.lock().push(format!("agent_close:{agent_id}"));
                 RpcResponse::Ok { seq: None }
             }
@@ -257,5 +258,153 @@ fn workflow_store_bridge_socket_path_stays_short() {
         sock.to_string_lossy().len() <= 64,
         "socket path too long: {}",
         sock.display()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn monotonic_lease_fails_closed_on_missing_malformed_or_wrong_boot() {
+    use crate::background_commands::runner::{format_monotonic_lease_deadline, lease_is_valid};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing");
+    assert!(!lease_is_valid(&missing), "missing lease must fail closed");
+
+    let malformed = tmp.path().join("malformed");
+    fs::write(&malformed, "not-a-valid-lease\n").unwrap();
+    assert!(
+        !lease_is_valid(&malformed),
+        "malformed lease must fail closed"
+    );
+
+    let wrong_boot = tmp.path().join("wrong_boot");
+    fs::write(
+        &wrong_boot,
+        "00000000-0000-0000-0000-000000000000:999999999999\n",
+    )
+    .unwrap();
+    assert!(
+        !lease_is_valid(&wrong_boot),
+        "wrong boot_id must fail closed"
+    );
+
+    let expired = tmp.path().join("expired");
+    fs::write(&expired, format_monotonic_lease_deadline(0)).unwrap();
+    assert!(
+        !lease_is_valid(&expired),
+        "expired monotonic lease must fail closed"
+    );
+
+    let valid = tmp.path().join("valid");
+    fs::write(&valid, format_monotonic_lease_deadline(60_000)).unwrap();
+    assert!(
+        lease_is_valid(&valid),
+        "fresh monotonic lease must be valid"
+    );
+}
+
+#[tokio::test]
+async fn runtime_py_compiles_statement_ending_scripts_and_enforces_script_path_bounds() {
+    let Ok((py_path, _)) = resolve_python3().await else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let work_dir = tmp.path().join("work");
+    let outside_dir = tmp.path().join("outside");
+    let inputs_dir = tmp.path().join("inputs");
+    let bridge_dir = tmp.path().join("bridge");
+    for d in [&work_dir, &outside_dir, &inputs_dir, &bridge_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(outside_dir.join("secret.py"), "x = 1\n").unwrap();
+    let sock_path = bridge_dir.join(BRIDGE_SOCKET_NAME);
+    let bridge = WorkflowBridge::start(
+        &bridge_dir,
+        sock_path.clone(),
+        "wf-stmt01".to_owned(),
+        "inc-1".to_owned(),
+        "tok-1".to_owned(),
+        String::new(),
+        Arc::new(Mutex::new(HashMap::new())),
+        Arc::new(Mutex::new(None)),
+        Some(Arc::new(|_| RpcResponse::Ok { seq: Some(1) })),
+    )
+    .unwrap();
+    let patched_runtime = RUNTIME_PY
+        .replace(
+            "INPUTS_DIR = \"/tmp/cowboy-wf/inputs\"",
+            &format!("INPUTS_DIR = {:?}", inputs_dir.to_string_lossy()),
+        )
+        .replace(
+            "BRIDGE_SOCKET = \"/tmp/cowboy-wf/bridge/s\"",
+            &format!("BRIDGE_SOCKET = {:?}", sock_path.to_string_lossy()),
+        );
+    fs::write(inputs_dir.join("runtime.py"), patched_runtime).unwrap();
+
+    // 1. Multiline script ending in an assignment statement (no trailing Expr) must compile and pass.
+    fs::write(
+        inputs_dir.join("meta.json"),
+        serde_json::to_vec(&json!({
+            "workflow_id": "wf-stmt01",
+            "run_incarnation": "inc-1",
+            "rpc_token": "tok-1",
+            "workspaces": [work_dir.to_string_lossy()],
+            "workspace_root": work_dir.to_string_lossy(),
+            "script_source_mode": "inline",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        inputs_dir.join("script.py"),
+        "a = 1\nb = a + 2\nif b == 3:\n    c = b * 10\n",
+    )
+    .unwrap();
+    let out = tokio::process::Command::new(&py_path)
+        .arg("-u")
+        .arg(inputs_dir.join("runtime.py"))
+        .current_dir(&work_dir)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "statement-ending script failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. ScriptPath escaping outside workspace_root must fail closed inside runtime.py.
+    fs::write(
+        inputs_dir.join("meta.json"),
+        serde_json::to_vec(&json!({
+            "workflow_id": "wf-stmt01",
+            "run_incarnation": "inc-1",
+            "rpc_token": "tok-1",
+            "workspaces": [work_dir.to_string_lossy()],
+            "workspace_root": work_dir.to_string_lossy(),
+            "script_source_mode": "path",
+            "script_path": outside_dir.join("secret.py").to_string_lossy(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out2 = tokio::process::Command::new(&py_path)
+        .arg("-u")
+        .arg(inputs_dir.join("runtime.py"))
+        .current_dir(&work_dir)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    bridge.stop();
+    assert!(
+        !out2.status.success(),
+        "escaping script_path must be rejected"
+    );
+    assert!(
+        String::from_utf8_lossy(&out2.stderr).contains("outside authorized workspace"),
+        "stderr={}",
+        String::from_utf8_lossy(&out2.stderr)
     );
 }

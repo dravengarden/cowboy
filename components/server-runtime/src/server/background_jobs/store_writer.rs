@@ -454,6 +454,31 @@ impl PendingEventBatch {
                 _ => None,
             })
             .collect();
+        let workflow_turn_ends: Vec<(String, u64, String)> = self
+            .events
+            .values()
+            .filter_map(|env| match &env.event {
+                crate::agent_model::Event::TurnEnd { stop_reason, .. } => {
+                    Some((env.session_id.clone(), env.seq, stop_reason.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let workflow_prompt_echoes: Vec<(String, u64)> = self
+            .events
+            .values()
+            .filter_map(|env| match &env.event {
+                crate::agent_model::Event::Update { update }
+                    if update
+                        .get("sessionUpdate")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("user_message_chunk") =>
+                {
+                    Some((env.session_id.clone(), env.seq))
+                }
+                _ => None,
+            })
+            .collect();
         let outcome = flush_event_batch_classified(
             store,
             reducer,
@@ -463,9 +488,16 @@ impl PendingEventBatch {
             &mut self.occurrences,
         )
         .await;
-        if outcome == BatchFlushOutcome::Committed && !turn_ends.is_empty() {
-            super::super::workflows::reconcile::notify_turn_ends_committed(turn_ends.clone());
-            super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
+        if outcome == BatchFlushOutcome::Committed {
+            if !workflow_prompt_echoes.is_empty() {
+                super::super::workflows::reconcile::notify_prompt_echoes_committed(
+                    workflow_prompt_echoes,
+                );
+            }
+            if !turn_ends.is_empty() {
+                super::super::workflows::reconcile::notify_turn_ends_committed(workflow_turn_ends);
+                super::super::swarms::reconcile::notify_turn_ends_committed(turn_ends);
+            }
         }
         if self.events.is_empty() {
             self.event_bytes.clear();

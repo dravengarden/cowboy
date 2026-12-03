@@ -313,28 +313,30 @@ impl WorkflowStore {
         Ok(out)
     }
 
-    /// Write the read-only workflow input bundle (`runtime.py`, `script.py`, `meta.json`).
+    /// Write the read-only workflow input bundle (`runtime.py`, optional inline `script.py`, `meta.json`).
     pub fn write_inputs(
         &self,
         workflow_id: &str,
-        script_source: &str,
+        script_source: Option<&str>,
         meta_json: &serde_json::Value,
     ) -> Result<PathBuf> {
         let dir = self.input_dir(workflow_id)?;
         ensure_private_dir(&dir)?;
         write_atomic_bytes(&dir.join("runtime.py"), RUNTIME_PY.as_bytes())?;
-        write_atomic_bytes(&dir.join("script.py"), script_source.as_bytes())?;
+        if let Some(inline) = script_source {
+            write_atomic_bytes(&dir.join("script.py"), inline.as_bytes())?;
+        }
         write_atomic_json(&dir.join("meta.json"), meta_json)?;
         Ok(dir)
     }
 
-    /// Atomically write the local relative lease deadline (`local_now_ms + lease_ttl_ms`).
+    /// Atomically write the boot-scoped monotonic lease deadline (`<boot_id>:<mono_deadline_ms>`).
     pub fn write_lease_deadline(&self, workflow_id: &str, lease_ttl_ms: u64) -> Result<PathBuf> {
         let dir = self.lease_dir(workflow_id)?;
         ensure_private_dir(&dir)?;
-        let deadline = unix_ms().saturating_add(i64::try_from(lease_ttl_ms).unwrap_or(180_000));
+        let content = format_monotonic_lease_deadline(lease_ttl_ms);
         let path = dir.join("deadline");
-        write_atomic_bytes(&path, format!("{deadline}\n").as_bytes())?;
+        write_atomic_bytes(&path, content.as_bytes())?;
         Ok(path)
     }
 
@@ -358,6 +360,8 @@ impl WorkflowStore {
         Ok(())
     }
 }
+
+pub(crate) use crate::background_commands::runner::format_monotonic_lease_deadline;
 
 #[must_use]
 pub fn short_id_hash(input: &str) -> String {

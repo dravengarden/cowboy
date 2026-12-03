@@ -38,7 +38,7 @@ pub mod deletions;
 mod incarnations;
 pub mod liveness;
 mod liveness_counters;
-mod mcp_launch;
+pub(crate) mod mcp_launch;
 mod namespace;
 mod post_edit;
 mod readmission;

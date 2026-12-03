@@ -82,14 +82,15 @@ async function callCowboyExecute(facade, action, args, operation, beforeSend) {
 /**
  * Run a short in-turn read-only git inspection on the child's Target worktree
  * before calling `workflows.agent_finish`, refusing to submit while uncommitted
- * changes exist and capturing `HEAD` SHA when clean.
+ * changes exist or git verification fails, and capturing the verified 40-hex
+ * `HEAD` SHA when clean.
  */
 async function inspectWritableWorktreeGitState(facade, signal) {
   const script =
-    'if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf "NOT_GIT\\n"; exit 0; fi; ' +
-    "status=$(git status --porcelain); " +
-    'if [ -n "$status" ]; then printf "DIRTY\\n%s\\n" "$status"; exit 0; fi; ' +
-    "head=$(git rev-parse HEAD 2>/dev/null || true); " +
+    'if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf "NOT_GIT\\n"; exit 2; fi; ' +
+    "status=$(git status --porcelain) || exit $?; " +
+    'if [ -n "$status" ]; then printf "DIRTY\\n%s\\n" "$status"; exit 3; fi; ' +
+    "head=$(git rev-parse --verify HEAD) || exit $?; " +
     'printf "CLEAN\\t%s\\n" "$head"';
   const started = await facade.connection.call(
     "process/start",
@@ -105,33 +106,66 @@ async function inspectWritableWorktreeGitState(facade, signal) {
   );
   const processId = started?.processId;
   if (!processId) {
-    throw new ToolError("Could not inspect git worktree status before Finish.");
+    throw new ToolError("git_verification_failed: Could not inspect git worktree before Finish.");
   }
-  let output = "";
+  const buffers = [];
+  let afterSeq = null;
+  let exitCode = null;
+  let exited = false;
+  let closed = false;
   const deadline = Date.now() + GIT_CHECK_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const read = await facade.connection.call(
       "process/read",
-      { processId, maxBytes: 32 * 1024, waitMs: 2_000 },
+      { processId, afterSeq, maxBytes: 32 * 1024, waitMs: 2_000 },
       { signal, timeoutMs: 10_000 },
     );
-    if (read?.dataBase64) {
-      output += Buffer.from(read.dataBase64, "base64").toString("utf8");
+    for (const entry of read?.chunks ?? []) {
+      if (afterSeq !== null && entry.seq <= afterSeq) {
+        throw new ToolError("git_verification_failed: Repeated process/read chunk sequence.");
+      }
+      afterSeq = entry.seq;
+      if (typeof entry.chunk === "string" && entry.chunk.length > 0) {
+        buffers.push(Buffer.from(entry.chunk, "base64"));
+      }
     }
-    if (read?.closed || read?.exited) break;
+    if (read?.exited) {
+      exited = true;
+      exitCode = read.exitCode;
+    }
+    if (read?.closed) {
+      closed = true;
+      break;
+    }
+    if (exited && (!read?.chunks || read.chunks.length === 0)) {
+      break;
+    }
   }
+  const output = Buffer.concat(buffers).toString("utf8");
   const trimmed = output.trim();
-  if (trimmed.startsWith("DIRTY")) {
+  if (exitCode === 3 || trimmed.startsWith("DIRTY")) {
     const details = trimmed.split("\n").slice(1, 21).join("\n").trim();
     throw new ToolError(
       `uncommitted_changes: Commit all changes in your isolated worktree before calling Finish.\n${details}`,
     );
   }
-  if (trimmed.startsWith("CLEAN\t")) {
-    const sha = trimmed.slice("CLEAN\t".length).trim();
-    return /^[0-9a-f]{7,64}$/i.test(sha) ? sha : undefined;
+  if (!exited && !closed) {
+    throw new ToolError(
+      "git_verification_failed: Timed out waiting for git status check before Finish.",
+    );
   }
-  return undefined;
+  if (exitCode !== 0 || !trimmed.startsWith("CLEAN\t")) {
+    throw new ToolError(
+      `git_verification_failed: Writable workflow Finish requires a clean Git worktree (exit=${String(exitCode)}).`,
+    );
+  }
+  const sha = trimmed.slice("CLEAN\t".length).trim();
+  if (!/^[0-9a-f]{40}$/i.test(sha)) {
+    throw new ToolError(
+      "git_verification_failed: Writable workflow Finish requires a verified 40-hex Git HEAD SHA.",
+    );
+  }
+  return sha;
 }
 
 /** Handle the `RunWorkflow` facade tool on a root Antigravity session. */
@@ -209,10 +243,11 @@ export async function handleWorkflowFinishTool(
       "Active workflow turn token is missing; Finish can only be called during a workflow-dispatched turn.",
     );
   }
-  let headCommit = typeof args.head_commit === "string" ? args.head_commit.trim() : undefined;
+  // Writable workflow children ALWAYS verify clean git worktree + 40-hex HEAD
+  // directly on the Target; never accept a caller-supplied or missing SHA.
+  let headCommit;
   if (!policy.read_only) {
-    const inspected = await inspectWritableWorktreeGitState(facade, signal);
-    if (inspected) headCommit = inspected;
+    headCommit = await inspectWritableWorktreeGitState(facade, signal);
   }
   const payload = {
     turn_seq: workflowTurn.turnSeq,

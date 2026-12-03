@@ -791,7 +791,13 @@ async fn execute(
         }
         "workflows.stop" => super::workflow_actions::execute_stop(state, meta, args).await,
         "workflows.agent_finish" => {
-            super::workflow_actions::execute_agent_finish(state, meta, args).await
+            super::workflow_actions::execute_agent_finish(
+                state,
+                meta,
+                args,
+                invocation.worker_epoch.clone(),
+            )
+            .await
         }
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,

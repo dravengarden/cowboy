@@ -6,9 +6,9 @@ export type WorkflowState =
   | "cancelling"
   | "completed"
   | "failed"
-  | "timed_out"
+  | "expired"
   | "stopped"
-  | "lost";
+  | "interrupted";
 
 export interface WorkflowSummary {
   workflow_id: string;
@@ -36,7 +36,7 @@ export interface WorkflowEventRecord {
   seq: number;
   kind: string;
   phase_name?: string | null;
-  message: string;
+  body: string;
   created_at_ms: number;
 }
 
