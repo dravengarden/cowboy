@@ -1,0 +1,93 @@
+/** Versioned product measurements. Milestones describe commits, not paints. */
+export const performanceOperations = {
+  "session.switch": ["transcript_shell_committed", "history_committed"],
+} as const;
+
+export type PerformanceOperation = keyof typeof performanceOperations;
+export type PerformanceMilestone = (typeof performanceOperations)[PerformanceOperation][number];
+export type PerformanceOutcome = "completed" | "superseded" | "failed" | "cancelled" | "timeout";
+export type PerformanceSurface = "desktop" | "mobile" | "tablet";
+export type PerformanceHandle = object;
+
+export interface PerformanceMonitor {
+  readonly enabled: boolean;
+  begin(operation: PerformanceOperation, surface: PerformanceSurface): PerformanceHandle | null;
+  mark(handle: PerformanceHandle, milestone: PerformanceMilestone): void;
+  end(handle: PerformanceHandle, outcome: PerformanceOutcome): void;
+  reset(): void;
+}
+
+export interface PerformanceSample {
+  readonly version: 1;
+  readonly operation: PerformanceOperation;
+  readonly surface: PerformanceSurface;
+  readonly outcome: PerformanceOutcome;
+  readonly durationMs: number;
+  readonly milestones: Readonly<Partial<Record<PerformanceMilestone, number>>>;
+}
+
+export const noopPerformanceMonitor: PerformanceMonitor = {
+  enabled: false,
+  begin: () => null,
+  mark() {},
+  end() {},
+  reset() {},
+};
+
+/** The pilot is deliberately memory-only. Read and drain it off the interaction path. */
+export function createPerformanceMonitor(now = () => performance.now()): PerformanceMonitor & {
+  drain(): { samples: PerformanceSample[]; dropped: number };
+} {
+  const active = new Map<PerformanceHandle, {
+    operation: PerformanceOperation;
+    surface: PerformanceSurface;
+    started: number;
+    milestones: Partial<Record<PerformanceMilestone, number>>;
+  }>();
+  const samples: PerformanceSample[] = [];
+  let dropped = 0;
+  return {
+    enabled: true,
+    begin(operation, surface) {
+      if (active.size >= 32) {
+        dropped++;
+        return null;
+      }
+      const handle = {};
+      active.set(handle, { operation, surface, started: now(), milestones: {} });
+      return handle;
+    },
+    mark(handle, milestone) {
+      const entry = active.get(handle);
+      if (!entry || !performanceOperations[entry.operation].includes(milestone)) return;
+      entry.milestones[milestone] ??= now() - entry.started;
+    },
+    end(handle, outcome) {
+      const entry = active.get(handle);
+      if (!entry) return;
+      active.delete(handle);
+      if (samples.length >= 128) {
+        dropped++;
+        return;
+      }
+      samples.push({
+        version: 1,
+        operation: entry.operation,
+        surface: entry.surface,
+        outcome,
+        durationMs: now() - entry.started,
+        milestones: entry.milestones,
+      });
+    },
+    reset() {
+      active.clear();
+      samples.length = 0;
+      dropped = 0;
+    },
+    drain() {
+      const batch = { samples: samples.splice(0), dropped };
+      dropped = 0;
+      return batch;
+    },
+  };
+}

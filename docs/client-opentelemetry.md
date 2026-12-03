@@ -3,6 +3,26 @@
 Client integration on top of the local-first telemetry Plugin pipeline.
 This is not a publication, activation, or physical-device acceptance receipt.
 
+## Frontend performance monitor
+
+Product interaction measurements use the `PerformanceMonitor` Services port
+and its versioned operation registry. Define each operation's start, terminal
+outcomes and milestones before instrumenting it. Frontend changes to navigation,
+editors, gestures, large lists or streaming rendering should identify the
+operation they cover and the fixture that verifies it.
+
+The session-switch pilot measures the user selection, the matching Transcript
+shell commit and the hydrated history commit. These are React commit markers.
+They do not measure a composited frame or the end of a Mobile drawer gesture.
+Superseded, cancelled, failed and timed-out operations are separate outcomes.
+
+The default port is inert. Browser fixtures inject a memory-only collector
+with bounded active operations and completed samples. It does not persist or
+send samples. The hot path must remain free of DOM measurements, serialization,
+storage access and transport work. Before any runtime enablement, compare
+instrumentation on and off on the same build, including native WebKit on an
+iPhone for mobile gesture and IME behavior.
+
 ## Design
 
 - Use pinned OpenTelemetry JavaScript APIs/SDKs and official OTLP serializers.

@@ -40,6 +40,7 @@ import { sessionIsWorking } from "../trashModel";
 import { useBootPresentation } from "../useBootPresentation";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
+import { useSessionSwitchMonitoring } from "./useSessionSwitchMonitoring";
 export { useAppDesktopTabsAndVisits } from "./useAppDesktopTabs";
 export { useAppDraftAndLayout } from "./useAppLayoutState";
 
@@ -136,6 +137,7 @@ export function useAppDialogAndSplitterState(args: {
 
 function createWorkspaceItemPicker(args: {
   mobile: boolean;
+  beginSwitch: ReturnType<typeof useSessionSwitchMonitoring>;
   draftRoute: ReturnType<typeof useDraftRoute>;
   draftBeforeLeave: React.MutableRefObject<DraftFlush>;
   drawerOpenRef: React.MutableRefObject<boolean>;
@@ -148,6 +150,7 @@ function createWorkspaceItemPicker(args: {
 }) {
   const {
     mobile,
+    beginSwitch,
     draftRoute,
     draftBeforeLeave,
     drawerOpenRef,
@@ -157,12 +160,20 @@ function createWorkspaceItemPicker(args: {
     setActiveId,
   } = args;
   function pick(id: string): void {
-    if (draftRoute.id) {
-      void draftBeforeLeave
-        .current()
-        .then(() => selectWorkspaceItem(id))
-        .catch((error: Error) => documentNotice(error.message));
-    } else selectWorkspaceItem(id);
+    const measurement = beginSwitch(id);
+    if (!draftRoute.id) {
+      measurement?.accept();
+      selectWorkspaceItem(id);
+      return;
+    }
+    const select = (): void => {
+      measurement?.accept();
+      selectWorkspaceItem(id);
+    };
+    void draftBeforeLeave.current().then(select).catch((error: Error) => {
+      measurement?.fail();
+      documentNotice(error.message);
+    });
   }
   function selectWorkspaceItem(id: string): void {
     globalThis.dispatchEvent(new CustomEvent("cowboy:transcript-save-viewport"));
@@ -305,7 +316,9 @@ export function useAppSessionEffects(args: {
     return () => globalThis.removeEventListener(PICK_SESSION_EVENT, onPickRequest);
   });
 
+  const beginSwitch = useSessionSwitchMonitoring(args.surface, draftRoute.id ? null : active?.id ?? null);
   const { pick, selectWorkspaceItem } = createWorkspaceItemPicker({
+    beginSwitch,
     mobile,
     draftRoute,
     draftBeforeLeave,

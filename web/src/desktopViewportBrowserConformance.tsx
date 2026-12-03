@@ -4,7 +4,9 @@ import { CssBaseline } from "@mui/material";
 import { App } from "./App";
 import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { SurfaceProvider } from "./surface/SurfaceProfile";
+import { ServicesProvider, createPerformanceMonitor } from "./services";
+import { requestPickSession } from "./sessionPickRequest";
+import { SurfaceScope } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
@@ -104,6 +106,7 @@ async function verifyDetachedScroll(
 
 export async function runDesktopViewportBrowserConformance(
   keepFixture = false,
+  mobile = false,
 ): Promise<string[]> {
   const originalFetch = globalThis.fetch;
   const originalSocket = globalThis.WebSocket;
@@ -229,27 +232,52 @@ export async function runDesktopViewportBrowserConformance(
   document.body.append(container);
   const root = createRoot(container);
   const results: string[] = [];
+  const monitor = createPerformanceMonitor();
   try {
     flushSync(() =>
       root.render(
         <BrowserProductTheme>
           <CssBaseline />
-          <SurfaceProvider>
+          <SurfaceScope profile={mobile
+            ? { kind: "mobile", input: "touch", touchCapable: true, finePointer: false, hover: false }
+            : { kind: "desktop", input: "keyboard-pointer", touchCapable: false, finePointer: true, hover: true }}>
             <ProductAuthGate>
-              <DesktopWorkspaceProvider>
-                <DesktopCommandProvider>
-                  <App
-                    themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
-                    onSetThemeMode={() => {}}
-                    surface="desktop"
-                  />
-                </DesktopCommandProvider>
-              </DesktopWorkspaceProvider>
+              <ServicesProvider services={{ performanceMonitor: monitor }}>
+                <DesktopWorkspaceProvider>
+                  <DesktopCommandProvider>
+                    <App
+                      themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+                      onSetThemeMode={() => {}}
+                      surface={mobile ? "touch" : "desktop"}
+                    />
+                  </DesktopCommandProvider>
+                </DesktopWorkspaceProvider>
+              </ServicesProvider>
             </ProductAuthGate>
-          </SurfaceProvider>
+          </SurfaceScope>
         </BrowserProductTheme>,
       )
     );
+    await waitFor(
+      () => container.querySelector(`[data-transcript-session="${session.id}"] [data-key]`),
+      "initial history",
+    );
+    requestPickSession(otherSession.id);
+    await waitFor(
+      () => container.querySelector(`[data-transcript-session="${otherSession.id}"] [data-key]`),
+      "switched history",
+    );
+    const batch = monitor.drain();
+    const sample = batch.samples[0];
+    if (batch.samples.length !== 1 || !sample || sample.outcome !== "completed" ||
+      sample.surface !== (mobile ? "mobile" : "desktop") ||
+      sample.milestones.transcript_shell_committed === undefined ||
+      sample.milestones.history_committed === undefined) {
+      throw new Error(`Unexpected session switch samples: ${JSON.stringify(batch)}`);
+    }
+    const monitoringResult = "Session selection records exactly one completed performance sample";
+    if (mobile) return [monitoringResult];
+    results.push(monitoringResult);
     for (
       let i = 0;
       i < 200 && !container.querySelector("[data-desktop-session-row]");
@@ -262,22 +290,12 @@ export async function runDesktopViewportBrowserConformance(
       row.click();
     };
     select(session.title ?? "");
-    for (
-      let i = 0;
-      i < 200 &&
-      !container.querySelector("[data-desktop-transcript-scroller] [data-key]");
-      i++
-    ) await new Promise((r) => setTimeout(r, 25));
-    const scroller = container.querySelector<HTMLElement>(
-      "[data-desktop-transcript-scroller]",
-    );
-    if (!scroller) {
-      throw new Error(
-        `Desktop transcript did not mount: ${
-          container.textContent?.slice(0, 300)
-        }`,
+    const scroller = await waitFor(() => {
+      const element = container.querySelector<HTMLElement>(
+        `[data-desktop-transcript-scroller][data-transcript-session="${session.id}"]`,
       );
-    }
+      return element?.querySelector("[data-key]") ? element : null;
+    }, "Desktop transcript for the original session");
     let seq = timeline.length;
     for (const scale of [1, 1.25, 0.8]) {
       document.documentElement.style.fontSize = `${16 * scale}px`;
@@ -361,4 +379,8 @@ export async function runDesktopViewportBrowserConformance(
     globalThis.fetch = originalFetch;
     globalThis.WebSocket = originalSocket;
   }
+}
+
+export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
+  return runDesktopViewportBrowserConformance(false, true);
 }

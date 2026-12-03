@@ -7,6 +7,7 @@ import {
   navigationHaptic,
   notifyHaptic,
 } from "../haptic";
+import { noopPerformanceMonitor } from "./performanceMonitor";
 import type {
   ClipboardService,
   Clock,
@@ -52,6 +53,7 @@ export const defaultServices: Services = {
   clipboard: browserClipboard,
   haptics: browserHaptics,
   notifications: defaultNotifications,
+  performanceMonitor: noopPerformanceMonitor,
 };
 
 const noopHaptics: HapticsService = {
@@ -69,6 +71,7 @@ export function createNoopServices(overrides: Partial<Services> = {}): Services 
     clipboard: overrides.clipboard ?? { copyText: async () => true },
     haptics: overrides.haptics ?? noopHaptics,
     notifications: overrides.notifications ?? { notify() {} },
+    performanceMonitor: overrides.performanceMonitor ?? noopPerformanceMonitor,
   };
 }
 
@@ -94,9 +97,10 @@ export function ServicesProvider({
   const clipboard = services.clipboard ?? parent.clipboard;
   const haptics = services.haptics ?? parent.haptics;
   const notifications = services.notifications ?? parent.notifications;
+  const performanceMonitor = services.performanceMonitor ?? parent.performanceMonitor;
   const merged = useMemo<Services>(
-    () => ({ clock, clipboard, haptics, notifications }),
-    [clock, clipboard, haptics, notifications],
+    () => ({ clock, clipboard, haptics, notifications, performanceMonitor }),
+    [clock, clipboard, haptics, notifications, performanceMonitor],
   );
   return <ServicesContext.Provider value={merged}>{children}</ServicesContext.Provider>;
 }
