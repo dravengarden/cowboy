@@ -65,6 +65,10 @@ export class Extensions {
       capabilities?.cowboySwarm === true &&
       this.routes.has("cowboy_execute") &&
       this.routes.has("cowboy_read");
+    this.cowboyWorkflows =
+      capabilities?.cowboyWorkflows === true &&
+      this.routes.has("cowboy_execute") &&
+      this.routes.has("cowboy_read");
     this.experimental =
       capabilities?.experimental &&
       typeof capabilities.experimental === "object" &&
@@ -81,6 +85,7 @@ export class Extensions {
       this.durableSubagents ||
       this.subagentWorktrees ||
       this.cowboySwarm ||
+      this.cowboyWorkflows ||
       capabilities?.confirmed === true;
     this._capabilitySyncPromise = null;
   }
@@ -124,6 +129,7 @@ export class Extensions {
         const prevSub = this.durableSubagents;
         const prevWt = this.subagentWorktrees;
         const prevSwarm = this.cowboySwarm;
+        const prevWorkflows = this.cowboyWorkflows;
         this.backgroundCommands =
           status.commands?.enabled === true && this.routes.has("cowboy_execute");
         this.orchestratorAccepted = status.orchestrator_accepted === true;
@@ -136,13 +142,18 @@ export class Extensions {
           status.swarm?.enabled === true &&
           this.routes.has("cowboy_execute") &&
           this.routes.has("cowboy_read");
+        this.cowboyWorkflows =
+          status.workflows?.enabled === true &&
+          this.routes.has("cowboy_execute") &&
+          this.routes.has("cowboy_read");
         this.capabilitiesSynced = true;
         return (
           this.backgroundCommands !== prevBg ||
           this.orchestratorAccepted !== prevOrch ||
           this.durableSubagents !== prevSub ||
           this.subagentWorktrees !== prevWt ||
-          this.cowboySwarm !== prevSwarm
+          this.cowboySwarm !== prevSwarm ||
+          this.cowboyWorkflows !== prevWorkflows
         );
       } catch {
         return false;
@@ -176,6 +187,11 @@ export class Extensions {
   /** Whether Controller and Machine 59 advertised Stage 3 Cowboy-hosted Swarm. */
   supportsSwarm() {
     return this.cowboySwarm;
+  }
+
+  /** Whether Controller and Machine 60 advertised Stage 4 Target-hosted workflows. */
+  supportsWorkflows() {
+    return this.cowboyWorkflows;
   }
 
   /** Bounded experimental capabilities forwarded from Cowboy MCP initialize. */

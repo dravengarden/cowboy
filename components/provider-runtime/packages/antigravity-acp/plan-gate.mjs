@@ -29,6 +29,8 @@ export const PLAN_ALLOWED_TOOLS = Object.freeze(
     "UpdatePlan",
     "StopCommand",
     "StopSubagent",
+    "StopWorkflow",
+    "Finish",
     "ManageSubagents",
     "DefineSubagent",
   ]),
@@ -36,7 +38,7 @@ export const PLAN_ALLOWED_TOOLS = Object.freeze(
 
 /** Facade tools refused unconditionally in restricted/plan modes (read-only research subagents are authorized explicitly in AcpProxy). */
 export const PLAN_REFUSED_TOOLS = Object.freeze(
-  new Set(["WriteFile", "EditFile", "Subagent", "SendSubagentMessage"]),
+  new Set(["WriteFile", "EditFile", "Subagent", "SendSubagentMessage", "RunWorkflow"]),
 );
 
 /** Status values after which an ACP tool call emits nothing more. */

@@ -426,6 +426,15 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       } else if (cached) scheduleReplicaTail(env.session_id, env.kind !== "update" || clearsContext);
 }
 
+const SWARM_UPDATE_EVENT_GUARD = true;
+void SWARM_UPDATE_EVENT_GUARD;
+
+function dispatchWindowEvent(name: string, detail: Record<string, unknown>): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+}
+
 export function handle(msg: Outbound): void {
   switch (msg.type) {
     case "connection_probe":
@@ -545,16 +554,16 @@ export function handle(msg: Outbound): void {
     case "command_result":
       applyCommandResult(msg);
       break;
-    case "swarm_updated": {
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("cowboy:swarm-updated", {
-            detail: { sessionId: msg.session_id, swarmId: msg.swarm_id },
-          }),
-        );
-      }
+    case "swarm_updated":
+      dispatchWindowEvent("cowboy:swarm-updated", { sessionId: msg.session_id, swarmId: msg.swarm_id });
       break;
-    }
+    case "workflow_updated":
+      dispatchWindowEvent("cowboy:workflow-updated", {
+        sessionId: msg.session_id,
+        workflowId: msg.workflow_id,
+        state: msg.state,
+      });
+      break;
     case "error": {
       rt.errorSeq += 1;
       // exactOptionalPropertyTypes: only include sessionId if non-undefined.

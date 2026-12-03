@@ -237,6 +237,28 @@ export async function readDescriptor(credentials, descriptorPath) {
       throw new Error("unsupported execution descriptor swarm_policy");
     }
   }
+  if (descriptor.workflow_agent_policy !== undefined) {
+    if (descriptor.subagent_policy !== undefined || descriptor.swarm_policy !== undefined) {
+      throw new Error(
+        "execution descriptor cannot combine workflow_agent_policy with subagent_policy or swarm_policy",
+      );
+    }
+    const policy = descriptor.workflow_agent_policy;
+    const validId = (v) =>
+      typeof v === "string" && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
+    if (
+      !policy ||
+      typeof policy !== "object" ||
+      Array.isArray(policy) ||
+      !validId(policy.workflow_id) ||
+      !validId(policy.agent_id) ||
+      !validId(policy.parent_session_id) ||
+      typeof policy.read_only !== "boolean" ||
+      typeof policy.allow_mcp !== "boolean"
+    ) {
+      throw new Error("unsupported execution descriptor workflow_agent_policy");
+    }
+  }
   return descriptor;
 }
 
@@ -710,14 +732,24 @@ async function connectedRuntime({
   }
   const subagentPolicy = descriptor.subagent_policy ?? undefined;
   const swarmPolicy = descriptor.swarm_policy ?? undefined;
+  const workflowAgentPolicy = descriptor.workflow_agent_policy ?? undefined;
   if (managed && subagentPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a subagent_policy");
   }
   if (managed && swarmPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a swarm_policy");
   }
-  if (subagentPolicy !== undefined && swarmPolicy !== undefined) {
-    throw new Error("An Antigravity session cannot carry both subagent_policy and swarm_policy");
+  if (managed && workflowAgentPolicy !== undefined) {
+    throw new Error("A managed Antigravity session cannot carry a workflow_agent_policy");
+  }
+  const childPolicyCount =
+    (subagentPolicy !== undefined ? 1 : 0) +
+    (swarmPolicy !== undefined ? 1 : 0) +
+    (workflowAgentPolicy !== undefined ? 1 : 0);
+  if (childPolicyCount > 1) {
+    throw new Error(
+      "An Antigravity session cannot combine subagent_policy, swarm_policy, and workflow_agent_policy",
+    );
   }
   const managedResumeSessionId = managed ? (descriptor.managed_session_id ?? undefined) : undefined;
   const diagnostics =
@@ -739,23 +771,29 @@ async function connectedRuntime({
     managed,
     subagentPolicy,
     swarmPolicy,
+    workflowAgentPolicy,
     diagnostics,
     postEditInlineWaitMs: 350,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const expectedTools = managed
     ? MANAGED_FACADE_TOOLS
-    : swarmPolicy
+    : workflowAgentPolicy
       ? [
-          ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
-          ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
-          "SwarmBoard",
+          ...(workflowAgentPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+          "Finish",
         ]
-      : subagentPolicy
-        ? subagentPolicy.read_only
-          ? READ_ONLY_SUBAGENT_TOOLS
-          : WRITABLE_SUBAGENT_TOOLS
-        : EXPECTED_TOOLS;
+      : swarmPolicy
+        ? [
+            ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+            ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
+            "SwarmBoard",
+          ]
+        : subagentPolicy
+          ? subagentPolicy.read_only
+            ? READ_ONLY_SUBAGENT_TOOLS
+            : WRITABLE_SUBAGENT_TOOLS
+          : EXPECTED_TOOLS;
   const listed = facade.tools().map((tool) => tool.name);
   if (JSON.stringify(listed) !== JSON.stringify(expectedTools)) {
     throw new Error("facade tool set differs");
@@ -763,10 +801,13 @@ async function connectedRuntime({
   // Memory's client is local; the worker's extension servers start on
   // their own and the first session waits for them, not `initialize`. A
   // managed child or a Tier B subagent with allow_mcp=false has neither;
-  // Swarm workers always keep Extensions open for Cowboy Swarm MCP while
-  // gating local Matrix memory on `swarmPolicy.allow_mcp`.
+  // Swarm and Stage 4 workflow child agents always keep Extensions open for
+  // Cowboy MCP while gating local Matrix memory on `allow_mcp`.
   const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
-  const disableMemory = disableExtensions || swarmPolicy?.allow_mcp === false;
+  const disableMemory =
+    disableExtensions ||
+    swarmPolicy?.allow_mcp === false ||
+    workflowAgentPolicy?.allow_mcp === false;
   const memory = disableMemory
     ? null
     : await openMemory(connection, descriptor.extensions, {
@@ -803,6 +844,7 @@ async function connectedRuntime({
     managed,
     subagentPolicy,
     swarmPolicy,
+    workflowAgentPolicy,
     urlFetchConfined,
     managedResumeSessionId,
     server,
@@ -837,16 +879,24 @@ async function connectedRuntime({
         probe = startupProbe.probe;
       }
       startupProbe = undefined;
+      const readyExtensions = await extensions;
+      const workflowsEnabled =
+        !managed &&
+        !subagentPolicy &&
+        !swarmPolicy &&
+        !workflowAgentPolicy &&
+        readyExtensions?.supportsWorkflows?.() === true;
       const built = await buildProjection(facade, cwd, {
         ...projecting,
+        workflowsEnabled,
         probe,
         onSkills: (skills) => {
           runtime.skills = skills;
         },
       });
       return [
-        subagentPolicy || swarmPolicy ? childProjection(built) : built,
-        extensionGuidance(await extensions),
+        subagentPolicy || swarmPolicy || workflowAgentPolicy ? childProjection(built) : built,
+        extensionGuidance(readyExtensions),
       ]
         .filter(Boolean)
         .join("\n\n");

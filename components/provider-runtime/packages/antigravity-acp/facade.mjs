@@ -45,10 +45,15 @@ import {
   parsePdfPages,
   READ_ONLY_SUBAGENT_TOOLS,
   Retained,
+  RUN_WORKFLOW_TOOL,
+  STOP_WORKFLOW_TOOL,
   SUBAGENT_TOOL_NAMES,
   SWARM_BOARD_TOOL,
   SWARM_TOOL,
   SWARM_TOOL_NAMES,
+  WORKFLOW_CHILD_TOOL_NAMES,
+  WORKFLOW_FINISH_TOOL,
+  WORKFLOW_ROOT_TOOL_NAMES,
   WRITABLE_SUBAGENT_TOOLS,
   remoteMessage,
   sha256,
@@ -74,6 +79,11 @@ import {
   waitDurableSubagent,
 } from "./subagent-durable.mjs";
 import { handleSwarmBoardTool, handleSwarmTool } from "./swarm-durable.mjs";
+import {
+  handleRunWorkflowTool,
+  handleStopWorkflowTool,
+  handleWorkflowFinishTool,
+} from "./workflow-durable.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
   formatPostEditNote,
@@ -207,6 +217,7 @@ export class Facade {
       managed = false,
       subagentPolicy = undefined,
       swarmPolicy = undefined,
+      workflowAgentPolicy = undefined,
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
@@ -223,6 +234,7 @@ export class Facade {
     this.managed = managed;
     this.subagentPolicy = subagentPolicy;
     this.swarmPolicy = swarmPolicy;
+    this.workflowAgentPolicy = workflowAgentPolicy;
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
@@ -316,6 +328,15 @@ export class Facade {
         allowMcp: Boolean(this.subagentPolicy.allow_mcp),
       };
     }
+    if (this.workflowAgentPolicy) {
+      return {
+        isSubagent: false,
+        isSwarmWorker: false,
+        isWorkflowAgent: true,
+        readOnly: Boolean(this.workflowAgentPolicy.read_only),
+        allowMcp: Boolean(this.workflowAgentPolicy.allow_mcp),
+      };
+    }
     if (this.swarmPolicy) {
       return {
         isSubagent: false,
@@ -354,6 +375,13 @@ export class Facade {
         );
     }
     const policy = this.effectiveChannelPolicy(undefined, channelPolicy);
+    if (policy?.isWorkflowAgent) {
+      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
+      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
+      base.push(structuredClone(WORKFLOW_FINISH_TOOL));
+      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
+      return applyAgyToolBudget(base, extTools, this.extensions);
+    }
     if (policy?.isSwarmWorker) {
       const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
       const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
@@ -373,6 +401,9 @@ export class Facade {
     const base = structuredClone(TOOLS);
     if (this.extensions?.supportsSwarm?.() === true) {
       base.push(structuredClone(SWARM_TOOL), structuredClone(SWARM_BOARD_TOOL));
+    }
+    if (this.extensions?.supportsWorkflows?.() === true) {
+      base.push(structuredClone(RUN_WORKFLOW_TOOL), structuredClone(STOP_WORKFLOW_TOOL));
     }
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
@@ -508,7 +539,9 @@ export class Facade {
    * gateway is active, notifying open root MCP relays if tool schemas changed.
    */
   async syncCapabilities() {
-    if (this.managed || this.subagentPolicy || this.swarmPolicy) return false;
+    if (this.managed || this.subagentPolicy || this.swarmPolicy || this.workflowAgentPolicy) {
+      return false;
+    }
     const changed = await this.extensions?.syncCapabilities?.(this.connection);
     if (changed) {
       this.notifyToolsChanged();
@@ -572,7 +605,7 @@ export class Facade {
     );
   }
 
-  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined } = {}) {
+  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined, workflowTurn = undefined } = {}) {
     const session = this.session(sessionId);
     session.reportedUncertain?.clear();
     const parentTurn = session.parentTurn;
@@ -585,6 +618,7 @@ export class Facade {
       reportedUncertain: new Set(),
       wrapUp,
       turnNonce: turnNonce ?? randomUUID(),
+      workflowTurn,
       inflight: new Set(),
       openCalls: 0,
       // Aborted when the turn ends or is cancelled: a call waiting on a
@@ -1526,6 +1560,29 @@ ${WRAP_UP_NOTE}`,
           beforeSend: () =>
             this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
         }),
+      RunWorkflow: (decision) =>
+        handleRunWorkflowTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      StopWorkflow: (decision) =>
+        handleStopWorkflowTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      Finish: (decision) =>
+        handleWorkflowFinishTool(this, execArgs, {
+          workflowTurn: turn?.workflowTurn,
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          signal,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.
       UpdatePlan: async () => {
@@ -1542,9 +1599,39 @@ ${WRAP_UP_NOTE}`,
     if (!Object.hasOwn(handlers, name) && !extension)
       return failure(`Unknown tool ${String(name)}`);
     const effectivePolicy = this.effectiveChannelPolicy(session, channelPolicy);
-    if (effectivePolicy?.isSwarmWorker) {
-      if (SUBAGENT_TOOL_NAMES.includes(name)) {
-        return failure("Swarm workers cannot use subagent management tools.");
+    if (effectivePolicy?.isWorkflowAgent) {
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        SWARM_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "Workflow child agents cannot start subagents, Swarms, or nested workflows.",
+        );
+      }
+      if (extension) {
+        if (!effectivePolicy.allowMcp) {
+          return failure("This workflow child agent is not permitted to use external MCP tools.");
+        }
+        if (!this.extensions.isChildAllowedTool(name)) {
+          return failure("This workflow child agent is not permitted to call this extension tool.");
+        }
+      } else if (
+        effectivePolicy.readOnly &&
+        !READ_ONLY_SUBAGENT_TOOLS.includes(name) &&
+        !WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "read_only_inherit: This workflow child agent runs in read-only workspace='inherit' mode and cannot modify files or run shell commands.",
+        );
+      }
+    } else if (effectivePolicy?.isSwarmWorker) {
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure("Swarm workers cannot use subagent or workflow tools.");
       }
       if (name === "Swarm" && effectivePolicy.depth >= 2) {
         return failure("Depth-2 Swarm helpers cannot call Swarm management tools.");
@@ -1566,8 +1653,13 @@ ${WRAP_UP_NOTE}`,
         );
       }
     } else if (effectivePolicy?.isSubagent) {
-      if (SUBAGENT_TOOL_NAMES.includes(name) || SWARM_TOOL_NAMES.includes(name)) {
-        return failure("Subagents cannot use subagent or Swarm management tools.");
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        SWARM_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure("Subagents cannot use subagent, Swarm, or workflow tools.");
       }
       if (extension) {
         if (!effectivePolicy.allowMcp) {
@@ -1579,6 +1671,15 @@ ${WRAP_UP_NOTE}`,
       } else if (effectivePolicy.readOnly && !READ_ONLY_SUBAGENT_TOOLS.includes(name)) {
         return failure("This subagent is read-only and cannot modify files or run shell commands.");
       }
+    } else if (WORKFLOW_CHILD_TOOL_NAMES.includes(name)) {
+      return failure("Finish is only available inside a Stage 4 workflow child agent session.");
+    } else if (
+      WORKFLOW_ROOT_TOOL_NAMES.includes(name) &&
+      this.extensions?.supportsWorkflows?.() !== true
+    ) {
+      return failure(
+        "Workflows are not enabled on this session (requires Target and Runtime Machine >= 60).",
+      );
     } else if (SWARM_TOOL_NAMES.includes(name) && this.extensions?.supportsSwarm?.() !== true) {
       return failure("Swarm is not enabled on this session (requires runtime Machine >= 59).");
     }
