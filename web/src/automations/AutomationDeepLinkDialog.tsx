@@ -204,10 +204,22 @@ function RunHandoffBody({
 }
 
 export function AutomationDeepLinkDialog() {
-  const { reauthenticate } = useProductAuth();
   const [target, setTarget] = useState<AutomationDeepLinkTarget | null>(() =>
     typeof window !== "undefined" ? parseAutomationDeepLink(window.location.search) : null,
   );
+  const handleClose = useCallback((): void => {
+    setTarget(null);
+    const nextSearch = clearAutomationDeepLinkSearch(window.location.search);
+    window.history.replaceState(null, "", `${window.location.pathname}${nextSearch}${window.location.hash}`);
+  }, []);
+  return target ? <ActiveAutomationDeepLinkDialog target={target} onClose={handleClose} /> : null;
+}
+
+function ActiveAutomationDeepLinkDialog({ target, onClose }: {
+  target: AutomationDeepLinkTarget;
+  onClose(): void;
+}) {
+  const { reauthenticate } = useProductAuth();
   const [intentData, setIntentData] = useState<AutomationIntentResponse | null>(null);
   const [runData, setRunData] = useState<AutomationRunDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -215,20 +227,7 @@ export function AutomationDeepLinkDialog() {
   const [error, setError] = useState<string | null>(null);
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
 
-  const handleClose = useCallback((): void => {
-    setTarget(null);
-    setIntentData(null);
-    setRunData(null);
-    setError(null);
-    setDoneMessage(null);
-    if (typeof window !== "undefined") {
-      const nextSearch = clearAutomationDeepLinkSearch(window.location.search);
-      window.history.replaceState(null, "", `${window.location.pathname}${nextSearch}${window.location.hash}`);
-    }
-  }, []);
-
   useEffect(() => {
-    if (!target) return;
     let active = true;
     setLoading(true);
     setError(null);
@@ -311,8 +310,6 @@ export function AutomationDeepLinkDialog() {
     }
   }, [runData]);
 
-  if (!target) return null;
-
   const title = intentData
     ? formatActionLabel(intentData.intent.action)
     : runData
@@ -320,7 +317,7 @@ export function AutomationDeepLinkDialog() {
       : "Cowboy Automation";
 
   return (
-    <Sheet open onClose={handleClose} title={title}>
+    <Sheet open onClose={onClose} title={title}>
       <Stack spacing={2} sx={{ p: 2, maxHeight: "75vh", overflowY: "auto" }}>
         {loading && <Typography variant="body2">Loading Automation details…</Typography>}
         {error && <Alert severity="error">{error}</Alert>}
@@ -330,7 +327,7 @@ export function AutomationDeepLinkDialog() {
             intentData={intentData}
             doneMessage={doneMessage}
             submitting={submitting}
-            onClose={handleClose}
+            onClose={onClose}
             onConfirm={() => void handleConfirmIntent()}
           />
         )}
@@ -338,7 +335,7 @@ export function AutomationDeepLinkDialog() {
           <RunHandoffBody
             runData={runData}
             submitting={submitting}
-            onClose={handleClose}
+            onClose={onClose}
             onMarkSeen={() => void handleMarkSeen()}
             onContinue={() => void handleContinueInSession()}
           />
