@@ -59,21 +59,20 @@ pub async fn register(
     let current = scheduling.or(retained);
     let meta = crate::core::Hub::prepare_session(registration);
     let enrollment = super::super::registration::build_session_enrollment_input(state, &meta);
+    let mut assignments = Vec::new();
     store
         .with_portable_account(
             &owner,
             &account,
-            Use::InsertWithEnrollment(&meta, &enrollment),
+            Use::InsertWithEnrollment(&meta, &enrollment, &mut assignments),
             serves(state, &provider),
             || std::future::ready(hold(&scope, &provider, current, retained, || ())),
         )
         .await
         .map_err(|error| error.to_string())?;
-    if let Ok(assignments) = store.list_session_experiment_assignments(&meta.id).await {
-        state
-            .hub
-            .apply_session_experiment_assignments(&meta.id, &assignments);
-    }
+    state
+        .hub
+        .apply_session_experiment_assignments(&meta.id, &assignments);
     store
         .with_portable_account(
             &owner,

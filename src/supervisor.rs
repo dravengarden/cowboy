@@ -682,6 +682,26 @@ impl Supervisor {
         admission.map(|admit| admit(session_id)).transpose()
     }
 
+    fn authorize_prompt_delivery(
+        &self,
+        session_id: &str,
+        command: &AgentCommand,
+    ) -> Result<(), String> {
+        self.hub.authorize_automation_prompt(session_id, command)?;
+        if let AgentCommand::Prompt(_, cmid, _) = command
+            && !cmid
+                .as_deref()
+                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
+            && self.hub.is_managed_child(session_id)
+        {
+            // Only the parent's managed call controls a child conversation.
+            return Err(
+                "this child conversation is controlled by its parent's managed call".into(),
+            );
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn send_traced_after_execution_recovery(
         &self,
@@ -725,18 +745,7 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
-        self.hub.authorize_automation_prompt(session_id, &command)?;
-        if let AgentCommand::Prompt(_, cmid, _) = &command
-            && !cmid
-                .as_deref()
-                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
-            && self.hub.is_managed_child(session_id)
-        {
-            // Only the parent's managed call controls a child conversation.
-            return Err(
-                "this child conversation is controlled by its parent's managed call".into(),
-            );
-        }
+        self.authorize_prompt_delivery(session_id, &command)?;
         if matches!(command, AgentCommand::Prompt(..))
             && self
                 .runtime_for_session(session_id)?
@@ -808,8 +817,11 @@ impl Supervisor {
             AgentCommand::Steer { .. } | AgentCommand::CancelTurn { .. } => {
                 unreachable!("steering has separate admission")
             }
-            AgentCommand::Cancel => runtime.cancel(session_id),
-            AgentCommand::CancelSubagent { .. } => unreachable!("stopped without a worker"),
+            AgentCommand::Cancel
+            | AgentCommand::CancelSubagent { .. }
+            | AgentCommand::CancelAcpTerminal { .. } => {
+                unreachable!("stopped without a worker")
+            }
             AgentCommand::Permission {
                 request_id,
                 option_id,
@@ -876,6 +888,9 @@ impl Supervisor {
         command: &AgentCommand,
     ) -> Option<Result<(), String>> {
         match command {
+            AgentCommand::CancelAcpTerminal { .. } => {
+                Some(Err("terminal stop is worker-internal".into()))
+            }
             AgentCommand::Cancel => Some(
                 self.runtime_for_session(session_id)
                     .map(|runtime| runtime.cancel(session_id)),

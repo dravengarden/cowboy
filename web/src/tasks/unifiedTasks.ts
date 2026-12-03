@@ -149,9 +149,11 @@ export function mergeUnifiedTasks(legacy: TaskSummary[], snapshot: SessionTasks 
   const covered = new Set<string>();
   const rows = snapshot.items.map((row) => {
     const alias = row.aliases[0];
-    const key = row.kind === "call" ? `call:${alias}` : `subagent:${alias}`;
-    const prior = covered.has(key) ? undefined : byKey.get(key);
-    if (prior) covered.add(key);
+    const key = alias && (row.kind === "call" || row.kind === "subagent")
+      ? `${row.kind}:${alias}`
+      : undefined;
+    const prior = key && !covered.has(key) ? byKey.get(key) : undefined;
+    if (key && prior) covered.add(key);
     return summary(row, prior);
   });
   return [...rows, ...legacy.filter((task) => !covered.has(task.key)).map((task) =>

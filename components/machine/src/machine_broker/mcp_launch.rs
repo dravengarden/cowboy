@@ -262,20 +262,44 @@ pub(super) async fn ensure_worker_supports_managed_resume(worker: &std::path::Pa
 /// seeded from that report; neither `reported` form may drop the declared
 /// switches, without which an MCP launch is refused (2026-11-20,
 /// sess-1795152728753 crashed on reload).
+/// Preserve the broker's incumbent immutable `SessionExtensions.experiment`
+/// when a legacy Controller or worker report redeclares the same session
+/// incarnation without experiment overrides (`extensions: None` or
+/// `extensions: Some(SessionExtensions { experiment: None, .. })`).
+pub(super) fn preserve_incumbent_extensions(
+    incoming: &mut StartSession,
+    incumbent: Option<&StartSession>,
+    preserve_full_when_missing: bool,
+) {
+    let Some(existing_ext) = incumbent.and_then(|d| d.extensions.as_ref()) else {
+        return;
+    };
+    match incoming.extensions.as_mut() {
+        None if preserve_full_when_missing => {
+            incoming.extensions = Some(existing_ext.clone());
+        }
+        Some(incoming_ext)
+            if incoming_ext.experiment.is_none() && existing_ext.experiment.is_some() =>
+        {
+            incoming_ext.experiment = existing_ext.experiment.clone();
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn declare(
     sessions: &mut std::collections::HashMap<String, StartSession>,
     session: &mut StartSession,
     reported: bool,
 ) {
-    if reported && let Some(declared) = sessions.get(&session.session_id) {
-        if session.extensions.is_none() {
-            session.extensions = declared.extensions.clone();
-        }
+    if let Some(declared) = sessions.get(&session.session_id) {
+        preserve_incumbent_extensions(session, Some(declared), reported);
         // Never let a stale worker report clear or alter Controller's
         // trusted launch policy.
-        if declared.subagent_policy.is_some()
-            || declared.swarm_policy.is_some()
-            || declared.workflow_agent_policy.is_some()
+        if reported
+            && (declared.subagent_policy.is_some()
+                || declared.swarm_policy.is_some()
+                || declared.workflow_agent_policy.is_some())
         {
             session.subagent_policy = declared.subagent_policy.clone();
             session.swarm_policy = declared.swarm_policy.clone();

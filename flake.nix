@@ -374,11 +374,18 @@
         ./components/store/src/lib.rs
         ./worker-generation.txt
         ./src/acp.rs
+        ./src/acp_client_requests.rs
         ./src/acp_model_usage.rs
         ./src/acp_prompt_finish.rs
+        ./src/acp_session_setup.rs
         ./src/acp_subagent_routing.rs
         ./src/acp_process.rs
         ./src/acp_subagents.rs
+        ./src/acp_v1_connection.rs
+        ./src/acp_v2.rs
+        ./src/acp_v2/oneshot.rs
+        ./src/acp_v2/terminals.rs
+        ./src/acp_v2/updates.rs
         ./src/acp_wrap_up.rs
         ./components/store/src/agent_model.rs
         # The worker's prompt-origin tags and echoed-image references.
@@ -622,7 +629,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-VHvQj2TFEZzkOK++/qmLT01PJ5PdCy4gQ1Q/fVymoKU=";
+        hash = "sha256-zJ3i7izZvc58f1Iyu2I1F37v/JwcAt+CLD1sElVf0Ak=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

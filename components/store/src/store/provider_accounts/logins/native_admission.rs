@@ -9,6 +9,7 @@ enum BindingUse<'a> {
     Insert(
         &'a crate::model::SessionMeta,
         Option<&'a crate::store::experiments::SessionEnrollmentInput>,
+        Option<&'a mut Vec<crate::store::experiments::SessionExperimentAssignmentRecord>>,
     ),
     /// Session id and the exact release persisted on its row. A compatible
     /// later release may differ from the login's own (see `native_generation`).
@@ -36,7 +37,7 @@ type BoxedAsyncAction<'a> = Box<dyn FnOnce() -> BoxedUnitFuture<'a> + Send + 'a>
 // existing native-binding transaction.
 macro_rules! insert_enrolled_native_session {
     ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path) => {
-        if let BindingUse::Insert(m, enrollment) = $usage {
+        if let BindingUse::Insert(m, enrollment, enrolled_out) = $usage {
             sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
                 .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
                 .bind(i64::try_from($profile.generation)?)
@@ -47,7 +48,10 @@ macro_rules! insert_enrolled_native_session {
                 .bind(m.system).bind(m.owner_user_id.as_deref())
                 .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
                 .bind(m.provider_account_id.as_str()).execute(&mut *$tx).await?;
-            let _ = $enroll_fn(&mut $tx, m, enrollment).await?;
+            let enrolled = $enroll_fn(&mut $tx, m, enrollment).await?;
+            if let Some(slot) = enrolled_out {
+                *slot = enrolled;
+            }
         }
     };
 }
@@ -241,7 +245,12 @@ impl Store {
         project: impl FnOnce(crate::model::SessionMeta) -> Result<()> + Send,
     ) -> Result<()> {
         self.register_native_session_with_projection_and_enrollment(
-            owner, operation, completion, session, None, project,
+            owner,
+            operation,
+            completion,
+            session,
+            None,
+            |meta, _| project(meta),
         )
         .await
     }
@@ -253,14 +262,21 @@ impl Store {
         completion: &NativeCompletion,
         session: crate::model::SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
-        project: impl FnOnce(crate::model::SessionMeta) -> Result<()> + Send,
+        project: impl FnOnce(
+            crate::model::SessionMeta,
+            Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
+        ) -> Result<()>
+        + Send,
     ) -> Result<()> {
-        self.insert_native_session_with_enrollment(
-            owner, operation, completion, &session, enrollment,
-        )
-        .await?;
-        self.with_native_login_binding(owner, operation, completion, || project(session))
-            .await
+        let assignments = self
+            .insert_native_session_with_enrollment(
+                owner, operation, completion, &session, enrollment,
+            )
+            .await?;
+        self.with_native_login_binding(owner, operation, completion, || {
+            project(session, assignments)
+        })
+        .await
     }
 
     /// Execute one synchronous action against a current native binding. This
@@ -348,6 +364,7 @@ impl Store {
     ) -> Result<()> {
         self.insert_native_session_with_enrollment(owner, operation, completion, session, None)
             .await
+            .map(|_| ())
     }
 
     pub async fn insert_native_session_with_enrollment(
@@ -357,7 +374,7 @@ impl Store {
         completion: &NativeCompletion,
         session: &crate::model::SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
-    ) -> Result<()> {
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
         let profile = &completion.profile;
         anyhow::ensure!(
             session.owner_user_id.as_deref() == Some(owner)
@@ -373,14 +390,16 @@ impl Store {
                 && session.status == crate::agent_model::Status::Starting,
             "native_session_scope_mismatch"
         );
+        let mut enrolled = Vec::new();
         self.native_binding_action(
             owner,
             operation,
             completion,
-            BindingUse::Insert(session, enrollment),
+            BindingUse::Insert(session, enrollment, Some(&mut enrolled)),
             || std::future::ready(Ok(())),
         )
-        .await
+        .await?;
+        Ok(enrolled)
     }
 
     async fn native_binding_action<T: Send, F: std::future::Future<Output = Result<T>> + Send>(

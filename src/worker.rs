@@ -34,6 +34,7 @@ mod remote_sink;
 mod request_observation;
 mod sandbox_extensions;
 pub mod startup_gate;
+mod task_controls;
 mod workspace;
 pub use remote_sink::RemoteSink;
 use workspace::{WorkspaceIdentity, workspace_identity};
@@ -1279,20 +1280,9 @@ pub fn handle_command(
                 }
                 (command_id, Some(AgentCommand::Cancel), None)
             }
-            WorkerCommand::CancelSubagent {
-                command_id,
-                subagent_session_id,
-            } => {
-                if !shared.mark_command(&command_id) {
-                    return command_ack(shared, command_id, true, Some("duplicate".to_owned()));
-                }
-                (
-                    command_id,
-                    Some(AgentCommand::CancelSubagent {
-                        subagent_session_id,
-                    }),
-                    None,
-                )
+            command @ (WorkerCommand::CancelSubagent { .. }
+            | WorkerCommand::CancelAcpTerminal { .. }) => {
+                return task_controls::stop(shared, cmd_tx.as_ref(), command);
             }
             WorkerCommand::Permission {
                 command_id,
@@ -1364,27 +1354,7 @@ pub fn handle_command(
             }
         };
     let _ = turn;
-    let sent = match (agent_command, cmd_tx.as_ref()) {
-        (Some(command), Some(tx)) => shared.forward(tx, command),
-        (Some(_), None) => false,
-        (None, _) => true,
-    };
-    if sent {
-        command_ack(shared, command_id, true, None)
-    } else {
-        // A reconnect may safely retry a command that never reached ACP.
-        // TurnStarted is deferred until ACP acquires `prompt_lock`, so a failed
-        // forward never leaves a stale Busy state or clobbers a clean recycle.
-        shared.unmark_command(&command_id);
-        shared.remove_prompt_command_id(&command_id);
-        shared.retire_accepted_unstarted_prompt(&command_id);
-        command_ack(
-            shared,
-            command_id,
-            false,
-            Some("ACP command loop is closed".to_owned()),
-        )
-    }
+    task_controls::forward(shared, cmd_tx.as_ref(), command_id, agent_command)
 }
 
 fn decoded_prompt(

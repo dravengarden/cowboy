@@ -70,9 +70,21 @@ pub struct Task {
     pub entity_type: EntityType,
     pub task_id: String,
     pub assignment_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_cancel_terminal: bool,
     pub status: Status,
     pub title: String,
     pub outcome: Option<String>,
+}
+
+/// Exact assignment observed in one worker's live ACP session.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalTarget {
+    pub worker_epoch: String,
+    pub owner: String,
+    pub terminal_id: String,
+    pub assignment_generation: u64,
 }
 
 /// A complete membership report for one owner and source. An absent report

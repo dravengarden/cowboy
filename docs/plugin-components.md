@@ -83,6 +83,14 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.63 uses component release 3.181.0 and retains the native
+launch source and runtime artifacts from 0.2.62. It restores
+`gemini-neon-high` (`gemini-4-neon` with `thought_level=high`) as the default
+preset and sets matching `default_preferences`. Accounts can create a session
+with that default before they have an Orchestrator grant or after an `agy`
+upgrade while the grant awaits verification. Session, fork, and folder pickers
+offer `orchestrator-neon` to granted accounts. Managed calls exclude it.
+
 Antigravity 0.2.60 changes only its Plugin source on component release
 3.179.0: an `orchestrator-neon` preset (model `gemini-pro-orchestrator-neon`,
 which advertises no thinking level) is the Create picker's default, and

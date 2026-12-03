@@ -701,6 +701,7 @@ impl Broker {
         &self,
         tx: &mpsc::UnboundedSender<Frame>,
         mut worker: Box<WorkerSnapshot>,
+        outer: Option<u16>,
     ) {
         let workers = self.workers.lock();
         let pending = self.pending_commands.lock();
@@ -732,6 +733,7 @@ impl Broker {
                 &worker.worker_epoch,
             );
         wrap_up::annotate_departing_snapshot_locked(&departing, &mut worker);
+        super::account_unit::strip_experiment_for_controller_protocol(&mut worker, outer);
         let _ = tx.send(Frame::Snapshot { worker });
     }
 

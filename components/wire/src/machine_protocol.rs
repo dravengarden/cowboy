@@ -77,7 +77,8 @@ pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
 /// `StartSession::workflow_agent_policy` verified against `--workflow-agent-policy`
 /// (`docs/antigravity-stage4-run-workflow-design.md`).
 pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
-pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 62;
+pub use crate::experiment_wire::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
+pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 63;
 pub const MACHINE_PROTOCOL_VERSION: u16 = BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
@@ -2111,5 +2112,84 @@ mod tests {
         let decoded: MachineEvent =
             serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
         assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn memory_relay_experiment_fields_gate_on_protocol_62() {
+        #[derive(Debug, Deserialize, PartialEq, Eq)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyIdentity {
+            provider: String,
+            session: String,
+            machine: String,
+            workspace: Option<String>,
+        }
+
+        let base_identity = memory_relay::Identity {
+            provider: "antigravity".into(),
+            session: "sess-1".into(),
+            machine: "hawk".into(),
+            workspace: Some("columbus".into()),
+            surface_id: None,
+        };
+        let base_request = memory_relay::Request {
+            path: "/mcp".into(),
+            body: "{}".into(),
+            headers: Vec::new(),
+        };
+        let baseline = MachineCommand::MemoryRelay {
+            request_id: "mem-1".into(),
+            identity: base_identity.clone(),
+            request: base_request.clone(),
+        };
+        assert_eq!(baseline.minimum_protocol(), MEMORY_RELAY_PROTOCOL_VERSION);
+        let wire_identity = serde_json::to_value(&base_identity).unwrap();
+        assert!(wire_identity.get("surface_id").is_none());
+        let decoded_legacy: LegacyIdentity = serde_json::from_value(wire_identity).unwrap();
+        assert_eq!(decoded_legacy.session, "sess-1");
+
+        let with_surface = MachineCommand::MemoryRelay {
+            request_id: "mem-2".into(),
+            identity: memory_relay::Identity {
+                surface_id: Some("direct_v1".into()),
+                ..base_identity.clone()
+            },
+            request: base_request,
+        };
+        assert_eq!(
+            with_surface.minimum_protocol(),
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        );
+        // Upgraded protocol-62 Machine still accepts MemoryRelay with surface_id
+        // from a base protocol-60/61 Controller without dropping the WebSocket.
+        assert_eq!(
+            with_surface.minimum_receive_protocol(),
+            MEMORY_RELAY_PROTOCOL_VERSION
+        );
+        assert!(with_surface.minimum_receive_protocol() <= WORKFLOWS_PROTOCOL_VERSION);
+
+        let with_direct_path = MachineCommand::MemoryRelay {
+            request_id: "mem-3".into(),
+            identity: base_identity,
+            request: memory_relay::Request {
+                path: "/mcp/direct".into(),
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+        };
+        assert_eq!(
+            with_direct_path.minimum_protocol(),
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            with_direct_path.minimum_receive_protocol(),
+            MEMORY_RELAY_PROTOCOL_VERSION
+        );
+        assert!(with_direct_path.minimum_receive_protocol() <= WORKFLOWS_PROTOCOL_VERSION);
+
+        const {
+            assert!(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION);
+            assert!(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION > WORKFLOWS_PROTOCOL_VERSION);
+        }
     }
 }

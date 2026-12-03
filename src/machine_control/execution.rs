@@ -46,9 +46,39 @@ impl MachineControl {
             .await
     }
 
+    /// Pin dispatch to the target connection and, when required by an
+    /// experiment override, the admitted runtime connection in the same lock.
+    pub async fn execution_request_bound(
+        &self,
+        target_connection: &super::ConnectionToken,
+        runtime_connection: Option<&super::ConnectionToken>,
+        request: Request,
+    ) -> Result<Response, String> {
+        let binding = runtime_connection
+            .map_or(RequestBinding::Connection(target_connection), |runtime| {
+                RequestBinding::ExecutionConnections(target_connection, runtime)
+            });
+        self.execution_request_with_binding(target_connection, binding, request)
+            .await
+    }
+
     pub(super) async fn execution_request_on_connection(
         &self,
         connection: &super::ConnectionToken,
+        request: Request,
+    ) -> Result<Response, String> {
+        self.execution_request_with_binding(
+            connection,
+            RequestBinding::Connection(connection),
+            request,
+        )
+        .await
+    }
+
+    async fn execution_request_with_binding(
+        &self,
+        connection: &super::ConnectionToken,
+        binding: RequestBinding<'_>,
         request: Request,
     ) -> Result<Response, String> {
         let machine_id = connection.machine_id();
@@ -69,7 +99,7 @@ impl MachineControl {
                 request: Box::new(request),
             },
             ReplyKind::Execution,
-            Some(RequestBinding::Connection(connection)),
+            Some(binding),
         )?;
         let response = tokio::time::timeout(timeout, response).await;
         if !self.is_current(connection) {
@@ -243,5 +273,32 @@ mod tests {
             },
         );
         assert_eq!(pending.await.unwrap().unwrap(), response);
+    }
+
+    #[tokio::test]
+    async fn execution_request_bound_refuses_dispatch_when_runtime_connection_changes() {
+        let control = MachineControl::default();
+        let (target_tx, mut target_commands) = mpsc::unbounded_channel();
+        let target_conn = control.install("target".into(), "t1".into(), false, 62, target_tx);
+        let (runtime_tx, _runtime_commands) = mpsc::unbounded_channel();
+        let runtime_conn = control.install("runtime".into(), "r1".into(), false, 62, runtime_tx);
+
+        // Downgrade/reconnect the separate runtime Machine BEFORE dispatch.
+        let (runtime_tx2, _runtime_commands2) = mpsc::unbounded_channel();
+        control.install("runtime".into(), "r2".into(), false, 61, runtime_tx2);
+
+        let err = control
+            .execution_request_bound(
+                &target_conn,
+                Some(&runtime_conn),
+                request("service-test", "target"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("Runtime Machine connection changed"));
+        assert!(
+            target_commands.try_recv().is_err(),
+            "target Machine must never receive execution command after runtime token changed"
+        );
     }
 }

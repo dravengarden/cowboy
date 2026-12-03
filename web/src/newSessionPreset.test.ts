@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   compatiblePresetOverride,
+  filterPresetsForAccount,
   inheritedSessionPreset,
   newSessionPreset,
   type SessionPreset,
@@ -150,4 +151,35 @@ test("compatiblePresetOverride keeps same-provider overrides and Agent default, 
   );
   assertEquals(compatiblePresetOverride("antigravity", ""), "");
   assertEquals(compatiblePresetOverride("antigravity", undefined), undefined);
+});
+
+test("filterPresetsForAccount hides Antigravity Orchestrator presets unless accepted", () => {
+  const agyPresets: SessionPreset[] = [
+    {
+      id: "gemini-neon-high",
+      name: "Gemini 4 Neon · High",
+      detail: "",
+      is_default: true,
+      values: { model: "gemini-4-neon", thought_level: "high" },
+    },
+    {
+      id: "orchestrator-neon",
+      name: "Orchestrator · Neon",
+      detail: "",
+      is_default: false,
+      values: { model: "gemini-pro-orchestrator-neon" },
+    },
+  ];
+  assertEquals(
+    filterPresetsForAccount("antigravity", agyPresets, false).map((p) => p.id),
+    ["gemini-neon-high"],
+  );
+  assertEquals(
+    filterPresetsForAccount("antigravity", agyPresets, true).map((p) => p.id),
+    ["gemini-neon-high", "orchestrator-neon"],
+  );
+  assertEquals(
+    filterPresetsForAccount("codex", agyPresets, false).map((p) => p.id),
+    ["gemini-neon-high", "orchestrator-neon"],
+  );
 });

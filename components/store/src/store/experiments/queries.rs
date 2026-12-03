@@ -103,10 +103,10 @@ fn plan_fork_inherited_assignment(
     let parent_arm_id = parent_row.arm_id.as_deref()?;
     let arm = spec.arms.iter().find(|a| a.id == parent_arm_id)?;
     let cap_key = arm_capability_key(exp.layer, &arm.overrides);
-    let readiness = enrollment.and_then(|e| e.endpoint_readiness.get(&cap_key));
-    if !readiness.is_some_and(|r| r.ready) {
+    if enrollment.is_none_or(|e| e.check_arm_readiness(exp.layer, arm).is_err()) {
         return None;
     }
+    let readiness = enrollment.and_then(|e| e.endpoint_readiness.get(&cap_key));
     let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
     Some((
         SessionExperimentAssignmentRecord {
@@ -171,28 +171,11 @@ fn plan_session_assignment_for_experiment(
         return Ok(None);
     }
 
-    let mut ineligible_reason: Option<String> = None;
-    if enrollment.is_none() {
-        ineligible_reason = Some("readiness_not_evaluated".to_owned());
+    let ineligible_reason = if enrollment.is_none() {
+        Some("readiness_not_evaluated".to_owned())
     } else {
-        for req_key in spec.required_capability_keys() {
-            match ctx.endpoint_readiness.get(&req_key) {
-                Some(r) if r.ready => {}
-                Some(r) => {
-                    ineligible_reason = Some(
-                        r.reason
-                            .clone()
-                            .unwrap_or_else(|| "stale_or_missing_readiness".to_owned()),
-                    );
-                    break;
-                }
-                None => {
-                    ineligible_reason = Some("stale_or_missing_readiness".to_owned());
-                    break;
-                }
-            }
-        }
-    }
+        ctx.check_spec_readiness(exp.layer, &spec).err()
+    };
 
     if let Some(reason) = ineligible_reason {
         return Ok(Some((
@@ -282,7 +265,7 @@ macro_rules! impl_experiments_backend {
             .bind(rec.experiment_revision)
             .bind(rec.layer.as_str())
             .bind(rec.arm_id.as_deref())
-            .bind(rec.assignment_prob_bps)
+            .bind(rec.assignment_prob_bps.map(i32::try_from).transpose()?)
             .bind(rec.assignment_source.as_str())
             .bind(rec.exposure_state.as_str())
             .bind(rec.ineligible_reason.as_deref())
@@ -393,7 +376,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_assign(row: &$row_ty) -> Result<SessionExperimentAssignmentRecord> {
+        pub(super) fn $dec_assign(row: &$row_ty) -> Result<SessionExperimentAssignmentRecord> {
             let layer_raw: String = row.try_get("layer")?;
             let source_raw: String = row.try_get("assignment_source")?;
             let exp_raw: String = row.try_get("exposure_state")?;
@@ -404,7 +387,9 @@ macro_rules! impl_experiments_backend {
                 experiment_revision: row.try_get("experiment_revision")?,
                 layer: ExperimentLayer::parse(&layer_raw)?,
                 arm_id: row.try_get("arm_id")?,
-                assignment_prob_bps: row.try_get("assignment_prob_bps")?,
+                assignment_prob_bps: row
+                    .try_get::<Option<i32>, _>("assignment_prob_bps")?
+                    .map(i64::from),
                 assignment_source: AssignmentSource::parse(&source_raw)?,
                 exposure_state: ExposureState::parse(&exp_raw)?,
                 ineligible_reason: row.try_get("ineligible_reason")?,
@@ -507,11 +492,13 @@ macro_rules! impl_experiments_backend {
                     .find(|a| a.id == pin.arm_id)
                     .ok_or_else(|| anyhow::anyhow!("arm_not_found"))?;
                 let cap_key = arm_capability_key(exp.layer, &arm.overrides);
-                let readiness = enrollment.and_then(|e| e.endpoint_readiness.get(&cap_key));
-                ensure!(
-                    readiness.is_some_and(|r| r.ready),
-                    "debug_pin_endpoint_not_ready"
-                );
+                let enrollment_ctx = enrollment.ok_or_else(|| {
+                    anyhow::anyhow!("debug_pin_endpoint_not_ready: readiness_not_evaluated")
+                })?;
+                enrollment_ctx
+                    .check_arm_readiness(exp.layer, arm)
+                    .map_err(|reason| anyhow::anyhow!("debug_pin_endpoint_not_ready: {reason}"))?;
+                let readiness = enrollment_ctx.endpoint_readiness.get(&cap_key);
                 let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
                 let record = SessionExperimentAssignmentRecord {
                     session_id: meta.id.clone(),

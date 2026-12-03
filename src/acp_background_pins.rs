@@ -56,6 +56,7 @@ pub(super) fn claude_tasks(
                 },
                 task_id: id.to_owned(),
                 assignment_generation: None,
+                can_cancel_terminal: false,
                 status: Status::Running,
                 title: entry["description"]
                     .as_str()

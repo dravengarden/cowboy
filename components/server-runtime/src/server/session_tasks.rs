@@ -214,6 +214,9 @@ pub async fn stop(
     if !crate::managed_calls::valid_id(&request.operation_id) {
         return private(StatusCode::BAD_REQUEST);
     }
+    if task_id.starts_with("native_acp:") {
+        return stop_native_terminal(&state, &meta, &task_id, &request).await;
+    }
     let stop = request.expected_target;
     if task_id.starts_with("target_bg_command:") {
         let command = match owned_command(&state, &meta, &task_id).await {
@@ -314,6 +317,54 @@ pub async fn stop(
         };
     }
     private(StatusCode::CONFLICT)
+}
+
+async fn stop_native_terminal(
+    state: &AppState,
+    meta: &SessionMeta,
+    task_id: &str,
+    request: &StopRequest,
+) -> Response {
+    let Ok(rows) = projection::load(state, meta).await else {
+        return private(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let Some(target) = rows
+        .into_iter()
+        .find(|row| row.task_id == task_id)
+        .and_then(|row| row.terminal_target)
+        .filter(|target| {
+            request.expected_target.delivery_worker_epoch.as_ref() == Some(&target.worker_epoch)
+                && request.expected_target.assignment_generation
+                    == Some(target.assignment_generation)
+        })
+    else {
+        return private((StatusCode::CONFLICT, Json(json!({"status": "stale"}))));
+    };
+    let Some(runtime) = state.runtime_router.runtime(&meta.machine_id) else {
+        return private(StatusCode::CONFLICT);
+    };
+    let scope = json!([meta.id, task_id, request.operation_id]);
+    let command_id = format!(
+        "cancel-native-terminal-{}",
+        crate::admin::hex_sha256(scope.to_string().as_bytes())
+    );
+    let Ok(delivery) = runtime.start_cancel_acp_terminal(&meta.id, command_id, target) else {
+        return private((
+            StatusCode::CONFLICT,
+            Json(json!({"status": "not_delivered"})),
+        ));
+    };
+    match delivery.outcome().await.as_str() {
+        "delivered" => private(Json(json!({"status": "accepted"}))),
+        "not_delivered" => private((
+            StatusCode::CONFLICT,
+            Json(json!({"status": "not_delivered"})),
+        )),
+        _ => private((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "unknown"})),
+        )),
+    }
 }
 
 pub async fn observe(state: Arc<AppState>) {

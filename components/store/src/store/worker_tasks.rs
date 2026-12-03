@@ -178,6 +178,7 @@ mod tests {
                 entity_type: EntityType::Subagent,
                 task_id: "child".into(),
                 assignment_generation: Some(2),
+                can_cancel_terminal: false,
                 status: Status::Running,
                 title: "Inspect".into(),
                 outcome: None,

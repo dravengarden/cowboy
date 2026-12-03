@@ -581,3 +581,393 @@ fn rolling_operational_guardrails_respect_minima_and_abs_latency_floor() {
     assert!(tripped.tripped);
     assert_eq!(tripped.reasons.len(), 2);
 }
+
+#[test]
+fn canonical_v1_current_catalog_digest_matches_wire_constant() {
+    assert_eq!(
+        cowboy_mcp_catalog_digest("v1_current", &BTreeMap::new()),
+        cowboy_wire::experiment_wire::CANONICAL_V1_CURRENT_CATALOG_DIGEST
+    );
+}
+
+async fn start_v1_shim_floor_experiment(store: &Store, owner: &str) -> String {
+    let spec: ExperimentSpec = serde_json::from_value(json!({
+        "schema": 1,
+        "id": "v1-shim-floor-exp",
+        "name": "v1_current with stricter shim floor",
+        "layer": "cowboy_mcp",
+        "seed": "shim-seed",
+        "targeting": {
+            "providers": ["antigravity"],
+            "machines": ["hawk"],
+            "origins": ["web"],
+            "exclude_system_sessions": true,
+            "fork_policy": "baseline_unassigned",
+            "continuation_policy": "baseline_unassigned"
+        },
+        "preregistration": {
+            "primary_metric": "tokens_per_turn_ratio",
+            "planned_cells": [{ "provider": "antigravity", "model": "*" }],
+            "horizon_days": 7,
+            "min_sessions_per_arm": 20,
+            "min_sessions_per_cell_arm": 10
+        },
+        "arms": [
+            {
+                "id": "control",
+                "role": "control",
+                "weight_bps": 5000,
+                "overrides": { "cowboy_mcp": { "profile": "v1_current" } }
+            },
+            {
+                "id": "treatment",
+                "role": "treatment",
+                "weight_bps": 5000,
+                "overrides": {
+                    "cowboy_mcp": {
+                        "profile": "v1_current",
+                        "min_shim_version": "0.2.0",
+                        "features": { "compact_hints": true }
+                    }
+                }
+            }
+        ]
+    }))
+    .unwrap();
+    let floors = ExperimentPolicyFloors {
+        enabled: true,
+        max_active_experiments: 8,
+        hard_min_sessions_per_arm: 5,
+        hard_min_days: 1,
+        hard_srm_alpha: 0.001,
+    };
+    let created = store
+        .create_experiment(
+            owner,
+            &spec,
+            floors,
+            ExperimentActorKind::HumanUi,
+            None,
+            r#"{"kind":"human"}"#,
+            None,
+            "shim floor test",
+        )
+        .await
+        .unwrap();
+    let prop = store
+        .create_experiment_proposal(&CreateProposalInput {
+            proposal_id: "prop-shim-1".into(),
+            experiment_id: created.id.clone(),
+            owner_user_id: owner.into(),
+            expected_revision: created.revision,
+            spec_sha256: created.spec_sha256.clone(),
+            transition_action: ProposalAction::Start,
+            payload_json: "{}".into(),
+            proposer_kind: ExperimentActorKind::HumanUi,
+            proposer_session_id: None,
+            origin_principal_json: r#"{"kind":"human"}"#.into(),
+        })
+        .await
+        .unwrap();
+    store
+        .commit_experiment_proposal(&CommitProposalInput {
+            proposal_id: prop.proposal_id,
+            owner_user_id: owner.into(),
+            approver_kind: ExperimentActorKind::HumanUi,
+            operation_id: "op-shim-1".into(),
+            reason: "start".into(),
+            floors,
+        })
+        .await
+        .unwrap();
+    created.id
+}
+
+#[tokio::test]
+async fn arm_delivery_compatibility_checks_features_and_min_shim_version_before_hashing() {
+    let (_dir, store) = test_store().await;
+    let owner = "0123456789abcdef0123456789abcdef";
+    create_owner(&store, owner, "shim-compat").await;
+    let experiment_id = start_v1_shim_floor_experiment(&store, owner).await;
+
+    let mut readiness = BTreeMap::new();
+    readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+
+    // 1. Pre-62 runtime marks the session ineligible BEFORE hashing even though both arms say v1_current.
+    let pre62 = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-pre62", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness.clone(),
+                runtime_supports_experiment_extensions: Some(false),
+                serving_shim_version: Some("0.2.0".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pre62.len(), 1);
+    assert_eq!(pre62[0].arm_id, None);
+    assert_eq!(pre62[0].assignment_source, AssignmentSource::Ineligible);
+    assert_eq!(pre62[0].exposure_state, ExposureState::AssignedUnexposed);
+    assert_eq!(
+        pre62[0].ineligible_reason.as_deref(),
+        Some("machine_protocol_upgrade_required")
+    );
+
+    // 2. Protocol-62 runtime with an older serving shim marks the session ineligible pre-hash.
+    let old_shim = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-old", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness.clone(),
+                runtime_supports_experiment_extensions: Some(true),
+                serving_shim_version: Some("0.1.0".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old_shim.len(), 1);
+    assert_eq!(old_shim[0].arm_id, None);
+    assert_eq!(old_shim[0].assignment_source, AssignmentSource::Ineligible);
+    assert_eq!(old_shim[0].exposure_state, ExposureState::AssignedUnexposed);
+    assert_eq!(
+        old_shim[0].ineligible_reason.as_deref(),
+        Some("shim_version_upgrade_required")
+    );
+
+    // 3. Debug pin to the treatment arm fails closed when serving_shim_version < min_shim_version.
+    let pin_err = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-pin-fail", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness.clone(),
+                runtime_supports_experiment_extensions: Some(true),
+                serving_shim_version: Some("0.1.0".into()),
+                debug_pin: Some(DebugPinRequest {
+                    experiment_id: experiment_id.clone(),
+                    arm_id: "treatment".into(),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        pin_err
+            .to_string()
+            .contains("shim_version_upgrade_required")
+    );
+
+    // 4. Protocol-62 runtime with verified shim and serving_shim_version >= 0.2.0 enrolls cleanly.
+    let eligible = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-ok", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness,
+                runtime_supports_experiment_extensions: Some(true),
+                execution_target_mcp_profile_supported: Some(true),
+                cowboy_mcp_shim_verified: Some(true),
+                serving_shim_version: Some("0.2.0".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(eligible.len(), 1);
+    assert!(eligible[0].arm_id.is_some());
+    assert_eq!(eligible[0].assignment_source, AssignmentSource::Randomized);
+    assert_eq!(eligible[0].exposure_state, ExposureState::AssignedPending);
+}
+
+#[tokio::test]
+async fn arm_delivery_compatibility_fails_closed_without_verified_shim_or_target_support() {
+    let (_dir, store) = test_store().await;
+    let owner = "0123456789abcdef0123456789abcdef";
+    create_owner(&store, owner, "shim-unverified").await;
+    let _experiment_id = start_v1_shim_floor_experiment(&store, owner).await;
+
+    let mut readiness = BTreeMap::new();
+    readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+
+    let unverified_ver = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-unverified-ver", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness.clone(),
+                runtime_supports_experiment_extensions: Some(true),
+                serving_shim_version: None,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unverified_ver[0].arm_id, None);
+    assert_eq!(
+        unverified_ver[0].ineligible_reason.as_deref(),
+        Some("shim_version_unverified")
+    );
+
+    let unsupported_target = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-target-unsupported", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness.clone(),
+                runtime_supports_experiment_extensions: Some(true),
+                execution_target_mcp_profile_supported: Some(false),
+                serving_shim_version: Some("0.2.0".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsupported_target[0].arm_id, None);
+    assert_eq!(
+        unsupported_target[0].ineligible_reason.as_deref(),
+        Some("execution_target_mcp_profile_unsupported")
+    );
+
+    let unverified_shim = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-shim-cap-unverified", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness,
+                runtime_supports_experiment_extensions: Some(true),
+                cowboy_mcp_shim_verified: Some(false),
+                serving_shim_version: Some("0.2.0".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unverified_shim[0].arm_id, None);
+    assert_eq!(
+        unverified_shim[0].ineligible_reason.as_deref(),
+        Some("cowboy_mcp_shim_capability_unverified")
+    );
+}
+
+async fn start_experiment_for_test(
+    store: &Store,
+    owner: &str,
+    spec: &ExperimentSpec,
+    tag: &str,
+) -> String {
+    let floors = ExperimentPolicyFloors {
+        enabled: true,
+        max_active_experiments: 8,
+        hard_min_sessions_per_arm: 5,
+        hard_min_days: 1,
+        hard_srm_alpha: 0.001,
+    };
+    let created = store
+        .create_experiment(
+            owner,
+            spec,
+            floors,
+            ExperimentActorKind::HumanUi,
+            None,
+            r#"{"kind":"human"}"#,
+            None,
+            tag,
+        )
+        .await
+        .unwrap();
+    let prop = store
+        .create_experiment_proposal(&CreateProposalInput {
+            proposal_id: format!("prop-{tag}"),
+            experiment_id: created.id.clone(),
+            owner_user_id: owner.into(),
+            expected_revision: created.revision,
+            spec_sha256: created.spec_sha256.clone(),
+            transition_action: ProposalAction::Start,
+            payload_json: "{}".into(),
+            proposer_kind: ExperimentActorKind::HumanUi,
+            proposer_session_id: None,
+            origin_principal_json: r#"{"kind":"human"}"#.into(),
+        })
+        .await
+        .unwrap();
+    store
+        .commit_experiment_proposal(&CommitProposalInput {
+            proposal_id: prop.proposal_id,
+            owner_user_id: owner.into(),
+            approver_kind: ExperimentActorKind::HumanUi,
+            operation_id: format!("op-{tag}"),
+            reason: "start".into(),
+            floors,
+        })
+        .await
+        .unwrap();
+    created.id
+}
+
+#[tokio::test]
+async fn baseline_v1_current_with_weaker_shim_floor_remains_eligible_on_pre_62_runtime() {
+    let (_dir, store) = test_store().await;
+    let owner = "0123456789abcdef0123456789abcdef";
+    create_owner(&store, owner, "shim-weaker").await;
+    let spec: ExperimentSpec = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "id": "exp-v1-weaker-floor",
+        "name": "Baseline v1 with weaker 0.0.9 shim floor",
+        "layer": "cowboy_mcp",
+        "seed": "weaker-floor-seed",
+        "preregistration": {
+            "primary_metric": "mcp_calls_per_session",
+            "planned_cells": [{ "provider": "antigravity", "model": "*" }]
+        },
+        "arms": [
+            {
+                "id": "control",
+                "role": "control",
+                "weight_bps": 5000,
+                "overrides": { "cowboy_mcp": { "profile": "v1_current" } }
+            },
+            {
+                "id": "treatment",
+                "role": "treatment",
+                "weight_bps": 5000,
+                "overrides": {
+                    "cowboy_mcp": {
+                        "profile": "v1_current",
+                        "min_shim_version": "0.0.9"
+                    }
+                }
+            }
+        ],
+        "targeting": { "providers": ["antigravity"] }
+    }))
+    .unwrap();
+    start_experiment_for_test(&store, owner, &spec, "weaker-1").await;
+
+    let mut readiness = BTreeMap::new();
+    readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+    let rows = store
+        .insert_session_with_enrollment(
+            &sample_session("sess-weaker-floor", owner, "antigravity"),
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness,
+                runtime_supports_experiment_extensions: Some(false),
+                execution_target_mcp_profile_supported: Some(false),
+                cowboy_mcp_shim_verified: Some(false),
+                serving_shim_version: None,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].arm_id.is_some());
+    assert_eq!(rows[0].assignment_source, AssignmentSource::Randomized);
+    assert_eq!(rows[0].exposure_state, ExposureState::AssignedPending);
+}

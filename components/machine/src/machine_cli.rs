@@ -1135,6 +1135,14 @@ fn validate_controller_url(value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn ensure_inbound_command_protocol(command: &MachineCommand, protocol: u16) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        command.minimum_receive_protocol() <= protocol,
+        "Machine command exceeds negotiated protocol"
+    );
+    Ok(())
+}
+
 fn default_display_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
@@ -1578,8 +1586,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                                     )?;
                                 }
                                 MachineFrame::Command { command } => {
-                                    anyhow::ensure!(command.minimum_protocol() <= protocol,
-                                        "Machine command exceeds negotiated protocol");
+                                    ensure_inbound_command_protocol(&command, protocol)?;
                                     let Some(command) = connection_extensions::consume(command, config, &event_tx, &mcp_link) else { continue; };
                                     if let MachineCommand::ProviderUsageAck { producer_id, sequence } = &command {
                                         config.provider_usage.acknowledge(producer_id, *sequence)?;

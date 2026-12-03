@@ -42,7 +42,9 @@ pub const CRASHED_DRAIN_ALREADY_IN_PROGRESS_PREFIX: &str =
     "crashed_worker_drain_already_in_progress";
 pub const CRASHED_DRAIN_ALREADY_IN_PROGRESS_REASON: &str =
     "crashed_worker_drain_already_in_progress: crashed worker drain already in progress";
-pub const PROTOCOL_VERSION: u16 = 10;
+/// Terminal cancellation addressed to an exact background assignment.
+pub const ACP_TERMINAL_CANCEL_PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = ACP_TERMINAL_CANCEL_PROTOCOL_VERSION;
 pub use crate::post_edit_inspect::{
     POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
     PostEditInspectRequest,
@@ -661,7 +663,10 @@ impl StartSession {
     }
 }
 
-pub use crate::experiment_wire::ExperimentExtensionOverrides;
+pub use crate::experiment_wire::{
+    CANONICAL_V1_CURRENT_CATALOG_DIGEST, ExperimentExtensionOverrides,
+    is_stricter_than_baseline_shim_version,
+};
 
 /// Per-session switches for session-extension Plugins. Which memory backend
 /// and call profiles serve them is resolved by the runtime Machine from its
@@ -754,6 +759,11 @@ pub enum CoreCommand {
         command_id: String,
         subagent_session_id: String,
     },
+    CancelAcpTerminal {
+        session_id: String,
+        command_id: String,
+        target: worker_task::TerminalTarget,
+    },
     /// Best-effort, payload-free hint asking a verified P2 Antigravity turn to
     /// wrap up its current step so a front-queued Owner prompt runs next.
     WrapUpHint {
@@ -844,6 +854,7 @@ impl CoreCommand {
             | Self::Prompt { session_id, .. }
             | Self::Cancel { session_id, .. }
             | Self::CancelSubagent { session_id, .. }
+            | Self::CancelAcpTerminal { session_id, .. }
             | Self::WrapUpHint { session_id, .. }
             | Self::Permission { session_id, .. }
             | Self::SetConfigOption { session_id, .. }
@@ -914,6 +925,10 @@ pub enum WorkerCommand {
     CancelSubagent {
         command_id: String,
         subagent_session_id: String,
+    },
+    CancelAcpTerminal {
+        command_id: String,
+        target: worker_task::TerminalTarget,
     },
     /// See [`CoreCommand::WrapUpHint`].
     WrapUpHint {

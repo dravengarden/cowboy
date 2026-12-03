@@ -884,6 +884,23 @@ pub(super) fn sanitize_snapshot_for_controller(
         min_runtime_protocol,
         true,
     );
+    strip_experiment_for_controller_protocol(snapshot, controller_outer_protocol);
+}
+
+/// Strip `SessionExtensions.experiment` from an outbound `WorkerSnapshot` copy
+/// whenever the target Controller's outer Machine protocol is below 62 (or
+/// unannounced), without mutating the broker's stored declaration.
+pub(super) fn strip_experiment_for_controller_protocol(
+    snapshot: &mut WorkerSnapshot,
+    controller_outer_protocol: Option<u16>,
+) {
+    if controller_outer_protocol
+        .is_none_or(|proto| proto < crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION)
+        && let Some(launch) = snapshot.launch.as_mut()
+        && let Some(extensions) = launch.extensions.as_mut()
+    {
+        extensions.experiment = None;
+    }
 }
 
 pub(super) fn crashed_or_draining_prompt_refusal(

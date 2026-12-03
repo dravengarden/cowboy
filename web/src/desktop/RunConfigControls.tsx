@@ -21,6 +21,7 @@ import type { ConfigOption } from "../protocol";
 import type { ProviderConfigOptionPresentation } from "../providerConfigOptions";
 import {
   activeRunConfigPreset,
+  type RunConfigDraft,
   type RunConfigPreset,
   presetDetail,
   runConfigPresetChanges,
@@ -264,15 +265,18 @@ export function ConfigOptionControl({
 export function RecommendedPresetControls({
   presets,
   options,
+  draft,
   onChange,
 }: {
   presets: readonly RunConfigPreset[];
   /** The options as the unsaved draft leaves them. */
   options: readonly ConfigOption[];
+  /** Optional raw draft map for deferred reasoning edits during a model switch. */
+  draft?: RunConfigDraft | undefined;
   onChange: (id: string, value: string | boolean) => void;
 }): React.JSX.Element {
   const paneActive = useContext(RunConfigPaneActiveContext);
-  const active = activeRunConfigPreset(presets, options);
+  const active = activeRunConfigPreset(presets, options, draft);
   return (
     <Stack data-config-row spacing={0.75} sx={{ minWidth: 0 }}>
       <Typography

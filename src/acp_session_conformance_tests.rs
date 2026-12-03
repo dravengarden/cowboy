@@ -2,6 +2,7 @@
 //! deterministic in-memory peer. These are Cowboy protocol tests, not evidence
 //! that a particular upstream CLI can resume its on-disk native history.
 
+use super::run_v1_session as run_session;
 use super::*;
 use crate::core::{Hub, SessionOrigin};
 use serde_json::{Value, json};

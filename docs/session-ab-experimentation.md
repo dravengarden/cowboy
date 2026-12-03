@@ -39,10 +39,64 @@ and the `cowboy-experiments` agent skill.
        record `assignment_source = debug_pin` and are excluded from randomized
        inference.
 
-2. **Launch-descriptor immutability & multi-surface delivery**:
+2. **Launch-descriptor immutability, mixed-generation wire compatibility & multi-surface delivery**:
    - Session extensions (`SessionExtensions.experiment`, boxed on
-     `components/wire/src/runtime_wire.rs`) carry immutable arm descriptors at
-     worker launch rather than relying on late `AgentStatus`.
+     `components/wire/src/runtime_wire.rs`), `memory_relay::Identity.surface_id`,
+     and `memory_relay::Request` `/mcp/direct` are gated by Machine protocol 62
+     (`EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION` in
+     `components/wire/src/experiment_wire.rs`, re-exported by
+     `machine_protocol.rs`):
+     - Pre-62 runtime Machines never receive `SessionExtensions.experiment`
+       (whose parent struct uses `#[serde(deny_unknown_fields)]`): baseline-equivalent
+       overrides (`v1_current` with canonical default catalog digest and baseline
+       semver `<= 0.1.0` shim floor, `legacy_hybrid` `/mcp`) are omitted cleanly on
+       the wire, while non-baseline overrides fail closed with
+       `"Machine runtime upgrade required for session experiment overrides"`.
+       Execution recovery, Clear, and native session migration validate durable and
+       Hub overrides before side effects. Operator recovery pauses the original
+       worker after persisting the intent, then rechecks authority and any admitted
+       runtime connection. Recovery dispatch pins the target connection and, for
+       non-baseline overrides, the runtime connection in one registry lock. The
+       binding commit uses a durable compare-and-swap. Per-connection send gates
+       enforce the protocol floor when launching the replacement. Clear acquires
+       the session's widget write ordering lock before preflight and rechecks the
+       admitted runtime connection before fencing and enqueueing.
+     - Protocol-62+ Machine brokers (`account_unit.rs::sanitize_snapshot_for_controller`
+       and `strip_experiment_for_controller_protocol`) strip
+       `SessionExtensions.experiment` from outbound `Welcome`, catch-up, live, and
+       crashed-drain departing `Frame::Snapshot` copies (including launch-less
+       snapshots) sent to rolled-back `< 62` Controllers while preserving the broker's
+       own incumbent `experiment` declaration across legacy redeclarations
+       (`preserve_incumbent_extensions`).
+     - Pre-62 memory home Machines never receive `Identity.surface_id` or
+       `/mcp/direct` (`MachineCommand::minimum_protocol()` + `memory_relay.rs`):
+       `memory_relay.rs` resolves safety-fence and assignment state in one atomic
+       store query (`effective_session_experiment_admission`), requires exact
+       closed-vocabulary `(surface_id, mcp_path)` targets on assigned rows, omits
+       `surface_id` only for verified `legacy_hybrid` on `/mcp`, allows verified
+       unassigned `/mcp` and `/mcp/blitz` through unchanged, and returns non-cacheable
+       HTTP `403` for all admission, safety-fence, target-validation, surface-binding,
+       and home-upgrade refusals so the runtime Machine never serves
+       `cached_outage_fallback`. Upgraded protocol-62+ Machines accept `MemoryRelay` /
+       `MemoryRelayReply` down to protocol 41 via
+       `MachineCommand::minimum_receive_protocol()` so reverse-order Machine-first
+       upgrades remain wire-compatible with pre-62 Controllers.
+     - Pre-hash enrollment readiness (`registration.rs` + `experiments/queries.rs`)
+       verifies endpoint readiness and per-arm delivery compatibility before hashing
+       (zero SRM bias): Matrix surfaces require session `memory_tools` enabled, an
+       active `MemoryBackend` plugin on the runtime Machine, a configured memory home
+       Machine, and protocol 41+ (`legacy_hybrid`) or protocol 62+ on both runtime
+       and home Machines (`direct_v1`, `blitz_lean`); baseline `cowboy_mcp:v1_current`
+       (including weaker `<= 0.1.0` semver shim floors) stays eligible across mixed
+       generations, while non-baseline `cowboy_mcp` arms (`v2_compact`, custom
+       `features`, or stricter `> 0.1.0` `min_shim_version`) remain fail-closed until
+       target launch-context delivery (for Antigravity / execution-bound sessions)
+       and launch-CLI shim attestation are verified.
+     - Native and portable session registration install enrolled experiment overrides
+       into `Hub` strictly before session publication, and Controller startup
+       (`startup_restore.rs`) hydrates active current-incarnation
+       `session_experiment_assignments` back into `Hub::session_experiment_overrides`
+       so worker restarts after a Controller restart retain immutable launch descriptors.
    - **`cowboy_mcp` layer**: selects `v1_current` or `v2_compact` (launch
      descriptor carries `profile`, `catalog_digest`, `min_shim_version`)
      implemented across `src/agent_mcp.rs`,

@@ -31,6 +31,9 @@ import { useDialogFocus } from "./useDialogInputFocus";
 import { directoryProjectRows, directoryProjects } from "./directoryProjects";
 import { ReviewDirectoryPicker } from "./ReviewDirectoryPicker";
 import { reviewDirectoryLabel } from "./reviewDirectoryDefault";
+import { anyOrchestratorPresetAccepted } from "./accountControls";
+import { filterPresetsForAccount } from "./newSessionPreset";
+import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { useFolderDefaultsSessions } from "./useFolderDefaultsSessions";
 
 const automatic: Record<FolderDefaultKey, string> = {
@@ -78,6 +81,26 @@ function defaultSource(
       : "Global default";
 }
 
+function folderPresetChoices(
+  entries: ReturnType<typeof latestProviderEntries>,
+  provider: string,
+  accounts: ReturnType<typeof useSubscriptionAccounts>["data"],
+) {
+  return entries
+    .filter((entry) => entry.provider_id === provider)
+    .flatMap((entry) =>
+      filterPresetsForAccount(
+        entry.provider_id,
+        entry.manifest.configuration.presets,
+        anyOrchestratorPresetAccepted(accounts, entry.provider_version, entry.artifact_digest),
+      ).map((preset) => ({
+        value: `${entry.provider_id}/${preset.id}`,
+        label: preset.name,
+        detail: preset.detail,
+      })),
+    );
+}
+
 export function FolderDefaultsEditor({
   id,
   tree,
@@ -103,6 +126,7 @@ export function FolderDefaultsEditor({
 }): React.JSX.Element {
   const folder = sessionFolderById(tree, id);
   const sessions = useFolderDefaultsSessions();
+  const accounts = useSubscriptionAccounts();
   const entries = latestProviderEntries(catalog?.providers ?? []);
   const desktop = useSurfaceProfile().kind === "desktop";
   const [search, setSearch] = useState("");
@@ -179,15 +203,7 @@ export function FolderDefaultsEditor({
       value: entry.provider_id,
       label: entry.manifest.display.name,
     })),
-    preset: entries
-      .filter((entry) => entry.provider_id === provider)
-      .flatMap((entry) =>
-        entry.manifest.configuration.presets.map((preset) => ({
-          value: `${entry.provider_id}/${preset.id}`,
-          label: preset.name,
-          detail: preset.detail,
-        })),
-      ),
+    preset: folderPresetChoices(entries, provider, accounts.data),
   };
   const label = (key: FolderDefaultKey, value: string | null | undefined) =>
     key === "review_directory"

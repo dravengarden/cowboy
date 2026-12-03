@@ -47,6 +47,7 @@ mod native_admission;
 mod notice_recovery;
 mod pending_commands;
 mod prompt_tracking;
+mod protocol_gate;
 mod reset_admission;
 mod reset_lifecycle;
 mod startup_watch;
@@ -66,6 +67,11 @@ use config_sync::{
     take_unattempted_pending_prompts,
 };
 use pending_commands::PendingCommands;
+#[cfg(test)]
+use protocol_gate::command_supported;
+use protocol_gate::{
+    adapt_command_for_peer, command_unsupported_reason, subagent_cancel_supported,
+};
 #[cfg(test)]
 use wrap_up::merge_worker_snapshots;
 
@@ -1336,6 +1342,53 @@ impl RemoteRuntime {
         Ok(())
     }
 
+    pub fn can_cancel_acp_terminal(&self, session: &str, worker_epoch: &str) -> bool {
+        protocol_gate::terminal_cancel_supported(&self.shared)
+            && self.connected()
+            && !self.shared.resetting.lock().contains(session)
+            && self.worker_snapshot(session).is_some_and(|worker| {
+                worker.worker_epoch == worker_epoch
+                    && worker.has_connected_owner()
+                    && !worker.drain_requested
+                    && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
+                    && self.shared.hub.matches_runtime_snapshot_binding(&worker)
+            })
+    }
+
+    pub fn start_cancel_acp_terminal(
+        &self,
+        session: &str,
+        command_id: String,
+        target: crate::runtime_wire::worker_task::TerminalTarget,
+    ) -> Result<SteeringDelivery, String> {
+        if !self.can_cancel_acp_terminal(session, &target.worker_epoch) {
+            return Err("the terminal's worker is unavailable".into());
+        }
+        let key = (session.to_owned(), command_id.clone());
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.shared.steering.lock();
+            if pending.contains_key(&key) {
+                return Err("terminal cancellation is already pending".into());
+            }
+            pending.insert(key.clone(), tx);
+        }
+        self.queue(
+            command_id.clone(),
+            CoreCommand::CancelAcpTerminal {
+                session_id: session.to_owned(),
+                command_id: command_id.clone(),
+                target,
+            },
+        );
+        Ok(SteeringDelivery {
+            shared: Arc::clone(&self.shared),
+            key,
+            command_id,
+            receiver: Some(rx),
+        })
+    }
+
     pub fn permission(&self, session_id: &str, request_id: String, option_id: Option<String>) {
         let command_id = self.next_id("permission");
         self.queue(
@@ -2016,7 +2069,7 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
     if shared.sent.lock().contains(key) {
         return Ok(false);
     }
-    if !command_supported(shared, command) {
+    if let Some(reason) = command_unsupported_reason(shared, command) {
         if let Some(sid) = adopt_only_session {
             deferred.insert(sid.to_owned());
         }
@@ -2031,7 +2084,7 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
                     session_id,
                     Some(version),
                     false,
-                    Some("Machine runtime upgrade required for the selected subscription"),
+                    Some(reason),
                 )
                 .await;
             } else {
@@ -2041,10 +2094,7 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
                         session_id: session_id.to_owned(),
                         command_id: key.to_owned(),
                         accepted: false,
-                        reason: Some(
-                            "Machine runtime upgrade required for the selected subscription"
-                                .to_owned(),
-                        ),
+                        reason: Some(reason.to_owned()),
                     },
                     writer,
                 )
@@ -2114,129 +2164,6 @@ fn command_priority(command: &CoreCommand) -> (u8, u8, String) {
     }
 }
 
-/// Exhaustive extractor of every `CoreCommand` carrying a `StartSession`.
-/// Adding a new launch-bearing variant forces a compile-time decision here.
-fn command_start_session(command: &CoreCommand) -> Option<&crate::runtime_wire::StartSession> {
-    match command {
-        CoreCommand::EnsureSession { session } => Some(session),
-        CoreCommand::RecoverExecutionSession { session, .. }
-        | CoreCommand::ReadmitAccountSession { session, .. } => Some(session.as_ref()),
-        CoreCommand::CancelTurn { .. }
-        | CoreCommand::Steer { .. }
-        | CoreCommand::Prompt { .. }
-        | CoreCommand::Cancel { .. }
-        | CoreCommand::CancelSubagent { .. }
-        | CoreCommand::WrapUpHint { .. }
-        | CoreCommand::Permission { .. }
-        | CoreCommand::SetConfigOption { .. }
-        | CoreCommand::DrainSession { .. }
-        | CoreCommand::StopSession { .. }
-        | CoreCommand::HibernateSession { .. }
-        | CoreCommand::DrainCrashedWorker { .. }
-        | CoreCommand::QuiesceAccountSession { .. }
-        | CoreCommand::SetDesiredGeneration { .. }
-        | CoreCommand::RollProvider { .. } => None,
-    }
-}
-
-fn subagent_cancel_supported(shared: &Shared) -> bool {
-    shared.machine_protocol >= crate::machine_protocol::SUBAGENT_CANCEL_PROTOCOL_VERSION
-}
-
-fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
-    if matches!(command, CoreCommand::DrainCrashedWorker { .. })
-        && (shared.machine_protocol
-            < crate::machine_protocol::CRASHED_WORKER_DRAIN_PROTOCOL_VERSION
-            || shared.protocol.load(Ordering::Acquire)
-                < crate::runtime_wire::CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION)
-    {
-        return false;
-    }
-    let planned = match command {
-        CoreCommand::EnsureSession { session } => session.mcp_plan.is_some(),
-        CoreCommand::RecoverExecutionSession { session, .. }
-        | CoreCommand::ReadmitAccountSession { session, .. } => session.mcp_plan.is_some(),
-        _ => false,
-    };
-    if planned
-        && shared.protocol.load(Ordering::Acquire)
-            < crate::runtime_wire::MCP_LAUNCH_PROTOCOL_VERSION
-    {
-        return false;
-    }
-    let forking = match command {
-        CoreCommand::EnsureSession { session } => session.native_fork.is_some(),
-        CoreCommand::RecoverExecutionSession { session, .. } => session.native_fork.is_some(),
-        _ => false,
-    };
-    if forking && !shared.native_fork_protocol {
-        return false;
-    }
-    let (has_subagent_policy, has_swarm_policy, has_workflow_agent_policy) =
-        command_start_session(command).map_or((false, false, false), |session| {
-            (
-                session.subagent_policy.is_some(),
-                session.swarm_policy.is_some(),
-                session.workflow_agent_policy.is_some(),
-            )
-        });
-    let active_policies = usize::from(has_subagent_policy)
-        + usize::from(has_swarm_policy)
-        + usize::from(has_workflow_agent_policy);
-    if active_policies > 1 {
-        return false;
-    }
-    if has_subagent_policy
-        && shared.machine_protocol
-            < crate::machine_protocol::SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION
-    {
-        return false;
-    }
-    if has_swarm_policy
-        && shared.machine_protocol < crate::machine_protocol::SWARM_LAUNCH_POLICY_PROTOCOL_VERSION
-    {
-        return false;
-    }
-    if has_workflow_agent_policy
-        && shared.machine_protocol < crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION
-    {
-        return false;
-    }
-    if matches!(command, CoreCommand::CancelSubagent { .. }) && !subagent_cancel_supported(shared) {
-        return false;
-    }
-    if shared.protocol.load(Ordering::Acquire)
-        >= crate::runtime_wire::PROVIDER_ACCOUNT_PROTOCOL_VERSION
-    {
-        return true;
-    }
-    match command {
-        CoreCommand::QuiesceAccountSession { .. }
-        | CoreCommand::ReadmitAccountSession { .. }
-        | CoreCommand::RollProvider {
-            account_id: Some(_),
-            ..
-        } => false,
-        CoreCommand::EnsureSession { session } => session.provider_account_id.is_default(),
-        CoreCommand::RecoverExecutionSession { session, .. } => {
-            session.provider_account_id.is_default()
-        }
-        // Stop/cancel remain available to fence a surviving worker on an old host.
-        CoreCommand::StopSession { .. } | CoreCommand::Cancel { .. } => true,
-        _ => command.session_id().is_none_or(|id| {
-            shared
-                .hub
-                .session_info(id)
-                .is_none_or(|info| info.meta.provider_account_id.is_default())
-                && shared
-                    .declarations
-                    .lock()
-                    .get(id)
-                    .is_none_or(|session| session.provider_account_id.is_default())
-        }),
-    }
-}
-
 async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Shared,
     writer: &mut W,
@@ -2248,16 +2175,15 @@ async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
             continue;
         }
         session.adopt_only = true;
-        if !command_supported(
+        if let Some(reason) = command_unsupported_reason(
             shared,
             &CoreCommand::EnsureSession {
                 session: session.clone(),
             },
         ) {
-            shared.hub.broadcast_error(
-                Some(session.session_id.clone()),
-                "Machine runtime upgrade required for the selected subscription".to_owned(),
-            );
+            shared
+                .hub
+                .broadcast_error(Some(session.session_id.clone()), reason.to_owned());
             continue;
         }
         let declared = session.clone();

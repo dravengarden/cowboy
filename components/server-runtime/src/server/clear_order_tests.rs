@@ -270,3 +270,403 @@ async fn a_clear_of_unknown_outcome_keeps_its_worker_fenced() {
     );
     assert!(!admitted, "an unknown Clear keeps the worker fenced");
 }
+
+/// Clear must refuse before deleting the transcript or forgetting the native
+/// resume ID when the session's replacement worker requires protocol 62 for
+/// non-baseline experiment overrides and the runtime Machine is on protocol 61.
+#[tokio::test]
+async fn clear_preserves_transcript_and_resume_id_when_runtime_cannot_deliver_experiment() {
+    use crate::machine_protocol::{
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+    };
+    use crate::runtime_wire::ExperimentExtensionOverrides;
+    use tokio::sync::mpsc;
+
+    let (hub, mut rx) = hub();
+    hub.set_agent_session_id("s", "native-resume-123".to_owned());
+    hub.push("s", notice("keep-me"));
+    while rx.try_recv().is_ok() {}
+    hub.set_session_experiment_overrides(
+        "s",
+        ExperimentExtensionOverrides {
+            memory_surface_id: Some("direct_v1".to_owned()),
+            memory_mcp_path: Some("/mcp/direct".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let machine_id = hub.session_info("s").unwrap().meta.machine_id;
+    let control = crate::machine_control::MachineControl::new(
+        crate::service_identity::ServiceIdentity::fixture(),
+    );
+    let (tx_old, _rx_old) = mpsc::unbounded_channel();
+    control.install(
+        machine_id.clone(),
+        "epoch-old".into(),
+        false,
+        WORKFLOWS_PROTOCOL_VERSION,
+        tx_old,
+    );
+
+    let err = super::client_commands::clear_conversation_checked(
+        &control,
+        &hub,
+        None,
+        "s",
+        &|| true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("protocol 62"));
+    assert!(
+        rx.try_recv().is_err(),
+        "Clear must not emit durable ClearEvents when refused"
+    );
+    let info = hub.session_info("s").unwrap();
+    assert_eq!(
+        info.meta.agent_session_id.as_deref(),
+        Some("native-resume-123"),
+        "native resume ID must survive Clear refusal"
+    );
+    let (events, _) = hub.snapshot("s").unwrap();
+    assert!(
+        events.iter().any(
+            |env| matches!(&env.event, Event::Update { update } if update["title"] == "keep-me")
+        ),
+        "transcript must survive Clear refusal"
+    );
+
+    // Once the runtime Machine upgrades to protocol 62, Clear proceeds cleanly.
+    let (tx_new, _rx_new) = mpsc::unbounded_channel();
+    control.install(
+        machine_id,
+        "epoch-new".into(),
+        false,
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        tx_new,
+    );
+    let clear = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            super::client_commands::clear_conversation_checked(
+                &control,
+                &hub,
+                None,
+                "s",
+                &|| true,
+                None,
+            )
+            .await
+        })
+    };
+    let StoreWrite::ClearEvents {
+        ack_id: Some(ack), ..
+    } = next_clear(&mut rx).await
+    else {
+        panic!("expected durable ClearEvents after protocol 62 upgrade")
+    };
+    hub.store_ack_sink().complete(ack, Ok(true));
+    clear.await.unwrap().unwrap();
+    assert_eq!(hub.session_info("s").unwrap().meta.agent_session_id, None);
+}
+
+/// If a widget write holds the Clear ordering lock while the runtime Machine
+/// downgrades 62 -> 61, Clear must re-evaluate under the lock and refuse before
+/// deleting history or forgetting the native resume ID.
+#[tokio::test]
+async fn clear_refuses_when_runtime_downgrades_while_waiting_on_widget_lock() {
+    use crate::machine_protocol::{
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+    };
+    use crate::runtime_wire::ExperimentExtensionOverrides;
+    use tokio::sync::mpsc;
+
+    let (hub, mut rx) = hub();
+    hub.set_agent_session_id("s", "native-resume-lock".to_owned());
+    hub.push("s", notice("keep-lock"));
+    while rx.try_recv().is_ok() {}
+    hub.set_session_experiment_overrides(
+        "s",
+        ExperimentExtensionOverrides {
+            memory_surface_id: Some("direct_v1".to_owned()),
+            memory_mcp_path: Some("/mcp/direct".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let machine_id = hub.session_info("s").unwrap().meta.machine_id;
+    let control = Arc::new(crate::machine_control::MachineControl::new(
+        crate::service_identity::ServiceIdentity::fixture(),
+    ));
+    let (tx_new, _rx_new) = mpsc::unbounded_channel();
+    control.install(
+        machine_id.clone(),
+        "epoch-62".into(),
+        false,
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        tx_new,
+    );
+
+    let order = order_session_clear("s").await;
+    let clear = {
+        let control = Arc::clone(&control);
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            super::client_commands::clear_conversation_checked(
+                &control,
+                &hub,
+                None,
+                "s",
+                &|| true,
+                None,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "Clear must wait for widget write order lock"
+    );
+
+    // Runtime downgrades 62 -> 61 while Clear waits on the widget write order.
+    let (tx_old, _rx_old) = mpsc::unbounded_channel();
+    control.install(
+        machine_id,
+        "epoch-61".into(),
+        false,
+        WORKFLOWS_PROTOCOL_VERSION,
+        tx_old,
+    );
+    drop(order);
+
+    let err = clear.await.unwrap().unwrap_err();
+    assert!(err.contains("protocol 62"), "unexpected error: {err}");
+    assert!(
+        rx.try_recv().is_err(),
+        "Clear must not emit durable ClearEvents after downgrade"
+    );
+    assert_eq!(
+        hub.session_info("s")
+            .unwrap()
+            .meta
+            .agent_session_id
+            .as_deref(),
+        Some("native-resume-lock")
+    );
+    let (events, _) = hub.snapshot("s").unwrap();
+    assert!(events.iter().any(
+        |env| matches!(&env.event, Event::Update { update } if update["title"] == "keep-lock")
+    ));
+}
+
+/// Clear must fail closed even on protocol 62 when a session carries an
+/// unverified non-baseline `cowboy_mcp` override or a corrupt/incomplete
+/// durable `matrix_mcp` assignment row.
+#[tokio::test]
+async fn clear_fails_closed_on_unverified_cowboy_mcp_and_incomplete_matrix_row() {
+    use crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
+    use crate::runtime_wire::ExperimentExtensionOverrides;
+    use crate::store::experiments::{
+        CommitProposalInput, CreateProposalInput, DebugPinRequest, EndpointReadiness,
+        ExperimentActorKind, ExperimentPolicyFloors, ExperimentSpec, ProposalAction,
+        SessionEnrollmentInput,
+    };
+    use tokio::sync::mpsc;
+
+    let (hub, mut rx) = hub_with(&["s-compact", "s-corrupt"]);
+    hub.set_agent_session_id("s-compact", "resume-compact".to_owned());
+    hub.set_agent_session_id("s-corrupt", "resume-corrupt".to_owned());
+    while rx.try_recv().is_ok() {}
+    hub.set_session_experiment_overrides(
+        "s-compact",
+        ExperimentExtensionOverrides {
+            cowboy_mcp_profile: Some("v2_compact".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let machine_id = hub.session_info("s-compact").unwrap().meta.machine_id;
+    let control = crate::machine_control::MachineControl::new(
+        crate::service_identity::ServiceIdentity::fixture(),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    control.install(
+        machine_id,
+        "epoch-62".into(),
+        false,
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        tx,
+    );
+
+    let compact_err = super::client_commands::clear_conversation_checked(
+        &control,
+        &hub,
+        None,
+        "s-compact",
+        &|| true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        compact_err.contains("unverified"),
+        "expected unverified shim error, got: {compact_err}"
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        hub.session_info("s-compact")
+            .unwrap()
+            .meta
+            .agent_session_id
+            .as_deref(),
+        Some("resume-compact")
+    );
+
+    // Corrupt durable Matrix row (missing mcp_path) must fail closed before Clear.
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite:///{}?mode=rwc",
+        dir.path().join("clear.sqlite").display()
+    );
+    let store = crate::store::Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let owner = "0123456789abcdef0123456789abcdef";
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: owner.into(),
+            username: "alice".into(),
+            password_algo: "fixture".into(),
+            password_hash: "unused".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let spec: ExperimentSpec = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "id": "clear-matrix-exp",
+        "name": "Clear Matrix Preflight",
+        "layer": "matrix_mcp",
+        "seed": "clear-seed",
+        "preregistration": {
+            "primary_metric": "mcp_calls_per_session",
+            "planned_cells": [{ "provider": "codex", "model": "*" }]
+        },
+        "arms": [
+            { "id": "control", "role": "control", "weight_bps": 5000,
+              "overrides": { "matrix_mcp": { "surface_id": "legacy_hybrid" } } },
+            { "id": "treatment", "role": "treatment", "weight_bps": 5000,
+              "overrides": { "matrix_mcp": { "surface_id": "direct_v1" } } }
+        ],
+        "targeting": { "providers": ["codex"] }
+    }))
+    .unwrap();
+    let floors = ExperimentPolicyFloors {
+        enabled: true,
+        max_active_experiments: 8,
+        hard_min_sessions_per_arm: 5,
+        hard_min_days: 1,
+        hard_srm_alpha: 0.001,
+    };
+    let created = store
+        .create_experiment(
+            owner,
+            &spec,
+            floors,
+            ExperimentActorKind::HumanUi,
+            None,
+            r#"{"kind":"human"}"#,
+            None,
+            "clear test",
+        )
+        .await
+        .unwrap();
+    let prop = store
+        .create_experiment_proposal(&CreateProposalInput {
+            proposal_id: "prop-clear-1".into(),
+            experiment_id: created.id.clone(),
+            owner_user_id: owner.into(),
+            expected_revision: created.revision,
+            spec_sha256: created.spec_sha256.clone(),
+            transition_action: ProposalAction::Start,
+            payload_json: "{}".into(),
+            proposer_kind: ExperimentActorKind::HumanUi,
+            proposer_session_id: None,
+            origin_principal_json: r#"{"kind":"human"}"#.into(),
+        })
+        .await
+        .unwrap();
+    store
+        .commit_experiment_proposal(&CommitProposalInput {
+            proposal_id: prop.proposal_id,
+            owner_user_id: owner.into(),
+            approver_kind: ExperimentActorKind::HumanUi,
+            operation_id: "op-clear-1".into(),
+            reason: "start".into(),
+            floors,
+        })
+        .await
+        .unwrap();
+    let mut meta = hub.session_info("s-corrupt").unwrap().meta;
+    meta.machine_id = "hawk".into();
+    meta.owner_user_id = Some(owner.into());
+    meta.owner_username = Some("alice".into());
+    let mut readiness = std::collections::BTreeMap::new();
+    readiness.insert(
+        "matrix_mcp:legacy_hybrid".into(),
+        EndpointReadiness::ready(),
+    );
+    readiness.insert("matrix_mcp:direct_v1".into(), EndpointReadiness::ready());
+    let enrolled = store
+        .insert_session_with_enrollment(
+            &meta,
+            Some(&SessionEnrollmentInput {
+                enabled: true,
+                endpoint_readiness: readiness,
+                debug_pin: Some(DebugPinRequest {
+                    experiment_id: created.id,
+                    arm_id: "treatment".into(),
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enrolled.len(), 1);
+    store
+        .overwrite_session_experiment_target_json_for_test(
+            "s-corrupt",
+            r#"{"surface_id":"legacy_hybrid"}"#,
+        )
+        .await
+        .unwrap();
+
+    let corrupt_err = super::client_commands::clear_conversation_checked(
+        &control,
+        &hub,
+        Some(&store),
+        "s-corrupt",
+        &|| true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        corrupt_err.contains("invalid_experiment_surface_target"),
+        "expected invalid_experiment_surface_target, got: {corrupt_err}"
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        hub.session_info("s-corrupt")
+            .unwrap()
+            .meta
+            .agent_session_id
+            .as_deref(),
+        Some("resume-corrupt")
+    );
+}

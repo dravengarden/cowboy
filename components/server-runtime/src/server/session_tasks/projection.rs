@@ -35,6 +35,8 @@ pub(super) struct TaskRow {
     pub turn_seq: Option<i64>,
     pub assignment_generation: Option<u64>,
     pub anchor_seq: Option<u64>,
+    #[serde(skip)]
+    pub terminal_target: Option<worker_task::TerminalTarget>,
 }
 
 impl TaskRow {
@@ -71,6 +73,7 @@ impl TaskRow {
             turn_seq: None,
             assignment_generation: None,
             anchor_seq: None,
+            terminal_target: None,
         }
     }
 
@@ -226,6 +229,21 @@ impl TaskRow {
         row.assignment_generation = task.assignment_generation;
         row.outcome_detail = task.outcome;
         row.output_capability = "transcript";
+        if live
+            && state.is_active()
+            && observed.report.source == worker_task::Source::NativeAcp
+            && task.entity_type == worker_task::EntityType::Terminal
+            && task.can_cancel_terminal
+            && let Some(generation) = task.assignment_generation
+        {
+            row.delivery_worker_epoch = Some(observed.worker_incarnation.clone());
+            row.terminal_target = Some(worker_task::TerminalTarget {
+                worker_epoch: observed.worker_incarnation.clone(),
+                owner: observed.report.owner.clone(),
+                terminal_id: row.aliases[0].clone(),
+                assignment_generation: generation,
+            });
+        }
         if !live && state.is_active() {
             row.reporting_freshness = "stale";
         }
@@ -278,10 +296,12 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
         }
     }
     tasks.extend(calls.into_iter().map(TaskRow::call));
-    let worker = state
+    let runtime = state
         .runtime_router
         .runtime(&meta.machine_id)
-        .filter(|runtime| runtime.connected())
+        .filter(|runtime| runtime.connected());
+    let worker = runtime
+        .as_ref()
         .and_then(|runtime| runtime.worker_snapshot(&meta.id))
         .filter(|worker| {
             matches!(
@@ -295,7 +315,17 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
                 .as_ref()
                 .is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
         for task in &observation.report.tasks {
-            tasks.push(TaskRow::observed(&observation, task.clone(), live));
+            let mut row = TaskRow::observed(&observation, task.clone(), live);
+            if row.terminal_target.as_ref().is_some_and(|target| {
+                runtime.as_ref().is_some_and(|runtime| {
+                    runtime.can_cancel_acp_terminal(&meta.id, &target.worker_epoch)
+                })
+            }) {
+                row.stop_capability = "supported";
+            } else {
+                row.terminal_target = None;
+            }
+            tasks.push(row);
         }
     }
     tasks.sort_by_key(|task| {
@@ -318,6 +348,7 @@ mod tests {
             entity_type: EntityType::Terminal,
             task_id: "42".into(),
             assignment_generation: Some(2),
+            can_cancel_terminal: false,
             status: Status::Running,
             title: "Background task".into(),
             outcome: None,

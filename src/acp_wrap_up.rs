@@ -2,7 +2,7 @@
 //! P2 initialize capability parsing/clamping, per-attempt nonce injection,
 //! and reliable-first `cowboy/wrapUpHint` dispatch.
 
-use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::ConnectionTo;
 use agent_client_protocol::v1::schema::{ContentBlock, PromptRequest, SessionId};
 use agent_client_protocol::{Agent, JsonRpcNotification};
 use parking_lot::Mutex;
@@ -676,6 +676,11 @@ pub(crate) fn is_turn_progress_update(update: &Value) -> bool {
 /// True when an ACP `Error` indicates a transport/pipe failure rather than a
 /// terminal JSON-RPC error response from the peer or proxy (Finding 8).
 pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bool {
+    if agent_client_protocol::is_incoming_transport_closed(error)
+        || agent_client_protocol::is_connection_terminated(error)
+    {
+        return true;
+    }
     if error.data.is_some() {
         return false;
     }

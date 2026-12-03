@@ -11,6 +11,11 @@ mod routing;
 
 pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and live quota and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode. You may explicitly name preset:'astra-max' with risk:'high' + reason when warranted (Fable is explicit-only with risk:'high' + reason). Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
 
+pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
+    !(provider == "antigravity"
+        && model.is_some_and(crate::account_controls::is_orchestrator_model))
+}
+
 pub fn family(model: &str) -> Option<&'static str> {
     // Signed presets may carry a context suffix such as `opus[1m]`.
     let model = model.split_once('[').map_or(model, |(base, _)| base);
@@ -622,7 +627,11 @@ fn legacy(
         .into_iter()
         .flatten()
         .filter_map(|preset| {
-            let family = family(preset["values"]["model"].as_str()?)?;
+            let model = preset["values"]["model"].as_str()?;
+            if provider == "antigravity" && crate::account_controls::is_orchestrator_model(model) {
+                return None;
+            }
+            let family = family(model)?;
             let rank = order.iter().position(|v| v == family)?;
             // Codex, Claude and Antigravity name the reasoning option apart.
             let effort = preset["values"]["reasoning_effort"]
@@ -1072,6 +1081,7 @@ mod tests {
     #[test]
     fn antigravity_reviews_admit_gemini_neon_hydrogen_and_opus_with_same_model_exclusion() {
         let presets = json!([
+            {"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}},
             {"id":"gemini-neon-high","values":{"model":"gemini-4-neon","thought_level":"high"}},
             {"id":"gemini-neon-xhigh","values":{"model":"gemini-4-neon","thought_level":"xhigh"}},
             {"id":"gemini-hydrogen-xhigh","values":{"model":"gemini-4-hydrogen","thought_level":"xhigh"}},
@@ -1119,6 +1129,20 @@ mod tests {
             review_preset(&routine, &high, Some("claude-sonnet-high")),
             Err("review_model_not_allowed")
         );
+        assert_eq!(
+            review_preset(&routine, &high, Some("orchestrator-neon")),
+            Err("review_model_not_allowed")
+        );
+        let orch_caller = json!([{"id":"model","currentValue":"gemini-pro-orchestrator-neon"}]);
+        assert_eq!(caller_family(Some(&orch_caller)), Some(Some("gemini-neon")));
+        assert!(!managed_call_model_allowed(
+            "antigravity",
+            Some("gemini-pro-orchestrator-neon")
+        ));
+        assert!(managed_call_model_allowed(
+            "antigravity",
+            Some("gemini-4-neon")
+        ));
         let routine_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-ag","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
@@ -1213,6 +1237,7 @@ mod tests {
             Some("sonnet-medium")
         );
         let agy = json!([
+            {"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}},
             {"id":"gemini-neon-high","values":{"model":"gemini-4-neon","thought_level":"high"}},
             {"id":"gemini-hydrogen-xhigh","values":{"model":"gemini-4-hydrogen","thought_level":"xhigh"}},
             {"id":"gemini-hydrogen-high","values":{"model":"gemini-4-hydrogen","thought_level":"high"}},
@@ -1229,6 +1254,10 @@ mod tests {
         let view = analysis_routing_view(&agy, "antigravity");
         assert_eq!(view["automatic"]["preset"], "gemini-hydrogen-high");
         assert_eq!(view["context_ask"]["preset"], "gemini-hydrogen-high");
+        let orch_only =
+            json!([{"id":"orchestrator-neon","values":{"model":"gemini-pro-orchestrator-neon"}}]);
+        assert_eq!(analysis_preset(&orch_only, "antigravity", false), None);
+        assert_eq!(analysis_preset(&orch_only, "antigravity", true), None);
         // Non-reviewer analysis families remain excluded from reviewer families.
         assert_eq!(family("gemini-4-neon"), Some("gemini-neon"));
         assert_eq!(family("gemini-4-hydrogen"), Some("gemini-hydrogen"));

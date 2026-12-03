@@ -1019,7 +1019,7 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Shared,
     writer: &mut W,
     expected: Option<(&str, u64)>,
-    command: CoreCommand,
+    mut command: CoreCommand,
 ) -> Result<SendOutcome> {
     if send_superseded_or_disconnected(shared, expected) {
         return Ok(SendOutcome::Skipped);
@@ -1027,11 +1027,15 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     if let Some(outcome) = confirm_reset_persistence_before_send(shared, expected, &command).await {
         return Ok(outcome);
     }
+    if super::adapt_command_for_peer(shared, &mut command).is_err() {
+        return Ok(SendOutcome::Denied);
+    }
     if matches!(
         command,
         CoreCommand::StopSession { .. }
             | CoreCommand::Cancel { .. }
             | CoreCommand::CancelSubagent { .. }
+            | CoreCommand::CancelAcpTerminal { .. }
             | CoreCommand::QuiesceAccountSession { .. }
     ) {
         if !reserve_for_write(shared, expected, &command) {

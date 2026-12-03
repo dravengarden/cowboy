@@ -1,0 +1,231 @@
+use super::{
+    ClientState, Error, NativeStart, PathBuf, ResumeMethod, SessionConfigOption, SessionId,
+    StartupPhase, fork_session_request, load_session_request, new_session_request,
+    projected_auth_error, resume_session_request, select_resume_method,
+};
+use agent_client_protocol::v1::schema::{AgentCapabilities, Meta, SessionModeState};
+use agent_client_protocol::v2::schema as v2;
+use agent_client_protocol::{Agent, ConnectionTo};
+use std::sync::atomic::Ordering;
+use tokio::sync::watch;
+
+/// The native thread and its initial configuration, shared by the driver.
+pub(super) struct EstablishedSession {
+    pub(super) id: SessionId,
+    pub(super) modes: Option<SessionModeState>,
+    pub(super) config_options: Option<Vec<SessionConfigOption>>,
+    pub(super) meta: Option<Meta>,
+}
+
+pub(super) async fn establish_v1(
+    state: &ClientState,
+    cx: &ConnectionTo<Agent>,
+    start: NativeStart,
+    cwd: PathBuf,
+    provider_id: &str,
+    startup_phase: &watch::Sender<StartupPhase>,
+    capabilities: AgentCapabilities,
+) -> Result<EstablishedSession, Error> {
+    let memory_servers = state.memory.as_ref().map_or_else(Vec::new, |memory| {
+        memory.mcp_servers(capabilities.mcp_capabilities.http)
+    });
+    let auth_error = |can_rebind, error| {
+        projected_auth_error(provider_id, state.service_auth_projected, can_rebind, error)
+    };
+    let session_id = &state.session_id;
+    match start {
+        NativeStart::New => {
+            startup_phase.send_replace(StartupPhase::New);
+            let opened = cx
+                .send_request(new_session_request(provider_id, cwd).mcp_servers(memory_servers))
+                .block_task()
+                .await
+                .map_err(|error| auth_error(true, error))?;
+            state
+                .sink
+                .set_agent_session_id(session_id, opened.session_id.0.to_string());
+            tracing::info!(session = %session_id, acp_id = %opened.session_id.0, "session created");
+            Ok(EstablishedSession {
+                id: opened.session_id,
+                modes: opened.modes,
+                config_options: opened.config_options,
+                meta: opened.meta,
+            })
+        }
+        NativeStart::Fork(fork) => {
+            if capabilities.session_capabilities.fork.is_none() {
+                return Err(Error::invalid_request().data(
+                    "agent does not support session/fork; refusing to start the fork as an empty session",
+                ));
+            }
+            startup_phase.send_replace(StartupPhase::Fork);
+            let opened = cx
+                .send_request(
+                    fork_session_request(provider_id, &fork, cwd).mcp_servers(memory_servers),
+                )
+                .block_task()
+                .await
+                .map_err(|error| auth_error(false, error))?;
+            state
+                .sink
+                .set_forked_agent_session_id(session_id, opened.session_id.0.to_string());
+            tracing::info!(session = %session_id, source_acp_id = %fork.agent_session_id,
+                acp_id = %opened.session_id.0, at_message = fork.message_id.is_some(), "session forked via session/fork");
+            Ok(EstablishedSession {
+                id: opened.session_id,
+                modes: opened.modes,
+                config_options: opened.config_options,
+                meta: opened.meta,
+            })
+        }
+        NativeStart::Resume(id) => {
+            let method = select_resume_method(capabilities.session_capabilities.resume.is_some(), capabilities.load_session)
+                .ok_or_else(|| Error::invalid_request().data("agent supports neither session/resume nor session/load; refusing to replace the existing native thread"))?;
+            let id = SessionId::new(id);
+            match method {
+                ResumeMethod::Resume => {
+                    startup_phase.send_replace(StartupPhase::Resume);
+                    let opened = cx
+                        .send_request(
+                            resume_session_request(provider_id, id.clone(), cwd)
+                                .mcp_servers(memory_servers),
+                        )
+                        .block_task()
+                        .await
+                        .map_err(|error| auth_error(false, error))?;
+                    tracing::info!(session = %session_id, acp_id = %id.0, "session resumed via session/resume");
+                    Ok(EstablishedSession {
+                        id,
+                        modes: opened.modes,
+                        config_options: opened.config_options,
+                        meta: opened.meta,
+                    })
+                }
+                ResumeMethod::Load => {
+                    startup_phase.send_replace(StartupPhase::Load);
+                    // Older agents replay retained history during load. Cowboy
+                    // already owns that transcript.
+                    state.suppress_updates.store(true, Ordering::SeqCst);
+                    let loaded = cx
+                        .send_request(
+                            load_session_request(provider_id, id.clone(), cwd)
+                                .mcp_servers(memory_servers),
+                        )
+                        .block_task()
+                        .await;
+                    state.suppress_updates.store(false, Ordering::SeqCst);
+                    let opened = loaded.map_err(|error| auth_error(false, error))?;
+                    tracing::info!(session = %session_id, acp_id = %id.0, "session resumed via session/load");
+                    Ok(EstablishedSession {
+                        id,
+                        modes: opened.modes,
+                        config_options: opened.config_options,
+                        meta: opened.meta,
+                    })
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Uses the same startup inputs as v1 plus the v2 replay state.
+pub(super) async fn establish_v2(
+    state: &ClientState,
+    cx: &ConnectionTo<Agent>,
+    start: NativeStart,
+    cwd: PathBuf,
+    provider_id: &str,
+    startup_phase: &watch::Sender<StartupPhase>,
+    capabilities: v2::AgentCapabilities,
+    runtime: &super::v2_protocol::Session,
+) -> Result<EstablishedSession, Error> {
+    use super::v2_protocol::{cast, config_options, report_commands};
+
+    let capabilities = capabilities
+        .session
+        .ok_or_else(|| Error::invalid_request().data("ACP v2 agent lacks session capabilities"))?;
+    let mcp_http = capabilities
+        .mcp
+        .as_ref()
+        .is_some_and(|mcp| mcp.http.is_some());
+    let memory_servers = state
+        .memory
+        .as_ref()
+        .map_or_else(Vec::new, |memory| memory.mcp_servers(mcp_http));
+    let auth_error = |can_rebind, error| {
+        projected_auth_error(provider_id, state.service_auth_projected, can_rebind, error)
+    };
+    let (id, config, commands, meta) = match start {
+        NativeStart::New => {
+            startup_phase.send_replace(StartupPhase::New);
+            let request: v2::NewSessionRequest =
+                cast(new_session_request(provider_id, cwd).mcp_servers(memory_servers))?;
+            let response = cx
+                .send_request(request)
+                .block_task()
+                .await
+                .map_err(|error| auth_error(true, error))?;
+            state
+                .sink
+                .set_agent_session_id(&state.session_id, response.session_id.0.to_string());
+            (
+                response.session_id,
+                response.config_options,
+                response.available_commands,
+                response.meta,
+            )
+        }
+        NativeStart::Resume(id) => {
+            startup_phase.send_replace(StartupPhase::Resume);
+            let mut request: v2::ResumeSessionRequest = cast(
+                resume_session_request(provider_id, SessionId::new(id.as_str()), cwd)
+                    .mcp_servers(memory_servers),
+            )?;
+            runtime.begin_resume(&mut request, provider_id);
+            let response = cx
+                .send_request(request)
+                .block_task()
+                .await
+                .map_err(|error| auth_error(false, error))?;
+            runtime.finish_resume(state)?;
+            (
+                v2::SessionId::new(id),
+                response.config_options,
+                response.available_commands,
+                response.meta,
+            )
+        }
+        NativeStart::Fork(fork) => {
+            startup_phase.send_replace(StartupPhase::Fork);
+            if capabilities.fork.is_none() {
+                return Err(
+                    Error::invalid_request().data("ACP v2 agent does not support session/fork")
+                );
+            }
+            let request: v2::ForkSessionRequest =
+                cast(fork_session_request(provider_id, &fork, cwd).mcp_servers(memory_servers))?;
+            let response = cx
+                .send_request(request)
+                .block_task()
+                .await
+                .map_err(|error| auth_error(false, error))?;
+            state
+                .sink
+                .set_forked_agent_session_id(&state.session_id, response.session_id.0.to_string());
+            (
+                response.session_id,
+                response.config_options,
+                response.available_commands,
+                response.meta,
+            )
+        }
+    };
+    runtime.establish(&id);
+    report_commands(state, commands)?;
+    Ok(EstablishedSession {
+        id: SessionId::new(id.0),
+        modes: None,
+        config_options: Some(config_options(config)?),
+        meta: meta.map(cast).transpose()?,
+    })
+}

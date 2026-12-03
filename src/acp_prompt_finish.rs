@@ -6,6 +6,81 @@ use super::{
     echo_prompt_blocks, finish_prompt_state, mpsc, oneshot, projected_auth_error,
 };
 use agent_client_protocol::v1::schema::PromptResponse;
+use agent_client_protocol::v2::schema::{IdleStateUpdate, StopReason as V2Stop};
+
+pub(super) fn settle_v2_response(
+    mut ctx: PromptSettlementContext<'_>,
+    response: Result<IdleStateUpdate, Error>,
+) {
+    use agent_client_protocol::v1::schema::StopReason;
+    let idle = match response {
+        Ok(idle) => idle,
+        Err(error) if error.code == agent_client_protocol::ErrorCode::REQUEST_CANCELLED => {
+            return settle_prompt_response(ctx, Ok(PromptResponse::new(StopReason::Cancelled)));
+        }
+        Err(error) => return settle_prompt_response(ctx, Err(error)),
+    };
+    let usage = idle
+        .usage
+        .and_then(|usage| super::v2_protocol::cast(*usage).ok());
+    let meta = idle
+        .meta
+        .and_then(|meta| super::v2_protocol::cast(meta).ok());
+    let stop = match idle.stop_reason {
+        Some(V2Stop::EndTurn) => StopReason::EndTurn,
+        Some(V2Stop::MaxTokens) => StopReason::MaxTokens,
+        Some(V2Stop::MaxTurnRequests) => StopReason::MaxTurnRequests,
+        Some(V2Stop::Refusal) => StopReason::Refusal,
+        Some(V2Stop::Cancelled) => StopReason::Cancelled,
+        Some(V2Stop::Error(failure)) => {
+            let mut error = failure
+                .error
+                .map_or_else(Error::internal_error, |error| Error::from(*error));
+            if let Some(usage) = usage {
+                error.data = Some(serde_json::json!({"usage": usage, "agent": error.data}));
+            }
+            return settle_prompt_response(ctx, Err(error));
+        }
+        _ => {
+            let observed = PromptResponse::new(StopReason::EndTurn).meta(meta);
+            finish_prompt_state(
+                ctx.state,
+                ctx.prompt,
+                ctx.sink,
+                ctx.sid,
+                &Ok(observed),
+                false,
+                true,
+            );
+            let usage = usage.as_ref().and_then(|usage| {
+                crate::agent_model::TurnUsage::from_acp_for_provider(ctx.provider, usage)
+            });
+            if let Some(completion) = ctx.completion.take() {
+                let _ = completion.send(Err(
+                    "ACP agent did not report why foreground work ended".into()
+                ));
+            }
+            ctx.sink.prompt_completed(ctx.sid, ctx.cmid, "Unknown");
+            ctx.sink
+                .record_prompt_observation(ctx.sid, "Unknown", usage, None);
+            ctx.sink
+                .end_turn(ctx.sid, ctx.prompt_turn_id, usage, "Unknown".into());
+            ctx.state.set_status(Status::Running, None);
+            return;
+        }
+    };
+    settle_prompt_response(ctx, Ok(PromptResponse::new(stop).usage(usage).meta(meta)));
+}
+
+pub(super) fn settle_v2_autonomous(state: &ClientState, idle: &IdleStateUpdate) {
+    if let Some(usage) = idle
+        .meta
+        .as_ref()
+        .and_then(|meta| state.model_usage.lock().record_turn(Some(meta)))
+    {
+        state.sink.set_session_usage(&state.session_id, usage);
+    }
+}
 
 /// Wait until any prior turn's async execution-ledger settlement has emitted
 /// `TurnEnded` so the next turn (or clean recycle exit) cannot race ahead (R4-#4).

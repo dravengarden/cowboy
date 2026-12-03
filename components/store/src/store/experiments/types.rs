@@ -352,14 +352,22 @@ pub fn is_valid_cowboy_mcp_profile(profile: &str) -> bool {
 }
 
 /// Deterministic catalog digest for a Cowboy MCP profile + feature flags.
+/// Uses a typed struct so field order is independent of `serde_json/preserve_order`.
 #[must_use]
 pub fn cowboy_mcp_catalog_digest(profile: &str, features: &BTreeMap<String, bool>) -> String {
-    let payload = json!({
-        "schema": 1,
-        "profile": profile,
-        "features": features,
-    });
-    format!("sha256:{}", sha256_hex(&payload.to_string()))
+    #[derive(Serialize)]
+    struct CatalogDigestPayload<'a> {
+        schema: u8,
+        profile: &'a str,
+        features: &'a BTreeMap<String, bool>,
+    }
+    let payload = serde_json::to_string(&CatalogDigestPayload {
+        schema: 1,
+        profile,
+        features,
+    })
+    .unwrap_or_default();
+    format!("sha256:{}", sha256_hex(&payload))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -987,11 +995,131 @@ pub struct SessionEnrollmentInput {
     pub execution_machine_id: Option<String>,
     pub memory_home_machine_id: Option<String>,
     pub endpoint_readiness: BTreeMap<String, EndpointReadiness>,
+    /// Whether the session's runtime Machine speaks `>= EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION`.
+    /// `None` leaves delivery protocol checking to `endpoint_readiness` (unit tests).
+    pub runtime_supports_experiment_extensions: Option<bool>,
+    /// Whether the session's execution target supports delivering non-baseline
+    /// `cowboy_mcp` profiles (e.g., `Some(false)` for Antigravity / execution-bound
+    /// sessions whose target keeper spawns `cowboy mcp` without experiment overrides).
+    pub execution_target_mcp_profile_supported: Option<bool>,
+    /// Whether the exact serving `cowboy mcp` CLI binary on the target Machine
+    /// has been verified to support non-baseline `cowboy_mcp` profiles.
+    pub cowboy_mcp_shim_verified: Option<bool>,
+    /// Verified semver version of the serving `cowboy mcp` CLI shim when attested.
+    pub serving_shim_version: Option<String>,
     pub debug_pin: Option<DebugPinRequest>,
     pub parent_assignments: Vec<SessionExperimentAssignmentRecord>,
 }
 
+/// Atomic admission outcome for a live session request on one experiment layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionExperimentAdmission {
+    /// No active or fenced arm assignment exists for this session on the layer.
+    Unassigned,
+    /// At least one assigned experiment or row for this session on the layer is safety-fenced.
+    Fenced,
+    /// One unfenced assigned arm is active for this session on the layer.
+    Active(SessionExperimentAssignmentRecord),
+}
+
+/// Whether enrolling a session into `arm` on `layer` requires delivering
+/// `SessionExtensions::experiment` to a protocol-62+ runtime Machine.
+#[must_use]
+pub fn arm_requires_machine_delivery(layer: ExperimentLayer, arm: &ArmSpec) -> bool {
+    match layer {
+        ExperimentLayer::CowboyMcp => {
+            let Some(cfg) = arm.overrides.cowboy_mcp.as_ref() else {
+                return false;
+            };
+            cfg.profile != "v1_current"
+                || !cfg.features.is_empty()
+                || cfg.min_shim_version.as_deref().is_some_and(
+                    cowboy_wire::experiment_wire::is_stricter_than_baseline_shim_version,
+                )
+        }
+        ExperimentLayer::MatrixMcp => arm
+            .overrides
+            .matrix_mcp
+            .as_ref()
+            .is_some_and(|cfg| cfg.surface_id != "legacy_hybrid"),
+        ExperimentLayer::Prompt | ExperimentLayer::CachePolicy | ExperimentLayer::McpPlugin => true,
+    }
+}
+
 impl SessionEnrollmentInput {
+    /// Check whether a specific arm's wire delivery and shim version floors are
+    /// satisfied by this session's runtime context before hashing or pinning.
+    pub fn check_arm_delivery_compatibility(
+        &self,
+        layer: ExperimentLayer,
+        arm: &ArmSpec,
+    ) -> Result<(), &'static str> {
+        let requires_delivery = arm_requires_machine_delivery(layer, arm);
+        if requires_delivery && self.runtime_supports_experiment_extensions == Some(false) {
+            return Err("machine_protocol_upgrade_required");
+        }
+        if layer == ExperimentLayer::CowboyMcp && requires_delivery {
+            if self.execution_target_mcp_profile_supported == Some(false) {
+                return Err("execution_target_mcp_profile_unsupported");
+            }
+            if self.cowboy_mcp_shim_verified == Some(false) {
+                return Err("cowboy_mcp_shim_capability_unverified");
+            }
+        }
+        if layer == ExperimentLayer::CowboyMcp
+            && let Some(min_ver) = arm
+                .overrides
+                .cowboy_mcp
+                .as_ref()
+                .and_then(|cfg| cfg.min_shim_version.as_deref())
+        {
+            let stricter_than_default =
+                cowboy_wire::experiment_wire::is_stricter_than_baseline_shim_version(min_ver);
+            let Some(serving) = self.serving_shim_version.as_deref() else {
+                if stricter_than_default {
+                    return Err("shim_version_unverified");
+                }
+                return Ok(());
+            };
+            let Ok(required) = semver::Version::parse(min_ver) else {
+                return Err("shim_version_upgrade_required");
+            };
+            let Ok(current) = semver::Version::parse(serving) else {
+                return Err("shim_version_upgrade_required");
+            };
+            if current < required {
+                return Err("shim_version_upgrade_required");
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify both delivery compatibility and endpoint readiness for a single arm.
+    pub fn check_arm_readiness(&self, layer: ExperimentLayer, arm: &ArmSpec) -> Result<(), String> {
+        self.check_arm_delivery_compatibility(layer, arm)
+            .map_err(str::to_owned)?;
+        let cap_key = arm_capability_key(layer, &arm.overrides);
+        match self.endpoint_readiness.get(&cap_key) {
+            Some(r) if r.ready => Ok(()),
+            Some(r) => Err(r
+                .reason
+                .clone()
+                .unwrap_or_else(|| "stale_or_missing_readiness".to_owned())),
+            None => Err("stale_or_missing_readiness".to_owned()),
+        }
+    }
+
+    /// Verify delivery compatibility and endpoint readiness across all arms before hashing.
+    pub fn check_spec_readiness(
+        &self,
+        layer: ExperimentLayer,
+        spec: &ExperimentSpec,
+    ) -> Result<(), String> {
+        for arm in &spec.arms {
+            self.check_arm_readiness(layer, arm)?;
+        }
+        Ok(())
+    }
     /// Evaluate whether `meta` satisfies targeting rules of `spec`.
     #[allow(clippy::too_many_arguments)]
     pub fn matches_targeting(

@@ -1,0 +1,479 @@
+use super::*;
+use crate::agent_model::{SessionUsage, Status, TurnUsage};
+use crate::agent_sink::AgentSink;
+use crate::provider::LaunchSpec;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc as blocking;
+use std::time::Duration;
+
+const ADAPTER: &str = r"
+import hashlib, json, os, sys
+from pathlib import Path
+
+scenario = sys.argv[1]
+log = Path('protocol.jsonl')
+replacement = log.exists()
+version = None
+
+def send(**frame):
+    print(json.dumps(dict(jsonrpc='2.0', **frame)), flush=True)
+
+def update(**params):
+    send(method='session/update', params=dict(sessionId='fixture-native', update=params))
+
+def state(activity, **fields):
+    fields.setdefault('background', [])
+    update(sessionUpdate='state_update', state=activity, **fields)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get('method')
+    if method is None:
+        continue
+    params = request.get('params', {})
+    identifier = request.get('id')
+    with log.open('a') as output:
+        output.write(json.dumps(dict(pid=os.getpid(), method=method,
+            version=params.get('protocolVersion'), key=params.get('idempotencyKey'),
+            replay=params.get('replayFrom'), terminal=params.get('terminalId'))) + '\n')
+    if method == 'initialize':
+        version = params['protocolVersion']
+        if version == 1 or scenario == 'lower-version':
+            send(id=identifier, result=dict(protocolVersion=1, agentCapabilities={}))
+        elif scenario in ['explicit-v1', 'only-newer']:
+            supported = [1] if scenario == 'explicit-v1' else [3]
+            send(id=identifier, error=dict(code=-32022, message='incompatible fixture',
+                data=dict(requested=2, supported=supported)))
+        elif scenario == 'malformed':
+            send(id=identifier, result=dict(protocolVersion=2, info=False))
+        else:
+            send(id=identifier, result=dict(protocolVersion=2,
+                info=dict(name='fixture', version='1'), capabilities=dict(session={})))
+    elif method == 'session/new':
+        config = [dict(configId='model', name='Model', type='select', currentValue='fixture',
+            options=[dict(value='fixture', name='Fixture')])]
+        send(id=identifier, result=dict(sessionId='fixture-native',
+            **(dict(configOptions=config) if version == 2 else {})))
+    elif method == 'session/resume':
+        assert replacement and params['sessionId'] == 'fixture-native', params
+        if params.get('replayFrom'):
+            assert scenario in ['lost-ack', 'lost-unconfirmed']
+            assert params['replayFrom']['type'] == 'start'
+            previous = [json.loads(line) for line in log.read_text().splitlines()]
+            key = next(frame['key'] for frame in previous if frame['method'] == 'session/prompt')
+            scoped_key = json.dumps([params['sessionId'], key], separators=(',', ':')).encode()
+            retained_id = 'acp-prompt-v1:' + hashlib.sha256(scoped_key).hexdigest()
+            update(sessionUpdate='user_message_chunk',
+                messageId=retained_id if scenario == 'lost-ack' else 'some-other-insertion',
+                content=dict(type='text', text='fixture'))
+            state('idle', stopReason='cancelled')
+            update(sessionUpdate='replay_complete')
+            state('idle', stopReason='end_turn')
+        else:
+            assert scenario == 'lost-idle'
+            state('idle')
+        send(id=identifier, result={})
+    elif method == 'session/prompt':
+        if version == 1:
+            send(id=identifier, result=dict(stopReason='end_turn'))
+            continue
+        assert params['idempotencyKey'], params
+        assert not replacement
+        state('running')
+        if scenario in ['lost-ack', 'lost-unconfirmed']:
+            sys.exit(0)
+        send(id=identifier, result=dict(messageId='insertion'))
+        if scenario == 'lost-idle':
+            update(sessionUpdate='agent_message_chunk', messageId='answer',
+                content=dict(type='text', text='before disconnect'))
+            sys.exit(0)
+        if scenario == 'sibling-pins':
+            update(sessionUpdate='subagent_update', sessionId='child-b', title='Child B',
+                state=dict(state='idle', background=[dict(type='terminal', terminalId='terminal-b')]))
+            update(sessionUpdate='subagent_update', sessionId='child-a', title='Child A',
+                state=dict(state='idle', background=[]))
+        if scenario == 'cancel-terminal':
+            update(sessionUpdate='terminal_update', terminalId='task-a',
+                capabilities=dict(cancel={}))
+            update(sessionUpdate='terminal_update', terminalId='task-b',
+                capabilities=dict(cancel={}))
+            state('running', background=[
+                dict(type='terminal', terminalId='task-a'),
+                dict(type='terminal', terminalId='task-b')])
+        elif scenario == 'cancel-action':
+            state('requires_action')
+            send(id='fixture-permission', method='session/request_permission', params=dict(
+                sessionId='fixture-native', title='Fixture needs permission',
+                options=[dict(optionId='allow', name='Allow once', kind='allow_once')]))
+        else:
+            state('idle', stopReason='end_turn')
+    elif method == 'terminal/cancel':
+        assert params['sessionId'] == 'fixture-native' and params['terminalId'] == 'task-a'
+        send(id=identifier, result={})
+        state('idle', stopReason='end_turn', background=[dict(type='terminal', terminalId='task-b')])
+    elif method == 'session/cancel':
+        state('idle', stopReason='cancelled')
+        state('idle', stopReason='cancelled')
+";
+
+struct RecordingSink {
+    ready: blocking::Sender<()>,
+    events: blocking::Sender<Event>,
+    ended: Mutex<Vec<(Option<String>, String)>>,
+    pins: Mutex<Vec<Option<u32>>>,
+}
+
+impl AgentSink for RecordingSink {
+    fn set_status(&self, _: &str, status: Status, _: Option<String>) {
+        if status == Status::Running {
+            let _ = self.ready.send(());
+        }
+    }
+
+    fn push(&self, _: &str, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn push_tagged(&self, sid: &str, event: Event, _: Option<String>) {
+        self.push(sid, event);
+    }
+
+    fn end_turn(&self, sid: &str, id: Option<&str>, usage: Option<TurnUsage>, stop_reason: String) {
+        self.ended
+            .lock()
+            .push((id.map(str::to_owned), stop_reason.clone()));
+        self.push(sid, Event::TurnEnd { usage, stop_reason });
+    }
+
+    fn set_config_options(&self, _: &str, _: Value) {}
+    fn set_agent_session_id(&self, _: &str, _: String) {}
+    fn set_session_usage(&self, _: &str, _: SessionUsage) {}
+    fn set_worker_background_pins(&self, _: &str, _: u32, pins: Option<u32>) {
+        self.pins.lock().push(pins);
+    }
+    fn report_worker_tasks(&self, sid: &str, report: crate::runtime_wire::worker_task::Report) {
+        self.push(
+            sid,
+            Event::Update {
+                update: json!({"fixture_report": report}),
+            },
+        );
+    }
+    fn schedule_wakeup(&self, _: &str, _: i64, _: String) {}
+    fn session_is_system(&self, _: &str) -> bool {
+        false
+    }
+    fn broadcast_error(&self, _: Option<String>, _: String) {}
+    fn requeue_prompt(&self, _: &str, _: String, _: Vec<Value>, _: Option<String>) {
+        panic!("unexpected automatic queue replay");
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Observe prompt and control receipts in one fixture loop.
+fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().to_path_buf();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ready_tx, ready_rx) = blocking::channel();
+    let (event_tx, event_rx) = blocking::channel();
+    let sink = Arc::new(RecordingSink {
+        ready: ready_tx,
+        events: event_tx,
+        ended: Mutex::default(),
+        pins: Mutex::default(),
+    });
+    let worker_sink: Arc<dyn AgentSink> = sink.clone();
+    let spec = LaunchSpec {
+        id: "codex".into(),
+        command: "python3".into(),
+        args: vec!["-I".into(), "-c".into(), ADAPTER.into(), scenario.into()],
+        env: HashMap::new(),
+        remove_env: Vec::new(),
+        remove_env_prefixes: Vec::new(),
+        package_remove_env: BTreeSet::new(),
+        package_remove_env_prefixes: BTreeSet::new(),
+    };
+    let worker = std::thread::spawn(move || {
+        let session = format!("sess-v2-fixture-{}", uuid::Uuid::new_v4());
+        super::super::run_agent_with_sink(
+            &spec,
+            &session,
+            path,
+            NativeStart::New,
+            false,
+            rx,
+            &worker_sink,
+        )
+    });
+    if let Some(expected) = expected {
+        ready_rx.recv_timeout(Duration::from_secs(12)).unwrap();
+        tx.send(AgentCommand::TurnPrompt {
+            turn_id: "cowboy-turn".into(),
+            command_id: "worker-prompt-command".into(),
+            acknowledged_uncertain_sequence: None,
+            blocks: vec![v1::ContentBlock::Text(v1::TextContent::new("fixture"))],
+            cmid: Some("fixture-message".into()),
+        })
+        .unwrap();
+        let mut stop_target = None;
+        let mut delivered = false;
+        let mut ended = false;
+        loop {
+            match event_rx.recv_timeout(Duration::from_secs(12)).unwrap() {
+                Event::PermissionRequest { .. } if scenario == "cancel-action" => {
+                    tx.send(AgentCommand::Cancel).unwrap();
+                }
+                Event::Update { update }
+                    if scenario == "cancel-terminal"
+                        && stop_target.is_none()
+                        && update["fixture_report"]["tasks"][0]["task_id"] == "task-a" =>
+                {
+                    let generation = update["fixture_report"]["tasks"][0]["assignment_generation"]
+                        .as_u64()
+                        .unwrap();
+                    let target = crate::runtime_wire::worker_task::TerminalTarget {
+                        worker_epoch: "fixture-worker".into(),
+                        owner: "fixture-native".into(),
+                        terminal_id: "task-a".into(),
+                        assignment_generation: generation,
+                    };
+                    tx.send(AgentCommand::CancelAcpTerminal {
+                        command_id: "expired".into(),
+                        target: crate::runtime_wire::worker_task::TerminalTarget {
+                            assignment_generation: generation + 1,
+                            ..target.clone()
+                        },
+                    })
+                    .unwrap();
+                    stop_target = Some(target);
+                }
+                Event::Update { update } if update["cmid"] == "expired" => {
+                    assert_eq!(update["outcome"], "not_delivered");
+                    tx.send(AgentCommand::CancelAcpTerminal {
+                        command_id: "valid".into(),
+                        target: stop_target.as_ref().unwrap().clone(),
+                    })
+                    .unwrap();
+                }
+                Event::Update { update } if update["cmid"] == "valid" => {
+                    assert_eq!(update["outcome"], "delivered");
+                    delivered = true;
+                    if ended {
+                        break;
+                    }
+                }
+                Event::TurnEnd { stop_reason, .. } => {
+                    assert_eq!(stop_reason, expected);
+                    ended = true;
+                    if scenario != "cancel-terminal" || delivered {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    drop(tx);
+    assert_eq!(worker.join().unwrap(), expected.is_some());
+    if scenario == "sibling-pins" {
+        let pins = sink.pins.lock();
+        assert_eq!(pins.last(), Some(&Some(1)), "{pins:?}");
+    }
+    if let Some(stop) = expected {
+        assert_eq!(
+            &*sink.ended.lock(),
+            &[(Some("cowboy-turn".into()), stop.into())]
+        );
+    } else {
+        assert!(sink.ended.lock().is_empty());
+    }
+    std::fs::read_to_string(work.path().join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn v2_downgrade_uses_a_fresh_process_and_does_not_reuse_initialization() {
+    for scenario in ["lower-version", "explicit-v1"] {
+        let frames = drive(scenario, Some("EndTurn"));
+        assert_eq!(frames[0]["method"], "initialize");
+        assert_eq!(frames[0]["version"], 2);
+        assert_eq!(frames[1]["method"], "initialize");
+        assert_eq!(frames[1]["version"], 1);
+        assert_ne!(frames[0]["pid"], frames[1]["pid"]);
+        assert_eq!(frames[2]["method"], "session/new");
+        assert!(
+            frames[1..]
+                .iter()
+                .all(|frame| frame["pid"] == frames[1]["pid"])
+        );
+    }
+    for scenario in ["malformed", "only-newer"] {
+        let frames = drive(scenario, None);
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(frames[0]["method"], "initialize");
+    }
+}
+
+#[test]
+fn v2_resume_reconciles_retained_insertion_without_replaying_the_prompt() {
+    for (scenario, reason) in [
+        ("lost-idle", "Unknown"),
+        ("lost-ack", "EndTurn"),
+        ("lost-unconfirmed", "Unknown"),
+    ] {
+        let frames = drive(scenario, Some(reason));
+        let prompts: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/prompt")
+            .collect();
+        assert_eq!(prompts.len(), 1, "{frames:?}");
+        assert_eq!(
+            prompts[0]["key"],
+            prompt_key("worker-prompt-command").as_str()
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["method"] == "session/new")
+                .count(),
+            1
+        );
+        let resumes: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/resume")
+            .collect();
+        assert_eq!(resumes.len(), 1, "{frames:?}");
+        assert_eq!(
+            resumes[0]["replay"]["type"] == "start",
+            scenario != "lost-idle"
+        );
+    }
+}
+
+#[test]
+fn v2_cancel_settles_once_when_foreground_requires_action() {
+    let frames = drive("cancel-action", Some("Cancelled"));
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["method"] == "session/cancel")
+    );
+}
+
+#[test]
+fn v2_terminal_stop_checks_assignment_and_leaves_foreground_and_sibling_running() {
+    let frames = drive("cancel-terminal", Some("EndTurn"));
+    let methods: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "terminal/cancel" || frame["method"] == "session/cancel")
+        .collect();
+    assert_eq!(methods.len(), 1, "{frames:?}");
+    assert_eq!(methods[0]["method"], "terminal/cancel");
+    assert_eq!(methods[0]["terminal"], "task-a");
+}
+
+#[test]
+fn v2_empty_background_from_one_child_leaves_the_other_pinned() {
+    drive("sibling-pins", Some("EndTurn"));
+}
+
+#[test]
+fn v2_native_terminal_updates_are_valid_v1_tool_frames() {
+    let mut projection = updates::Projection::default();
+    let mut convert = |update| {
+        let update = cast::<schema::SessionUpdate>(update).unwrap();
+        let projected = projection.normalize("native", update);
+        for frame in &projected {
+            assert!(cast::<v1::SessionUpdate>(frame).is_ok(), "{frame}");
+        }
+        projected
+    };
+    let announced = convert(
+        json!({"sessionUpdate":"terminal_update", "terminalId":"terminal-a", "command":"printf hi"}),
+    );
+    assert_eq!(announced[0]["sessionUpdate"], "tool_call");
+    let output = convert(
+        json!({"sessionUpdate":"terminal_output_chunk", "terminalId":"terminal-a", "data":"aGk="}),
+    );
+    assert_eq!(output[0]["_meta"]["terminal_output_delta"]["data"], "hi");
+    let ended = convert(
+        json!({"sessionUpdate":"terminal_update", "terminalId":"terminal-a", "exitStatus":{"exitCode":0}}),
+    );
+    assert_eq!(ended[0]["status"], "completed");
+    assert_eq!(ended[0]["toolCallId"], announced[0]["toolCallId"]);
+}
+
+fn pending() -> ForegroundRuns {
+    let mut tracker = ForegroundRuns::default();
+    tracker
+        .start_prompt(OpenRun::prompt(
+            "turn-1".into(),
+            prompt_key("persisted-command"),
+        ))
+        .unwrap();
+    tracker
+}
+
+fn complete(tracker: &mut ForegroundRuns) -> Option<schema::IdleStateUpdate> {
+    tracker.open().and_then(OpenRun::take_settlement)
+}
+
+#[test]
+fn requires_action_can_settle_before_the_insertion_reply() {
+    let mut tracker = pending();
+    tracker.observe(schema::StateUpdate::Running(
+        schema::RunningStateUpdate::new(),
+    ));
+    tracker.observe(schema::StateUpdate::RequiresAction(
+        schema::RequiresActionStateUpdate::new(),
+    ));
+    let idle = schema::IdleStateUpdate::new().stop_reason(schema::StopReason::Cancelled);
+    tracker.observe(schema::StateUpdate::Idle(idle.clone()));
+    assert!(complete(&mut tracker).is_none());
+    tracker.accepted("turn-1", schema::MessageId::new("inserted-message"));
+    assert_eq!(complete(&mut tracker), Some(idle.clone()));
+    tracker.observe(schema::StateUpdate::Idle(idle));
+    assert!(complete(&mut tracker).is_none());
+}
+
+#[test]
+fn current_resume_snapshot_settles_an_open_run_and_historical_usage_does_not() {
+    let mut tracker = pending();
+    tracker.accepted("turn-1", schema::MessageId::new("inserted-message"));
+    tracker.observe(schema::StateUpdate::Running(
+        schema::RunningStateUpdate::new(),
+    ));
+    tracker.disconnected();
+    tracker.begin_resume(Some(schema::MessageId::new("inserted-message")));
+    tracker.observe(schema::StateUpdate::Idle(
+        schema::IdleStateUpdate::new().stop_reason(schema::StopReason::EndTurn),
+    ));
+    assert!(complete(&mut tracker).is_none());
+    assert!(tracker.capture_replay(
+        true,
+        &schema::SessionUpdate::ReplayComplete(schema::ReplayComplete::new()),
+    ));
+    tracker.observe(schema::StateUpdate::Idle(schema::IdleStateUpdate::new()));
+    assert!(tracker.finish_resume());
+    assert!(complete(&mut tracker).unwrap().stop_reason.is_none());
+    assert!(complete(&mut tracker).is_none());
+}
+
+#[test]
+fn unsupported_version_requires_v1_in_typed_error_evidence() {
+    let mismatch = |data| Error::new(-32022, "unsupported version").data(data);
+    assert!(permits_v1_retry(&mismatch(
+        json!({"requested": 2, "supported": [1]})
+    )));
+    for data in [
+        json!({"requested": 2, "supported": [3]}),
+        json!({"supported": [1]}),
+        json!({"requested": 2, "supported": "1"}),
+    ] {
+        assert!(!permits_v1_retry(&mismatch(data)));
+    }
+    assert!(!permits_v1_retry(&Error::parse_error()));
+}

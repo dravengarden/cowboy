@@ -104,6 +104,7 @@ pub(super) async fn record_event(
                     entity_type: EntityType::Subagent,
                     task_id: owner.into(),
                     assignment_generation: update["assignmentGeneration"].as_u64(),
+                    can_cancel_terminal: false,
                     status,
                     title: update["title"]
                         .as_str()

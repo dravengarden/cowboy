@@ -45,6 +45,7 @@ mod post_edit;
 mod readmission;
 mod recycle;
 mod systemd_exit;
+mod task_controls;
 mod worker_environment;
 mod worker_launch;
 pub(crate) mod wrap_up;
@@ -1396,7 +1397,7 @@ impl Broker {
             wrap_up::backfill_departing_launch(self, &mut worker);
             worker.incarnation = self.reported_lineage(&worker.session_id);
             self.sanitize_snapshot_for_controller_protocols(&mut worker, outer, protocol);
-            self.send_snapshot_ordered_with_crashed_drain(tx, worker);
+            self.send_snapshot_ordered_with_crashed_drain(tx, worker, outer);
             return;
         }
         if let Frame::WorkerEvent {
@@ -3696,6 +3697,7 @@ fn worker_command_id(command: &WorkerCommand) -> Option<&str> {
         | WorkerCommand::Prompt { command_id, .. }
         | WorkerCommand::Cancel { command_id }
         | WorkerCommand::CancelSubagent { command_id, .. }
+        | WorkerCommand::CancelAcpTerminal { command_id, .. }
         | WorkerCommand::Permission { command_id, .. }
         | WorkerCommand::SetConfigOption { command_id, .. }
         | WorkerCommand::Stop { command_id } => Some(command_id),
@@ -4487,34 +4489,23 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             session_id,
             command_id,
             subagent_session_id,
-        } => {
-            // Never queue it for a later worker: the subagent belongs to the
-            // live ACP connection, and an older worker cannot decode it.
-            let tx = broker
-                .workers
-                .lock()
-                .get(&session_id)
-                .filter(|worker| worker.snapshot.supports_subagent_cancel)
-                .map(|worker| worker.tx.clone());
-            let sent = tx.is_some_and(|tx| {
-                tx.send(Frame::WorkerCommand {
-                    session_id: session_id.clone(),
-                    command: WorkerCommand::CancelSubagent {
-                        command_id: command_id.clone(),
-                        subagent_session_id,
-                    },
-                })
-                .is_ok()
-            });
-            if !sent {
-                broker.send_controller(Frame::CommandAck {
-                    session_id,
-                    command_id,
-                    accepted: false,
-                    reason: Some("this worker cannot stop a single subagent".into()),
-                });
-            }
-        }
+        } => task_controls::stop(
+            broker,
+            session_id,
+            WorkerCommand::CancelSubagent {
+                command_id,
+                subagent_session_id,
+            },
+        ),
+        CoreCommand::CancelAcpTerminal {
+            session_id,
+            command_id,
+            target,
+        } => task_controls::stop(
+            broker,
+            session_id,
+            WorkerCommand::CancelAcpTerminal { command_id, target },
+        ),
         CoreCommand::WrapUpHint { .. } => {}
         CoreCommand::Permission {
             session_id,
@@ -7355,6 +7346,74 @@ mod tests {
             WorkerCommand::CancelSubagent {
                 command_id: "new".into(),
                 subagent_session_id: "child".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_stop_routes_only_to_the_exact_worker_with_a_compatible_protocol() {
+        let (broker, _launch, mut worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
+        broker.install_controller(controller_tx);
+        while worker_rx.try_recv().is_ok() {}
+        let mut target = crate::runtime_wire::worker_task::TerminalTarget {
+            worker_epoch: "old".into(),
+            owner: "native".into(),
+            terminal_id: "terminal".into(),
+            assignment_generation: 8,
+        };
+        let stop = |id: &str, target: &crate::runtime_wire::worker_task::TerminalTarget| {
+            CoreCommand::CancelAcpTerminal {
+                session_id: "sess-1".into(),
+                command_id: id.into(),
+                target: target.clone(),
+            }
+        };
+        let protocol = crate::runtime_wire::ACP_TERMINAL_CANCEL_PROTOCOL_VERSION;
+        {
+            let mut workers = broker.workers.lock();
+            let worker = workers.get_mut("sess-1").unwrap();
+            worker.welcomed = true;
+            worker.negotiated_protocol = protocol;
+        }
+        handle_core_command(&broker, stop("old-epoch", &target)).await;
+        let Some(Frame::CommandAck {
+            accepted: false, ..
+        }) = controller_rx.recv().await
+        else {
+            panic!("stale worker must be refused");
+        };
+        assert!(worker_rx.try_recv().is_err());
+        {
+            let mut workers = broker.workers.lock();
+            let worker = workers.get_mut("sess-1").unwrap();
+            target.worker_epoch.clone_from(&worker.epoch);
+            worker.negotiated_protocol = protocol - 1;
+        }
+        handle_core_command(&broker, stop("old-protocol", &target)).await;
+        let Some(Frame::CommandAck {
+            accepted: false, ..
+        }) = controller_rx.recv().await
+        else {
+            panic!("retained worker protocol must be refused");
+        };
+        assert!(worker_rx.try_recv().is_err());
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-1")
+            .unwrap()
+            .negotiated_protocol = protocol;
+        handle_core_command(&broker, stop("current", &target)).await;
+        assert_eq!(
+            worker_rx.try_recv().expect("worker command"),
+            Frame::WorkerCommand {
+                session_id: "sess-1".into(),
+                command: WorkerCommand::CancelAcpTerminal {
+                    command_id: "current".into(),
+                    target,
+                },
             }
         );
     }

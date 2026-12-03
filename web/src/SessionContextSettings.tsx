@@ -38,7 +38,7 @@ import {
   type ForkPointSelection,
   requestComposerFocus,
 } from "./sessionSettingsOpen";
-import { useTargetPreset } from "./newSessionPreset";
+import { installationPresetsForAccount, useTargetPreset } from "./newSessionPreset";
 
 /** Three questions, one place each. How this agent runs lives in the Agent
  *  block above. Here: what the next message can read (Link sessions), and
@@ -329,7 +329,7 @@ function NewSessionForm({
   const desktop = useSurfaceProfile().kind === "desktop";
   const unresolved =
     observed.delivery?.state === "preparing" || observed.delivery?.state === "unknown";
-  const presets = placement.installation?.entry.manifest.configuration.presets ?? [];
+  const presets = installationPresetsForAccount(provider, placement.installation, subscription.data, subscription.value);
   const [preset, setPreset] = useTargetPreset(snapshot.next_agent, provider, session.provider, presets);
   const validPreset = !preset || presets.some((entry) => `${provider}/${entry.id}` === preset);
   const sourceAccount = session.provider_account_id || "default";

@@ -1298,6 +1298,13 @@ pub fn presets_on(
                     .configuration
                     .presets
                     .iter()
+                    .filter(|preset| {
+                        !(agent == "antigravity"
+                            && preset
+                                .values
+                                .get("model")
+                                .is_some_and(|m| crate::account_controls::is_orchestrator_model(m)))
+                    })
                     .map(|preset| json!({
                         "id": preset.id, "name": preset.name, "detail": preset.detail,
                         "is_default": preset.is_default, "values": preset.values,

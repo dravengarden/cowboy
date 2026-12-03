@@ -3,8 +3,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../tools/test-assert.ts";
 import {
-  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, acknowledgementTarget, acknowledgeUncertainEffect, controlActions, controlRequest, logoutStatus,
-  pickerUnavailableReason, postAccountControl, quotaGroup, rateLimitScope, sessionParkedReason, sessionPlanKey, signInObservation, validAccountControls, withoutNamedOnly,
+  type AccountControl, accountPlanLabel, accountStateBadge, accountUsageSummary, acknowledgementTarget, acknowledgeUncertainEffect, anyOrchestratorPresetAccepted, controlActions, controlRequest, isOrchestratorModel, logoutStatus,
+  orchestratorPresetAccepted, pickerUnavailableReason, postAccountControl, quotaGroup, rateLimitScope, sessionParkedReason, sessionPlanKey, signInObservation, validAccountControls, withoutNamedOnly,
 } from "./accountControls";
 import { AccountControlsPanel } from "./AccountControlsPanel";
 import { UncertainEffectAcknowledge } from "./SessionAccountControl";
@@ -351,4 +351,38 @@ test("Phase 3B: named Claude account controls omit Antigravity notice, admission
   assertStringIncludes(blockedMarkup, "Unblock");
   assert(!blockedMarkup.includes("Sign out…"));
   assert(!blockedMarkup.includes("personal Google account"));
+});
+
+test("orchestratorPresetAccepted and anyOrchestratorPresetAccepted fail closed unless account grant matches generation", () => {
+  const granted = control({ orchestrator_accepted_generations: ["0.2.61@sha256:abcd"] });
+  const ungranted = control({ account_id: OTHER, orchestrator_accepted_generations: [] });
+  const data = {
+    named_only_providers: ["antigravity"],
+    account_controls: { loaded: true, accounts: [granted, ungranted] },
+  };
+  assertEquals(validAccountControls(data.account_controls), true);
+  assertEquals(isOrchestratorModel("gemini-pro-orchestrator-neon"), true);
+  assertEquals(isOrchestratorModel("gemini-4-neon"), false);
+  assertEquals(orchestratorPresetAccepted(data, ACCOUNT, "0.2.61", "sha256:abcd"), true);
+  assertEquals(orchestratorPresetAccepted(data, ACCOUNT, "0.2.61", "sha256:other"), false);
+  assertEquals(orchestratorPresetAccepted(data, OTHER, "0.2.61", "sha256:abcd"), false);
+  assertEquals(
+    orchestratorPresetAccepted(
+      { ...data, account_controls: { ...data.account_controls, loaded: false } },
+      ACCOUNT,
+      "0.2.61",
+      "sha256:abcd",
+    ),
+    false,
+  );
+  assertEquals(anyOrchestratorPresetAccepted(data, "0.2.61", "sha256:abcd"), true);
+  assertEquals(anyOrchestratorPresetAccepted(data, "0.2.62", "sha256:abcd"), false);
+  assertEquals(
+    anyOrchestratorPresetAccepted(
+      { named_only_providers: ["antigravity"], account_controls: { loaded: true, accounts: [control({ admitted: false, orchestrator_accepted_generations: ["0.2.61@sha256:abcd"] })] } },
+      "0.2.61",
+      "sha256:abcd",
+    ),
+    false,
+  );
 });

@@ -1,0 +1,901 @@
+//! ACP v2 negotiation and foreground accounting. A prompt acknowledgment is
+//! evidence of insertion. The session's foreground state settles the run.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use agent_client_protocol::RequestCancellationHandle;
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema as v1;
+use agent_client_protocol::v2::{self, InitializeOutcome, schema};
+use agent_client_protocol::{
+    Agent, Client, ConnectTo, ConnectionTo, Error, SelectedInitializeResponse,
+};
+use parking_lot::Mutex;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::{
+    ActivePrompt, AgentCommand, ClientState, Event, NativeStart, SessionProtocol, StartupPhase,
+    prompt_finish, requests,
+};
+
+#[path = "acp_v2/oneshot.rs"]
+pub(super) mod oneshot_cli;
+#[path = "acp_v2/terminals.rs"]
+mod terminals;
+#[path = "acp_v2/updates.rs"]
+mod updates;
+pub(super) use updates::{config_options, report_commands};
+
+#[derive(Debug)]
+pub(super) struct UseFreshV1;
+
+impl std::fmt::Display for UseFreshV1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("agent selected ACP v1")
+    }
+}
+
+impl std::error::Error for UseFreshV1 {}
+
+#[derive(Debug)]
+pub(super) struct ResumeOpenRun;
+
+impl std::fmt::Display for ResumeOpenRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ACP v2 transport closed during foreground work")
+    }
+}
+
+impl std::error::Error for ResumeOpenRun {}
+
+pub(super) fn offer_for(
+    spec: &crate::provider::LaunchSpec,
+    sink: &Arc<dyn crate::agent_sink::AgentSink>,
+    session_id: &str,
+) -> bool {
+    spec.id == "codex"
+        && (!sink.session_is_managed_read_only(session_id)
+            || spec
+                .args
+                .iter()
+                .any(|arg| arg == "--cowboy-managed-profile=read-only-v1"))
+}
+
+#[allow(clippy::too_many_arguments)] // A complete, protocol-specific connection attempt.
+pub(super) async fn connect(
+    transport: impl ConnectTo<Client>,
+    state: &Arc<ClientState>,
+    start: NativeStart,
+    cwd: PathBuf,
+    commands: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    phase: &watch::Sender<StartupPhase>,
+    runtime: Arc<Session>,
+    downgrade: &AtomicBool,
+) -> Result<(), Error> {
+    let updates = Arc::clone(&runtime);
+    let notification_state = Arc::clone(state);
+    let permission_state = Arc::clone(state);
+    let elicitation_state = Arc::clone(state);
+    let completion_state = Arc::clone(state);
+    Client
+        .v2()
+        .name("cowboy")
+        .on_receive_notification(
+            async move |update: schema::UpdateSessionNotification, _: v2::ConnectionTo<Agent>| {
+                updates.notification(&notification_state, update);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |update: schema::CompleteElicitationNotification,
+                        _: v2::ConnectionTo<Agent>| {
+                super::complete_url_elicitation(
+                    &completion_state,
+                    update.elicitation_id.0.as_ref(),
+                );
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: schema::RequestPermissionRequest,
+                        responder,
+                        cx: v2::ConnectionTo<Agent>| {
+                let id = serde_json::to_string(responder.id())
+                    .unwrap_or_else(|_| responder.id().to_string());
+                let request = permission_request(request, &id)?;
+                requests::permission(
+                    &permission_state,
+                    &request,
+                    id,
+                    responder.cancellation(),
+                    &cx.into_raw(),
+                    move |result| match result.and_then(cast) {
+                        Ok(value) => responder.respond(value),
+                        Err(error) => responder.respond_with_error(error),
+                    },
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: schema::CreateElicitationRequest,
+                        responder,
+                        cx: v2::ConnectionTo<Agent>| {
+                let id = serde_json::to_string(responder.id())
+                    .unwrap_or_else(|_| responder.id().to_string());
+                requests::elicitation(
+                    &elicitation_state,
+                    &cast(request)?,
+                    id,
+                    responder.cancellation(),
+                    &cx.into_raw(),
+                    move |result| match result.and_then(cast) {
+                        Ok(value) => responder.respond(value),
+                        Err(error) => responder.respond_with_error(error),
+                    },
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(transport, async move |cx: v2::ConnectionTo<Agent>| {
+            let initialize = initialize(&cx).await.map_err(|error| {
+                super::projected_auth_error(
+                    &state.provider_id,
+                    state.service_auth_projected,
+                    !start.has_history(),
+                    error,
+                )
+            })?;
+            let Some(init) = initialize else {
+                downgrade.store(true, Ordering::Release);
+                return Ok(());
+            };
+            let eof = cx.clone();
+            let transport = Arc::clone(&runtime);
+            tokio::select! {
+                biased;
+                result = super::run_session(
+                    state, cx.into_raw(), start, cwd, commands, &state.provider_id,
+                    phase, SessionProtocol::V2(init, runtime),
+                ) => result,
+                () = eof.incoming_closed() => {
+                    transport.transport_closed.store(true, Ordering::Release);
+                    Err(Error::new(-32603, "ACP v2 transport closed"))
+                }
+            }
+        })
+        .await
+}
+
+fn permission_request(
+    request: schema::RequestPermissionRequest,
+    request_id: &str,
+) -> Result<v1::RequestPermissionRequest, Error> {
+    let subject: Value = cast(request.subject)?;
+    let mut tool = subject.get("toolCall").cloned().unwrap_or_else(|| {
+        json!({
+            "toolCallId": subject.get("toolCallId").cloned().unwrap_or_else(|| json!(request_id)),
+        })
+    });
+    tool["title"] = json!(request.title);
+    if let Some(description) = request.description {
+        tool["description"] = json!(description);
+    }
+    cast(json!({ "sessionId": request.session_id, "toolCall": tool, "options": request.options }))
+}
+
+// A v1 offer uses a new process and a v1 SDK connection. In particular the
+// v2 connection stays uninitialized after LowerVersion.
+pub(super) async fn initialize(
+    connection: &v2::ConnectionTo<Agent>,
+) -> Result<Option<Box<schema::InitializeResponse>>, Error> {
+    let request = schema::InitializeRequest::new(
+        ProtocolVersion::V2,
+        schema::Implementation::new("cowboy", env!("CARGO_PKG_VERSION")),
+    )
+    .capabilities(
+        schema::ClientCapabilities::new().elicitation(
+            schema::ElicitationCapabilities::new()
+                .form(schema::ElicitationFormCapabilities::new())
+                .url(schema::ElicitationUrlCapabilities::new()),
+        ),
+    )
+    .meta(crate::acp_wrap_up::clean_recycle_initialize_meta());
+    match connection.send_initialize(request).block_task().await {
+        Ok(InitializeOutcome::Initialized(response)) => Ok(Some(response)),
+        Ok(InitializeOutcome::LowerVersion(mismatch))
+            if matches!(mismatch.response, SelectedInitializeResponse::V1(_)) =>
+        {
+            Ok(None)
+        }
+        Ok(_) => Err(Error::invalid_request().data("Unsupported ACP initialization response")),
+        Err(error) if permits_v1_retry(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn permits_v1_retry(error: &Error) -> bool {
+    error.code == schema::ErrorCode::UnsupportedProtocolVersion
+        && error
+            .data
+            .as_ref()
+            .and_then(|data| {
+                serde_json::from_value::<schema::UnsupportedProtocolVersionErrorData>(data.clone())
+                    .ok()
+            })
+            .is_some_and(|data| {
+                data.requested == ProtocolVersion::V2
+                    && data.supported.contains(&ProtocolVersion::V1)
+            })
+}
+
+/// Use the Controller's durable prompt command identity. Resubmitting an
+/// ambiguous protocol request uses the exact same key after process restart.
+pub(super) fn prompt_key(command_id: &str) -> schema::IdempotencyKey {
+    let digest = Sha256::digest(command_id.as_bytes());
+    schema::IdempotencyKey::new(format!("cowboy:{digest:x}")).expect("fixed length ACP key")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Foreground {
+    #[default]
+    Unknown,
+    Idle,
+    Running,
+    RequiresAction,
+}
+
+impl Foreground {
+    fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::RequiresAction)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Sending,
+    Accepted(schema::MessageId),
+    Ambiguous,
+    Unconfirmed,
+}
+
+#[derive(Debug)]
+pub(super) struct OpenRun {
+    id: String,
+    prompt_key: Option<schema::IdempotencyKey>,
+    delivery: Option<Delivery>,
+    settlement: Option<schema::IdleStateUpdate>,
+    settled: bool,
+    observed_active: bool,
+    cancelled: bool,
+}
+
+impl OpenRun {
+    pub(super) fn prompt(id: String, key: schema::IdempotencyKey) -> Self {
+        Self {
+            id,
+            prompt_key: Some(key),
+            delivery: Some(Delivery::Sending),
+            settlement: None,
+            settled: false,
+            observed_active: false,
+            cancelled: false,
+        }
+    }
+
+    fn autonomous(id: String) -> Self {
+        Self {
+            id,
+            prompt_key: None,
+            delivery: None,
+            settlement: None,
+            settled: false,
+            observed_active: true,
+            cancelled: false,
+        }
+    }
+
+    pub(super) fn take_settlement(&mut self) -> Option<schema::IdleStateUpdate> {
+        // A very short turn can be idle before the insertion reply arrives.
+        if !self.cancelled
+            && self
+                .delivery
+                .as_ref()
+                .is_some_and(|delivery| matches!(delivery, Delivery::Sending | Delivery::Ambiguous))
+        {
+            return None;
+        }
+        let mut settlement = self.settlement.take()?;
+        if self.delivery == Some(Delivery::Unconfirmed) {
+            // The session settled, but its outcome and usage cannot be attributed
+            // to a particular message when the insertion could not be verified.
+            settlement.stop_reason = None;
+            settlement.usage = None;
+        }
+        self.settled = true;
+        Some(settlement)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ForegroundRuns {
+    foreground: Foreground,
+    run: Option<OpenRun>,
+    // Updates between the resume request and its response can carry a current
+    // snapshot. The replay marker excludes foreground history from settlement.
+    resuming: Option<Resume>,
+    awaiting_current_snapshot: bool,
+}
+
+#[derive(Default)]
+struct Resume {
+    latest: Option<schema::StateUpdate>,
+    replaying_history: bool,
+    retained_prompt: Option<RetainedPrompt>,
+}
+
+struct RetainedPrompt {
+    message_id: schema::MessageId,
+    found: bool,
+}
+
+impl ForegroundRuns {
+    pub(super) fn start_prompt(&mut self, run: OpenRun) -> Result<(), Error> {
+        if self.run.as_ref().is_some_and(|run| !run.settled) {
+            return Err(Error::invalid_request().data("ACP foreground run is already open"));
+        }
+        self.run = Some(run);
+        Ok(())
+    }
+
+    pub(super) fn accepted(&mut self, run_id: &str, message_id: schema::MessageId) {
+        if let Some(run) = &mut self.run
+            && run.id == run_id
+            && !run.settled
+        {
+            run.delivery = Some(Delivery::Accepted(message_id));
+        }
+    }
+
+    pub(super) fn disconnected(&mut self) {
+        self.foreground = Foreground::Unknown;
+        self.resuming = None;
+        self.awaiting_current_snapshot = true;
+        if let Some(run) = &mut self.run
+            && run.delivery == Some(Delivery::Sending)
+        {
+            run.delivery = Some(Delivery::Ambiguous);
+        }
+    }
+
+    fn begin_resume(&mut self, retained_id: Option<schema::MessageId>) {
+        self.awaiting_current_snapshot = true;
+        self.resuming = Some(Resume {
+            replaying_history: retained_id.is_some(),
+            retained_prompt: retained_id.map(|message_id| RetainedPrompt {
+                message_id,
+                found: false,
+            }),
+            latest: None,
+        });
+    }
+
+    fn capture_replay(&mut self, root: bool, update: &schema::SessionUpdate) -> bool {
+        let Some(resuming) = self
+            .resuming
+            .as_mut()
+            .filter(|resume| resume.replaying_history)
+        else {
+            return false;
+        };
+        if root {
+            match update {
+                schema::SessionUpdate::ReplayComplete(_) => resuming.replaying_history = false,
+                schema::SessionUpdate::UserMessage(message) => {
+                    if let Some(receipt) = &mut resuming.retained_prompt {
+                        receipt.found |= message.message_id == receipt.message_id;
+                    }
+                }
+                schema::SessionUpdate::UserMessageChunk(chunk) => {
+                    if let Some(receipt) = &mut resuming.retained_prompt {
+                        receipt.found |= chunk.message_id == receipt.message_id;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn finish_resume(&mut self) -> bool {
+        let Some(Resume {
+            latest: Some(snapshot),
+            retained_prompt,
+            ..
+        }) = self.resuming.take()
+        else {
+            return false;
+        };
+        if let Some(run) = self.open()
+            && matches!(run.delivery, Some(Delivery::Sending | Delivery::Ambiguous))
+        {
+            // An equal idempotency key alone does not prove retention across
+            // adapter processes. Use the persisted message as the receipt.
+            run.delivery = Some(match retained_prompt {
+                Some(receipt) if receipt.found => Delivery::Accepted(receipt.message_id),
+                _ => Delivery::Unconfirmed,
+            });
+        }
+        self.observe(snapshot);
+        true
+    }
+
+    pub(super) fn observe(&mut self, update: schema::StateUpdate) {
+        if let Some(resuming) = &mut self.resuming {
+            if !resuming.replaying_history {
+                resuming.latest = Some(update);
+            }
+            return;
+        }
+        let next = match &update {
+            schema::StateUpdate::Idle(_) => Foreground::Idle,
+            schema::StateUpdate::Running(_) => Foreground::Running,
+            schema::StateUpdate::RequiresAction(_) => Foreground::RequiresAction,
+            _ => Foreground::Unknown,
+        };
+        self.foreground = next;
+        let current_snapshot = next != Foreground::Unknown && self.awaiting_current_snapshot;
+        if current_snapshot {
+            self.awaiting_current_snapshot = false;
+        }
+        if next.is_active() {
+            if self.run.as_ref().is_none_or(|run| run.settled) {
+                self.run = Some(OpenRun::autonomous(format!(
+                    "native-{}",
+                    uuid::Uuid::new_v4()
+                )));
+            }
+            if let Some(run) = &mut self.run {
+                run.observed_active = true;
+            }
+        } else if let schema::StateUpdate::Idle(idle) = update
+            && let Some(run) = &mut self.run
+            && !run.settled
+            && run.settlement.is_none()
+            && (run.observed_active || current_snapshot)
+        {
+            run.settlement = Some(idle);
+        }
+    }
+
+    pub(super) fn open(&mut self) -> Option<&mut OpenRun> {
+        self.run.as_mut().filter(|run| !run.settled)
+    }
+}
+
+pub(super) fn cast<T: DeserializeOwned>(source: impl Serialize) -> Result<T, Error> {
+    let data = serde_json::to_value(source)
+        .map_err(|error| Error::internal_error().data(error.to_string()))?;
+    serde_json::from_value(data).map_err(|error| Error::invalid_params().data(error.to_string()))
+}
+
+pub(super) async fn set_config(
+    cx: &ConnectionTo<Agent>,
+    request: v1::SetSessionConfigOptionRequest,
+) -> Result<v1::SetSessionConfigOptionResponse, Error> {
+    if cx.protocol_version() != Some(ProtocolVersion::V2) {
+        return cx.send_request(request).block_task().await;
+    }
+    let mut params = serde_json::to_value(request)
+        .map_err(|error| Error::invalid_params().data(error.to_string()))?;
+    if params["value"].is_string() {
+        params["type"] = json!("id");
+    }
+    let request: schema::SetSessionConfigOptionRequest = cast(params)?;
+    let reply = cx.send_request(request).block_task().await?;
+    let mut projected =
+        v1::SetSessionConfigOptionResponse::new(config_options(reply.config_options)?);
+    projected.meta = reply.meta.map(cast).transpose()?;
+    Ok(projected)
+}
+
+#[derive(Default)]
+pub(super) struct Session {
+    native_id: Mutex<Option<schema::SessionId>>,
+    foreground: Mutex<ForegroundRuns>,
+    progress: watch::Sender<u64>,
+    projection: Mutex<updates::Projection>,
+    terminals: Mutex<terminals::Assignments>,
+    pending: Mutex<Option<PendingPrompt>>,
+    transport_closed: AtomicBool,
+}
+
+pub(super) fn local_transport_loss(error: &Error) -> bool {
+    agent_client_protocol::is_incoming_transport_closed(error)
+        || agent_client_protocol::is_connection_terminated(error)
+}
+
+pub(super) type Prompt =
+    Pin<Box<dyn Future<Output = Result<schema::IdleStateUpdate, Error>> + Send>>;
+
+pub(super) struct PendingPrompt {
+    pub(super) run_id: String,
+    pub(super) command_id: String,
+    pub(super) turn_id: Option<String>,
+    pub(super) cmid: Option<String>,
+    pub(super) prompt: Arc<ActivePrompt>,
+    pub(super) completion: Option<oneshot::Sender<Result<String, String>>>,
+}
+
+impl Session {
+    pub(super) fn establish(&self, id: &schema::SessionId) {
+        *self.native_id.lock() = Some(id.clone());
+    }
+
+    pub(super) fn begin_resume(&self, request: &mut schema::ResumeSessionRequest, provider: &str) {
+        self.establish(&request.session_id);
+        let mut foreground = self.foreground.lock();
+        let retained_id = foreground
+            .open()
+            .filter(|run| provider == "codex" && run.delivery == Some(Delivery::Ambiguous))
+            .and_then(|run| run.prompt_key.as_ref())
+            .map(|key| {
+                // Codex 2.13 stores this ID in the native conversation log
+                // (AcpV2Prompt.ts). The user's message text is never a receipt.
+                let scoped_key = json!([request.session_id, key]).to_string();
+                let digest = Sha256::digest(scoped_key.as_bytes());
+                schema::MessageId::new(format!("acp-prompt-v1:{digest:x}"))
+            });
+        if retained_id.is_some() {
+            request.replay_from = Some(schema::ReplayFromStart::default().into());
+        }
+        foreground.begin_resume(retained_id);
+    }
+
+    pub(super) fn finish_resume(&self, state: &ClientState) -> Result<(), Error> {
+        let mut foreground = self.foreground.lock();
+        if !foreground.finish_resume() {
+            return Err(
+                Error::invalid_request().data("ACP v2 session/resume omitted current state")
+            );
+        }
+        Self::publish_foreground(state, &mut foreground);
+        drop(foreground);
+        self.signal_progress();
+        Ok(())
+    }
+
+    pub(super) fn resume_target(
+        &self,
+        sink: &dyn crate::agent_sink::AgentSink,
+        session_id: &str,
+    ) -> Option<(String, NativeStart)> {
+        let native = self.native_id.lock().clone()?;
+        let mut foreground = self.foreground.lock();
+        let run = foreground.open()?.id.clone();
+        foreground.disconnected();
+        drop(foreground);
+        for report in self.terminals.lock().reset_connection() {
+            sink.report_worker_tasks(session_id, report);
+        }
+        self.transport_closed.store(false, Ordering::Release);
+        Some((run, NativeStart::Resume(native.0.to_string())))
+    }
+
+    pub(super) fn transport_closed(&self) -> bool {
+        self.transport_closed.load(Ordering::Acquire)
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.pending.lock().is_some()
+    }
+
+    pub(super) fn has_open_run(&self) -> bool {
+        self.foreground.lock().open().is_some()
+    }
+
+    pub(super) fn mark_cancel_requested(&self) {
+        if let Some(run) = self.foreground.lock().open() {
+            run.cancelled = true;
+        }
+    }
+
+    pub(super) async fn allow_prompt(&self) -> Result<(), Error> {
+        let mut change = self.progress.subscribe();
+        while self.has_pending() || self.foreground.lock().open().is_some() {
+            change
+                .changed()
+                .await
+                .map_err(|_| Error::internal_error())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification(
+        &self,
+        state: &ClientState,
+        notification: schema::UpdateSessionNotification,
+    ) {
+        let owner = notification.session_id.0.as_ref();
+        let root = self.native_id.lock().as_ref() == Some(&notification.session_id);
+        if self
+            .foreground
+            .lock()
+            .capture_replay(root, &notification.update)
+        {
+            return;
+        }
+        match notification.update {
+            schema::SessionUpdate::StateUpdate(update) => {
+                if root || state.subagents.lock().owns(owner) {
+                    self.observe_background(state, owner, root, &update);
+                }
+                if root {
+                    self.observe_foreground(state, update);
+                }
+            }
+            schema::SessionUpdate::ReplayComplete(_) => {}
+            update => {
+                if let schema::SessionUpdate::TerminalUpdate(terminal) = &update
+                    && (root || state.subagents.lock().owns(owner))
+                    && let Some(report) = self.terminals.lock().announce(owner, terminal)
+                {
+                    state.sink.report_worker_tasks(&state.session_id, report);
+                }
+                let child_report = match &update {
+                    schema::SessionUpdate::SubagentUpdate(child) => {
+                        child.state.as_opt_ref().map(|report| {
+                            let report = report.cloned().unwrap_or_else(|| {
+                                schema::StateUpdate::Unknown(schema::UnknownStateUpdate::new())
+                            });
+                            (child.session_id.clone(), report)
+                        })
+                    }
+                    _ => None,
+                };
+                for update in self.projection.lock().normalize(owner, update) {
+                    match cast::<v1::SessionUpdate>(&update) {
+                        Ok(update) => super::handle_session_notification(
+                            state,
+                            &v1::SessionNotification::new(v1::SessionId::new(owner), update),
+                        ),
+                        Err(error) => {
+                            tracing::warn!(%error, "could not project ACP v2 update to ACP v1");
+                            if root {
+                                state.sink.push(&state.session_id, Event::Update { update });
+                            } else if state.subagents.lock().owns(owner) {
+                                state
+                                    .sink
+                                    .observe_subagent(&state.session_id, owner, update);
+                            }
+                        }
+                    }
+                }
+                if let Some((child, report)) = child_report
+                    && state.subagents.lock().owns(&child.0)
+                {
+                    self.observe_background(state, &child.0, false, &report);
+                }
+            }
+        }
+    }
+
+    fn observe_background(
+        &self,
+        state: &ClientState,
+        owner: &str,
+        root: bool,
+        update: &schema::StateUpdate,
+    ) {
+        let report = self.terminals.lock().observe(owner, update.background());
+        if let Some(report) = report {
+            state.sink.report_worker_tasks(&state.session_id, report);
+        }
+        updates::background(state, owner, root, update);
+    }
+
+    pub(super) async fn cancel_terminal(
+        &self,
+        state: &ClientState,
+        cx: &ConnectionTo<Agent>,
+        target: &crate::runtime_wire::worker_task::TerminalTarget,
+    ) -> &'static str {
+        let root = self
+            .native_id
+            .lock()
+            .as_ref()
+            .is_some_and(|id| *id.0 == target.owner);
+        if state.sink.session_is_managed_read_only(&state.session_id)
+            || (!root && !state.subagents.lock().owns(&target.owner))
+            || self.transport_closed()
+        {
+            return "not_delivered";
+        }
+        let Some(report) = self.terminals.lock().take(target) else {
+            return "not_delivered";
+        };
+        state.sink.report_worker_tasks(&state.session_id, report);
+        let request = schema::CancelTerminalRequest::new(
+            schema::SessionId::new(target.owner.as_str()),
+            schema::TerminalId::new(target.terminal_id.as_str()),
+        );
+        match cx.send_request(request).block_task().await {
+            Ok(_) => "delivered",
+            Err(error) if local_transport_loss(&error) => "unknown",
+            Err(error) => {
+                tracing::debug!(%error, "adapter refused ACP terminal cancellation");
+                "not_delivered"
+            }
+        }
+    }
+
+    fn observe_foreground(&self, state: &ClientState, update: schema::StateUpdate) {
+        let mut foreground = self.foreground.lock();
+        foreground.observe(update);
+        if foreground.resuming.is_some() {
+            return;
+        }
+        Self::publish_foreground(state, &mut foreground);
+        drop(foreground);
+        self.signal_progress();
+    }
+
+    fn publish_foreground(state: &ClientState, foreground: &mut ForegroundRuns) {
+        let autonomous = foreground
+            .open()
+            .is_some_and(|run| run.prompt_key.is_none());
+        let active = foreground.foreground.is_active()
+            || (foreground.foreground == Foreground::Unknown && foreground.open().is_some());
+        {
+            let mut activity = state.activity.lock();
+            let previous = activity.status();
+            activity.native_busy = active;
+            let status = activity.status();
+            if previous != status {
+                state.sink.set_status(&state.session_id, status, None);
+            }
+        }
+        if autonomous && active {
+            let cycle = foreground.open().map(|run| run.id.as_str());
+            super::update_native_cycle(state, cycle);
+        } else if autonomous {
+            let settlement = foreground.open().and_then(OpenRun::take_settlement);
+            if let Some(idle) = settlement {
+                super::update_native_cycle(state, None);
+                super::prompt_finish::settle_v2_autonomous(state, &idle);
+            }
+        }
+    }
+
+    fn signal_progress(&self) {
+        self.progress
+            .send_modify(|value| *value = value.wrapping_add(1));
+    }
+
+    pub(super) fn send_prompt(
+        self: &Arc<Self>,
+        cx: &ConnectionTo<Agent>,
+        prompt: v1::PromptRequest,
+        pending: PendingPrompt,
+    ) -> Result<(RequestCancellationHandle, Prompt), Error> {
+        let key = prompt_key(&pending.command_id);
+        let run_id = pending.run_id.clone();
+        *self.pending.lock() = Some(pending);
+        let mut request: schema::PromptRequest = cast(prompt)?;
+        request.idempotency_key = Some(key.clone());
+        self.foreground
+            .lock()
+            .start_prompt(OpenRun::prompt(run_id.clone(), key))?;
+        let sent = cx.send_request(request);
+        let cancel = sent.cancellation_handle();
+        let runtime = Arc::clone(self);
+        let future = async move {
+            let response = match sent.block_task().await {
+                Ok(response) => response,
+                Err(error) => {
+                    let mut foreground = runtime.foreground.lock();
+                    if local_transport_loss(&error) {
+                        foreground.disconnected();
+                        runtime.transport_closed.store(true, Ordering::Release);
+                    } else {
+                        foreground.run = None;
+                    }
+                    return Err(error);
+                }
+            };
+            runtime
+                .foreground
+                .lock()
+                .accepted(&run_id, response.message_id);
+            runtime.wait_for_idle(&run_id).await
+        };
+        Ok((cancel, Box::pin(future)))
+    }
+
+    pub(super) async fn wait_for_idle(
+        &self,
+        run_id: &str,
+    ) -> Result<schema::IdleStateUpdate, Error> {
+        let mut progress = self.progress.subscribe();
+        loop {
+            let outcome = {
+                let mut foreground = self.foreground.lock();
+                let run = foreground
+                    .open()
+                    .filter(|run| run.id == run_id)
+                    .ok_or_else(|| {
+                        Error::invalid_request()
+                            .data("ACP foreground run changed before settlement")
+                    })?;
+                run.take_settlement()
+            };
+            if let Some(idle) = outcome {
+                return Ok(idle);
+            }
+            progress
+                .changed()
+                .await
+                .map_err(|_| Error::internal_error())?;
+        }
+    }
+
+    pub(super) fn settle(
+        &self,
+        state: &ClientState,
+        result: super::PromptWait<Result<schema::IdleStateUpdate, Error>>,
+    ) {
+        if result
+            .response
+            .as_ref()
+            .err()
+            .is_some_and(local_transport_loss)
+            && !result.recycled
+        {
+            return;
+        }
+        if let Some(pending) = self.pending.lock().take() {
+            prompt_finish::settle_v2_response(
+                prompt_finish::PromptSettlementContext {
+                    state,
+                    prompt: &pending.prompt,
+                    sink: state.sink.as_ref(),
+                    sid: &state.session_id,
+                    provider: &state.provider_id,
+                    service_auth_projected: state.service_auth_projected,
+                    prompt_turn_id: pending.turn_id.as_deref(),
+                    cmid: pending.cmid.as_deref(),
+                    completion: pending.completion,
+                    retries: 0,
+                    cancelled_during_retry: false,
+                    recycled_by_watchdog: result.recycled,
+                    backoff_failure: result.backoff,
+                    usage_refresh: None,
+                },
+                result.response,
+            );
+        }
+        self.signal_progress();
+    }
+
+    pub(super) fn restore_prompt(&self, state: &ClientState) -> Option<String> {
+        let pending = self.pending.lock();
+        let context = pending.as_ref()?;
+        *state.active_prompt.lock() = Some(Arc::clone(&context.prompt));
+        *state.last_progress.lock() = std::time::Instant::now();
+        state.set_status(crate::agent_model::Status::Busy, None);
+        Some(context.run_id.clone())
+    }
+}
+
+#[cfg(test)]
+#[path = "acp_v2/tests.rs"]
+mod tests;

@@ -54,6 +54,7 @@ pub(super) fn current(
         CoreCommand::StopSession { command_id, .. } => !command_id.starts_with("reset-"),
         CoreCommand::Cancel { .. }
         | CoreCommand::CancelSubagent { .. }
+        | CoreCommand::CancelAcpTerminal { .. }
         | CoreCommand::QuiesceAccountSession { .. } => true,
         _ => false,
     };
