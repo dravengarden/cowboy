@@ -258,7 +258,7 @@ macro_rules! automation_run_reads_impl {
             ) -> Result<Vec<AutomationRunRecord>> {
                 let sql = format!(
                     "SELECT {RUN_COLS} FROM automation_runs \
-                     WHERE state IN ('stopping', 'settling') \
+                     WHERE state = 'stopping' \
                      ORDER BY updated_at_ms ASC LIMIT $1"
                 );
                 let rows = sqlx::query_as::<_, RunRow>(&sql)

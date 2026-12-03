@@ -77,6 +77,7 @@ macro_rules! automation_settlement_impl {
                      SET state = $1, deferred_until_ms = $2, \
                          defer_expires_at_ms = COALESCE(defer_expires_at_ms, $3), \
                          defer_attempts = defer_attempts + 1, defer_reason = $4, \
+                         started_at_ms = NULL, \
                          updated_at_ms = {}(updated_at_ms + 1, $5) \
                      WHERE id = $6 AND state IN ( \
                          'admitted', 'deferred_quota', 'deferred_capacity', \
@@ -209,7 +210,7 @@ macro_rules! automation_settlement_impl {
                          command_id = $4, provider_generation_digest = $5, \
                          target_executor_digest = $6, workspace_incarnation_id = $7, \
                          base_state_version = $8, state = 'running', \
-                         started_at_ms = COALESCE(started_at_ms, $9), \
+                         started_at_ms = $9, \
                          updated_at_ms = {}(updated_at_ms + 1, $9) \
                      WHERE id = $10 AND pause_epoch = $11 \
                        AND state IN ('admitted', 'preflight_running', 'session_starting')",
@@ -439,7 +440,7 @@ macro_rules! automation_settlement_impl {
 
                 // Stop fences remain pending until explicitly confirmed after Machine
                 // quiescence acknowledgement (`confirm_automation_fence`).
-                let circuit_opened =
+                let (circuit_opened, new_state_ver) =
                     Self::update_automation_on_settle_tx(&mut tx, &automation, &current, input)
                         .await?;
                 Self::insert_notification_intent_tx(&mut tx, &current, input).await?;
@@ -471,8 +472,13 @@ macro_rules! automation_settlement_impl {
                     .await?;
                     None
                 } else {
-                    Self::promote_queued_followup_tx(&mut tx, &current.automation_id, input.now_ms)
-                        .await?
+                    Self::promote_queued_followup_tx(
+                        &mut tx,
+                        &current.automation_id,
+                        new_state_ver,
+                        input.now_ms,
+                    )
+                    .await?
                 };
 
                 let settled_run = sqlx::query_as::<_, RunRow>(&run_sql)
@@ -530,7 +536,7 @@ macro_rules! automation_settlement_impl {
                 automation: &super::super::types::AutomationRecord,
                 run: &AutomationRunRecord,
                 input: &SettleRunInput,
-            ) -> Result<bool> {
+            ) -> Result<(bool, i64)> {
                 let new_failures = match input.terminal_state {
                     RunState::Failed => automation.consecutive_failures.saturating_add(1),
                     RunState::Completed | RunState::Quiet | RunState::NeedsAttention => 0,
@@ -606,12 +612,13 @@ macro_rules! automation_settlement_impl {
                 .bind(&automation.id)
                 .execute(&mut **tx)
                 .await?;
-                Ok(open_circuit)
+                Ok((open_circuit, new_state_ver))
             }
 
             async fn promote_queued_followup_tx(
                 tx: &mut sqlx::Transaction<'_, $db>,
                 automation_id: &str,
+                current_state_version: i64,
                 now_ms: i64,
             ) -> Result<Option<String>> {
                 let queued_id: Option<String> = sqlx::query_scalar(&format!(
@@ -628,10 +635,12 @@ macro_rules! automation_settlement_impl {
                 };
                 let res = sqlx::query(&format!(
                     "UPDATE automation_runs \
-                     SET state = 'admitted', updated_at_ms = {}(updated_at_ms + 1, $1) \
-                     WHERE id = $2 AND state = 'queued_followup'",
+                     SET state = 'admitted', base_state_version = $1, started_at_ms = NULL, \
+                         updated_at_ms = {}(updated_at_ms + 1, $2) \
+                     WHERE id = $3 AND state = 'queued_followup'",
                     $max_fn
                 ))
+                .bind(current_state_version)
                 .bind(now_ms)
                 .bind(&queued_id)
                 .execute(&mut **tx)

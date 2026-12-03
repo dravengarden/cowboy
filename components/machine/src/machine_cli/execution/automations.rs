@@ -190,7 +190,9 @@ impl Manager {
         workspaces: &[MachineWorkspace],
     ) -> Response {
         match action {
-            Action::PrepareAutomationRun { spec } => self.prepare_automation_run(&spec, workspaces),
+            Action::PrepareAutomationRun { spec } => {
+                self.prepare_automation_run(&spec, workspaces).await
+            }
             Action::StopAutomationRun {
                 automation_id,
                 run_id,
@@ -231,7 +233,7 @@ impl Manager {
         }
     }
 
-    fn prepare_automation_run(
+    async fn prepare_automation_run(
         &self,
         spec: &AutomationRunPrepareV1,
         workspaces: &[MachineWorkspace],
@@ -298,21 +300,26 @@ impl Manager {
             }
         };
 
-        // Prepare CoW state staging from current committed version.
-        let state_root = self
-            .automations_root()
-            .join("state")
-            .join(&spec.binding.automation_id);
-        let current_dir = state_root.join("current");
-        let staging_dir = state_root.join("staging").join(&spec.binding.run_id);
-        if staging_dir.exists() {
-            let _ = std::fs::remove_dir_all(&staging_dir);
-        }
-        if copy_dir_regular_files(&current_dir, &staging_dir).is_err() {
-            return Response::AutomationRefused {
-                code: "state_staging_failed".into(),
-            };
-        }
+        // Prepare CoW state staging from current committed version under `prepare`
+        // lock so `actual_base_version` always matches the exact `current/` copied.
+        let actual_base_version = {
+            let _lock = self.prepare.lock().await;
+            let state_root = self
+                .automations_root()
+                .join("state")
+                .join(&spec.binding.automation_id);
+            let current_dir = state_root.join("current");
+            let staging_dir = state_root.join("staging").join(&spec.binding.run_id);
+            if staging_dir.exists() {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+            }
+            if copy_dir_regular_files(&current_dir, &staging_dir).is_err() {
+                return Response::AutomationRefused {
+                    code: "state_staging_failed".into(),
+                };
+            }
+            read_checkpoint_marker(&current_dir).map_or(0, |m| m.state_version)
+        };
 
         // Fail closed if preflight is enabled until operator-pinned runtime executor is wired.
         let preflight = if spec.preflight_enabled {
@@ -347,7 +354,7 @@ impl Manager {
                 staged_context_dir: staged_dir.to_string_lossy().into_owned(),
                 workspace_incarnation_id: persisted_binding.workspace_incarnation_id,
                 target_executor_digest,
-                base_state_version: spec.base_state_version,
+                base_state_version: actual_base_version,
                 preflight,
             },
         }
@@ -471,6 +478,35 @@ impl Manager {
         }
 
         let current_version = read_checkpoint_marker(&current_dir).map_or(0, |m| m.state_version);
+
+        // Crash recovery: if a prior commit attempt for this exact run renamed
+        // `versions/v{next}` into place and crashed before swapping `current`,
+        // complete the symlink swap even if `staging/<run_id>` is already gone.
+        if commit_state && current_version == base_state_version {
+            let next_version = base_state_version.saturating_add(1);
+            let next_dir = state_root.join("versions").join(format!("v{next_version}"));
+            if let Some(existing) = read_checkpoint_marker(&next_dir)
+                && existing.automation_id == automation_id
+                && existing.run_id == run_id
+                && existing.state_version == next_version
+            {
+                return match swap_current_symlink(&state_root, &next_dir, &current_dir, run_id) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_dir_all(&staging_dir);
+                        cleanup_run_launch_markers(&self.automations_root(), run_id);
+                        Response::AutomationCheckpoint {
+                            disposition: "committed".into(),
+                            state_version: existing.state_version,
+                            digest: existing.successor_digest,
+                        }
+                    }
+                    Err(code) => Response::AutomationRefused {
+                        code: code.to_owned(),
+                    },
+                };
+            }
+        }
+
         if !staging_dir.exists() {
             cleanup_run_launch_markers(&self.automations_root(), run_id);
             let cur_digest = hash_dir_regular_files(&current_dir).unwrap_or_default();
@@ -639,6 +675,28 @@ impl Manager {
     }
 }
 
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+fn swap_current_symlink(
+    state_root: &Path,
+    next_dir: &Path,
+    current_dir: &Path,
+    run_id: &str,
+) -> Result<(), &'static str> {
+    let tmp_link = state_root.join(format!(".current-next-{run_id}"));
+    let _ = std::fs::remove_file(&tmp_link);
+    if std::os::unix::fs::symlink(next_dir, &tmp_link).is_err()
+        || std::fs::rename(&tmp_link, current_dir).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp_link);
+        return Err("checkpoint_swap_failed");
+    }
+    let _ = sync_dir(state_root);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish_checkpoint_version(
     state_root: &Path,
@@ -654,7 +712,21 @@ fn publish_checkpoint_version(
     std::fs::create_dir_all(&versions_dir).map_err(|_| "checkpoint_copy_failed")?;
     let next_dir = versions_dir.join(format!("v{next_version}"));
     if std::fs::symlink_metadata(&next_dir).is_ok() {
-        return Err("checkpoint_version_exists");
+        // Recover from a crash between `rename(tmp, next_dir)` and swapping `current`:
+        // finish the swap idempotently if this exact run authored `next_dir`, or
+        // quarantine an unreferenced orphan from an aborted attempt (never merging into it).
+        if let Some(existing) = read_checkpoint_marker(&next_dir)
+            && existing.run_id == run_id
+            && existing.state_version == next_version
+        {
+            return swap_current_symlink(state_root, &next_dir, current_dir, run_id);
+        }
+        let orphan = versions_dir.join(format!(
+            ".orphan-v{next_version}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::rename(&next_dir, &orphan).map_err(|_| "checkpoint_orphan_quarantine_failed")?;
+        let _ = sync_dir(&versions_dir);
     }
     let tmp_dir = versions_dir.join(format!(".tmp-{run_id}-{}", uuid::Uuid::new_v4().simple()));
     if copy_dir_regular_files(staging_dir, &tmp_dir).is_err() {
@@ -684,19 +756,13 @@ fn publish_checkpoint_version(
         let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err("checkpoint_marker_failed");
     }
+    let _ = sync_dir(&tmp_dir);
     if std::fs::rename(&tmp_dir, &next_dir).is_err() {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err("checkpoint_version_exists");
     }
-    let tmp_link = state_root.join(format!(".current-next-{run_id}"));
-    let _ = std::fs::remove_file(&tmp_link);
-    if std::os::unix::fs::symlink(&next_dir, &tmp_link).is_err()
-        || std::fs::rename(&tmp_link, current_dir).is_err()
-    {
-        let _ = std::fs::remove_file(&tmp_link);
-        return Err("checkpoint_swap_failed");
-    }
-    Ok(())
+    let _ = sync_dir(&versions_dir);
+    swap_current_symlink(state_root, &next_dir, current_dir, run_id)
 }
 
 fn cleanup_run_launch_markers(automations_root: &Path, run_id: &str) {
@@ -829,11 +895,13 @@ mod tests {
 
         // 1. context_only always lands in staged_context_dir (never "/").
         let prep = sample_prepare_spec("run_1", "asess_1", None, "/".to_owned(), 0);
-        let Response::AutomationPrepared { prepared } = mgr.prepare_automation_run(&prep, &[])
+        let Response::AutomationPrepared { prepared } =
+            mgr.prepare_automation_run(&prep, &[]).await
         else {
             panic!("expected AutomationPrepared");
         };
         assert_eq!(prepared.cwd, prepared.staged_context_dir);
+        assert_eq!(prepared.base_state_version, 0);
 
         // 2. Stale launch marker alone MUST NOT report worker_alive = true (R2-H2).
         let Response::AutomationReconciled { worker_alive, .. } = mgr
@@ -893,26 +961,12 @@ mod tests {
         assert_eq!(replay_ver, 1);
         assert_eq!(replay_dig, digest);
 
-        // Pre-existing versions/v2 dir must refuse instead of merging into it (R2-H3).
+        // Prepare run_2 so broker fail-closed tests below have a live launch marker.
         let prep2 = sample_prepare_spec("run_2", "asess_2", None, "/".to_owned(), 1);
         assert!(matches!(
-            mgr.prepare_automation_run(&prep2, &[]),
+            mgr.prepare_automation_run(&prep2, &[]).await,
             Response::AutomationPrepared { .. }
         ));
-        std::fs::write(
-            mgr.automations_root()
-                .join("state/auto_1/staging/run_2/cursor.txt"),
-            "v2",
-        )
-        .unwrap();
-        std::fs::create_dir_all(mgr.automations_root().join("state/auto_1/versions/v2")).unwrap();
-        let collision = mgr
-            .commit_automation_checkpoint("auto_1", "run_2", 1, true)
-            .await;
-        assert!(
-            matches!(collision, Response::AutomationRefused { ref code } if code == "checkpoint_version_exists"),
-            "existing version dir must refuse rather than merge; got {collision:?}"
-        );
 
         // 4. Unattached broker view fails closed on stop & reconcile (R2-H1/H2).
         let mgr_broker = test_manager(tmp.path(), true);
@@ -968,5 +1022,131 @@ mod tests {
             matches!(cap_outside, Response::AutomationRefused { ref code } if code == "workspace_not_enrolled"),
             "capture outside enrolled workspaces must fail closed; got {cap_outside:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn machine_automations_recover_half_published_quarantine_orphans_and_sync_base_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = test_manager(tmp.path(), false);
+
+        // Commit v1 from run_1.
+        let prep1 = sample_prepare_spec("run_1", "asess_1", None, "/".to_owned(), 0);
+        assert!(matches!(
+            mgr.prepare_automation_run(&prep1, &[]).await,
+            Response::AutomationPrepared { .. }
+        ));
+        std::fs::write(
+            mgr.automations_root()
+                .join("state/auto_1/staging/run_1/cursor.txt"),
+            "v1",
+        )
+        .unwrap();
+        assert!(matches!(
+            mgr.commit_automation_checkpoint("auto_1", "run_1", 0, true)
+                .await,
+            Response::AutomationCheckpoint {
+                ref disposition,
+                state_version: 1,
+                ..
+            } if disposition == "committed"
+        ));
+
+        // R3-H3: Preparing run_2 with stale base_state_version=0 must report actual disk version 1.
+        let prep2 = sample_prepare_spec("run_2", "asess_2", None, "/".to_owned(), 0);
+        let Response::AutomationPrepared { prepared: p2 } =
+            mgr.prepare_automation_run(&prep2, &[]).await
+        else {
+            panic!("expected AutomationPrepared for run_2");
+        };
+        assert_eq!(p2.base_state_version, 1);
+
+        // R3-M4 (half-published crash recovery): versions/v2 already exists with run_2's
+        // checkpoint marker while `current` still points at versions/v1. Retrying run_2
+        // completes the symlink swap idempotently instead of failing forever.
+        let v2_dir = mgr.automations_root().join("state/auto_1/versions/v2");
+        std::fs::create_dir_all(&v2_dir).unwrap();
+        std::fs::write(v2_dir.join("cursor.txt"), "v2-good").unwrap();
+        let v2_digest = hash_dir_regular_files(&v2_dir).unwrap();
+        let marker = CheckpointMarker {
+            automation_id: "auto_1".to_owned(),
+            run_id: "run_2".to_owned(),
+            base_state_version: 1,
+            state_version: 2,
+            successor_digest: v2_digest.clone(),
+        };
+        std::fs::write(
+            v2_dir.join(".cowboy-checkpoint.json"),
+            serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+        let Response::AutomationCheckpoint {
+            disposition,
+            state_version,
+            digest,
+        } = mgr
+            .commit_automation_checkpoint("auto_1", "run_2", 1, true)
+            .await
+        else {
+            panic!("expected half-published recovery to commit v2");
+        };
+        assert_eq!(disposition, "committed");
+        assert_eq!(state_version, 2);
+        assert_eq!(digest, v2_digest);
+        assert_eq!(
+            std::fs::read_to_string(
+                mgr.automations_root()
+                    .join("state/auto_1/current/cursor.txt")
+            )
+            .unwrap(),
+            "v2-good"
+        );
+
+        // R3-M4 (orphan quarantine): pre-existing orphan versions/v3 from an unrelated/aborted
+        // run is quarantined aside (never merged), and run_3 publishes a clean v3.
+        let prep3 = sample_prepare_spec("run_3", "asess_3", None, "/".to_owned(), 2);
+        let Response::AutomationPrepared { prepared: p3 } =
+            mgr.prepare_automation_run(&prep3, &[]).await
+        else {
+            panic!("expected AutomationPrepared for run_3");
+        };
+        assert_eq!(p3.base_state_version, 2);
+        std::fs::write(
+            mgr.automations_root()
+                .join("state/auto_1/staging/run_3/cursor.txt"),
+            "v3-clean",
+        )
+        .unwrap();
+        let orphan_v3 = mgr.automations_root().join("state/auto_1/versions/v3");
+        std::fs::create_dir_all(&orphan_v3).unwrap();
+        std::fs::write(orphan_v3.join("orphan.txt"), "stale-junk").unwrap();
+        let Response::AutomationCheckpoint {
+            disposition: disp3,
+            state_version: ver3,
+            ..
+        } = mgr
+            .commit_automation_checkpoint("auto_1", "run_3", 2, true)
+            .await
+        else {
+            panic!("expected orphan quarantine + clean v3 commit");
+        };
+        assert_eq!(disp3, "committed");
+        assert_eq!(ver3, 3);
+        let current_dir = mgr.automations_root().join("state/auto_1/current");
+        assert_eq!(
+            std::fs::read_to_string(current_dir.join("cursor.txt")).unwrap(),
+            "v3-clean"
+        );
+        assert!(
+            !current_dir.join("orphan.txt").exists(),
+            "orphan files must never merge into published checkpoint"
+        );
+        let quarantined = std::fs::read_dir(mgr.automations_root().join("state/auto_1/versions"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name().to_string_lossy().starts_with(".orphan-v3-")
+                    && e.path().join("orphan.txt").exists()
+            });
+        assert!(quarantined, "orphan directory should be quarantined aside");
     }
 }

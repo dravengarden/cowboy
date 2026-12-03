@@ -610,6 +610,12 @@ async fn compute_next_schedule_for_action(
             "Approved revision must resolve to a concrete eligible provider (codex or claude-code)",
         ));
     }
+    if let Err((code, detail)) = super::super::validate_phase_1a_placement(
+        &rev.execution_machine_id,
+        &rev.runtime_machine_id,
+    ) {
+        return Err(json_error(StatusCode::CONFLICT, code, detail));
+    }
     if rev.execution_machine_fingerprint.is_empty()
         || rev.runtime_machine_fingerprint.is_empty()
         || auth::machine_fingerprint(state, &rev.execution_machine_id)

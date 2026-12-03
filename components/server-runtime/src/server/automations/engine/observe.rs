@@ -351,6 +351,7 @@ async fn commit_and_settle_turn(
             return;
         }
         Err(CheckpointError::Refused(code)) => {
+            state.automations.clear_backoff(&latest.id);
             let _ = super::settle_failed(
                 state,
                 store,

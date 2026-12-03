@@ -845,6 +845,7 @@ macro_rules! automation_admission_impl {
                 let upd = sqlx::query(&format!(
                     "UPDATE automation_runs \
                      SET state = 'admitted', deferred_until_ms = NULL, defer_reason = NULL, \
+                         started_at_ms = NULL, \
                          updated_at_ms = {}(updated_at_ms + 1, $1) \
                      WHERE id = $2 AND state IN ('deferred_quota', 'deferred_capacity')",
                     $max_fn
@@ -944,9 +945,10 @@ macro_rules! automation_admission_impl {
                 let pending_fences: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM automation_machine_fences f \
                      JOIN automation_runs r ON r.id = f.run_id \
-                     WHERE r.automation_id = $1 AND f.state = 'pending'",
+                     WHERE r.automation_id = $1 AND f.machine_id = $2 AND f.state = 'pending'",
                 )
                 .bind(&automation_id)
+                .bind(&run.execution_machine_id)
                 .fetch_one(&mut *tx)
                 .await?;
                 let defer_reason = if pending_fences > 0 {
@@ -963,6 +965,7 @@ macro_rules! automation_admission_impl {
                          SET state = 'deferred_capacity', deferred_until_ms = $1, \
                              defer_expires_at_ms = COALESCE(defer_expires_at_ms, $2), \
                              defer_attempts = defer_attempts + 1, defer_reason = $3, \
+                             started_at_ms = NULL, \
                              updated_at_ms = {}(updated_at_ms + 1, $4) \
                          WHERE id = $5 AND state = 'admitted'",
                         $max_fn
@@ -980,13 +983,14 @@ macro_rules! automation_admission_impl {
 
                 let upd = sqlx::query(&format!(
                     "UPDATE automation_runs \
-                     SET state = $1, started_at_ms = COALESCE(started_at_ms, $2), \
+                     SET state = $1, started_at_ms = $2, base_state_version = $3, \
                          updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE id = $3 AND state = 'admitted'",
+                     WHERE id = $4 AND state = 'admitted'",
                     $max_fn
                 ))
                 .bind(target_state.as_str())
                 .bind(now_ms)
+                .bind(automation.state_version)
                 .bind(run_id)
                 .execute(&mut *tx)
                 .await?;

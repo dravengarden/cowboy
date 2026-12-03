@@ -311,6 +311,7 @@ async fn postgres_core_approval_and_first_stage_contract() {
         .unwrap();
     store.migrate().await.unwrap();
     run_core_store_contract(&store).await;
+    run_round3_store_contract(&store).await;
 }
 
 #[tokio::test]
@@ -1059,4 +1060,390 @@ async fn paused_resume_run_now_consistency_wake_backoff_and_archived_slug_reuse(
             .state,
         AutomationState::Archived
     );
+}
+
+async fn run_round3_store_contract(store: &Store) {
+    let limits = AdmissionLimits {
+        max_concurrent_runs: 8,
+        max_concurrent_per_account: 4,
+        manual_run_min_interval_ms: 1_000,
+    };
+
+    // R3-H1: Settling runs must NOT be returned by list_stopping_automation_runs
+    // (only by active_automation_runs_for_recovery).
+    let (h1_auto, _) = stage_and_approve(store, "u-r3", "r3-settling").await;
+    let AdmitRunOutcome::Admitted { run: h1_run, .. } = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-r3".to_owned(),
+            automation_id: h1_auto.clone(),
+            operation_id: "op-r3-h1".to_owned(),
+            request_hash: "hash-r3-h1".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_000_200_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected h1 run admitted");
+    };
+    assert!(
+        store
+            .transition_automation_run_state(
+                &h1_run.id,
+                &[RunState::Admitted],
+                RunState::Settling,
+                1_700_000_205_000,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .list_stopping_automation_runs(32)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == h1_run.id),
+        "Settling run must never appear in list_stopping_automation_runs"
+    );
+    assert!(
+        store
+            .active_automation_runs_for_recovery()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == h1_run.id && r.state == RunState::Settling),
+        "Settling run must remain visible to active_automation_runs_for_recovery"
+    );
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: h1_run.id.clone(),
+            terminal_state: RunState::Completed,
+            max_consecutive_failures: 3,
+            headline: Some("Settled".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: None,
+            error_detail: None,
+            committed_state_version: None,
+            state_digest: None,
+            state_disposition: Some(StateDisposition::Unchanged),
+            notify_category: None,
+            notify_expires_at_ms: None,
+            next_slot_after_completion: None,
+            update_schedule_anchor: false,
+            now_ms: 1_700_000_210_000,
+        })
+        .await
+        .unwrap();
+
+    // R3-H2: Deferring a run clears stale started_at_ms; re-claim & bind stamp fresh timestamps.
+    let (h2_auto, _) = stage_and_approve(store, "u-r3", "r3-defer-clock").await;
+    let AdmitRunOutcome::Admitted { run: h2_run, .. } = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-r3".to_owned(),
+            automation_id: h2_auto.clone(),
+            operation_id: "op-r3-h2".to_owned(),
+            request_hash: "hash-r3-h2".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_000_300_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected h2 run admitted");
+    };
+    let claimed_1 = store
+        .claim_admitted_run_for_dispatch(
+            &h2_run.id,
+            RunState::PreflightRunning,
+            limits,
+            1_700_000_310_000,
+        )
+        .await
+        .unwrap()
+        .expect("first claim should succeed");
+    assert_eq!(claimed_1.started_at_ms, Some(1_700_000_310_000));
+    assert!(
+        store
+            .defer_automation_run(
+                &h2_run.id,
+                RunState::DeferredCapacity,
+                1_700_000_370_000,
+                1_700_003_910_000,
+                "machine_offline",
+                1_700_000_311_000,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .get_automation_run(&h2_run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at_ms,
+        None,
+        "deferring must clear started_at_ms so later relaunch gets a fresh timeout budget"
+    );
+    assert!(
+        store
+            .re_admit_deferred_automation_run(&h2_run.id, limits, 60_000, 1_700_001_000_000)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .get_automation_run(&h2_run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at_ms,
+        None
+    );
+    let claimed_2 = store
+        .claim_admitted_run_for_dispatch(
+            &h2_run.id,
+            RunState::PreflightRunning,
+            limits,
+            1_700_001_005_000,
+        )
+        .await
+        .unwrap()
+        .expect("second claim should succeed");
+    assert_eq!(claimed_2.started_at_ms, Some(1_700_001_005_000));
+    store
+        .insert_session(&crate::store::storage_contract_tests::session(
+            "asess-r3-h2",
+        ))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .bind_automation_run_launch(&crate::store::automations::BindRunLaunchInput {
+                run_id: &h2_run.id,
+                expected_pause_epoch: claimed_2.pause_epoch,
+                session_id: "asess-r3-h2",
+                turn_id: "aturn-r3-h2",
+                worker_epoch: "epoch-r3-h2",
+                command_id: "cmd-r3-h2",
+                provider_generation_digest: "sha256:gen",
+                target_executor_digest: "sha256:exec",
+                workspace_incarnation_id: "winc-1",
+                base_state_version: 0,
+                now_ms: 1_700_001_010_000,
+            })
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .get_automation_run(&h2_run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .started_at_ms,
+        Some(1_700_001_010_000)
+    );
+
+    // R3-H3: Queued follow-up refreshes base_state_version when predecessor commits state.
+    let AdmitRunOutcome::QueuedFollowup { run: followup, .. } = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-r3".to_owned(),
+            automation_id: h2_auto.clone(),
+            operation_id: "op-r3-h3-followup".to_owned(),
+            request_hash: "hash-r3-h3-followup".to_owned(),
+            overlap_policy: "queue_one".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_001_015_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected queued follow-up");
+    };
+    assert_eq!(followup.base_state_version, 0);
+    let settled_pred = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: h2_run.id.clone(),
+            terminal_state: RunState::Completed,
+            max_consecutive_failures: 3,
+            headline: Some("Committed v1".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: None,
+            error_detail: None,
+            committed_state_version: Some(1),
+            state_digest: Some("sha256:v1".to_owned()),
+            state_disposition: Some(StateDisposition::Committed),
+            notify_category: None,
+            notify_expires_at_ms: None,
+            next_slot_after_completion: None,
+            update_schedule_anchor: false,
+            now_ms: 1_700_001_020_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        settled_pred.promoted_followup_run_id.as_deref(),
+        Some(followup.id.as_str())
+    );
+    let promoted = store
+        .get_automation_run(&followup.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(promoted.state, RunState::Admitted);
+    assert_eq!(
+        promoted.base_state_version, 1,
+        "promoted follow-up must carry predecessor's committed state_version"
+    );
+    let claimed_followup = store
+        .claim_admitted_run_for_dispatch(
+            &followup.id,
+            RunState::PreflightRunning,
+            limits,
+            1_700_001_025_000,
+        )
+        .await
+        .unwrap()
+        .expect("promoted follow-up should claim cleanly");
+    assert_eq!(claimed_followup.base_state_version, 1);
+
+    // R3-M5: Pending stop fence on Machine `hawk` does NOT block claiming a new revision
+    // running on healthy Machine `sparrow`.
+    assert!(
+        store
+            .request_stop_automation_run(&followup.id, "user_stopped", 1_700_001_030_000)
+            .await
+            .unwrap()
+    );
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: followup.id.clone(),
+            terminal_state: RunState::Cancelled,
+            max_consecutive_failures: 3,
+            headline: Some("Stopped on hawk".to_owned()),
+            summary_md: None,
+            outcome_json: None,
+            artifacts_json: None,
+            unstructured: false,
+            usage_json: None,
+            error_code: Some("user_stopped".to_owned()),
+            error_detail: None,
+            committed_state_version: None,
+            state_digest: None,
+            state_disposition: Some(StateDisposition::Discarded),
+            notify_category: None,
+            notify_expires_at_ms: None,
+            next_slot_after_completion: None,
+            update_schedule_anchor: false,
+            now_ms: 1_700_001_035_000,
+        })
+        .await
+        .unwrap();
+    // Fence on hawk remains pending!
+    assert_eq!(
+        store
+            .list_pending_automation_fences(Some("hawk"), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // Stage & approve revision 2 on `sparrow`.
+    let mut rev2_in = sample_stage_input("u-r3", "r3-defer-clock", "op-r3-m5-sparrow", "v2");
+    rev2_in.existing_automation_id = Some(h2_auto.clone());
+    rev2_in.execution_machine_id = "sparrow".to_owned();
+    rev2_in.execution_machine_fingerprint = "sha256:fp-sparrow".to_owned();
+    rev2_in.runtime_machine_id = "sparrow".to_owned();
+    rev2_in.runtime_machine_fingerprint = "sha256:fp-sparrow".to_owned();
+    let staged_v2 = store.stage_automation_revision(&rev2_in).await.unwrap();
+    let ch_v2 = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: h2_auto.clone(),
+            owner_user_id: "u-r3".to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::Approve,
+            revision_id: Some(staged_v2.revision.id.clone()),
+            expected_definition_digest: Some(staged_v2.revision.definition_digest.clone()),
+            expected_context_tree_digest: Some(staged_v2.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged_v2.automation.pause_epoch,
+            expected_state: staged_v2.automation.state.as_str().to_owned(),
+            operation_id: "op-r3-m5-approve".to_owned(),
+            browser_session_id: Some("bsess-1".to_owned()),
+            token_sha256: "tok-r3-m5-approve".to_owned(),
+            expires_at_ms: 1_700_005_000_000,
+            now_ms: 1_700_001_040_000,
+        })
+        .await
+        .unwrap();
+    let _ = store
+        .consume_automation_approval_challenge(&ConsumeChallengeInput {
+            challenge_id: ch_v2.challenge_id,
+            automation_id: h2_auto.clone(),
+            owner_user_id: "u-r3".to_owned(),
+            action: ChallengeAction::Approve,
+            token_sha256: "tok-r3-m5-approve".to_owned(),
+            browser_session_id: "bsess-1".to_owned(),
+            operation_id: "op-r3-m5-approve".to_owned(),
+            expected_revision_id: Some(staged_v2.revision.id.clone()),
+            expected_definition_digest: Some(staged_v2.revision.definition_digest.clone()),
+            expected_context_tree_digest: Some(staged_v2.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged_v2.automation.pause_epoch,
+            next_slot_at_ms: None,
+            next_due_at_ms: None,
+            now_ms: 1_700_001_045_000,
+        })
+        .await
+        .unwrap();
+    let AdmitRunOutcome::Admitted {
+        run: sparrow_run, ..
+    } = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-r3".to_owned(),
+            automation_id: h2_auto.clone(),
+            operation_id: "op-r3-m5-run".to_owned(),
+            request_hash: "hash-r3-m5-run".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_001_050_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected sparrow run admitted");
+    };
+    assert_eq!(sparrow_run.execution_machine_id, "sparrow");
+    let claimed_sparrow = store
+        .claim_admitted_run_for_dispatch(
+            &sparrow_run.id,
+            RunState::PreflightRunning,
+            limits,
+            1_700_001_055_000,
+        )
+        .await
+        .unwrap()
+        .expect("pending fence on hawk must not block sparrow dispatch");
+    assert_eq!(claimed_sparrow.execution_machine_id, "sparrow");
+}
+
+#[tokio::test]
+async fn sqlite_round3_settling_defer_followup_and_machine_scoped_fences() {
+    let store = test_store().await;
+    run_round3_store_contract(&store).await;
 }

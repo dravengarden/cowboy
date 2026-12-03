@@ -86,7 +86,7 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
                 tracing::warn!(%error, "dispatching admitted automation runs");
             }
         }
-        let sleep_dur = next_sleep_duration(&state, &store, policy.enabled, now_ms()).await;
+        let sleep_dur = next_sleep_duration(&state, &store, policy.enabled, now, now_ms()).await;
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
             _ = state.automations.wake.notified() => {}
@@ -103,6 +103,7 @@ async fn next_sleep_duration(
     state: &AppState,
     store: &Store,
     dispatch_enabled: bool,
+    tick_start_ms: i64,
     now: i64,
 ) -> Duration {
     let store_wake = store
@@ -110,7 +111,7 @@ async fn next_sleep_duration(
         .await
         .ok()
         .flatten();
-    let local_retry = state.automations.earliest_retry_ms();
+    let local_retry = state.automations.earliest_retry_ms(tick_start_ms);
     let earliest = match (store_wake, local_retry) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (Some(a), None) => Some(a),
@@ -159,6 +160,12 @@ async fn deliver_pending_fences(
             .machine_control
             .machine_supports(&fence.machine_id, AUTOMATION_EXECUTION_PROTOCOL_VERSION);
         if !machine_ready {
+            if is_machine_revoked_or_missing(store, &fence.machine_id).await {
+                let _ = store.confirm_automation_fence(&fence.run_id, now).await;
+                state.automations.clear_backoff(&key);
+                state.automations.wake();
+                continue;
+            }
             state
                 .automations
                 .record_backoff(&key, &fence.machine_id, now);
@@ -206,9 +213,49 @@ async fn send_machine_stop(state: &AppState, run: &AutomationRunRecord) -> bool 
     )
 }
 
+/// Returns `true` only when `list_machines` succeeds and `machine_id` is absent
+/// or permanently revoked. Fails closed (`false`) on transient store errors or
+/// for the local Controller Machine.
+pub(super) async fn is_machine_revoked_or_missing(store: &Store, machine_id: &str) -> bool {
+    if machine_id == "local" {
+        return false;
+    }
+    match store.list_machines().await {
+        Ok(machines) => !machines.iter().any(|m| m.id == machine_id && !m.revoked),
+        Err(_) => false,
+    }
+}
+
+async fn settle_revoked_machine_run(
+    state: &AppState,
+    store: &Store,
+    run: &AutomationRunRecord,
+    spec: Option<&AutomationSpecV1>,
+    policy: ServicePolicy,
+    detail: &str,
+    now: i64,
+) {
+    let _ = store.confirm_automation_fence(&run.id, now).await;
+    state.automations.clear_backoff(&run.id);
+    let _ = settle_failed(
+        state,
+        store,
+        run,
+        spec,
+        policy.max_consecutive_failures,
+        "machine_revoked",
+        detail,
+        StateDisposition::Discarded,
+        None,
+        now,
+    )
+    .await;
+}
+
 /// F11: Reconcile `Stopping` runs against the execution Machine and Hub before
 /// releasing primary slots and promoting queued follow-ups. Never confirms a
-/// stop fence or releases a started run while its execution Machine is offline.
+/// stop fence or releases a started run while its execution Machine is offline
+/// (unless the Machine has been permanently revoked or removed).
 async fn reconcile_stopping_runs(
     state: &Arc<AppState>,
     store: &Store,
@@ -217,6 +264,9 @@ async fn reconcile_stopping_runs(
 ) -> anyhow::Result<()> {
     let stopping = store.list_stopping_automation_runs(32).await?;
     for run in stopping {
+        if run.state != RunState::Stopping {
+            continue;
+        }
         if let Some(session_id) = run.session_id.as_deref()
             && state.hub.session_info(session_id).is_some()
         {
@@ -256,6 +306,22 @@ async fn reconcile_stopping_runs(
             continue;
         }
         if !machine_ready {
+            if is_machine_revoked_or_missing(store, &run.execution_machine_id).await {
+                let _ = store.confirm_automation_fence(&run.id, now).await;
+                state.automations.clear_backoff(&run.id);
+                settle_stopped_run(
+                    state,
+                    store,
+                    &run,
+                    spec.as_ref(),
+                    policy.max_consecutive_failures,
+                    StateDisposition::Discarded,
+                    None,
+                    now,
+                )
+                .await;
+                continue;
+            }
             // Started run with offline Machine: keep slot & pending fence until reconnect.
             state
                 .automations
@@ -394,6 +460,20 @@ async fn reconcile_settling_run(
         AUTOMATION_EXECUTION_PROTOCOL_VERSION,
     );
     if !machine_ready {
+        if is_machine_revoked_or_missing(store, &run.execution_machine_id).await {
+            let spec = load_run_spec(store, &run.revision_id).await;
+            settle_revoked_machine_run(
+                state,
+                store,
+                run,
+                spec.as_ref(),
+                policy,
+                "Execution Machine was revoked before checkpoint reconciliation completed",
+                now,
+            )
+            .await;
+            return;
+        }
         state
             .automations
             .record_backoff(&run.id, &run.execution_machine_id, now);
@@ -642,9 +722,22 @@ async fn reconcile_one_orphaned_run(
         return;
     }
 
-    // Execution Machine offline after restart: only pre-session runs can fail
-    // after reconnect grace; started runs wait for reconnect (or enter `Stopping`
-    // with a durable fence once their deadline expires above).
+    // Execution Machine offline after restart: permanently revoked Machines fail
+    // closed immediately; otherwise only pre-session runs fail after reconnect
+    // grace while started runs wait for reconnect (or enter `Stopping` on timeout).
+    if is_machine_revoked_or_missing(store, &run.execution_machine_id).await {
+        settle_revoked_machine_run(
+            state,
+            store,
+            run,
+            spec.as_ref(),
+            policy,
+            "Execution Machine was revoked before run reconciliation completed",
+            now,
+        )
+        .await;
+        return;
+    }
     let pre_session = run.session_id.is_none() && run.worker_epoch.is_none();
     if pre_session && now.saturating_sub(startup_ms) >= RECONNECT_RECOVERY_GRACE_MS {
         state.automations.clear_backoff(&run.id);
@@ -938,6 +1031,7 @@ async fn process_due_deferred_runs(
                     now_ms: now,
                 })
                 .await?;
+            state.automations.clear_backoff(&run.id);
             state.automations.wake();
             continue;
         }
@@ -1111,6 +1205,7 @@ pub(super) async fn settle_failed(
             now_ms: now,
         })
         .await?;
+    state.automations.clear_backoff(&run.id);
     state.automations.wake();
     Ok(())
 }
@@ -1160,6 +1255,7 @@ pub(super) async fn settle_cancelled(
             now_ms: now,
         })
         .await?;
+    state.automations.clear_backoff(&run.id);
     state.automations.wake();
     Ok(())
 }

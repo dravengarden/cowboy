@@ -790,11 +790,11 @@ async fn push_v2_eligibility_respects_generation_prefs_and_seen_state() {
 }
 
 #[test]
-fn coordinator_backoff_bounds_retries_and_clears_on_machine_reconnect() {
+fn coordinator_backoff_bounds_retries_prunes_expired_and_clears_on_machine_reconnect() {
     let coord = super::Coordinator::default();
     let now = 1_700_000_000_000;
     assert!(!coord.is_backed_off("arun_1", now));
-    assert_eq!(coord.earliest_retry_ms(), None);
+    assert_eq!(coord.earliest_retry_ms(now), None);
 
     let r1 = coord.record_backoff("arun_1", "hawk", now);
     assert_eq!(r1, now + 2_000);
@@ -807,12 +807,77 @@ fn coordinator_backoff_bounds_retries_and_clears_on_machine_reconnect() {
     assert_eq!(r3, now + 22_000);
     let r4 = coord.record_backoff("arun_1", "hawk", now + 22_000);
     assert_eq!(r4, now + 52_000);
-    assert_eq!(coord.earliest_retry_ms(), Some(now + 52_000));
+    assert_eq!(coord.earliest_retry_ms(now + 22_000), Some(now + 52_000));
 
     // Reconnecting another Machine leaves hawk's backoff intact; reconnecting hawk clears it.
     coord.on_machine_connected("sparrow");
     assert!(coord.is_backed_off("arun_1", now + 25_000));
     coord.on_machine_connected("hawk");
     assert!(!coord.is_backed_off("arun_1", now + 25_000));
-    assert_eq!(coord.earliest_retry_ms(), None);
+    assert_eq!(coord.earliest_retry_ms(now + 25_000), None);
+
+    // R3-L7: Expired entries eligible at or before tick start are pruned so they
+    // never pin the scheduler loop to 250ms polling, while entries expiring
+    // after tick start remain scheduled.
+    let stale_retry = coord.record_backoff("arun_stale", "hawk", now);
+    assert_eq!(stale_retry, now + 2_000);
+    assert_eq!(coord.earliest_retry_ms(now + 1_500), Some(now + 2_000));
+    assert_eq!(coord.earliest_retry_ms(now + 2_000), None);
+}
+
+#[tokio::test]
+async fn phase_1a_rejects_split_placement_and_detects_revoked_machines() {
+    // R3-M6: Split runtime/execution Machine placement fails closed across all Phase 1A gates.
+    assert!(super::validate_phase_1a_placement("hawk", "hawk").is_ok());
+    let (code, _) = super::validate_phase_1a_placement("hawk", "sparrow")
+        .expect_err("split placement must be refused in Phase 1A");
+    assert_eq!(code, "split_runtime_unavailable_in_phase_1a");
+
+    // R3-M5: Revoked or missing Machines are recognized so fences/stopping runs never wedge,
+    // while active enrolled offline Machines and `local` stay protected.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r3-m5.sqlite");
+    let store = Store::connect(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        dir.path().join("art"),
+    )
+    .await
+    .unwrap();
+    store.migrate().await.unwrap();
+
+    use base64::Engine as _;
+    let mut key_hawk = [0_u8; 32];
+    key_hawk[0] = 9;
+    let enc_hawk = base64::engine::general_purpose::STANDARD.encode(key_hawk);
+    let mut key_retired = [0_u8; 32];
+    key_retired[0] = 11;
+    let enc_retired = base64::engine::general_purpose::STANDARD.encode(key_retired);
+
+    let tok_hawk = store
+        .create_machine_enrollment("hawk", "Hawk", 60)
+        .await
+        .unwrap();
+    store
+        .consume_machine_enrollment(&tok_hawk, &format!("ssh-ed25519 {enc_hawk}"), &enc_hawk)
+        .await
+        .unwrap();
+
+    let tok_dead = store
+        .create_machine_enrollment("retired", "Retired", 60)
+        .await
+        .unwrap();
+    store
+        .consume_machine_enrollment(
+            &tok_dead,
+            &format!("ssh-ed25519 {enc_retired}"),
+            &enc_retired,
+        )
+        .await
+        .unwrap();
+    store.revoke_machine("retired").await.unwrap();
+
+    assert!(!super::engine::is_machine_revoked_or_missing(&store, "hawk").await);
+    assert!(!super::engine::is_machine_revoked_or_missing(&store, "local").await);
+    assert!(super::engine::is_machine_revoked_or_missing(&store, "retired").await);
+    assert!(super::engine::is_machine_revoked_or_missing(&store, "never-enrolled").await);
 }

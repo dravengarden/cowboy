@@ -102,13 +102,13 @@ impl Coordinator {
         self.retry_backoff.lock().remove(key);
     }
 
+    /// Prune expired backoff entries that were eligible at or before
+    /// `prune_before_ms` and return the earliest remaining retry timestamp.
     #[must_use]
-    pub fn earliest_retry_ms(&self) -> Option<i64> {
-        self.retry_backoff
-            .lock()
-            .values()
-            .map(|entry| entry.next_retry_ms)
-            .min()
+    pub fn earliest_retry_ms(&self, prune_before_ms: i64) -> Option<i64> {
+        let mut map = self.retry_backoff.lock();
+        map.retain(|_, entry| entry.next_retry_ms > prune_before_ms);
+        map.values().map(|entry| entry.next_retry_ms).min()
     }
 
     pub fn try_claim_observer(&self, run_id: &str) -> bool {
@@ -221,6 +221,24 @@ pub fn check_trusted_unattended_placement(
     Ok(())
 }
 
+/// Phase 1A defers split execution/runtime Machine placement until multi-Machine
+/// staging and transport are specified. Every staging, approval, and launch gate
+/// rejects split placement fail-closed.
+pub(crate) fn validate_phase_1a_placement(
+    execution_machine_id: &str,
+    runtime_machine_id: &str,
+) -> Result<(), (&'static str, String)> {
+    if runtime_machine_id != execution_machine_id {
+        return Err((
+            "split_runtime_unavailable_in_phase_1a",
+            format!(
+                "Split runtime/execution placement (`{runtime_machine_id}` != `{execution_machine_id}`) is deferred past Phase 1A; omit `runtime_machine_id` or match `target.machine`"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve an Automation's authoritative execution/runtime Machines, cryptographic
 /// enrollment fingerprints, enrolled workspace path, and exact unattended-eligible
 /// Provider (`codex` or `claude-code`, never `antigravity` or unresolved `auto`)
@@ -263,6 +281,7 @@ pub async fn resolve_authoritative_placement(
         .filter(|s| !s.is_empty())
         .unwrap_or(&exec_id)
         .to_owned();
+    validate_phase_1a_placement(&exec_id, &runtime_id)?;
     let runtime_machine = machines
         .iter()
         .find(|m| m.id == runtime_id && !m.revoked)

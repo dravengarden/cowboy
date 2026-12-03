@@ -401,6 +401,16 @@ async fn revalidate_handoff(
             detail: format!("Revision no longer passes live policy: {}", diags[0].code),
         });
     }
+    if let Err((code, detail)) = super::super::validate_phase_1a_placement(
+        &revision.execution_machine_id,
+        &revision.runtime_machine_id,
+    ) {
+        return Err(HandoffBlock::Failed {
+            spec: Some(Box::new(spec)),
+            code,
+            detail,
+        });
+    }
     if let Err(code) = auth::reauthorize_owner(
         state,
         &run.owner_user_id,
@@ -988,6 +998,7 @@ async fn launch_and_observe(
     bound.active_turn_id = Some(ids.turn_id);
     bound.command_id = Some(ids.command_id);
     bound.base_state_version = prepared.base_state_version;
+    bound.started_at_ms = Some(now_ms());
     bound.state = RunState::Running;
     observe_bound_run(Arc::clone(state), bound, Some(events)).await;
 }
@@ -1090,6 +1101,7 @@ async fn settle_preflight_quiet(
             now_ms: now,
         })
         .await;
+    state.automations.clear_backoff(&run.id);
     state.automations.wake();
 }
 
