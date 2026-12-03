@@ -1738,8 +1738,14 @@ mod tests {
     const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 5] = [
         (crate::otlp::SESSION_SWITCH_DURATION, "history"),
         (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
-        ("cowboy.client.performance.prompt_input.duration", "typing_frame"),
-        ("cowboy.client.performance.prompt_long_input.duration", "event_timing"),
+        (
+            "cowboy.client.performance.prompt_input.duration",
+            "typing_frame",
+        ),
+        (
+            "cowboy.client.performance.prompt_long_input.duration",
+            "event_timing",
+        ),
         (
             "cowboy.client.performance.transcript_stream.duration",
             "peak_long_animation_frame",

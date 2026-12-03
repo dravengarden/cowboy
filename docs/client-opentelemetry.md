@@ -138,8 +138,7 @@ alternating off/on pairs. Each arm switches eight times. Use no CPU
 profiler. Each enabled run needs a real idle upload, and at least half of
 the enabled runs must upload during the switch measurement. Each arm also
 types in the Prompt while a visible session streams for 4.4 seconds.
-Compare the
-median of paired trial differences and its 95% bootstrap interval.
+Compare the median of paired trial differences and its 95% bootstrap interval.
 Take the larger absolute off/off interval bound as the noise estimate.
 Keep the same fixed limits in both comparisons.
 
@@ -156,6 +155,11 @@ The receipt retains trial data, the observed noise and uncertainty. Keep
 the flag off if the baseline is too noisy or the added cost crosses a
 limit. The input metric measures dispatch delay, and frame timing in
 Hawk Chrome is browser lab evidence.
+
+The Desktop pilot at `11fbd3845` passed in Chrome 151 with 22 of 24
+enabled arms uploading within the switch measurement. The upper bounds of
+the paired 95% intervals were 3.25 ms for switch median, 3.14 ms for
+frame gap p95, 0 additional long tasks, and 0.075 ms for input delay.
 
 ### Physical iPhone acceptance
 
