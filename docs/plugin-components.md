@@ -94,6 +94,23 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.179.0 records `cowboy.provider-runtime` 1.3.55
+(`cowboy-antigravity-acp` 1.0.47), delivering Stage 4 of Antigravity
+orchestration (Target-hosted `run_workflow`): `workflow-durable.mjs`,
+`facade-tools.mjs`, `facade.mjs`, `extensions.mjs`, `launch.mjs`, `proxy.mjs`,
+`presentation.mjs`, `projection.mjs`, and `plan-gate.mjs` add the
+`RunWorkflow`, `StopWorkflow`, and child-only `Finish` facade tools over Cowboy
+MCP (`workflows.start`, `workflows.stop`, `workflows.agent_finish`), strict
+triple policy mutual exclusion (`managed` vs `subagent_policy` vs
+`swarm_policy` vs `workflow_agent_policy`), pre-Finish clean-git enforcement
+on writable child worktrees, turn-token extraction from `<cowboy_workflow_turn>`
+headers, Plan-mode refusal for `RunWorkflow`, and live `cowboyWorkflows`
+capability sync. `antigravity` advances to 0.2.59, and the six companion
+Providers pinning `cowboy.provider-runtime` advance by one patch version with
+unchanged runtime bytes (`claude-code` 3.20.103, `claude-deepseek` 3.1.120,
+`codex` 3.6.62, `codex-deepseek` 3.1.119, `deepseek-harness` 1.0.76, `grok`
+3.2.61).
+
 Component release 3.178.0 records `cowboy.provider-runtime` 1.3.54
 (`cowboy-antigravity-acp` 1.0.46), adding strictly fenced in-turn automatic
 continuation for transient non-refusal Antigravity backend step failures (HTTP
