@@ -166,3 +166,32 @@ schema = 1
 # device.toml only (no AI Cowboy MCP write action).
 # array of at most 32 distinct MCP server names (A-Z, a-z, 0-9, ., _, -, 1-64 characters); applies live.
 # user_mcp_allowlist = []
+
+[automations]
+# Allow Cowboy Automations to run on this Device (docs/automations.md).
+# Disabling refuses new Automation admission while allowing active runs to settle.
+# boolean (true or false); applies live.
+# enabled = true
+# Maximum concurrent Automation runs admitted on this Device. Zero refuses
+# new Automation runs.
+# integer from 0 to 32; applies live.
+# max_concurrent_runs = 2
+# Minimum Device memory headroom reserved beside interactive workers before
+# admitting an Automation run.
+# size string such as "1.5GiB", from 256MiB to 32GiB; applies live.
+# memory_reserve = "2GiB"
+# Upper bound MemoryMax for one Automation preflight unit.
+# size string such as "1.5GiB", from 256MiB to 16GiB; applies live.
+# preflight_memory_max = "2GiB"
+# CPUQuota for one Automation preflight unit in percent of one CPU.
+# integer from 10 to 400; applies live.
+# preflight_cpu_quota_percent = 100
+# TasksMax for one Automation preflight unit.
+# integer from 32 to 4096; applies live.
+# preflight_tasks_max = 512
+# Device-wide byte cap across Automation staged revisions and versioned state.
+# size string such as "1.5GiB", from 64MiB to 64GiB; applies live.
+# max_storage_bytes = "4GiB"
+# Device-wide inode cap across Automation staged revisions and versioned state.
+# integer from 1000 to 10000000; applies live.
+# max_storage_inodes = 100000

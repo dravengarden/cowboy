@@ -551,9 +551,13 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) || self.hub.is_orchestrated_child(session_id) {
+        if self.hub.is_managed_child(session_id)
+            || self.hub.is_orchestrated_child(session_id)
+            || self.hub.is_automation_run(session_id)
+        {
             return Err(
-                "managed, subagent, and swarm child conversations do not accept steering".into(),
+                "managed, subagent, swarm, and automation run conversations do not accept steering"
+                    .into(),
             );
         }
         if self.hub.clear_pending(session_id) {
@@ -577,8 +581,8 @@ impl Supervisor {
         target: &crate::send_delivery::DeliveryTarget,
         cmid: String,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) {
-            return Err("managed child is read-only".into());
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
+            return Err("managed child or automation run is controller-owned".into());
         }
         self.runtime_for_session(session_id)?
             .start_cancel_turn(session_id, target, cmid)
@@ -603,7 +607,7 @@ impl Supervisor {
         &self,
         session_id: &str,
     ) -> Option<crate::send_delivery::DeliveryTarget> {
-        if self.hub.is_managed_child(session_id) {
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
             return None;
         }
         self.runtime_for_session(session_id)
@@ -709,6 +713,7 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.hub.authorize_automation_prompt(session_id, &command)?;
         if let AgentCommand::Prompt(_, cmid, _) = &command
             && !cmid
                 .as_deref()

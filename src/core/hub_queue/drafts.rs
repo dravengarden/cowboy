@@ -158,6 +158,13 @@ impl Hub {
         cmid: Option<String>,
         origin: Option<crate::prompt_origin::DeliveryOrigin>,
     ) {
+        if self.is_automation_run(session_id) {
+            self.broadcast_error(
+                Some(session_id.to_owned()),
+                "this session is controlled by a Cowboy Automation run".into(),
+            );
+            return;
+        }
         if self.reject_reserved_notice_cmid(session_id, cmid.as_deref()) {
             return;
         }
@@ -211,6 +218,13 @@ impl Hub {
         delivery: Delivery,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.is_automation_run(session_id) {
+            self.broadcast_error(
+                Some(session_id.to_owned()),
+                "this session is controlled by a Cowboy Automation run".into(),
+            );
+            return;
+        }
         if self.reject_reserved_notice_cmid(session_id, cmid.as_deref()) {
             return;
         }
@@ -330,7 +344,10 @@ impl Hub {
         draft_id: &str,
         expected_fire_at_ms: Option<i64>,
     ) {
-        if self.is_managed_child(session_id) || draft_id.starts_with("recovery-") {
+        if self.is_managed_child(session_id)
+            || self.is_automation_run(session_id)
+            || draft_id.starts_with("recovery-")
+        {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();

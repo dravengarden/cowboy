@@ -20,6 +20,7 @@ import {
 } from "./useDeliveryAndQueueStore";
 import { getQueueEditHoldId } from "./queueEditingHold";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
+import { useMachineWait } from "./useOutgoingQueue";
 
 export function QueuedDeliveryAction({
   desktop,
@@ -46,6 +47,7 @@ export function QueuedDeliveryAction({
   const sessionContext = useAnnouncedSessionContext(sessionId);
   const currentContextReady = isCurrentContextReady(sessionContext);
   const ownerAuthored = isOwnerAuthoredRow(message);
+  const machineWait = useMachineWait(sessionId);
   const wrapUpRow = (target: DeliveryTarget | undefined): void => {
     setDeliveryAnchor(null);
     void wrapUpQueued(sessionId, message.id, target)
@@ -71,7 +73,8 @@ export function QueuedDeliveryAction({
   };
 
   const primary = dispatchable ? (
-    <Tooltip title="Send now">
+    // A disconnected Machine still records the explicit send; it runs on reconnect.
+    <Tooltip title={machineWait === null ? "Send now" : `Send when it reconnects · ${machineWait}`}>
       <NetworkIconButton
         data-desktop-item-action="default"
         size="small"

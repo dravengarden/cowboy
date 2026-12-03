@@ -65,6 +65,10 @@ pub struct AppState {
     /// Controller's own filesystem. A hello's declared connection mode is a
     /// request; this set is the permission.
     pub colocated_machines: std::collections::BTreeSet<String>,
+    /// Explicit host startup opt-in permitting colocated `trusted_unattended`
+    /// Automations (`--allow-colocated-trusted-unattended`).
+    pub allow_colocated_trusted_unattended: bool,
+    pub automations: automations::Coordinator,
     pub zed_adapter_socket: Option<PathBuf>,
     pub observability: Observability,
     pub ui_logs: crate::ui_logs::UiLogWriter,
@@ -146,6 +150,7 @@ pub struct AppStateInputs {
     pub code_navigation_admission: bool,
     pub project_placement: crate::project_placement::Store,
     pub colocated_machines: BTreeSet<String>,
+    pub allow_colocated_trusted_unattended: bool,
     pub zed_adapter_socket: Option<PathBuf>,
     pub observability: Observability,
     pub ui_logs: crate::ui_logs::UiLogWriter,
@@ -281,6 +286,8 @@ impl AppState {
             background_commands: Arc::default(),
             extensions: SessionExtensions::default(),
             colocated_machines: i.colocated_machines,
+            allow_colocated_trusted_unattended: i.allow_colocated_trusted_unattended,
+            automations: automations::Coordinator::default(),
             zed_adapter_socket: i.zed_adapter_socket,
             observability: i.observability,
             ui_logs: i.ui_logs,

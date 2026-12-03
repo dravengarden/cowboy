@@ -51,8 +51,13 @@ The shared runtime component remains unchanged. This Provider owns the changes
   keeps for JetBrains AIR. Cowboy's composer offers that form (Desktop ghost
   text, a Mobile chip; never sent). The Provider package opts in with
   `COWBOY_CODEX_PROMPT_SUGGESTIONS=1`; a managed call never predicts, and
-  `CODEX_ACP_PROMPT_SUGGESTIONS=false` still turns it off. The worker's ACP
-  schema has no `prompt_suggestions_update`, so the standard form waits for it.
+  `CODEX_ACP_PROMPT_SUGGESTIONS=false` still turns it off. With the opt-in the
+  session also offers a `prompt-suggestions` option (On by default, Off skips
+  the extra high-effort `thread/sample` and clears the held suggestion), so it
+  is switched per session in Run configuration, persisted and replayed like any
+  other option, and settable through folder defaults or Cowboy MCP. AIR clients
+  keep upstream's option list. The worker's ACP schema has no
+  `prompt_suggestions_update`, so the standard form waits for it.
 
 ## Authentication default
 
