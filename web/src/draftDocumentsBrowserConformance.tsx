@@ -1303,8 +1303,10 @@ export async function runDraftDocumentsBrowserConformance(
       "Session destinations use a shared ordered directory tree; context expansion, folds/search, root leaves, duplicate identities, keyboard/IME guards, busy selection and font fit pass",
     );
     document.documentElement.style.fontSize = "16px";
+    // Keep the document from scrolling when Firefox focuses a control near the
+    // bottom of the fixture. The product shell itself is viewport-bound.
     container.style.cssText =
-      "width:1200px;height:800px;position:relative;display:flex";
+      "width:1200px;height:min(800px,100dvh);position:fixed;top:0;left:0;display:flex";
     globalThis.location.hash = `drafts/${id}`;
     const integrated = createRoot(container);
     flushSync(() =>
