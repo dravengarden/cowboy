@@ -727,76 +727,62 @@ async fn admit_agent_with_capacity_wait(
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(2), cap_notify.notified()).await;
             }
-            Ok(AdmitWorkflowAgentOutcome::PermanentCapacityExhausted) => {
-                return Err(rpc_err(
-                    "capacity_exhausted",
-                    "runtime Machine child capacity exhausted with zero progressing children",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::RetainedHandleLimitExceeded) => {
-                return Err(rpc_err(
-                    "retained_handle_limit_exceeded",
-                    "maximum retained workflow agent handles (12) reached",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::TotalAgentsLimitExceeded) => {
-                return Err(rpc_err(
-                    "total_agents_limit_exceeded",
-                    "maximum total workflow agents (48) reached",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::TurnLimitExceeded) => {
-                return Err(rpc_err(
-                    "turn_limit_exceeded",
-                    "maximum turns per workflow agent handle (30) reached",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::WorkflowNotRunning) => {
-                return Err(rpc_err(
-                    "workflow_not_running",
-                    "workflow is no longer running",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::ReceiptCancelled) => {
-                return Err(rpc_err("cancelled", "workflow agent RPC cancelled", false));
-            }
-            Ok(AdmitWorkflowAgentOutcome::ReceiptSettled(rcpt)) => {
-                return Err(replay_agent_receipt(&rcpt));
-            }
-            Ok(AdmitWorkflowAgentOutcome::AccountStopped) => {
-                return Err(rpc_err(
-                    "account_stopped",
-                    "provider account stopped or revoking",
-                    true,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::AgentNotFound) => {
-                return Err(rpc_err(
-                    "agent_not_found",
-                    "workflow agent not found",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::AgentNotWaiting) => {
-                return Err(rpc_err(
-                    "agent_busy",
-                    "workflow agent handle is not idle",
-                    false,
-                ));
-            }
-            Ok(AdmitWorkflowAgentOutcome::AgentSingleShot) => {
-                return Err(rpc_err(
-                    "agent_single_shot",
-                    "single-shot agent cannot take follow-up turns",
-                    false,
-                ));
-            }
+            Ok(other) => return Err(map_admit_rejection(other)),
             Err(e) => return Err(rpc_err("storage_error", e.to_string(), false)),
+        }
+    }
+}
+
+fn map_admit_rejection(outcome: AdmitWorkflowAgentOutcome) -> RpcResponse {
+    match outcome {
+        AdmitWorkflowAgentOutcome::PermanentCapacityExhausted => rpc_err(
+            "capacity_exhausted",
+            "runtime Machine child capacity exhausted with zero progressing children",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::RetainedHandleLimitExceeded => rpc_err(
+            "retained_handle_limit_exceeded",
+            "maximum retained workflow agent handles (12) reached",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::TotalAgentsLimitExceeded => rpc_err(
+            "total_agents_limit_exceeded",
+            "maximum total workflow agents (48) reached",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::TurnLimitExceeded => rpc_err(
+            "turn_limit_exceeded",
+            "maximum turns per workflow agent handle (30) reached",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::WorkflowNotRunning => rpc_err(
+            "workflow_not_running",
+            "workflow is no longer running",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::ReceiptCancelled => {
+            rpc_err("cancelled", "workflow agent RPC cancelled", false)
+        }
+        AdmitWorkflowAgentOutcome::ReceiptSettled(rcpt) => replay_agent_receipt(&rcpt),
+        AdmitWorkflowAgentOutcome::AccountStopped => rpc_err(
+            "account_stopped",
+            "provider account stopped or revoking",
+            true,
+        ),
+        AdmitWorkflowAgentOutcome::AgentNotFound => {
+            rpc_err("agent_not_found", "workflow agent not found", false)
+        }
+        AdmitWorkflowAgentOutcome::AgentNotWaiting => {
+            rpc_err("agent_busy", "workflow agent handle is not idle", false)
+        }
+        AdmitWorkflowAgentOutcome::AgentSingleShot => rpc_err(
+            "agent_single_shot",
+            "single-shot agent cannot take follow-up turns",
+            false,
+        ),
+        AdmitWorkflowAgentOutcome::Admitted(_)
+        | AdmitWorkflowAgentOutcome::RetryableCapacity { .. } => {
+            rpc_err("internal_error", "unexpected admission outcome", false)
         }
     }
 }

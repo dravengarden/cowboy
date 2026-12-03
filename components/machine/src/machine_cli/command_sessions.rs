@@ -191,27 +191,21 @@ pub(super) fn handle(
                 .flatten();
             #[cfg(not(target_os = "linux"))]
             let observer_grant = None;
-            tokio::spawn(run_adapter_request(
-                request_id,
-                adapter,
-                payload,
-                AdapterRequestContext {
-                    observer_grant,
-                    providers,
-                    zed_adapter_socket,
-                    code_adapter_socket,
-                    worktree_roots,
-                    workspaces: workspaces.snapshot().workspaces,
-                    // The live registry, not the advertised snapshot: the root
-                    // may have been replaced since the last advertisement.
-                    root_identities: workspaces.identities(),
-                    session_identities: Arc::clone(&workspaces.session_identities),
-                    session_workspaces: Arc::clone(&workspaces),
-                    workspace_incarnation,
-                    events,
-                    durable_state,
-                },
-            ));
+            let ctx = AdapterRequestContext {
+                observer_grant,
+                providers,
+                zed_adapter_socket,
+                code_adapter_socket,
+                worktree_roots,
+                workspaces: workspaces.snapshot().workspaces,
+                root_identities: workspaces.identities(),
+                session_identities: Arc::clone(&workspaces.session_identities),
+                session_workspaces: Arc::clone(&workspaces),
+                workspace_incarnation,
+                events,
+                durable_state,
+            };
+            tokio::spawn(run_adapter_request(request_id, adapter, payload, ctx));
         }
         MachineCommand::InvokePluginHost {
             request_id,
