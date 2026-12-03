@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineMain } from "@storybook/react-vite/node";
+import { COWBOY_REVIEW_OPTIONS } from "./reviewOptions";
 
 const storybookDir = path.dirname(fileURLToPath(import.meta.url));
 const storybookRoot = path.resolve(storybookDir, "..");
@@ -51,7 +52,7 @@ export default defineMain({
     "@storybook/addon-docs",
     "@storybook/addon-a11y",
     "@storybook/addon-mcp",
-    appleDeviceAddon.preset,
+    { name: appleDeviceAddon.preset, options: { review: COWBOY_REVIEW_OPTIONS } },
   ],
   viteFinal: async (config) => {
     const existingAlias = config.resolve?.alias;
