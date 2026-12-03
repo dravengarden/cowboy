@@ -107,6 +107,7 @@ export async function matrixConfiguration(
 }
 
 const PROTOCOLS = ["matrix_http_v1"];
+const ALLOWED_MCP_PATHS = new Set(["/mcp", "/mcp/direct", "/mcp/blitz"]);
 
 /** Memory is never required: an agent keeps working through every failure
  * below. Operators read the reason; it never reaches model context. */
@@ -244,10 +245,20 @@ async function resolveMemory(provider, { extensions, legacyPath } = {}) {
   if (!tools.every((tool) => /^[a-z][a-z0-9_]{0,63}$/.test(tool))) {
     throw new Error("Invalid memory backend tools");
   }
+  const mcpPath = memory.mcp_path === undefined ? "/mcp" : memory.mcp_path;
+  if (typeof mcpPath !== "string" || !ALLOWED_MCP_PATHS.has(mcpPath)) {
+    throw new Error("Invalid memory MCP path");
+  }
+  const surfaceId = typeof memory.surface_id === "string" &&
+      /^[a-z0-9_-]{1,64}$/.test(memory.surface_id)
+    ? memory.surface_id
+    : null;
   return {
     ...config,
     server: plugin,
     tools,
+    mcpPath,
+    surfaceId,
     enableTools: enableTools && tools.length > 0,
     enableRecall,
     observe,
@@ -405,13 +416,21 @@ export class MatrixClient {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   }
   mcp() {
+    const path = typeof this.config.mcpPath === "string" &&
+        ALLOWED_MCP_PATHS.has(this.config.mcpPath)
+      ? this.config.mcpPath
+      : "/mcp";
+    const headers = {
+      Authorization: "Bearer " + this.config.token,
+      "X-Matrix-Binding": JSON.stringify(this.binding),
+    };
+    if (this.config.surfaceId) {
+      headers["X-Matrix-Surface"] = this.config.surfaceId;
+    }
     return {
       type: "http",
-      url: new URL("/mcp", this.config.endpoint).href,
-      headers: {
-        Authorization: "Bearer " + this.config.token,
-        "X-Matrix-Binding": JSON.stringify(this.binding),
-      },
+      url: new URL(path, this.config.endpoint).href,
+      headers,
     };
   }
   /** Bounded so a stalled service can delay a turn only briefly; no failure

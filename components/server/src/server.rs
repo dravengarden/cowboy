@@ -437,42 +437,7 @@ async fn serve_axum(
         state.shutdown.clone(),
     ));
 
-    let adoption_state = Arc::clone(&state);
-    // Aborted together once the server stops serving.
-    let background_tasks = [
-        tokio::spawn(session_provider_updates::run(Arc::clone(&state))),
-        tokio::spawn(execution::reconciler::run(Arc::clone(&state))),
-        tokio::spawn(run_generation_retention(Arc::clone(&state))),
-        tokio::spawn(async move {
-            adopt_shared_provider_authentication(&adoption_state).await;
-        }),
-        tokio::spawn(session_trash::run_retention(Arc::clone(&state))),
-        tokio::spawn(native_conversation_gc::run(Arc::clone(&state))),
-        tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
-        tokio::spawn(run_usage_broadcast(Arc::clone(&state))),
-        tokio::spawn(superagent::run(Arc::clone(&state))),
-        tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
-        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
-            &state.accounts,
-        ))),
-        tokio::spawn(session_context::rollover::observe(Arc::clone(&state))),
-        tokio::spawn(background_commands::reconcile::run_reconciler(
-            Arc::clone(&state),
-            state.shutdown.clone(),
-        )),
-        tokio::spawn(
-            cowboy_server_runtime::server::subagents::reconcile::run_reconciler(
-                Arc::clone(&state),
-                state.shutdown.clone(),
-            ),
-        ),
-        tokio::spawn(
-            cowboy_server_runtime::server::swarms::reconcile::run_reconciler(
-                Arc::clone(&state),
-                state.shutdown.clone(),
-            ),
-        ),
-    ];
+    let background_tasks = spawn_background_tasks(&state);
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(
         listener,
@@ -490,4 +455,49 @@ async fn serve_axum(
     code_buffers.shutdown().await;
     result?;
     Ok(())
+}
+
+fn spawn_background_tasks(state: &Arc<AppState>) -> [tokio::task::JoinHandle<()>; 16] {
+    let adoption_state = Arc::clone(state);
+    // Aborted together once the server stops serving.
+    [
+        tokio::spawn(session_provider_updates::run(Arc::clone(state))),
+        tokio::spawn(execution::reconciler::run(Arc::clone(state))),
+        tokio::spawn(run_generation_retention(Arc::clone(state))),
+        tokio::spawn(async move {
+            adopt_shared_provider_authentication(&adoption_state).await;
+        }),
+        tokio::spawn(session_trash::run_retention(Arc::clone(state))),
+        tokio::spawn(native_conversation_gc::run(Arc::clone(state))),
+        tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
+        tokio::spawn(run_usage_broadcast(Arc::clone(state))),
+        tokio::spawn(superagent::run(Arc::clone(state))),
+        tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
+        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
+            &state.accounts,
+        ))),
+        tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
+        tokio::spawn(background_commands::reconcile::run_reconciler(
+            Arc::clone(state),
+            state.shutdown.clone(),
+        )),
+        tokio::spawn(
+            cowboy_server_runtime::server::subagents::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::swarms::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::experiments_api::run_guardrail_watcher(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+    ]
 }

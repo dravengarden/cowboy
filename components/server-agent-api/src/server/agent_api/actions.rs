@@ -61,20 +61,48 @@ fn auto() -> String {
     "auto".into()
 }
 
-/// A refused call names the violated rule. Messages are fixed text: they
-/// never echo instructions, paths or other caller input.
+/// A refused call names the violated rule. Messages are fixed text or
+/// field-name-only diagnostics: they never echo instructions, paths, or values.
 #[derive(Debug)]
 pub(super) struct CallRefusal {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: std::borrow::Cow<'static, str>,
 }
 
 const fn refuse(message: &'static str) -> CallRefusal {
     CallRefusal {
         code: "invalid_argument",
-        message,
+        message: std::borrow::Cow::Borrowed(message),
     }
 }
+
+fn refuse_owned(message: String) -> CallRefusal {
+    CallRefusal {
+        code: "invalid_argument",
+        message: std::borrow::Cow::Owned(message),
+    }
+}
+
+const CALL_INPUT_KEYS: &[&str] = &[
+    "provider",
+    "instruction",
+    "focus",
+    "design",
+    "purpose",
+    "capability",
+    "child_session_id",
+    "files",
+    "root",
+    "sessions",
+    "preset",
+    "title",
+    "reason",
+    "task",
+    "base",
+    "fresh",
+    "notify",
+    "risk",
+];
 
 impl CallRefusal {
     fn value(&self) -> Value {
@@ -189,7 +217,9 @@ fn call_purpose(input: &CallInput, review: bool) -> Result<String, CallRefusal> 
             _ => {
                 return Err(CallRefusal {
                     code: "unsupported_capability",
-                    message: "capability must be image.generate or image.edit",
+                    message: std::borrow::Cow::Borrowed(
+                        "capability must be image.generate or image.edit",
+                    ),
                 });
             }
         }
@@ -243,6 +273,26 @@ fn call_action(action: &str, args: Value, operation: &str) -> Result<Action, Cal
 }
 
 fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !CALL_INPUT_KEYS.contains(&key.as_str()) {
+                let safe_key: String = key
+                    .chars()
+                    .take(40)
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    .collect();
+                let hint = if key == "agent" {
+                    " (use 'provider' instead of 'agent')"
+                } else {
+                    ""
+                };
+                return Err(refuse_owned(format!(
+                    "unknown argument key '{safe_key}'{hint}; accepted keys: {}",
+                    CALL_INPUT_KEYS.join(", ")
+                )));
+            }
+        }
+    }
     serde_json::from_value(args)
         .map_err(|_| refuse("unknown or mistyped argument; see cowboy_read({help:\"actions\"})"))
 }
@@ -507,10 +557,111 @@ pub(in crate::server) async fn invoke(
     operation: Option<&str>,
     invocation: super::super::agent_api_bridge::Invocation,
 ) -> Value {
-    match execute(state, meta, ledger, action, args, operation, &invocation).await {
+    let started = tokio::time::Instant::now();
+    // Active safety fence check (C3): fail closed on safety-fenced Cowboy MCP experiments
+    // while still permitting `receipts.get` for reconciling in-flight uncertain writes.
+    let mut active_assignment: Option<crate::store::experiments::SessionExperimentAssignmentRecord> =
+        None;
+    if let Some(store) = state.store.as_ref() {
+        if action != "receipts.get"
+            && let Ok(fences) = store
+                .active_safety_fences_for_session(
+                    &meta.id,
+                    crate::store::experiments::ExperimentLayer::CowboyMcp,
+                )
+                .await
+            && !fences.is_empty()
+        {
+            return error("capability_fenced_safety");
+        }
+        if let Ok(assignments) = store.list_session_experiment_assignments(&meta.id).await {
+            active_assignment = assignments.into_iter().find(|a| {
+                a.layer == crate::store::experiments::ExperimentLayer::CowboyMcp
+                    && a.arm_id.is_some()
+            });
+        }
+    }
+    let out = match execute(state, meta, ledger, action, args, operation, &invocation).await {
         Ok(value) => value,
         Err(code) => error(code),
+    };
+    let is_ok = out.get("state").and_then(Value::as_str) == Some("ok");
+    let err_code = (!is_ok)
+        .then(|| {
+            out.pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .flatten();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session_created_at_ms = active_assignment.as_ref().map_or(0, |a| a.session_created_at_ms);
+    let event_id = crate::store::experiments::sha256_hex(&format!(
+        "agent-invoke:{}:{}:{}:{}",
+        meta.id,
+        action,
+        operation.unwrap_or("none"),
+        now_ms
+    ))[..32]
+        .to_owned();
+    let bytes = serde_json::to_vec(&out).map_or(0, |b| b.len());
+    let fact = crate::store::experiments::ExperimentMcpCallFact {
+        session_id: meta.id.clone(),
+        session_created_at_ms,
+        producer_kind: crate::store::experiments::McpProducerKind::ControllerAgentApi,
+        event_id,
+        subagent_id: meta.subagent_parent_id.as_ref().map(|_| meta.id.clone()),
+        occurred_at_ms: now_ms,
+        ingested_at_ms: now_ms,
+        provider: meta.provider.clone(),
+        model_bucket: "other".to_owned(),
+        server: crate::store::experiments::McpServerKind::Cowboy,
+        tool_name: if action == "receipts.get" {
+            "cowboy_receipt".to_owned()
+        } else {
+            "cowboy_execute".to_owned()
+        },
+        mode: if action == "receipts.get" {
+            crate::store::experiments::McpCallMode::Receipt
+        } else {
+            crate::store::experiments::McpCallMode::Execute
+        },
+        inner_op: action.to_owned(),
+        inner_call_bucket: "1".to_owned(),
+        help_topic: None,
+        is_repeat_help: false,
+        is_paginated: false,
+        discovery_source: None,
+        status: if is_ok {
+            crate::store::experiments::McpCallStatus::Ok
+        } else {
+            crate::store::experiments::McpCallStatus::Error
+        },
+        error_code: err_code,
+        truncated: false,
+        response_bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
+        duration_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+        safety_flag: None,
+    };
+    crate::logs::wait_cache::record_mcp_call(&fact);
+    if let Some(store) = state.store.as_ref()
+        && let Some(assign) = active_assignment.as_ref()
+    {
+        if is_ok
+            && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
+        {
+            let _ = store
+                .mark_session_assignment_exposed(
+                    &assign.session_id,
+                    assign.session_created_at_ms,
+                    &assign.experiment_id,
+                )
+                .await;
+        }
+        let _ = store
+            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
+            .await;
     }
+    out
 }
 
 /// Review directory defaults reuse folder/mobile-review sync; see `review_defaults`.

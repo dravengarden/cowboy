@@ -1050,6 +1050,7 @@ pub fn launch_extensions(
         schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
         memory_tools: memory.tools,
         memory_recall: memory.recall,
+        experiment: hub.session_experiment_overrides(&session.id).map(Box::new),
     }
 }
 

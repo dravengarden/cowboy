@@ -138,6 +138,17 @@ operations! {
     "documents.undo_copy", true, "{session_id:string,cmid:string,body:{text:string,content:unknown[]}}; removes the draft copy only if unchanged";
     "sync.read", false, "{state:'title'|'order'|'workspace-order'|'folders'|`queue:${string}`|`mobile-review:${string}`}; only owned sessions/folders";
     "sync.apply", true, "{state:string,name:string,args:unknown}; existing typed UI sync mutation and permission checks; operation supplies mutation id. Review: state mobile-review:<session> sets the comparison and bound repositories; describe lists mutations";
+    "experiments.list", false, "{query?:{state?:string,layer?:string,limit?:number,cursor?:string}}; lists owner experiments, pending proposal counts, and operator policy floors";
+    "experiments.read", false, "{experiment_id:string,query?:{revision?:number}}; full experiment header, declarative spec, proposals, audit log, and decision snapshots";
+    "experiments.metrics", false, "{experiment_id:string,query?:{mode?:'preregistered'|'exploratory',provider?:string}}; live decision_rule_insitu_v1 metrics report with SRM, bootstrap CIs, proxies, and guardrail health";
+    "experiments.assignments", false, "{experiment_id:string,query?:{arm?:string,source?:string,limit?:number,cursor?:string}}; paginated owner-scoped session experiment assignments";
+    "experiments.proposals", false, "{query?:{experiment_id?:string,state?:string}}; list approval-bound transition proposals";
+    "experiments.session_assignments", false, "{session_id:string}; effective experiment assignments frozen on one owned session";
+    "experiments.create", true, "{body:{spec:ExperimentSpec,reason?:string}}; creates a draft experiment (requires experiments.ai_control_policy='draft_and_pause'; never activates live traffic)";
+    "experiments.update_draft", true, "{experiment_id:string,body:{expected_revision:number,spec:ExperimentSpec,reason?:string}}; CAS draft spec update";
+    "experiments.propose_transition", true, "{experiment_id:string,body:{expected_revision:number,action:'start'|'resume'|'conclude'|'clear_safety_fence',winner_arm?:string,reason?:string}}; creates a pending human-approval proposal bound to revision + spec_sha256; denied if caller or transitive lineage is enrolled in target layer";
+    "experiments.pause", true, "{experiment_id:string,body:{expected_revision?:number,reason?:string}}; emergency pause safety brake (allowed under draft_and_pause)";
+    "experiments.create_debug_session", true, "{experiment_id:string,body:{arm:string,session:NewSessionRequest}}; creates a fresh creation-time pinned debug session excluded from randomized KPIs";
 }
 
 pub fn find(name: &str) -> Option<&'static Operation> {

@@ -15,6 +15,7 @@ pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
 pub mod config_revert;
+pub mod experiments_api;
 pub mod model_catalog;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::launch_mcp;

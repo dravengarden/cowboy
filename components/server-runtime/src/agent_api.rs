@@ -369,6 +369,95 @@ pub const HELP_TOPICS: &[&str] = &[
     "actions",
 ];
 
+/// Focused ~900-byte review-only schema for the `v2_compact` profile so review
+/// discovery does not reload the entire 3.2 KiB `ACTION_SDK`.
+const REVIEW_COMPACT_SDK: &str = r#"// cowboy-review-v2: review.start & follow-up calls.start (focused schema)
+// review.start(args): fresh review. Required: focus (or instruction) + risk:'routine'|'high'.
+// Keys: provider?('auto'|'codex'|'claude-code'|'antigravity'), preset?, focus?, instruction?,
+//   design?:bool, risk:'routine'|'high', reason?(required for high), task?, base?(full git SHA),
+//   root?(abs dir, required with base), files?:string[] (<=32), fresh?:bool, notify?:bool, title?.
+// Note: use `provider` (NOT `agent`), `focus` (for review) or `instruction` (for calls.start).
+// Follow-up round: action:'calls.start', arguments:{purpose:'review'|'design_review',
+//   child_session_id, instruction, risk:'high', reason, notify?:true}.
+// Read result in one page: cowboy.calls.result({call_id, chars:12000, compact:true}).
+"#;
+
+/// Exact single-operation help cards for `v2_compact`.
+fn exact_operation_help(op: &str) -> Option<&'static str> {
+    match op {
+        "review.start" => Some(REVIEW_COMPACT_SDK),
+        "calls.result" => Some(
+            "// calls.result({call_id, offset?:0, chars?:12000, compact?:true})\n\
+             // Returns result text auto-fitted to 16 KiB; compact:true strips verbose envelope.\n\
+             // Continue from result.range.next when non-null.\n",
+        ),
+        "calls.start" => Some(
+            "// calls.start({provider?:'auto', preset?, purpose?:'analysis'|'review'|'design_review', \
+             instruction, child_session_id?, files?, root?, sessions?, risk?, reason?, notify?:bool, title?})\n\
+             // Note: use `provider` (NOT `agent`); `sessions` is standalone history analysis.\n",
+        ),
+        "widgets.publish" => Some(
+            "// widgets.publish({widget_id, title, body:{schema:1, root:Node}})\n\
+             // Button nodes require explicit type:'button'; read help('widgets') for full Node union.\n",
+        ),
+        _ => None,
+    }
+}
+
+/// Profile-aware `help(topic)` serving `v1_current` (default) or `v2_compact`
+/// (split `review`, comma-batched `help('calls,review')`, and exact `help('review.start')`).
+pub fn help_for_profile(topic: &str, profile: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    if profile != "v2_compact" {
+        return help(topic);
+    }
+    // 1. Comma-batched topics (up to 4 distinct topics in one round trip).
+    if topic.contains(',') {
+        let parts: Vec<&str> = topic
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.is_empty() || parts.len() > 4 {
+            return None;
+        }
+        let mut topics = serde_json::Map::new();
+        for part in parts {
+            let sub = help_for_profile(part, profile)?;
+            topics.insert(part.to_owned(), sub);
+        }
+        return Some(json!({
+            "api": API_VERSION,
+            "profile": "v2_compact",
+            "topics": topics,
+            "revision": revision(),
+        }));
+    }
+    // 2. Exact operation card (e.g. `review.start`, `calls.result`, `calls.start`, `widgets.publish`).
+    if let Some(exact) = exact_operation_help(topic) {
+        return Some(json!({
+            "api": API_VERSION,
+            "profile": "v2_compact",
+            "operation": topic,
+            "types": exact,
+            "revision": revision(),
+        }));
+    }
+    // 3. Dedicated split `review` topic (~900 B vs 3.2 KB ACTION_SDK).
+    if topic == "review" {
+        return Some(json!({
+            "api": API_VERSION,
+            "profile": "v2_compact",
+            "types": REVIEW_COMPACT_SDK,
+            "actions_all": "help(\"actions\")",
+            "revision": revision(),
+        }));
+    }
+    let mut val = help(topic)?;
+    val["profile"] = json!("v2_compact");
+    Some(val)
+}
+
 pub fn help(topic: &str) -> Option<serde_json::Value> {
     use serde_json::json;
     // Agents ask for the operation they are about to call ("review.start",

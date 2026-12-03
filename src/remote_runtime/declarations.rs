@@ -36,7 +36,7 @@ pub(super) fn update_declaration(shared: &Shared, worker: &WorkerSnapshot) -> Op
     let mut declarations = shared.declarations.lock();
     let declared = declarations
         .get(&session.session_id)
-        .and_then(|old| old.extensions);
+        .and_then(|old| old.extensions.clone());
     session.extensions = current.or(session.extensions).or(declared);
     declarations.insert(session.session_id.clone(), session.clone());
     repair.then_some(session)

@@ -255,6 +255,18 @@ impl SqliteStorage {
         &self,
         meta: &SessionMeta,
     ) -> Result<()> {
+        let _ = self
+            .insert_session_idempotent_with_enrollment(meta, None)
+            .await?;
+        Ok(())
+    }
+
+    pub(in crate::store) async fn insert_session_idempotent_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
@@ -288,25 +300,30 @@ impl SqliteStorage {
         .bind(meta.owner_user_id.as_deref())
         .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(meta.provider_account_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("INSERT SQLite session {}", meta.id))?;
         if result.rows_affected() == 1 {
-            return Ok(());
+            let assignments =
+                crate::store::experiments::enroll_session_in_tx_sqlite(&mut tx, meta, enrollment)
+                    .await?;
+            tx.commit().await?;
+            return Ok(assignments);
         }
         let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sqlx::query_as(
             "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
              execution_binding, provider_account_id FROM sessions WHERE id = ?1",
         )
         .bind(&meta.id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .with_context(|| format!("verify existing SQLite session {}", meta.id))?;
         if existing
             .as_ref()
             .is_some_and(|row| crate::store::session_metadata::creation_identity_matches(meta, row))
         {
-            return Ok(());
+            tx.commit().await?;
+            return Ok(Vec::new());
         }
         Err(anyhow::Error::new(
             crate::store::SessionInsertConflictError(format!(

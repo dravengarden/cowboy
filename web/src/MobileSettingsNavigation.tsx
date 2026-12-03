@@ -6,7 +6,7 @@ import type { MobileSettingsSection } from "./SettingsShell";
 const titles: Record<MobileSettingsSection, string> = {
   appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", code: "Code & diff",
   notifications: "Notifications", providers: "Accounts & sign-in", machines: "Machines",
-  info: "About", logs: "Logs", account: "Account",
+  info: "About", logs: "Logs", account: "Account", experiments: "Experiments",
 };
 
 export function MobileSettingsNavigation({ section, onBack, onClose }: {

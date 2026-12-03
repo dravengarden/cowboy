@@ -28,6 +28,7 @@ use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
 mod code_scope;
 mod context_rollover;
+mod experiments;
 mod mcp_launch;
 mod review_defaults;
 pub use review_defaults::LanguageServerTrust;
@@ -1598,6 +1599,15 @@ struct HubInner {
     /// the bootstrap `subagent_state` and lookups read it beside the store.
     /// Never held with `sessions`.
     background: Mutex<HashMap<String, BackgroundLedger>>,
+    /// Frozen experiment launch overrides cached per session from durable
+    /// `session_experiment_assignments` rows so worker launches carry the exact
+    /// Matrix surface and Cowboy MCP profile synchronously.
+    session_experiment_overrides:
+        Mutex<HashMap<String, crate::runtime_wire::ExperimentExtensionOverrides>>,
+    /// Creation-time experiment debug pins staged for a reserved `session_id`
+    /// exclusively by authorized `experiments.create_debug_session` flows and
+    /// consumed atomically during durable session creation.
+    experiment_debug_pins: Mutex<HashMap<String, crate::store::experiments::DebugPinRequest>>,
     /// Identifies this Controller process to clients. A new epoch tells a
     /// client to replace, never merge, its cached subagent ordering.
     boot_epoch: String,
@@ -1863,6 +1873,8 @@ impl Hub {
                 history_reducer: Mutex::new(EventReducer::default()),
                 runtime_projection: parking_lot::RwLock::new(()),
                 background: Mutex::new(HashMap::new()),
+                session_experiment_overrides: Mutex::new(HashMap::new()),
+                experiment_debug_pins: Mutex::new(HashMap::new()),
                 boot_epoch: {
                     let mut bytes = [0u8; 8];
                     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);

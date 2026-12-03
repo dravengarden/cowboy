@@ -112,6 +112,61 @@ fn retainable(current: Option<u64>, service_account: bool, retained: u64) -> boo
     current.is_some_and(|current| current == retained || (service_account && retained < current))
 }
 
+/// Build live multi-endpoint readiness & experiment enrollment context for a
+/// newly created session across runtime Machine, memory home Machine, and
+/// Cowboy MCP profiles.
+pub(crate) fn build_session_enrollment_input(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> crate::store::experiments::SessionEnrollmentInput {
+    let enabled = state
+        .service_config
+        .get(&crate::config::schema::EXPERIMENTS_ENABLED);
+    let mut readiness = std::collections::BTreeMap::new();
+    // Cowboy MCP profiles are served directly by Controller + `cowboy mcp` shim.
+    readiness.insert(
+        "cowboy_mcp:v1_current".to_owned(),
+        crate::store::experiments::EndpointReadiness::ready(),
+    );
+    readiness.insert(
+        "cowboy_mcp:v2_compact".to_owned(),
+        crate::store::experiments::EndpointReadiness::ready(),
+    );
+    // Matrix surfaces require a connected memory home Machine (or local Machine
+    // running the session).
+    let home_machine = state
+        .service_config
+        .get(&crate::config::schema::MEMORY_HOME_MACHINES)
+        .into_iter()
+        .next();
+    let home_connected = home_machine
+        .as_deref()
+        .and_then(|id| state.machine_control.connection_protocol(id))
+        .is_some();
+    let runtime_connected = state
+        .machine_control
+        .connection_protocol(&meta.machine_id)
+        .is_some();
+    let matrix_ready = if home_connected || runtime_connected {
+        crate::store::experiments::EndpointReadiness::ready()
+    } else {
+        crate::store::experiments::EndpointReadiness::unavailable("stale_or_missing_readiness")
+    };
+    for surface in ["legacy_hybrid", "direct_v1", "blitz_lean"] {
+        readiness.insert(format!("matrix_mcp:{surface}"), matrix_ready.clone());
+    }
+    crate::store::experiments::SessionEnrollmentInput {
+        enabled,
+        model: None,
+        folder_id: None,
+        execution_machine_id: Some(meta.machine_id.clone()),
+        memory_home_machine_id: home_machine,
+        endpoint_readiness: readiness,
+        debug_pin: state.hub.take_experiment_debug_pin(&meta.id),
+        parent_assignments: Vec::new(),
+    }
+}
+
 /// Register while `scheduling` — the Service generation creation resolved —
 /// stays immutable; the session may record an older retained generation.
 pub async fn register(
@@ -124,7 +179,7 @@ pub async fn register(
         registration.provider.clone(),
     );
     if registration.provider_account_id.is_default() {
-        return register_in_scope(state, &state.provider_auth, registration, scheduling);
+        return register_in_scope(state, &state.provider_auth, registration, scheduling).await;
     }
     if portable::provider(state, &registration.provider) {
         // The account's own vault, persisted under the owner lock first;
@@ -149,12 +204,16 @@ pub async fn register(
         .await
         .map_err(|error| error.to_string())?
         .ok_or("native_login_required")?;
+    let meta = crate::core::Hub::prepare_session(registration);
+    let session_id = meta.id.clone();
+    let enrollment = build_session_enrollment_input(state, &meta);
     store
-        .register_native_session_with_projection(
+        .register_native_session_with_projection_and_enrollment(
             &owner,
             &operation,
             &completion,
-            crate::core::Hub::prepare_session(registration),
+            meta,
+            Some(&enrollment),
             |meta| {
                 let fence = state.plugin_lifecycle_fences.read();
                 anyhow::ensure!(
@@ -179,11 +238,17 @@ pub async fn register(
             },
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if let Ok(assignments) = store.list_session_experiment_assignments(&session_id).await {
+        state
+            .hub
+            .apply_session_experiment_assignments(&session_id, &assignments);
+    }
+    Ok(())
 }
 
 /// Register while the Service-held generation of `scope` stays immutable.
-fn register_in_scope(
+async fn register_in_scope(
     state: &AppState,
     scope: &crate::provider_service::ProviderAuthService,
     registration: crate::core::SessionRegistration,
@@ -193,11 +258,58 @@ fn register_in_scope(
         registration.machine_id.clone(),
         registration.provider.clone(),
     );
+    let provider = registration.provider.clone();
+    if let Some(store) = state.store.as_ref()
+        && registration.owner_user_id.is_some()
+    {
+        // Atomic durable session creation + experiment enrollment BEFORE Hub publication (H10).
+        let meta = crate::core::Hub::prepare_session(registration);
+        let enrollment = build_session_enrollment_input(state, &meta);
+        let assignments = store
+            .insert_session_with_enrollment(&meta, Some(&enrollment))
+            .await
+            .map_err(|error| error.to_string())?;
+        state
+            .hub
+            .apply_session_experiment_assignments(&meta.id, &assignments);
+        let fence = state.plugin_lifecycle_fences.read();
+        if fence.contains_key(&key) {
+            return Err("Provider is changing on the selected Machine".into());
+        }
+        let retained = meta.provider_auth_generation;
+        if let (Some(current), Some(retained)) = (scheduling, retained)
+            && current != retained
+        {
+            return scope
+                .with_retained_scheduling_generation(&provider, current, retained, || {
+                    state.hub.project_persisted_session(meta)
+                })
+                .map_err(|error| error.to_string())
+                .and_then(|ok| {
+                    if ok {
+                        Ok(())
+                    } else {
+                        Err("session_projection_conflict".into())
+                    }
+                });
+        }
+        return scope
+            .with_scheduling_generation(&provider, retained.is_some(), retained, || {
+                state.hub.project_persisted_session(meta)
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|ok| {
+                if ok {
+                    Ok(())
+                } else {
+                    Err("session_projection_conflict".into())
+                }
+            });
+    }
     let fence = state.plugin_lifecycle_fences.read();
     if fence.contains_key(&key) {
         return Err("Provider is changing on the selected Machine".into());
     }
-    let provider = registration.provider.clone();
     if let (Some(current), Some(retained)) = (scheduling, registration.provider_auth_generation)
         && current != retained
     {

@@ -482,7 +482,7 @@ impl Broker {
             if session.extensions.is_none() {
                 session.extensions = existing_declared
                     .as_ref()
-                    .and_then(|declared| declared.extensions);
+                    .and_then(|declared| declared.extensions.clone());
             }
             let existing_worker = self
                 .workers
