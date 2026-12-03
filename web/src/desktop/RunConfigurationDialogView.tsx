@@ -10,7 +10,7 @@ import {
   providerConfigOptionDisabled,
   type ProviderConfigOptionPresentation,
 } from "../providerConfigOptions";
-import { runConfigPresets } from "../runConfigPresets";
+import { type RunConfigDraft, runConfigPresets } from "../runConfigPresets";
 import {
   DESKTOP_INSET_RADIUS,
   DESKTOP_SURFACE_RADIUS,
@@ -286,6 +286,7 @@ export interface RunConfigurationDialogViewProps {
   status: Status;
   options: readonly ConfigOption[];
   draftOptions: readonly ConfigOption[];
+  configDraft?: RunConfigDraft | undefined;
   optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
   savedNames: ReadonlyMap<string, string>;
   recommendedPresets?: ReturnType<typeof runConfigPresets>;
@@ -313,6 +314,7 @@ export function RunConfigurationDialogView({
   status,
   options,
   draftOptions,
+  configDraft,
   optionPresentations,
   savedNames,
   recommendedPresets = [],
@@ -395,6 +397,7 @@ export function RunConfigurationDialogView({
             <RecommendedPresetControls
               presets={recommendedPresets}
               options={draftOptions}
+              draft={configDraft}
               onChange={onEditConfig}
             />
           )}

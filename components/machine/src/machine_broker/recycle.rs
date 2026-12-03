@@ -479,11 +479,11 @@ impl Broker {
                 return;
             }
             let existing_declared = sessions.get(&session_id).cloned();
-            if session.extensions.is_none() {
-                session.extensions = existing_declared
-                    .as_ref()
-                    .and_then(|declared| declared.extensions.clone());
-            }
+            super::mcp_launch::preserve_incumbent_extensions(
+                &mut session,
+                existing_declared.as_ref(),
+                true,
+            );
             let existing_worker = self
                 .workers
                 .lock()

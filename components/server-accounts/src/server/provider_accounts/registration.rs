@@ -122,39 +122,49 @@ pub(crate) fn build_session_enrollment_input(
     let enabled = state
         .service_config
         .get(&crate::config::schema::EXPERIMENTS_ENABLED);
-    let mut readiness = std::collections::BTreeMap::new();
-    // Cowboy MCP profiles are served directly by Controller + `cowboy mcp` shim.
-    readiness.insert(
-        "cowboy_mcp:v1_current".to_owned(),
-        crate::store::experiments::EndpointReadiness::ready(),
-    );
-    readiness.insert(
-        "cowboy_mcp:v2_compact".to_owned(),
-        crate::store::experiments::EndpointReadiness::ready(),
-    );
-    // Matrix surfaces require a connected memory home Machine (or local Machine
-    // running the session).
+    let runtime_protocol = state
+        .machine_control
+        .connection_protocol(&meta.machine_id)
+        .map(|(_, protocol)| protocol);
     let home_machine = state
         .service_config
         .get(&crate::config::schema::MEMORY_HOME_MACHINES)
         .into_iter()
         .next();
-    let home_connected = home_machine
+    let home_protocol = home_machine
         .as_deref()
         .and_then(|id| state.machine_control.connection_protocol(id))
-        .is_some();
-    let runtime_connected = state
+        .map(|(_, protocol)| protocol);
+    let session_memory_tools_enabled =
+        cowboy::controller_hooks::launch_extensions(&state.hub, meta).memory_tools;
+    let runtime_memory_backend_ready = state
         .machine_control
-        .connection_protocol(&meta.machine_id)
-        .is_some();
-    let matrix_ready = if home_connected || runtime_connected {
-        crate::store::experiments::EndpointReadiness::ready()
-    } else {
-        crate::store::experiments::EndpointReadiness::unavailable("stale_or_missing_readiness")
-    };
-    for surface in ["legacy_hybrid", "direct_v1", "blitz_lean"] {
-        readiness.insert(format!("matrix_mcp:{surface}"), matrix_ready.clone());
-    }
+        .connected_plugin_inventory()
+        .into_iter()
+        .filter(|entry| {
+            entry.machine_id == meta.machine_id
+                && entry.plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::MemoryBackend
+                && entry.plugin.state == crate::machine_protocol::PluginInstallationState::Active
+        })
+        .count()
+        == 1;
+    let execution_target_mcp_unsupported =
+        meta.execution_binding.is_some() || meta.provider == "antigravity";
+    // Controller does not yet receive an attested launch-CLI version and profile
+    // capability probe from remote or execution-target Machines; fail closed on
+    // non-baseline `cowboy_mcp` profiles until that attestation exists.
+    let cowboy_mcp_shim_verified = false;
+    let readiness = endpoint_readiness_for_protocols(
+        runtime_protocol,
+        home_machine.is_some(),
+        home_protocol,
+        session_memory_tools_enabled,
+        runtime_memory_backend_ready,
+        execution_target_mcp_unsupported,
+        cowboy_mcp_shim_verified,
+    );
+    let runtime_supports_experiments = runtime_protocol
+        .is_some_and(|p| p >= crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION);
     crate::store::experiments::SessionEnrollmentInput {
         enabled,
         model: None,
@@ -162,9 +172,123 @@ pub(crate) fn build_session_enrollment_input(
         execution_machine_id: Some(meta.machine_id.clone()),
         memory_home_machine_id: home_machine,
         endpoint_readiness: readiness,
+        runtime_supports_experiment_extensions: Some(runtime_supports_experiments),
+        execution_target_mcp_profile_supported: Some(!execution_target_mcp_unsupported),
+        cowboy_mcp_shim_verified: Some(cowboy_mcp_shim_verified),
+        serving_shim_version: None,
         debug_pin: state.hub.take_experiment_debug_pin(&meta.id),
         parent_assignments: Vec::new(),
     }
+}
+
+/// Evaluate per-capability readiness from negotiated runtime and memory home
+/// Machine protocol versions plus serving-shim / execution-target delivery
+/// capability before cohort hashing.
+///
+/// Baseline `cowboy_mcp:v1_current` requires no Machine-side experiment wire
+/// fields; non-baseline `cowboy_mcp:v2_compact` requires protocol 62+ on the
+/// runtime Machine, target launch-context delivery support (unavailable on
+/// Antigravity / execution-bound sessions whose keeper starts `cowboy mcp`
+/// without experiment overrides), and verified launch-CLI shim capability.
+/// Matrix surfaces require a configured, connected memory home Machine and
+/// runtime Machine satisfying the relay floor (`41+` for `legacy_hybrid`; `62+`
+/// for `direct_v1` and `blitz_lean`).
+#[allow(clippy::fn_params_excessive_bools)]
+fn endpoint_readiness_for_protocols(
+    runtime_protocol: Option<u16>,
+    home_machine_configured: bool,
+    home_protocol: Option<u16>,
+    session_memory_tools_enabled: bool,
+    runtime_memory_backend_ready: bool,
+    execution_target_mcp_unsupported: bool,
+    cowboy_mcp_shim_verified: bool,
+) -> std::collections::BTreeMap<String, crate::store::experiments::EndpointReadiness> {
+    use crate::machine_protocol::{
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION,
+    };
+    use crate::store::experiments::EndpointReadiness;
+
+    let mut readiness = std::collections::BTreeMap::new();
+    let runtime_supports_experiments =
+        runtime_protocol.is_some_and(|p| p >= EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION);
+
+    readiness.insert(
+        "cowboy_mcp:v1_current".to_owned(),
+        EndpointReadiness::ready(),
+    );
+    readiness.insert(
+        "cowboy_mcp:v2_compact".to_owned(),
+        if !runtime_supports_experiments {
+            if runtime_protocol.is_some() {
+                EndpointReadiness::unavailable("machine_protocol_upgrade_required")
+            } else {
+                EndpointReadiness::unavailable("stale_or_missing_readiness")
+            }
+        } else if execution_target_mcp_unsupported {
+            EndpointReadiness::unavailable("execution_target_mcp_profile_unsupported")
+        } else if !cowboy_mcp_shim_verified {
+            EndpointReadiness::unavailable("cowboy_mcp_shim_capability_unverified")
+        } else {
+            EndpointReadiness::ready()
+        },
+    );
+
+    let matrix_policy_block = if !session_memory_tools_enabled {
+        Some("session_memory_tools_disabled")
+    } else if !runtime_memory_backend_ready {
+        Some("memory_backend_unavailable")
+    } else {
+        None
+    };
+
+    let legacy_matrix_ready = if let Some(reason) = matrix_policy_block {
+        EndpointReadiness::unavailable(reason)
+    } else if !home_machine_configured {
+        EndpointReadiness::unavailable("stale_or_missing_readiness")
+    } else if !runtime_protocol.is_some_and(|p| p >= MEMORY_RELAY_PROTOCOL_VERSION) {
+        if runtime_protocol.is_some() {
+            EndpointReadiness::unavailable("machine_protocol_upgrade_required")
+        } else {
+            EndpointReadiness::unavailable("stale_or_missing_readiness")
+        }
+    } else {
+        match home_protocol {
+            Some(p) if p >= MEMORY_RELAY_PROTOCOL_VERSION => EndpointReadiness::ready(),
+            Some(_) => {
+                EndpointReadiness::unavailable("memory_home_machine_protocol_upgrade_required")
+            }
+            None => EndpointReadiness::unavailable("stale_or_missing_readiness"),
+        }
+    };
+
+    let experiment_matrix_ready = if let Some(reason) = matrix_policy_block {
+        EndpointReadiness::unavailable(reason)
+    } else if !home_machine_configured {
+        EndpointReadiness::unavailable("stale_or_missing_readiness")
+    } else if !runtime_supports_experiments {
+        if runtime_protocol.is_some() {
+            EndpointReadiness::unavailable("machine_protocol_upgrade_required")
+        } else {
+            EndpointReadiness::unavailable("stale_or_missing_readiness")
+        }
+    } else {
+        match home_protocol {
+            Some(p) if p >= EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION => EndpointReadiness::ready(),
+            Some(_) => {
+                EndpointReadiness::unavailable("memory_home_machine_protocol_upgrade_required")
+            }
+            None => EndpointReadiness::unavailable("stale_or_missing_readiness"),
+        }
+    };
+
+    readiness.insert("matrix_mcp:legacy_hybrid".to_owned(), legacy_matrix_ready);
+    for surface in ["direct_v1", "blitz_lean"] {
+        readiness.insert(
+            format!("matrix_mcp:{surface}"),
+            experiment_matrix_ready.clone(),
+        );
+    }
+    readiness
 }
 
 /// Register while `scheduling` — the Service generation creation resolved —
@@ -205,7 +329,6 @@ pub async fn register(
         .map_err(|error| error.to_string())?
         .ok_or("native_login_required")?;
     let meta = crate::core::Hub::prepare_session(registration);
-    let session_id = meta.id.clone();
     let enrollment = build_session_enrollment_input(state, &meta);
     store
         .register_native_session_with_projection_and_enrollment(
@@ -214,7 +337,7 @@ pub async fn register(
             &completion,
             meta,
             Some(&enrollment),
-            |meta| {
+            |meta, assignments| {
                 let fence = state.plugin_lifecycle_fences.read();
                 anyhow::ensure!(
                     !fence.contains_key(&key),
@@ -230,6 +353,9 @@ pub async fn register(
                         .runtime_allowed(&meta.provider, &meta.machine_id),
                     "runtime_not_allowed"
                 );
+                state
+                    .hub
+                    .apply_session_experiment_assignments(&meta.id, &assignments);
                 anyhow::ensure!(
                     state.hub.project_persisted_session(meta),
                     "session_projection_conflict"
@@ -239,11 +365,6 @@ pub async fn register(
         )
         .await
         .map_err(|error| error.to_string())?;
-    if let Ok(assignments) = store.list_session_experiment_assignments(&session_id).await {
-        state
-            .hub
-            .apply_session_experiment_assignments(&session_id, &assignments);
-    }
     Ok(())
 }
 
@@ -358,5 +479,225 @@ mod tests {
             super::login_message("machine_unavailable"),
             "machine_unavailable"
         );
+    }
+
+    #[test]
+    fn enrollment_readiness_gates_non_baseline_surfaces_on_machine_protocol_62() {
+        use crate::machine_protocol::{
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, SWARM_LAUNCH_POLICY_PROTOCOL_VERSION,
+            WORKFLOWS_PROTOCOL_VERSION,
+        };
+
+        // Pre-62 runtime (e.g. OVH protocol 59) allows baseline v1_current and legacy_hybrid,
+        // while marking v2_compact, direct_v1, and blitz_lean unavailable pre-hash.
+        let legacy_runtime = super::endpoint_readiness_for_protocols(
+            Some(SWARM_LAUNCH_POLICY_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(legacy_runtime["cowboy_mcp:v1_current"].ready);
+        assert!(!legacy_runtime["cowboy_mcp:v2_compact"].ready);
+        assert_eq!(
+            legacy_runtime["cowboy_mcp:v2_compact"].reason.as_deref(),
+            Some("machine_protocol_upgrade_required")
+        );
+        assert!(legacy_runtime["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!legacy_runtime["matrix_mcp:direct_v1"].ready);
+        assert_eq!(
+            legacy_runtime["matrix_mcp:direct_v1"].reason.as_deref(),
+            Some("machine_protocol_upgrade_required")
+        );
+        assert!(!legacy_runtime["matrix_mcp:blitz_lean"].ready);
+
+        // Protocol-62 Antigravity / execution-bound session cannot deliver v2_compact
+        // through the target keeper yet, while keeping baseline v1_current and Matrix ready.
+        let sandboxed_target = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            true,
+            true,
+        );
+        assert!(sandboxed_target["cowboy_mcp:v1_current"].ready);
+        assert!(!sandboxed_target["cowboy_mcp:v2_compact"].ready);
+        assert_eq!(
+            sandboxed_target["cowboy_mcp:v2_compact"].reason.as_deref(),
+            Some("execution_target_mcp_profile_unsupported")
+        );
+        assert!(sandboxed_target["matrix_mcp:direct_v1"].ready);
+        assert!(sandboxed_target["matrix_mcp:blitz_lean"].ready);
+
+        // Protocol-62 runtime without verified launch-CLI shim attestation keeps
+        // v2_compact unavailable (retained protocol-60 0.1.0 CLIs lack v2_compact).
+        let unverified_shim = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            false,
+        );
+        assert!(unverified_shim["cowboy_mcp:v1_current"].ready);
+        assert!(!unverified_shim["cowboy_mcp:v2_compact"].ready);
+        assert_eq!(
+            unverified_shim["cowboy_mcp:v2_compact"].reason.as_deref(),
+            Some("cowboy_mcp_shim_capability_unverified")
+        );
+        assert!(unverified_shim["matrix_mcp:direct_v1"].ready);
+
+        // Protocol-62 runtime with verified shim + pre-62 memory home Machine:
+        // cowboy_mcp v2_compact is ready, while non-baseline Matrix surfaces fail readiness.
+        let legacy_home = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(WORKFLOWS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(legacy_home["cowboy_mcp:v2_compact"].ready);
+        assert!(legacy_home["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!legacy_home["matrix_mcp:direct_v1"].ready);
+        assert_eq!(
+            legacy_home["matrix_mcp:direct_v1"].reason.as_deref(),
+            Some("memory_home_machine_protocol_upgrade_required")
+        );
+        assert!(!legacy_home["matrix_mcp:blitz_lean"].ready);
+
+        // Disconnected or unconfigured home Machine blocks Matrix surfaces even on protocol 62.
+        let disconnected_home = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            None,
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(disconnected_home["cowboy_mcp:v2_compact"].ready);
+        assert!(!disconnected_home["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!disconnected_home["matrix_mcp:direct_v1"].ready);
+
+        let unconfigured_home = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            false,
+            None,
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(unconfigured_home["cowboy_mcp:v2_compact"].ready);
+        assert!(!unconfigured_home["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!unconfigured_home["matrix_mcp:direct_v1"].ready);
+
+        // Pre-relay protocol (< 41) on either runtime or home blocks even legacy Matrix.
+        let pre_relay_home = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(crate::machine_protocol::MEMORY_RELAY_PROTOCOL_VERSION - 1),
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(!pre_relay_home["matrix_mcp:legacy_hybrid"].ready);
+        assert_eq!(
+            pre_relay_home["matrix_mcp:legacy_hybrid"].reason.as_deref(),
+            Some("memory_home_machine_protocol_upgrade_required")
+        );
+        let pre_relay_runtime = super::endpoint_readiness_for_protocols(
+            Some(crate::machine_protocol::MEMORY_RELAY_PROTOCOL_VERSION - 1),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(!pre_relay_runtime["matrix_mcp:legacy_hybrid"].ready);
+        assert_eq!(
+            pre_relay_runtime["matrix_mcp:legacy_hybrid"]
+                .reason
+                .as_deref(),
+            Some("machine_protocol_upgrade_required")
+        );
+
+        // Protocol 62 + verified shim + non-sandboxed target + protocol-62 home unlocks every surface.
+        let upgraded = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            true,
+        );
+        for key in [
+            "cowboy_mcp:v1_current",
+            "cowboy_mcp:v2_compact",
+            "matrix_mcp:legacy_hybrid",
+            "matrix_mcp:direct_v1",
+            "matrix_mcp:blitz_lean",
+        ] {
+            assert!(upgraded[key].ready, "expected {key} ready");
+        }
+    }
+
+    #[test]
+    fn enrollment_readiness_gates_matrix_on_memory_policy_and_backend_plugin() {
+        use crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
+
+        let memory_disabled = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(memory_disabled["cowboy_mcp:v1_current"].ready);
+        for key in [
+            "matrix_mcp:legacy_hybrid",
+            "matrix_mcp:direct_v1",
+            "matrix_mcp:blitz_lean",
+        ] {
+            assert!(!memory_disabled[key].ready, "expected {key} blocked");
+            assert_eq!(
+                memory_disabled[key].reason.as_deref(),
+                Some("session_memory_tools_disabled")
+            );
+        }
+
+        let no_backend = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            false,
+            false,
+            false,
+        );
+        assert!(no_backend["cowboy_mcp:v1_current"].ready);
+        for key in [
+            "matrix_mcp:legacy_hybrid",
+            "matrix_mcp:direct_v1",
+            "matrix_mcp:blitz_lean",
+        ] {
+            assert!(!no_backend[key].ready, "expected {key} blocked");
+            assert_eq!(
+                no_backend[key].reason.as_deref(),
+                Some("memory_backend_unavailable")
+            );
+        }
     }
 }

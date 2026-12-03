@@ -276,6 +276,9 @@ impl Row {
         let Some(model) = model(preset) else {
             return false;
         };
+        if crate::account_controls::is_orchestrator_model(model) {
+            return false;
+        }
         family_of(model) == Some(self.family.as_str())
             && self
                 .model

@@ -144,6 +144,7 @@ function useRunConfigDraft(
     }),
   );
   return {
+    configDraft,
     draftOptions,
     draftChanges,
     unsaved,
@@ -270,6 +271,7 @@ function RunConfigurationDialogContent({
     liveSession?.provider_generation_digest,
   );
   const {
+    configDraft,
     draftOptions,
     draftChanges,
     unsaved,
@@ -290,6 +292,7 @@ function RunConfigurationDialogContent({
       status={status}
       options={options}
       draftOptions={draftOptions}
+      configDraft={configDraft}
       optionPresentations={optionPresentations}
       savedNames={savedNames}
       recommendedPresets={recommendedPresets}

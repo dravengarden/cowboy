@@ -116,6 +116,7 @@ pub enum RequestBinding<'a> {
     Plugin(&'a PluginHostBinding),
     Workspace(&'a WorkspaceCodeScope),
     Connection(&'a ConnectionToken),
+    ExecutionConnections(&'a ConnectionToken, &'a ConnectionToken),
     Telemetry(
         &'a ConnectionToken,
         &'a BindingStep,
@@ -799,12 +800,21 @@ impl MachineControl {
         }
         if let Some(
             RequestBinding::Connection(token)
+            | RequestBinding::ExecutionConnections(token, _)
             | RequestBinding::Telemetry(token, _, _)
             | RequestBinding::TelemetryExport(token, _, _),
         ) = binding
             && !connection.token.same(token)
         {
             return Err("Machine operation connection is no longer current".to_owned());
+        }
+        if let Some(RequestBinding::ExecutionConnections(_, runtime)) = binding
+            && !live
+                .connections
+                .get(runtime.machine_id())
+                .is_some_and(|active| active.token.same(runtime))
+        {
+            return Err("Runtime Machine connection changed before execution dispatch".to_owned());
         }
         if let Some(RequestBinding::Telemetry(token, step, lease)) = binding
             && !live.telemetry_target_matches(token, step, lease)

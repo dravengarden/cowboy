@@ -38,6 +38,7 @@ export interface AccountControl {
   uncertain_effects: UncertainEffect[];
   logout?: AccountLogout | null;
   plan?: AccountPlan | null;
+  orchestrator_accepted_generations?: string[];
 }
 export interface AccountControls { loaded: boolean; accounts: AccountControl[] }
 
@@ -61,7 +62,8 @@ function validControl(value: unknown): value is AccountControl {
     Array.isArray(value.uncertain_effects) && value.uncertain_effects.every((effect) =>
       record(effect) && text(effect.session_id) && text(effect.method) && number(effect.sequence)) &&
     optional(value.logout, (logout) => record(logout) && text(logout.operation_id) && text(logout.state) &&
-      Array.isArray(logout.targets) && logout.targets.every((target) => record(target) && text(target.machine_id) && text(target.state)));
+      Array.isArray(logout.targets) && logout.targets.every((target) => record(target) && text(target.machine_id) && text(target.state))) &&
+    optional(value.orchestrator_accepted_generations, (list) => Array.isArray(list) && list.every((item) => typeof item === "string"));
 }
 
 /** The account's reported plan as card text, or nothing when the Controller
@@ -122,6 +124,45 @@ export function accountControl(data: ControlledAccounts | undefined, account: st
  * partial or failed load. */
 export function loadedAccountControl(data: ControlledAccounts | undefined, account: string | undefined | null): AccountControl | undefined {
   return data?.account_controls?.loaded === true ? accountControl(data, account) : undefined;
+}
+
+/** Whether `model` names an Antigravity Orchestrator model (`gemini-pro-orchestrator*`). */
+export function isOrchestratorModel(model: string | undefined | null): boolean {
+  return typeof model === "string" && model.trim().toLowerCase().includes("orchestrator");
+}
+
+function generationGrantKey(version: string | undefined, digest: string | undefined | null): string | undefined {
+  return version ? `${version}@${digest ?? ""}` : undefined;
+}
+
+/** Whether `account` holds an explicit Orchestrator grant for `(version, digest)`.
+ * Fails closed whenever account controls are unloaded, missing, or ungranted. */
+export function orchestratorPresetAccepted(
+  data: ControlledAccounts | undefined,
+  account: string | undefined | null,
+  version: string | undefined,
+  digest: string | undefined | null,
+): boolean {
+  const key = generationGrantKey(version, digest);
+  if (!key) return false;
+  return loadedAccountControl(data, account)?.orchestrator_accepted_generations?.includes(key) === true;
+}
+
+/** Whether any admitted Antigravity account holds an Orchestrator grant for
+ * `(version, digest)`, used by subscription-less directory default pickers. */
+export function anyOrchestratorPresetAccepted(
+  data: ControlledAccounts | undefined,
+  version: string | undefined,
+  digest: string | undefined | null,
+): boolean {
+  const key = generationGrantKey(version, digest);
+  if (!key || data?.account_controls?.loaded !== true) return false;
+  return data.account_controls.accounts.some(
+    (control) =>
+      control.provider_id === "antigravity" &&
+      control.admitted &&
+      control.orchestrator_accepted_generations?.includes(key) === true,
+  );
 }
 
 /** `Nov 18, 14:05` in the viewer's locale. */

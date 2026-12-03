@@ -7,6 +7,54 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use std::sync::Arc;
 
+async fn ensure_experiment_readmission_supported(
+    hub: &crate::core::Hub,
+    store: &crate::store::Store,
+    session_id: &str,
+    machine_protocol: u16,
+) -> Result<()> {
+    let rows = store
+        .list_session_experiment_assignments(session_id)
+        .await
+        .context("experiment_assignments_unavailable")?;
+    let durable_overrides =
+        crate::core::Hub::validated_experiment_overrides_from_assignments(&rows)
+            .map_err(|reason| anyhow::anyhow!("invalid_experiment_assignment: {reason}"))?;
+    let hub_overrides = hub.session_experiment_overrides(session_id);
+    let requires_experiment_protocol = durable_overrides
+        .as_ref()
+        .is_some_and(crate::runtime_wire::ExperimentExtensionOverrides::requires_machine_delivery)
+        || hub_overrides.as_ref().is_some_and(
+            crate::runtime_wire::ExperimentExtensionOverrides::requires_machine_delivery,
+        );
+    let requires_cowboy_mcp = durable_overrides.as_ref().is_some_and(
+        crate::runtime_wire::ExperimentExtensionOverrides::requires_cowboy_mcp_delivery,
+    ) || hub_overrides.as_ref().is_some_and(
+        crate::runtime_wire::ExperimentExtensionOverrides::requires_cowboy_mcp_delivery,
+    );
+    if requires_experiment_protocol {
+        ensure!(
+            machine_protocol >= crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            "experiment_protocol_upgrade_required: runtime Machine protocol {} < {} required for session experiment overrides",
+            machine_protocol,
+            crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        );
+        if requires_cowboy_mcp {
+            let target_unsupported = hub.session_info(session_id).is_some_and(|info| {
+                info.meta.execution_binding.is_some() || info.meta.provider == "antigravity"
+            });
+            ensure!(
+                !target_unsupported,
+                "execution_target_mcp_profile_unsupported: execution target cannot deliver non-baseline cowboy_mcp overrides"
+            );
+            anyhow::bail!(
+                "cowboy_mcp_shim_capability_unverified: serving cowboy mcp CLI shim capability is unverified"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Reserve immutable intent only. The Store rechecks the owner, exact original
 /// session binding and current target login under its transaction locks.
 pub async fn plan(
@@ -123,10 +171,17 @@ pub async fn complete(
     let epoch = runtime
         .account_stop_connection()
         .context("runtime_offline")?;
-    let (connection, _) = state
+    let (connection, protocol) = state
         .machine_control
         .connection_protocol(machine)
         .context("machine_offline")?;
+    ensure_experiment_readmission_supported(
+        &state.hub,
+        store,
+        &intent.request.session_id,
+        protocol,
+    )
+    .await?;
     let current = || {
         ensure!(
             runtime.account_stop_connection() == Some(epoch)
@@ -269,10 +324,17 @@ pub async fn commit(
         .await?
         .context("transition_not_found")?;
     let machine = &intent.request.machine_id;
-    let (connection, _) = state
+    let (connection, protocol) = state
         .machine_control
         .connection_protocol(machine)
         .context("machine_offline")?;
+    ensure_experiment_readmission_supported(
+        &state.hub,
+        store,
+        &intent.request.session_id,
+        protocol,
+    )
+    .await?;
     let registered = store
         .list_machines()
         .await?
@@ -386,9 +448,16 @@ pub async fn stop(
     let Some(epoch) = runtime.account_stop_connection() else {
         return Ok(None);
     };
-    let Some((connection, _)) = state.machine_control.connection_protocol(machine) else {
+    let Some((connection, protocol)) = state.machine_control.connection_protocol(machine) else {
         return Ok(None);
     };
+    ensure_experiment_readmission_supported(
+        &state.hub,
+        store,
+        &intent.request.session_id,
+        protocol,
+    )
+    .await?;
     let current = || {
         runtime.account_stop_connection() == Some(epoch)
             && state
@@ -450,4 +519,78 @@ pub async fn stop(
         .record_native_session_transition_stop(owner, operation, &evidence, current)
         .await?;
     Ok(Some(evidence))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_protocol::{
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+    };
+    use crate::runtime_wire::ExperimentExtensionOverrides;
+
+    #[tokio::test]
+    async fn migration_preflight_gates_non_baseline_experiment_overrides_below_protocol_62() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("transitions.sqlite");
+        let url = format!("sqlite:///{}?mode=rwc", db.display());
+        let store = crate::store::Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let hub = crate::core::Hub::new();
+
+        // Baseline-equivalent overrides allow pre-62 migration.
+        hub.set_session_experiment_overrides(
+            "sess-baseline",
+            ExperimentExtensionOverrides {
+                memory_surface_id: Some("legacy_hybrid".into()),
+                memory_mcp_path: Some("/mcp".into()),
+                cowboy_mcp_profile: Some("v1_current".into()),
+                cowboy_mcp_catalog_digest: Some(
+                    crate::runtime_wire::CANONICAL_V1_CURRENT_CATALOG_DIGEST.into(),
+                ),
+                cowboy_mcp_min_shim_version: Some("0.1.0".into()),
+            },
+        );
+        ensure_experiment_readmission_supported(
+            &hub,
+            &store,
+            "sess-baseline",
+            WORKFLOWS_PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+
+        // Non-baseline overrides refuse pre-62 migration before quiescing or committing.
+        hub.set_session_experiment_overrides(
+            "sess-direct",
+            ExperimentExtensionOverrides {
+                memory_surface_id: Some("direct_v1".into()),
+                memory_mcp_path: Some("/mcp/direct".into()),
+                ..Default::default()
+            },
+        );
+        let err = ensure_experiment_readmission_supported(
+            &hub,
+            &store,
+            "sess-direct",
+            WORKFLOWS_PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("experiment_protocol_upgrade_required")
+        );
+
+        ensure_experiment_readmission_supported(
+            &hub,
+            &store,
+            "sess-direct",
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+    }
 }

@@ -1387,7 +1387,7 @@ impl Broker {
             wrap_up::backfill_departing_launch(self, &mut worker);
             worker.incarnation = self.reported_lineage(&worker.session_id);
             self.sanitize_snapshot_for_controller_protocols(&mut worker, outer, protocol);
-            self.send_snapshot_ordered_with_crashed_drain(tx, worker);
+            self.send_snapshot_ordered_with_crashed_drain(tx, worker, outer);
             return;
         }
         if let Frame::WorkerEvent {

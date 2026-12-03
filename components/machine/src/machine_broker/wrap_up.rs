@@ -3165,4 +3165,342 @@ mod tests {
         );
         assert_eq!(broker.snapshots()[0].state, WorkerState::Running);
     }
+
+    #[test]
+    fn experiment_snapshots_strip_extensions_for_pre_62_controllers_while_preserving_declaration() {
+        use crate::machine_protocol::{
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+        };
+        use crate::runtime_wire::{
+            ExperimentExtensionOverrides, SESSION_EXTENSIONS_SCHEMA, SessionExtensions,
+        };
+
+        #[derive(Debug, serde::Deserialize, PartialEq, Eq)]
+        #[serde(deny_unknown_fields)]
+        struct LegacySessionExtensions {
+            schema: u16,
+            memory_tools: bool,
+            memory_recall: bool,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: std::path::PathBuf::from("/bin/false"),
+            desired_generation: "g1".into(),
+            spawn_mode: super::super::SpawnMode::Direct,
+            worker_environment: std::collections::BTreeMap::new(),
+            provider_store: Arc::new(
+                crate::machine_plugins::MachinePluginStore::new(
+                    &dir.path().join("plugins"),
+                    crate::machine_protocol::Platform::Linux,
+                    "x86_64".into(),
+                )
+                .unwrap(),
+            ),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: std::time::Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let mut decl = sample_snapshot(Some("codex")).launch.unwrap();
+        decl.session_id = "s-exp-dormant".to_owned();
+        decl.extensions = Some(SessionExtensions {
+            schema: SESSION_EXTENSIONS_SCHEMA,
+            memory_tools: true,
+            memory_recall: true,
+            experiment: Some(Box::new(ExperimentExtensionOverrides {
+                memory_surface_id: Some("direct_v1".to_owned()),
+                memory_mcp_path: Some("/mcp/direct".to_owned()),
+                cowboy_mcp_profile: Some("v2_compact".to_owned()),
+                cowboy_mcp_catalog_digest: None,
+                cowboy_mcp_min_shim_version: None,
+            })),
+        });
+        broker
+            .sessions
+            .lock()
+            .insert("s-exp-dormant".to_owned(), decl.clone());
+
+        // Rolled-back protocol 60/61 or unannounced outer Controller: Welcome &
+        // catch-up/outbound snapshots strip `experiment` so strict legacy decoders succeed.
+        for legacy_outer in [Some(60), Some(WORKFLOWS_PROTOCOL_VERSION), None] {
+            let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+            broker.attach_controller_with_outer(
+                crate::runtime_wire::PROTOCOL_VERSION,
+                legacy_outer,
+                &ctrl_tx,
+                None,
+            );
+            let workers = match ctrl_rx.try_recv().expect("Welcome frame") {
+                Frame::Welcome { workers, .. } => workers,
+                other => panic!("expected Frame::Welcome, got {other:?}"),
+            };
+            assert_eq!(workers.len(), 1);
+            let ext = workers[0]
+                .launch
+                .as_ref()
+                .and_then(|l| l.extensions.as_ref())
+                .expect("session extensions retained");
+            assert!(ext.experiment.is_none());
+            let raw = serde_json::to_vec(ext).unwrap();
+            let decoded: LegacySessionExtensions = serde_json::from_slice(&raw)
+                .expect("strict legacy decoder must accept stripped Welcome snapshot");
+            assert_eq!(
+                decoded,
+                LegacySessionExtensions {
+                    schema: SESSION_EXTENSIONS_SCHEMA,
+                    memory_tools: true,
+                    memory_recall: true,
+                }
+            );
+
+            // Live outbound Frame::Snapshot is also stripped for legacy Controllers.
+            let mut live_snap = sample_snapshot(Some("codex"));
+            live_snap.session_id = "s-exp-dormant".to_owned();
+            live_snap.launch = Some(decl.clone());
+            broker.send_controller(Frame::Snapshot {
+                worker: Box::new(live_snap),
+            });
+            let snap_worker = match ctrl_rx.try_recv().expect("outbound Frame::Snapshot") {
+                Frame::Snapshot { worker } => worker,
+                other => panic!("expected Frame::Snapshot, got {other:?}"),
+            };
+            let snap_ext = snap_worker
+                .launch
+                .as_ref()
+                .and_then(|l| l.extensions.as_ref())
+                .expect("snapshot extensions retained");
+            assert!(snap_ext.experiment.is_none());
+            let snap_raw = serde_json::to_vec(snap_ext).unwrap();
+            serde_json::from_slice::<LegacySessionExtensions>(&snap_raw)
+                .expect("strict legacy decoder must accept stripped Frame::Snapshot");
+        }
+
+        // Broker's own stored declaration must remain untouched and intact for protocol 62+.
+        assert!(
+            broker.sessions.lock()["s-exp-dormant"]
+                .extensions
+                .as_ref()
+                .and_then(|e| e.experiment.as_ref())
+                .is_some()
+        );
+        let (ctrl62_tx, mut ctrl62_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            &ctrl62_tx,
+            None,
+        );
+        let workers62 = match ctrl62_rx.try_recv().expect("protocol-62 Welcome frame") {
+            Frame::Welcome { workers, .. } => workers,
+            other => panic!("expected Frame::Welcome, got {other:?}"),
+        };
+        assert_eq!(
+            workers62[0]
+                .launch
+                .as_ref()
+                .and_then(|l| l.extensions.as_ref())
+                .and_then(|e| e.experiment.as_deref())
+                .and_then(|exp| exp.cowboy_mcp_profile.as_deref()),
+            Some("v2_compact")
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_adopt_only_redeclaration_preserves_incumbent_experiment_and_departing_launchless_snapshot_strips_it()
+     {
+        use crate::machine_protocol::{
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+        };
+        use crate::runtime_wire::{
+            ExperimentExtensionOverrides, SESSION_EXTENSIONS_SCHEMA, SessionExtensions,
+        };
+
+        #[derive(Debug, serde::Deserialize, PartialEq, Eq)]
+        #[serde(deny_unknown_fields)]
+        struct LegacySessionExtensions {
+            schema: u16,
+            memory_tools: bool,
+            memory_recall: bool,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: std::path::PathBuf::from("/bin/false"),
+            desired_generation: "g1".into(),
+            spawn_mode: super::super::SpawnMode::Direct,
+            worker_environment: std::collections::BTreeMap::new(),
+            provider_store: Arc::new(
+                crate::machine_plugins::MachinePluginStore::new(
+                    &dir.path().join("plugins"),
+                    crate::machine_protocol::Platform::Linux,
+                    "x86_64".into(),
+                )
+                .unwrap(),
+            ),
+            worktree_root: dir.path().join("worktrees").into(),
+            worker_ready_timeout: std::time::Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+        }));
+        let mut decl = sample_snapshot(Some("codex")).launch.unwrap();
+        decl.session_id = "s-exp-legacy-reset".to_owned();
+        decl.extensions = Some(SessionExtensions {
+            schema: SESSION_EXTENSIONS_SCHEMA,
+            memory_tools: true,
+            memory_recall: true,
+            experiment: Some(Box::new(ExperimentExtensionOverrides {
+                memory_surface_id: Some("direct_v1".to_owned()),
+                memory_mcp_path: Some("/mcp/direct".to_owned()),
+                cowboy_mcp_profile: None,
+                cowboy_mcp_catalog_digest: None,
+                cowboy_mcp_min_shim_version: None,
+            })),
+        });
+        broker
+            .sessions
+            .lock()
+            .insert("s-exp-legacy-reset".to_owned(), decl.clone());
+
+        // 1. Rolled-back protocol-60/61 Controller sends an adopt-only declaration
+        //    containing memory switches and `experiment: None`. The broker must
+        //    preserve the incumbent experiment on both staged reset and stored decls.
+        let mut legacy_decl = decl.clone();
+        legacy_decl.extensions = Some(SessionExtensions {
+            schema: SESSION_EXTENSIONS_SCHEMA,
+            memory_tools: true,
+            memory_recall: false,
+            experiment: None,
+        });
+        broker
+            .admit_adopt_only_ensure(legacy_decl.clone(), Some(1))
+            .await;
+        let staged = broker
+            .staged_reset_declarations
+            .lock()
+            .get("s-exp-legacy-reset")
+            .expect("staged reset declaration")
+            .session
+            .clone();
+        assert_eq!(
+            staged
+                .extensions
+                .as_ref()
+                .and_then(|e| e.experiment.as_deref())
+                .and_then(|exp| exp.memory_surface_id.as_deref()),
+            Some("direct_v1"),
+            "legacy adopt-only reset declaration must preserve incumbent experiment"
+        );
+        // Simulate non-reported legacy EnsureSession redeclaration via mcp_launch::declare.
+        let mut redecl = legacy_decl;
+        super::super::mcp_launch::declare(&mut broker.sessions.lock(), &mut redecl, false);
+        assert_eq!(
+            broker.sessions.lock()["s-exp-legacy-reset"]
+                .extensions
+                .as_ref()
+                .and_then(|e| e.experiment.as_deref())
+                .and_then(|exp| exp.memory_surface_id.as_deref()),
+            Some("direct_v1")
+        );
+
+        // 2. A launch-less live snapshot while departing cleanup holds the full
+        //    experiment-bearing launch must STILL strip `experiment` right before
+        //    enqueue to a protocol-60/61 Controller (R3 MEDIUM #5).
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(WORKFLOWS_PROTOCOL_VERSION),
+            &ctrl_tx,
+            None,
+        );
+        let _ = ctrl_rx.try_recv().expect("Welcome frame");
+        let mut departing_snap = sample_snapshot(Some("codex"));
+        departing_snap.session_id = "s-exp-legacy-reset".to_owned();
+        departing_snap.worker_epoch = "epoch-depart".to_owned();
+        departing_snap.launch = Some(decl.clone());
+        let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
+        broker.workers.lock().insert(
+            "s-exp-legacy-reset".to_owned(),
+            super::super::WorkerPeer {
+                connection_id: 1,
+                epoch: "epoch-depart".into(),
+                tx: worker_tx,
+                snapshot: departing_snap,
+                acked_runtime_seq: 0,
+                earliest_unacked_seq: None,
+                highest_runtime_seq: 1,
+                replay_gate: None,
+                welcomed: true,
+                replay_deferred: false,
+                last_seen: std::time::Instant::now(),
+                receive_probe: None,
+                liveness: None,
+                negotiated_protocol: crate::runtime_wire::PROTOCOL_VERSION,
+                raw_wrap_up_steering: false,
+                hint_tx: None,
+                diag_reply_tx: None,
+                last_hinted_target: None,
+                crashed_drain_fenced: false,
+                pending_prompt_watermark_seq: 0,
+                validated_terminal_detail: None,
+                peer_pid: None,
+            },
+        );
+        // Place a launch-bearing departing entry while sending a launch-less live snapshot.
+        broker.departing_cleanup.lock().insert(
+            "s-exp-legacy-reset".to_owned(),
+            super::DepartingCleanup {
+                epoch: "epoch-depart".into(),
+                binding: crate::execution_environment::fixture().decode().unwrap(),
+                launch: Some(decl.clone()),
+            },
+        );
+        let mut launchless = sample_snapshot(Some("codex"));
+        launchless.session_id = "s-exp-legacy-reset".to_owned();
+        launchless.worker_epoch = "epoch-depart".to_owned();
+        launchless.launch = None;
+        broker.send_controller(Frame::Snapshot {
+            worker: Box::new(launchless),
+        });
+        let snap_worker = match ctrl_rx.try_recv().expect("launch-less Frame::Snapshot") {
+            Frame::Snapshot { worker } => worker,
+            other => panic!("expected Frame::Snapshot, got {other:?}"),
+        };
+        let ext = snap_worker
+            .launch
+            .as_ref()
+            .and_then(|l| l.extensions.as_ref())
+            .expect("departing annotation populated launch extensions");
+        assert!(
+            ext.experiment.is_none(),
+            "departing-annotated launchless snapshot must strip experiment before send"
+        );
+        let raw = serde_json::to_vec(ext).unwrap();
+        serde_json::from_slice::<LegacySessionExtensions>(&raw)
+            .expect("strict legacy decoder must accept departing-annotated snapshot");
+
+        // 3. Reconnecting a protocol-62 Controller still sees the preserved experiment.
+        let (ctrl62_tx, mut ctrl62_rx) = mpsc::unbounded_channel();
+        broker.attach_controller_with_outer(
+            crate::runtime_wire::PROTOCOL_VERSION,
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            &ctrl62_tx,
+            None,
+        );
+        let workers62 = match ctrl62_rx.try_recv().expect("protocol-62 Welcome") {
+            Frame::Welcome { workers, .. } => workers,
+            other => panic!("expected Frame::Welcome, got {other:?}"),
+        };
+        assert_eq!(
+            workers62[0]
+                .launch
+                .as_ref()
+                .and_then(|l| l.extensions.as_ref())
+                .and_then(|e| e.experiment.as_deref())
+                .and_then(|exp| exp.memory_surface_id.as_deref()),
+            Some("direct_v1")
+        );
+    }
 }

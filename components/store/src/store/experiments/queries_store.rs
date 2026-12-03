@@ -11,7 +11,8 @@ use super::types::{
     AssignmentSource, ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
     ExperimentLayer, ExperimentMcpCallFact, ExperimentPolicyFloors, ExperimentProposalRecord,
     ExperimentRecord, ExperimentRevisionRecord, ExperimentSpec, ExperimentState, ExposureState,
-    FactBatchIngestResult, ProposalState, SessionExperimentAssignmentRecord,
+    FactBatchIngestResult, ProposalState, SessionExperimentAdmission,
+    SessionExperimentAssignmentRecord,
 };
 use crate::store::{StorageBackend, Store};
 
@@ -362,6 +363,128 @@ impl Store {
         }
     }
 
+    /// Atomically load the effective assigned experiment row and safety-fence
+    /// status for `(session_id, layer)` in a single SQL query (eliminating any
+    /// TOCTOU window between fence checks and assignment reads).
+    pub async fn effective_session_experiment_admission(
+        &self,
+        session_id: &str,
+        layer: ExperimentLayer,
+    ) -> Result<SessionExperimentAdmission> {
+        use sqlx::Row as _;
+        const SQL: &str = "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+             a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
+             a.assignment_source, a.exposure_state, a.ineligible_reason, \
+             a.resolved_target_json, a.assigned_at_ms, \
+             e.safety_fenced AS exp_safety_fenced, e.state AS exp_state \
+             FROM session_experiment_assignments a \
+             JOIN experiments e ON e.id = a.experiment_id \
+             WHERE a.session_id = $1 AND a.layer = $2 AND a.arm_id IS NOT NULL \
+             ORDER BY a.assigned_at_ms DESC";
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(SQL)
+                    .bind(session_id)
+                    .bind(layer.as_str())
+                    .fetch_all(&db.pool)
+                    .await?;
+                let mut active: Option<SessionExperimentAssignmentRecord> = None;
+                for row in &rows {
+                    let rec = super::queries::decode_assignment_row_pg(row)?;
+                    let exp_safety_fenced: i32 = row.try_get("exp_safety_fenced")?;
+                    let exp_state: String = row.try_get("exp_state")?;
+                    if exp_safety_fenced != 0
+                        || exp_state == ExperimentState::HaltedSafety.as_str()
+                        || rec.exposure_state == ExposureState::Fenced
+                    {
+                        return Ok(SessionExperimentAdmission::Fenced);
+                    }
+                    if active.is_none() {
+                        active = Some(rec);
+                    }
+                }
+                Ok(active.map_or(
+                    SessionExperimentAdmission::Unassigned,
+                    SessionExperimentAdmission::Active,
+                ))
+            }
+            StorageBackend::Sqlite(db) => {
+                let rows: Vec<sqlx::sqlite::SqliteRow> = sqlx::query(SQL)
+                    .bind(session_id)
+                    .bind(layer.as_str())
+                    .fetch_all(&db.pool)
+                    .await?;
+                let mut active: Option<SessionExperimentAssignmentRecord> = None;
+                for row in &rows {
+                    let rec = super::queries::decode_assignment_row_sqlite(row)?;
+                    let exp_safety_fenced: i32 = row.try_get("exp_safety_fenced")?;
+                    let exp_state: String = row.try_get("exp_state")?;
+                    if exp_safety_fenced != 0
+                        || exp_state == ExperimentState::HaltedSafety.as_str()
+                        || rec.exposure_state == ExposureState::Fenced
+                    {
+                        return Ok(SessionExperimentAdmission::Fenced);
+                    }
+                    if active.is_none() {
+                        active = Some(rec);
+                    }
+                }
+                Ok(active.map_or(
+                    SessionExperimentAdmission::Unassigned,
+                    SessionExperimentAdmission::Active,
+                ))
+            }
+        }
+    }
+
+    /// Load all active (non-ineligible) experiment assignments matching each
+    /// session's current incarnation, used by `startup_restore` to hydrate
+    /// `Hub::session_experiment_overrides` after a Controller restart.
+    pub async fn list_active_session_experiment_assignments(
+        &self,
+    ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(
+                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                     a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
+                     a.assignment_source, a.exposure_state, a.ineligible_reason, \
+                     a.resolved_target_json, a.assigned_at_ms \
+                     FROM session_experiment_assignments a \
+                     JOIN sessions s \
+                       ON s.id = a.session_id \
+                      AND a.session_created_at_ms = round(extract(epoch FROM s.created_at) * 1000)::bigint \
+                     WHERE a.arm_id IS NOT NULL \
+                     ORDER BY a.session_id ASC, a.assigned_at_ms ASC, a.layer ASC",
+                )
+                .fetch_all(&db.pool)
+                .await?;
+                rows.iter()
+                    .map(super::queries::decode_assignment_row_pg)
+                    .collect()
+            }
+            StorageBackend::Sqlite(db) => {
+                let rows: Vec<sqlx::sqlite::SqliteRow> = sqlx::query(
+                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                     a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
+                     a.assignment_source, a.exposure_state, a.ineligible_reason, \
+                     a.resolved_target_json, a.assigned_at_ms \
+                     FROM session_experiment_assignments a \
+                     JOIN sessions s \
+                       ON s.id = a.session_id \
+                      AND a.session_created_at_ms = s.created_at_ms \
+                     WHERE a.arm_id IS NOT NULL \
+                     ORDER BY a.session_id ASC, a.assigned_at_ms ASC, a.layer ASC",
+                )
+                .fetch_all(&db.pool)
+                .await?;
+                rows.iter()
+                    .map(super::queries::decode_assignment_row_sqlite)
+                    .collect()
+            }
+        }
+    }
+
     pub async fn list_experiment_assignments(
         &self,
         owner_user_id: &str,
@@ -568,5 +691,31 @@ impl Store {
                 .await
             }
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn overwrite_session_experiment_target_json_for_test(
+        &self,
+        session_id: &str,
+        resolved_target_json: &str,
+    ) -> Result<()> {
+        const SQL: &str = "UPDATE session_experiment_assignments SET resolved_target_json = $1 WHERE session_id = $2";
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sqlx::query(SQL)
+                    .bind(resolved_target_json)
+                    .bind(session_id)
+                    .execute(&db.pool)
+                    .await?;
+            }
+            StorageBackend::Sqlite(db) => {
+                sqlx::query(SQL)
+                    .bind(resolved_target_json)
+                    .bind(session_id)
+                    .execute(&db.pool)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 }

@@ -122,6 +122,12 @@ pub trait Env: Send + Sync + 'static {
     fn orchestrator_accepted(&self, _meta: &SessionMeta) -> bool {
         false
     }
+
+    /// Catalog generations (`"<provider_version>@<artifact_digest>"`) of
+    /// Antigravity where `account` holds a matching M2 Orchestrator grant.
+    fn orchestrator_accepted_generations(&self, _account: &ProviderAccountId) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The production [`Env`].
@@ -315,6 +321,39 @@ impl Env for AppEnv {
             .service_config
             .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
         policy::orchestrator_grant_matches(&grants, meta.provider_account_id.as_str(), &agy_build)
+    }
+
+    fn orchestrator_accepted_generations(&self, account: &ProviderAccountId) -> Vec<String> {
+        if account.is_default() {
+            return Vec::new();
+        }
+        let grants = self
+            .0
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
+        if grants.is_empty() {
+            return Vec::new();
+        }
+        let mut accepted = Vec::new();
+        for entry in self.0.provider_catalog.entries() {
+            if entry.provider_id != "antigravity"
+                || !policy::release_supports_m2_orchestrator(&entry.provider_version)
+            {
+                continue;
+            }
+            let digest = entry.artifact_digest.as_deref().unwrap_or("");
+            if let Some(agy_build) = self
+                .0
+                .provider_catalog
+                .antigravity_agy_build(&entry.provider_version, digest)
+                && policy::orchestrator_grant_matches(&grants, account.as_str(), &agy_build)
+            {
+                accepted.push(format!("{}@{digest}", entry.provider_version));
+            }
+        }
+        accepted.sort();
+        accepted.dedup();
+        accepted
     }
 }
 
@@ -850,6 +889,11 @@ impl Controls {
                     "uncertain_effects": uncertain,
                     "logout": self.logout_value(account),
                     "plan": plan::account_plan(&sessions, id),
+                    "orchestrator_accepted_generations": if provider == "antigravity" {
+                        self.env.orchestrator_accepted_generations(id)
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect::<Vec<_>>();

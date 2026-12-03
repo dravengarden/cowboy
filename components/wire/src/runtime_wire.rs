@@ -685,7 +685,10 @@ impl StartSession {
     }
 }
 
-pub use crate::experiment_wire::ExperimentExtensionOverrides;
+pub use crate::experiment_wire::{
+    CANONICAL_V1_CURRENT_CATALOG_DIGEST, ExperimentExtensionOverrides,
+    is_stricter_than_baseline_shim_version,
+};
 
 /// Per-session switches for session-extension Plugins. Which memory backend
 /// and call profiles serve them is resolved by the runtime Machine from its

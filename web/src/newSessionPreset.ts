@@ -1,8 +1,50 @@
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { useState } from "react";
+import {
+  type ControlledAccounts,
+  isOrchestratorModel,
+  orchestratorPresetAccepted,
+} from "./accountControls";
 
 export type SessionPreset =
   ProviderUiManifest["configuration"]["presets"][number];
+
+/** Hide Antigravity Orchestrator presets unless the selected account holds a
+ * matching acceptance grant for the installation's Provider generation. */
+export function filterPresetsForAccount(
+  provider: string,
+  presets: readonly SessionPreset[],
+  orchestratorAccepted: boolean,
+): readonly SessionPreset[] {
+  if (provider !== "antigravity" || orchestratorAccepted) return presets;
+  return presets.filter((preset) => !isOrchestratorModel(preset.values.model));
+}
+
+/** Account-filtered presets for a selected Provider installation. */
+export function installationPresetsForAccount(
+  provider: string,
+  installation:
+    | {
+        entry: {
+          provider_version: string;
+          artifact_digest: string | null;
+          manifest: { configuration: { presets: readonly SessionPreset[] } };
+        };
+        installed: { provider_version: string; generation_digest: string };
+      }
+    | undefined,
+  data: ControlledAccounts | undefined,
+  account: string | undefined | null,
+): readonly SessionPreset[] {
+  const presets = installation?.entry.manifest.configuration.presets ?? [];
+  const accepted = orchestratorPresetAccepted(
+    data,
+    account,
+    installation?.installed.provider_version ?? installation?.entry.provider_version,
+    installation?.installed.generation_digest ?? installation?.entry.artifact_digest,
+  );
+  return filterPresetsForAccount(provider, presets, accepted);
+}
 
 /** Show and submit the same default, while preserving explicit overrides. */
 export function newSessionPreset(

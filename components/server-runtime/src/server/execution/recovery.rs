@@ -225,12 +225,205 @@ pub async fn plan(
             previous,
         }
     };
+    let runtime_supported = match state.store.as_ref() {
+        Some(store) => ensure_runtime_recovery_supported(
+            &state.machine_control,
+            &state.hub,
+            store,
+            &session,
+            &info.meta.machine_id,
+            false,
+        )
+        .await
+        .is_ok(),
+        None => false,
+    };
     Json(json!({"schema":1,"session_id":session,"supported":state.machine_control.machine_supports(
         &intent.previous.environment.machine_id,crate::machine_protocol::EXECUTION_RECOVERY_PROTOCOL_VERSION)
-        && state.machine_control.machine_supports(&info.meta.machine_id,crate::machine_protocol::EXECUTION_RECOVERY_PROTOCOL_VERSION),
+        && runtime_supported,
         "request":{"intent":intent,"interrupt_active_turn":false},
         "native_session_id":info.meta.agent_session_id,"status":info.meta.status,
         "effect":"Stop this execution lifetime and its commands, retain history and worktree, resume with a new lifetime. Unknown commands are not replayed."})).into_response()
+}
+
+enum ExperimentDeliveryError {
+    StoreRead,
+    Invalid(&'static str),
+}
+
+impl ExperimentDeliveryError {
+    fn diagnostic(self) -> String {
+        match self {
+            Self::StoreRead => {
+                "Cannot verify session experiment assignments for worker launch".into()
+            }
+            Self::Invalid(reason) => format!("Invalid session experiment assignment: {reason}"),
+        }
+    }
+}
+
+/// Validate durable and Hub-cached experiment overrides for `session` and return
+/// `(requires_experiment_protocol, requires_cowboy_mcp_delivery)`.
+async fn classify_session_experiment_delivery(
+    hub: &Hub,
+    store: Option<&Store>,
+    session: &str,
+) -> Result<(bool, bool), ExperimentDeliveryError> {
+    let durable_overrides = match store {
+        Some(store) => {
+            let rows = store
+                .list_session_experiment_assignments(session)
+                .await
+                .map_err(|_| ExperimentDeliveryError::StoreRead)?;
+            crate::core::Hub::validated_experiment_overrides_from_assignments(&rows)
+                .map_err(ExperimentDeliveryError::Invalid)?
+        }
+        None => None,
+    };
+    let hub_overrides = hub.session_experiment_overrides(session);
+    let requires_protocol = durable_overrides
+        .as_ref()
+        .is_some_and(crate::runtime_wire::ExperimentExtensionOverrides::requires_machine_delivery)
+        || hub_overrides.as_ref().is_some_and(
+            crate::runtime_wire::ExperimentExtensionOverrides::requires_machine_delivery,
+        );
+    let requires_cowboy_mcp = durable_overrides.as_ref().is_some_and(
+        crate::runtime_wire::ExperimentExtensionOverrides::requires_cowboy_mcp_delivery,
+    ) || hub_overrides.as_ref().is_some_and(
+        crate::runtime_wire::ExperimentExtensionOverrides::requires_cowboy_mcp_delivery,
+    );
+    Ok((requires_protocol, requires_cowboy_mcp))
+}
+
+/// Fail closed when a restored/existing session carries a non-baseline
+/// `cowboy_mcp` override whose execution target or unverified launch CLI cannot
+/// deliver that profile.
+fn ensure_cowboy_mcp_target_supported(hub: &Hub, session: &str) -> Result<(), String> {
+    let target_unsupported = hub.session_info(session).is_some_and(|info| {
+        info.meta.execution_binding.is_some() || info.meta.provider == "antigravity"
+    });
+    if target_unsupported {
+        return Err(
+            "Execution target does not support delivering non-baseline cowboy_mcp experiment overrides"
+                .to_owned(),
+        );
+    }
+    // Controller does not yet observe attested launch-CLI shim capabilities on
+    // remote Machines, matching enrollment readiness in `registration.rs`.
+    Err(
+        "Serving cowboy mcp CLI shim capability is unverified for non-baseline cowboy_mcp experiment overrides"
+            .to_owned(),
+    )
+}
+
+/// Verify that `runtime_machine` can deliver any non-baseline immutable
+/// experiment overrides assigned to `session` before launching or clearing a
+/// worker. Returns the admitted runtime `ConnectionToken` when protocol 62 is
+/// required so Clear can revalidate it immediately before fencing and enqueue.
+pub(crate) async fn ensure_experiment_launch_supported(
+    machine_control: &MachineControl,
+    hub: &Hub,
+    store: Option<&Store>,
+    session: &str,
+    runtime_machine: &str,
+) -> Result<Option<crate::machine_control::ConnectionToken>, String> {
+    let (requires_protocol, requires_cowboy_mcp) =
+        classify_session_experiment_delivery(hub, store, session)
+            .await
+            .map_err(ExperimentDeliveryError::diagnostic)?;
+    if !requires_protocol {
+        return Ok(None);
+    }
+    let Some((connection, protocol)) = machine_control.connection_protocol(runtime_machine) else {
+        return Err(format!(
+            "Runtime Machine does not support protocol {} required for session experiment overrides",
+            crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        ));
+    };
+    if protocol < crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION {
+        return Err(format!(
+            "Runtime Machine does not support protocol {} required for session experiment overrides",
+            crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        ));
+    }
+    if requires_cowboy_mcp {
+        ensure_cowboy_mcp_target_supported(hub, session)?;
+    }
+    Ok(Some(connection))
+}
+
+async fn ensure_runtime_recovery_supported(
+    machine_control: &MachineControl,
+    hub: &Hub,
+    store: &Store,
+    session: &str,
+    runtime_machine: &str,
+    automatic: bool,
+) -> Result<Option<crate::machine_control::ConnectionToken>, String> {
+    let Some((connection, protocol)) = machine_control.connection_protocol(runtime_machine) else {
+        return Err(if automatic {
+            target_not_ready()
+        } else {
+            "Runtime Machine does not support explicit execution recovery".into()
+        });
+    };
+    if protocol < crate::machine_protocol::EXECUTION_RECOVERY_PROTOCOL_VERSION {
+        return Err("Runtime Machine does not support explicit execution recovery".into());
+    }
+    let (requires_protocol, requires_cowboy_mcp) =
+        classify_session_experiment_delivery(hub, Some(store), session)
+            .await
+            .map_err(|error| match error {
+                ExperimentDeliveryError::StoreRead if automatic => target_not_ready(),
+                error => error.diagnostic(),
+            })?;
+    if !requires_protocol {
+        return Ok(None);
+    }
+    if protocol < crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION {
+        return Err(format!(
+            "Runtime Machine does not support protocol {} required for session experiment overrides",
+            crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        ));
+    }
+    if requires_cowboy_mcp {
+        ensure_cowboy_mcp_target_supported(hub, session)?;
+    }
+    Ok(Some(connection))
+}
+
+fn ensure_runtime_connection_current(
+    machine_control: &MachineControl,
+    runtime_connection: &crate::machine_control::ConnectionToken,
+    grant: Option<&Grant>,
+    detail: &str,
+) -> Result<(), String> {
+    if machine_control.is_current(runtime_connection) {
+        Ok(())
+    } else if grant.is_some() {
+        Err(format!(
+            "Runtime Machine connection changed{detail}; retry with the same operation"
+        ))
+    } else {
+        Err(target_not_ready())
+    }
+}
+
+async fn check_authority_and_runtime(
+    state: &AppState,
+    session: &str,
+    grant: Option<&Grant>,
+    target_lost: bool,
+    runtime_connection: Option<&crate::machine_control::ConnectionToken>,
+    detail: &str,
+) -> Result<(), String> {
+    if !authority_current(state, session, grant, target_lost).await {
+        return Err(authority_refusal(grant, detail));
+    }
+    if let Some(connection) = runtime_connection {
+        ensure_runtime_connection_current(&state.machine_control, connection, grant, detail)?;
+    }
+    Ok(())
 }
 
 pub async fn recover(
@@ -302,12 +495,15 @@ async fn checked(
         .session_info(session)
         .ok_or("Session no longer exists")?
         .meta;
-    if !state.machine_control.machine_supports(
+    let runtime_connection = ensure_runtime_recovery_supported(
+        &state.machine_control,
+        &state.hub,
+        store,
+        session,
         &current.machine_id,
-        crate::machine_protocol::EXECUTION_RECOVERY_PROTOCOL_VERSION,
-    ) {
-        return Err("Runtime Machine does not support explicit execution recovery".into());
-    }
+        grant.is_none(),
+    )
+    .await?;
     let expected = current
         .execution_binding
         .as_ref()
@@ -334,9 +530,17 @@ async fn checked(
             "Session has unfinished work; explicitly request interruption or wait for idle".into(),
         );
     }
-    if !authority_current(state, session, grant, target_lost).await {
-        return Err(authority_refusal(grant, ""));
-    }
+    let check = |detail| {
+        check_authority_and_runtime(
+            state,
+            session,
+            grant,
+            target_lost,
+            runtime_connection.as_ref(),
+            detail,
+        )
+    };
+    check("").await?;
     if expected == &original {
         if !store
             .commit_execution_binding(session, original.record(), pending.record())
@@ -350,11 +554,11 @@ async fn checked(
             .accept_execution_recovery(session, &original, pending.clone())?;
     }
     if !already_committed && grant.is_some() {
+        // Quiesce the original worker even if authority or the runtime
+        // connection changed during the Store commit.
         pause_for_operator_maintenance(state, session);
     }
-    if !authority_current(state, session, grant, target_lost).await {
-        return Err(authority_refusal(grant, "; recovery remains fenced"));
-    }
+    check("; recovery remains fenced").await?;
     // Only automatic recovery retries a target that is not ready; an explicit
     // Operator request keeps its exact diagnostic and repeats on request.
     let target_connection = state
@@ -369,8 +573,9 @@ async fn checked(
         })?;
     let response = state
         .machine_control
-        .execution_request(
-            machine,
+        .execution_request_bound(
+            &target_connection,
+            runtime_connection.as_ref(),
             Request {
                 service_id: state.service_id.clone(),
                 machine_id: machine.clone(),
@@ -379,10 +584,15 @@ async fn checked(
         )
         .await
         .map_err(|error| {
-            if grant.is_none() {
-                unanswered(state, &target_connection, error)
-            } else {
+            if grant.is_some() {
                 error
+            } else if runtime_connection
+                .as_ref()
+                .is_some_and(|connection| !state.machine_control.is_current(connection))
+            {
+                target_not_ready()
+            } else {
+                unanswered(state, &target_connection, error)
             }
         })?;
     let binding = recovered_binding(
@@ -404,27 +614,8 @@ async fn checked(
             return Err("Recovery operation differs from the installed binding".into());
         }
     } else {
-        if !authority_current(state, session, grant, target_lost).await {
-            return Err(authority_refusal(grant, "; target receipt retained"));
-        }
-        let meta = state
-            .hub
-            .session_info(session)
-            .ok_or("Session removed")?
-            .meta;
-        let mut candidate = meta.clone();
-        candidate.execution_binding = Some(prepared.clone());
-        candidate.require_runtime_launch()?;
-        if !store
-            .commit_execution_binding(session, pending.record(), prepared.record())
-            .await
-            .map_err(|_| "Cannot commit recovered execution binding")?
-        {
-            return Err("Durable recovery intent changed".into());
-        }
-        state
-            .hub
-            .accept_execution_recovery(session, &pending, prepared)?;
+        check("; target receipt retained").await?;
+        commit_recovered_binding(state, store, session, &pending, prepared).await?;
     }
     // Once the new binding is installed, identity validation itself fences the
     // old worker. Let the replacement's startup requests through immediately.
@@ -456,6 +647,33 @@ async fn checked(
         "outcome":"recovered","runtime_readiness":"observe_session","queue":if grant.is_some() {"paused_for_inspection"} else {"pending_delivery"}}),
         reload,
     ))
+}
+
+async fn commit_recovered_binding(
+    state: &AppState,
+    store: &Store,
+    session: &str,
+    pending: &ExecutionBinding,
+    prepared: ExecutionBinding,
+) -> Result<(), String> {
+    let meta = state
+        .hub
+        .session_info(session)
+        .ok_or("Session removed")?
+        .meta;
+    let mut candidate = meta.clone();
+    candidate.execution_binding = Some(prepared.clone());
+    candidate.require_runtime_launch()?;
+    if !store
+        .commit_execution_binding(session, pending.record(), prepared.record())
+        .await
+        .map_err(|_| "Cannot commit recovered execution binding")?
+    {
+        return Err("Durable recovery intent changed".into());
+    }
+    state
+        .hub
+        .accept_execution_recovery(session, pending, prepared)
 }
 
 fn pause_for_operator_maintenance(state: &AppState, session: &str) {
@@ -836,12 +1054,23 @@ async fn reload_must_recover(state: &AppState, meta: &crate::core::SessionMeta) 
     stale_worker || confirm_lost(state, &meta.id, &binding).await
 }
 
-/// Clear also starts a native agent. Verify its target before discarding
-/// the old conversation: resetting the worker cannot repair a dead keeper.
+/// Clear also starts a native agent. Verify its target and runtime experiment
+/// protocol compatibility before discarding the old conversation: resetting the
+/// worker cannot repair a dead keeper or a pre-62 runtime.
 pub async fn before_reset(
     state: &Arc<AppState>,
     session: &str,
 ) -> Result<Option<RecoveryV1>, String> {
+    if let Some(info) = state.hub.session_info(session) {
+        ensure_experiment_launch_supported(
+            &state.machine_control,
+            &state.hub,
+            state.store.as_ref(),
+            session,
+            &info.meta.machine_id,
+        )
+        .await?;
+    }
     preflight(state, session, false).await.map_err(|error| {
         if error == "runtime is not connected" {
             "Cannot clear the conversation while the runtime is disconnected. Your conversation has been kept. Please try again after the connection is restored.".into()
@@ -1112,5 +1341,449 @@ mod dispatch_safety_tests {
             );
         }
         assert!(!replaceable_worker(&json!({})));
+    }
+
+    async fn start_matrix_recovery_experiment(store: &Store, owner: &str, id: &str) -> String {
+        use crate::store::experiments::{
+            CommitProposalInput, CreateProposalInput, ExperimentActorKind, ExperimentPolicyFloors,
+            ExperimentSpec, ProposalAction,
+        };
+        let spec: ExperimentSpec = serde_json::from_value(json!({
+            "schema": 1,
+            "id": id,
+            "name": "Recovery Preflight Matrix Test",
+            "layer": "matrix_mcp",
+            "seed": "rec-seed",
+            "preregistration": {
+                "primary_metric": "mcp_calls_per_session",
+                "planned_cells": [{ "provider": "codex", "model": "*" }]
+            },
+            "arms": [
+                {
+                    "id": "control",
+                    "role": "control",
+                    "weight_bps": 5000,
+                    "overrides": { "matrix_mcp": { "surface_id": "legacy_hybrid" } }
+                },
+                {
+                    "id": "treatment",
+                    "role": "treatment",
+                    "weight_bps": 5000,
+                    "overrides": { "matrix_mcp": { "surface_id": "direct_v1" } }
+                }
+            ],
+            "targeting": { "providers": ["codex"] }
+        }))
+        .unwrap();
+        let floors = ExperimentPolicyFloors {
+            enabled: true,
+            max_active_experiments: 8,
+            hard_min_sessions_per_arm: 5,
+            hard_min_days: 1,
+            hard_srm_alpha: 0.001,
+        };
+        let created = store
+            .create_experiment(
+                owner,
+                &spec,
+                floors,
+                ExperimentActorKind::HumanUi,
+                None,
+                r#"{"kind":"human"}"#,
+                None,
+                "recovery test",
+            )
+            .await
+            .unwrap();
+        let prop = store
+            .create_experiment_proposal(&CreateProposalInput {
+                proposal_id: format!("prop-{id}"),
+                experiment_id: created.id.clone(),
+                owner_user_id: owner.into(),
+                expected_revision: created.revision,
+                spec_sha256: created.spec_sha256.clone(),
+                transition_action: ProposalAction::Start,
+                payload_json: "{}".into(),
+                proposer_kind: ExperimentActorKind::HumanUi,
+                proposer_session_id: None,
+                origin_principal_json: r#"{"kind":"human"}"#.into(),
+            })
+            .await
+            .unwrap();
+        store
+            .commit_experiment_proposal(&CommitProposalInput {
+                proposal_id: prop.proposal_id,
+                owner_user_id: owner.into(),
+                approver_kind: ExperimentActorKind::HumanUi,
+                operation_id: format!("op-{id}"),
+                reason: "start".into(),
+                floors,
+            })
+            .await
+            .unwrap();
+        created.id
+    }
+
+    #[tokio::test]
+    async fn runtime_recovery_rejects_pre_62_machine_for_non_baseline_experiment_overrides() {
+        use crate::machine_protocol::{
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION,
+        };
+        use crate::runtime_wire::ExperimentExtensionOverrides;
+        use crate::store::experiments::{
+            DebugPinRequest, EndpointReadiness, SessionEnrollmentInput,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite:///{}?mode=rwc",
+            dir.path().join("recovery.sqlite").display()
+        );
+        let store = Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let owner = "0123456789abcdef0123456789abcdef";
+        store
+            .insert_user(&crate::store::ProductUser {
+                id: owner.into(),
+                username: "alice".into(),
+                password_algo: "fixture".into(),
+                password_hash: "unused".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            })
+            .await
+            .unwrap();
+
+        let control = MachineControl::new(crate::service_identity::ServiceIdentity::fixture());
+        let (tx_old, _rx_old) = mpsc::unbounded_channel();
+        control.install(
+            "runtime-old".into(),
+            "epoch-old".into(),
+            false,
+            WORKFLOWS_PROTOCOL_VERSION,
+            tx_old,
+        );
+        let (tx_new, _rx_new) = mpsc::unbounded_channel();
+        control.install(
+            "runtime-new".into(),
+            "epoch-new".into(),
+            false,
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            tx_new,
+        );
+
+        let hub = Hub::new();
+        // Baseline-equivalent overrides (including weaker 0.0.9 semver shim floor)
+        // allow recovery on a protocol-61 runtime.
+        for (sid, min_ver) in [
+            ("sess-baseline", "0.1.0"),
+            ("sess-baseline-weaker", "0.0.9"),
+        ] {
+            hub.set_session_experiment_overrides(
+                sid,
+                ExperimentExtensionOverrides {
+                    cowboy_mcp_profile: Some("v1_current".into()),
+                    cowboy_mcp_catalog_digest: Some(
+                        crate::runtime_wire::CANONICAL_V1_CURRENT_CATALOG_DIGEST.into(),
+                    ),
+                    cowboy_mcp_min_shim_version: Some(min_ver.into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                ensure_runtime_recovery_supported(&control, &hub, &store, sid, "runtime-old", true)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "baseline overrides do not bind dispatch to the runtime connection"
+            );
+        }
+
+        // Non-baseline Matrix Hub overrides fail closed on protocol 61 and pass on protocol 62.
+        hub.set_session_experiment_overrides(
+            "sess-direct",
+            ExperimentExtensionOverrides {
+                memory_surface_id: Some("direct_v1".into()),
+                memory_mcp_path: Some("/mcp/direct".into()),
+                ..Default::default()
+            },
+        );
+        let err = ensure_runtime_recovery_supported(
+            &control,
+            &hub,
+            &store,
+            "sess-direct",
+            "runtime-old",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("protocol 62"));
+        ensure_runtime_recovery_supported(
+            &control,
+            &hub,
+            &store,
+            "sess-direct",
+            "runtime-new",
+            false,
+        )
+        .await
+        .unwrap();
+
+        // Durable non-baseline store assignment fails closed on protocol 61 even when
+        // Hub cache is empty, and invalidates its admitted ConnectionToken on downgrade.
+        let exp_id = start_matrix_recovery_experiment(&store, owner, "rec-exp-matrix-v1").await;
+        let meta = crate::core::Hub::prepare_session(crate::core::SessionRegistration {
+            id: "sess-durable-direct".into(),
+            provider: "codex".into(),
+            provider_account_id: Default::default(),
+            provider_version: "1".into(),
+            provider_generation_digest: "gen".into(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "durable".into(),
+            origin: crate::core::SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some(owner.into()),
+            owner_username: Some("alice".into()),
+        });
+        let mut readiness = std::collections::BTreeMap::new();
+        readiness.insert(
+            "matrix_mcp:legacy_hybrid".into(),
+            EndpointReadiness::ready(),
+        );
+        readiness.insert("matrix_mcp:direct_v1".into(), EndpointReadiness::ready());
+        let enrolled = store
+            .insert_session_with_enrollment(
+                &meta,
+                Some(&SessionEnrollmentInput {
+                    enabled: true,
+                    endpoint_readiness: readiness,
+                    debug_pin: Some(DebugPinRequest {
+                        experiment_id: exp_id,
+                        arm_id: "treatment".into(),
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enrolled.len(), 1);
+        let empty_hub = Hub::new();
+        let durable_err = ensure_runtime_recovery_supported(
+            &control,
+            &empty_hub,
+            &store,
+            "sess-durable-direct",
+            "runtime-old",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(durable_err.contains("protocol 62"));
+        let admitted_conn = ensure_runtime_recovery_supported(
+            &control,
+            &empty_hub,
+            &store,
+            "sess-durable-direct",
+            "runtime-new",
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("direct assignment binds dispatch to the admitted runtime");
+        assert!(
+            ensure_runtime_connection_current(&control, &admitted_conn, None, "").is_ok(),
+            "admitted protocol-62 connection remains valid until reconnect"
+        );
+        let (tx_downgraded, _rx_downgraded) = mpsc::unbounded_channel();
+        control.install(
+            "runtime-new".into(),
+            "epoch-downgraded".into(),
+            false,
+            WORKFLOWS_PROTOCOL_VERSION,
+            tx_downgraded,
+        );
+        assert_eq!(
+            ensure_runtime_connection_current(
+                &control,
+                &admitted_conn,
+                None,
+                "; recovery remains fenced",
+            ),
+            Err(target_not_ready())
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_recovery_fails_closed_on_unverified_cowboy_mcp_and_incomplete_matrix_target() {
+        use crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
+        use crate::runtime_wire::ExperimentExtensionOverrides;
+        use crate::store::experiments::{
+            DebugPinRequest, EndpointReadiness, SessionEnrollmentInput,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite:///{}?mode=rwc",
+            dir.path().join("recovery-failclosed.sqlite").display()
+        );
+        let store = Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let owner = "0123456789abcdef0123456789abcdef";
+        store
+            .insert_user(&crate::store::ProductUser {
+                id: owner.into(),
+                username: "alice".into(),
+                password_algo: "fixture".into(),
+                password_hash: "unused".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            })
+            .await
+            .unwrap();
+
+        let control = MachineControl::new(crate::service_identity::ServiceIdentity::fixture());
+        let (tx_new, _rx_new) = mpsc::unbounded_channel();
+        control.install(
+            "runtime-new".into(),
+            "epoch-new".into(),
+            false,
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            tx_new,
+        );
+
+        let hub = Hub::new();
+        hub.create_local_session(
+            "sess-compact-codex".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "codex".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        hub.create_local_session(
+            "sess-compact-agy".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "agy".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        for sid in ["sess-compact-codex", "sess-compact-agy"] {
+            hub.set_session_experiment_overrides(
+                sid,
+                ExperimentExtensionOverrides {
+                    cowboy_mcp_profile: Some("v2_compact".into()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let codex_err = ensure_runtime_recovery_supported(
+            &control,
+            &hub,
+            &store,
+            "sess-compact-codex",
+            "runtime-new",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(codex_err.contains("unverified"), "unexpected: {codex_err}");
+
+        let agy_err = ensure_runtime_recovery_supported(
+            &control,
+            &hub,
+            &store,
+            "sess-compact-agy",
+            "runtime-new",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            agy_err.contains("Execution target"),
+            "unexpected: {agy_err}"
+        );
+
+        // Incomplete durable Matrix target row must fail closed even on protocol 62.
+        let exp_id = start_matrix_recovery_experiment(&store, owner, "rec-exp-corrupt").await;
+        let meta = crate::core::Hub::prepare_session(crate::core::SessionRegistration {
+            id: "sess-corrupt-matrix".into(),
+            provider: "codex".into(),
+            provider_account_id: Default::default(),
+            provider_version: "1".into(),
+            provider_generation_digest: "gen".into(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tmp".into(),
+            title: "corrupt".into(),
+            origin: crate::core::SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some(owner.into()),
+            owner_username: Some("alice".into()),
+        });
+        let mut readiness = std::collections::BTreeMap::new();
+        readiness.insert(
+            "matrix_mcp:legacy_hybrid".into(),
+            EndpointReadiness::ready(),
+        );
+        readiness.insert("matrix_mcp:direct_v1".into(), EndpointReadiness::ready());
+        let enrolled = store
+            .insert_session_with_enrollment(
+                &meta,
+                Some(&SessionEnrollmentInput {
+                    enabled: true,
+                    endpoint_readiness: readiness,
+                    debug_pin: Some(DebugPinRequest {
+                        experiment_id: exp_id,
+                        arm_id: "treatment".into(),
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enrolled.len(), 1);
+        store
+            .overwrite_session_experiment_target_json_for_test(
+                "sess-corrupt-matrix",
+                r#"{"surface_id":"legacy_hybrid"}"#,
+            )
+            .await
+            .unwrap();
+
+        let corrupt_err = ensure_runtime_recovery_supported(
+            &control,
+            &Hub::new(),
+            &store,
+            "sess-corrupt-matrix",
+            "runtime-new",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            corrupt_err.contains("invalid_experiment_surface_target"),
+            "unexpected: {corrupt_err}"
+        );
     }
 }

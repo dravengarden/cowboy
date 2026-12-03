@@ -310,7 +310,7 @@ function DesktopForkFields({
     <Stack spacing={1} data-fork-configuration>
       {status}
       {project}
-      {cards.length > 0 && <RecommendedPresetControls presets={cards} options={effective} onChange={onEdit} />}
+      {cards.length > 0 && <RecommendedPresetControls presets={cards} options={effective} draft={overrides} onChange={onEdit} />}
       {effective.map((option) => {
         const base = ordered.find((entry) => entry.id === option.id) ?? option;
         return (

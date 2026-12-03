@@ -852,6 +852,10 @@ fn resolve_preset(
                 .map(|(id, value)| (id, json!(value)))
                 .collect()
         };
+    let model = values.get("model").and_then(Value::as_str);
+    if !super::selection::managed_call_model_allowed(&record.provider, model) {
+        return Err("preset_unavailable");
+    }
     if record.purpose.is_review() {
         if state
             .hub
@@ -860,10 +864,7 @@ fn resolve_preset(
         {
             return Err("parent_unavailable");
         }
-        if !reviewer_family_allowed(
-            &record.provider,
-            values.get("model").and_then(Value::as_str),
-        ) {
+        if !reviewer_family_allowed(&record.provider, model) {
             return Err("review_model_not_allowed");
         }
     }
@@ -881,9 +882,10 @@ fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bool {
         "antigravity" => &["gemini-neon", "gemini-hydrogen", "opus"],
         _ => &["opus", "fable"],
     };
-    model
-        .and_then(super::selection::family)
-        .is_some_and(|family| families.contains(&family))
+    super::selection::managed_call_model_allowed(provider, model)
+        && model
+            .and_then(super::selection::family)
+            .is_some_and(|f| families.contains(&f))
 }
 
 /// A transient preparation failure; the same launch is repeated.

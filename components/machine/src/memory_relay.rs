@@ -1204,4 +1204,66 @@ mod tests {
         let seen_paths = responder.await.unwrap();
         assert_eq!(seen_paths, vec!["/mcp/direct", "/mcp/direct"]);
     }
+
+    #[tokio::test]
+    async fn admission_403_denials_never_fall_back_to_cached_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = MemoryRelay::start(root.path()).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _uplink = relay.attach(tx);
+
+        let relay_reply = Arc::clone(&relay);
+        let responder = tokio::spawn(async move {
+            let replies = [
+                Response {
+                    status: 200,
+                    body:
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"memory_search"}]}}"#
+                            .to_owned(),
+                },
+                Response {
+                    status: 403,
+                    body: r#"{"error":"invalid_experiment_surface_target"}"#.to_owned(),
+                },
+                Response::unavailable(),
+            ];
+            for reply in replies {
+                if let Some(MachineEvent::MemoryRelayRequest { request_id, .. }) = rx.recv().await {
+                    relay_reply.reply(&request_id, reply);
+                }
+            }
+        });
+
+        let req = Request {
+            path: "/mcp/direct".to_owned(),
+            body: r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_owned(),
+            headers: Vec::new(),
+        };
+
+        let (ok_resp, ok_src) = relay
+            .forward_mcp_with_source("sess-1".to_owned(), req.clone())
+            .await;
+        assert_eq!(ok_resp.status, 200);
+        assert_eq!(ok_src, "live");
+
+        let (denied_resp, denied_src) = relay
+            .forward_mcp_with_source("sess-1".to_owned(), req.clone())
+            .await;
+        assert_eq!(denied_resp.status, 403);
+        assert_eq!(denied_src, "live");
+        assert!(
+            denied_resp
+                .body
+                .contains("invalid_experiment_surface_target")
+        );
+
+        let (outage_resp, outage_src) = relay
+            .forward_mcp_with_source("sess-1".to_owned(), req)
+            .await;
+        assert_eq!(outage_resp.status, 200);
+        assert_eq!(outage_src, "cached_outage_fallback");
+        assert!(outage_resp.body.contains("memory_search"));
+
+        responder.await.unwrap();
+    }
 }
