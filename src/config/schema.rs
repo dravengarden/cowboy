@@ -14,6 +14,21 @@ use super::{Field, Key, Kind, Reload, Scope, Value};
 
 pub const TELEMETRY_FRONTEND_PERFORMANCE_PILOT: Key<bool> =
     Key::new(Scope::Service, "telemetry.frontend_performance_pilot");
+pub const TELEMETRY_FRONTEND_PERFORMANCE_SCOPE: Key<String> =
+    Key::new(Scope::Service, "telemetry.frontend_performance_scope");
+
+/// The status and intake paths read the same live policy. Keep the population
+/// closed so a new engine or surface requires its own device acceptance.
+pub fn frontend_performance_scope(config: &super::Handle) -> &'static str {
+    let config = config.current();
+    if config.get(&TELEMETRY_FRONTEND_PERFORMANCE_PILOT)
+        && config.get(&TELEMETRY_FRONTEND_PERFORMANCE_SCOPE) == "desktop-blink"
+    {
+        "desktop-blink"
+    } else {
+        "off"
+    }
+}
 
 pub const ACCOUNT_REVOCATION_RETRY_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "accounts.revocation_retry_interval");
@@ -131,8 +146,16 @@ pub static SERVICE_FIELDS: &[Field] = &[
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Live,
-        doc: "Allow the opt-in browser session-switch performance pilot.
+        doc: "Allow the opted-in browser frontend performance pilot.
 The Controller stores these histograms locally and never exports them.",
+    },
+    Field {
+        key: "telemetry.frontend_performance_scope",
+        kind: Kind::Choice(&["off", "desktop-blink"]),
+        default: Value::Choice("off"),
+        reload: Reload::Live,
+        doc: "Population allowed to collect and send local frontend performance data.
+Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.",
     },
     Field {
         key: "usage.provider_window",

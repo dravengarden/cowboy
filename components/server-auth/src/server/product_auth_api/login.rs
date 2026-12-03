@@ -7,9 +7,8 @@ pub async fn api_auth_status(
     State(state): State<ProductAuthState>,
     headers: HeaderMap,
 ) -> Response {
-    let frontend_performance_pilot = state
-        .service_config
-        .get(&cowboy::config::schema::TELEMETRY_FRONTEND_PERFORMANCE_PILOT);
+    let frontend_performance_scope =
+        cowboy::config::schema::frontend_performance_scope(&state.service_config);
     if !state.product_auth_enabled {
         return Json(serde_json::json!({
             "registration": crate::admin::RegistrationPublicStatus {
@@ -19,7 +18,7 @@ pub async fn api_auth_status(
             },
             "setup_required": false,
             "setup_pending": false,
-            "frontend_performance_pilot": frontend_performance_pilot,
+            "frontend_performance_scope": frontend_performance_scope,
             "login_method_order": [],
             "providers": [],
             "me": {
@@ -78,7 +77,7 @@ pub async fn api_auth_status(
             Err(error) => return product_session_policy_unavailable(error),
         };
         body["me"] = serde_json::to_value(me).unwrap_or_default();
-        body["frontend_performance_pilot"] = frontend_performance_pilot.into();
+        body["frontend_performance_scope"] = frontend_performance_scope.into();
     }
     Json(body).into_response()
 }

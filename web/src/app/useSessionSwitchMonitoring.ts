@@ -7,6 +7,7 @@ import type {
   PerformanceSurface,
 } from "../services/performanceMonitor";
 import { SurfaceContext } from "../surface/SurfaceProfile";
+import { readPresentedTranscriptStatus } from "../store";
 
 interface PendingSwitch {
   readonly target: string;
@@ -31,6 +32,7 @@ export function beginSessionSwitch(
   surface: PerformanceSurface,
   current: string | null,
   target: string,
+  alreadyPresented = false,
 ): { accept(): void; fail(): void } | undefined {
   if (!monitor.enabled) return undefined;
   const previous = pending.get(monitor);
@@ -39,6 +41,7 @@ export function beginSessionSwitch(
   if (target === current || target.startsWith("draft:")) return undefined;
   const handle = monitor.begin("session.switch", surface);
   if (!handle) return undefined;
+  if (alreadyPresented) monitor.attributeSource(handle, "memory");
   const request: PendingSwitch = {
     target,
     handle,
@@ -79,15 +82,21 @@ export function useSessionSwitchMonitoring(surface: "desktop" | "touch", active:
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [performanceMonitor]);
-  return (target: string) => beginSessionSwitch(performanceMonitor, kind, active, target);
+  return (target: string) => beginSessionSwitch(
+    performanceMonitor, kind, active, target,
+    performanceMonitor.enabled && readPresentedTranscriptStatus(target).hydrated,
+  );
 }
 
-export function recordSessionSwitchCommit(monitor: PerformanceMonitor, target: string, ready: boolean): void {
+export function recordSessionSwitchCommit(
+  monitor: PerformanceMonitor, target: string, ready: boolean, source?: "replica" | "live",
+): void {
   if (!monitor.enabled) return;
   const request = pending.get(monitor);
   if (request?.target !== target || !request.accepted) return;
   monitor.mark(request.handle, "transcript_shell_committed");
   if (!ready) return;
+  if (source) monitor.attributeSource(request.handle, source === "replica" ? "replica" : "network");
   monitor.mark(request.handle, "history_committed");
   finish(monitor, request, "completed");
 }
@@ -95,6 +104,7 @@ export function recordSessionSwitchCommit(monitor: PerformanceMonitor, target: s
 export function useSessionSwitchCommit(target: string, ready: boolean): void {
   const { performanceMonitor } = useServices();
   useLayoutEffect(() => {
-    recordSessionSwitchCommit(performanceMonitor, target, ready);
+    if (!performanceMonitor.enabled) return;
+    recordSessionSwitchCommit(performanceMonitor, target, ready, readPresentedTranscriptStatus(target).source);
   }, [performanceMonitor, target, ready]);
 }

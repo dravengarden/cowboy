@@ -56,7 +56,7 @@ test("completed samples are bounded and discarded samples are counted", () => {
     monitor.end(handle, "completed");
   }
   const batch = monitor.drain();
-  expect(batch.samples).toHaveLength(128);
-  expect(batch.dropped).toBe(2);
+  expect(batch.samples).toHaveLength(32);
+  expect(batch.dropped).toBe(98);
   expect(monitor.drain()).toEqual({ samples: [], dropped: 0 });
 });

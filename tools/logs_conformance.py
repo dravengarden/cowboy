@@ -126,16 +126,17 @@ def main():
                 "--cowboy", str(binary), "--directory", str(performance_logs),
                 "--from-ms", str(now - 60_000), "--to-ms", str(now), "--operation", operation,
             ], timeout=30, text=True)
-            coverage, histogram = [json.loads(row) for row in report.splitlines()]
+            coverage, *histograms = [json.loads(row) for row in report.splitlines()]
+            histogram = next(row for row in histograms if row["fields"]["milestone"] == milestone)
             prefix = operation.replace(".", "_")
             assert coverage["code"] == f"{prefix}.coverage", coverage
             assert coverage["fields"]["local_query_complete"], coverage
-            assert coverage["fields"]["histogram_records"] == 140, coverage
-            assert coverage["fields"]["client_coverage"] == "unknown", coverage
+            assert coverage["fields"]["histogram_records"] == 280, coverage
+            assert coverage["fields"]["client_coverage"] == 1, coverage
             assert histogram["code"] == f"{prefix}.histogram", histogram
             assert histogram["fields"]["milestone"] == milestone, histogram
             assert histogram["fields"]["samples"] == 140, histogram
-            assert histogram["fields"]["p95_upper_bound_ms"] == 250, histogram
+            assert histogram["fields"]["p95_upper_bound_ms"] == 150, histogram
             checks.append(f"{operation} report merges real SQLite delta histogram pages into Clio rows")
         if args.ssh:
             remote = document([*common, "--ssh", args.ssh, "--remote-command", str(binary), *query])

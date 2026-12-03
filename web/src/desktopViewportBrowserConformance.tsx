@@ -152,6 +152,7 @@ async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Prom
     monitor,
     surface,
     platform: "web",
+    engine: "blink",
     transport,
     scheduleCheck(callback) {
       check = callback;
@@ -291,7 +292,7 @@ export async function runDesktopViewportBrowserConformance(
     if (path === "/api/auth/status") {
       return Response.json({
         setup_required: false,
-        frontend_performance_pilot: true,
+        frontend_performance_scope: "desktop-blink",
         registration: { enabled: false, mode: "disabled", accepts_registration: false },
         providers: [],
         host_plugins: [],
@@ -400,8 +401,8 @@ export async function runDesktopViewportBrowserConformance(
       throw new Error(`Unexpected session switch samples: ${JSON.stringify(batch)}`);
     }
     const probe = await waitFor(
-      () => container.querySelector<HTMLElement>('[data-performance-pilot="true"]'),
-      "verified server status enables the performance pilot",
+      () => container.querySelector<HTMLElement>(`[data-performance-pilot="${!mobile}"]`),
+      "verified desktop policy enables Desktop only",
     );
     disableFrontendPerformancePilot();
     await waitFor(

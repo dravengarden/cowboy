@@ -11,10 +11,14 @@ schema = 1
 # home_machines = []
 
 [telemetry]
-# Allow the opt-in browser session-switch performance pilot.
+# Allow the opted-in browser frontend performance pilot.
 # The Controller stores these histograms locally and never exports them.
 # boolean (true or false); applies live.
 # frontend_performance_pilot = false
+# Population allowed to collect and send local frontend performance data.
+# Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.
+# one of "off", "desktop-blink"; applies live.
+# frontend_performance_scope = "off"
 
 [usage]
 # Rolling admission window shared by every account of one usage Provider.

@@ -13,6 +13,8 @@ import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
 import { ProductAuthGate } from "./auth/ProductAuthGate";
+import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
+import { rememberLiveFrontendPerformancePolicy } from "./frontendPerformancePolicy";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { SurfaceScope, type SurfaceProfile } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -134,6 +136,9 @@ interface PerfApi {
   churn(ms: number, everyMs: number): Promise<number>;
   /** Activate `count` different session rows one after another. */
   switchSessions(count: number): Promise<number[]>;
+  setPilot(enabled: boolean): void;
+  checkCapture(): void;
+  uploads(): number;
   /** Open Replace or fork (the Sessions `f` action) `count` times. */
   openNewFrom(count: number): Promise<{ openMs: number; menuMs: number }[]>;
   measure<T>(
@@ -194,6 +199,35 @@ async function switchSessions(container: HTMLElement, count: number): Promise<nu
     await delay(200);
   }
   return timings;
+}
+
+function fixtureCapturePolicy() {
+  let pilot = false;
+  let pilotUploads = 0;
+  let checkCapture: (() => void) | undefined;
+  const scheduleCheck = (check: () => void): (() => void) => {
+    checkCapture = check;
+    return () => { if (checkCapture === check) checkCapture = undefined; };
+  };
+  const fixtureStatus = () => ({
+    setup_required: false,
+    registration: { enabled: false, mode: "disabled", accepts_registration: false } as const,
+    providers: [],
+    host_plugins: [],
+    me: { account: "Performance fixture", user_id: "perf-fixture", role: "owner" as const },
+    frontend_performance_scope: pilot ? "desktop-blink" as const : "off" as const,
+  });
+  return {
+    fixtureStatus,
+    scheduleCheck,
+    uploads: () => pilotUploads,
+    upload() { pilotUploads++; },
+    checkCapture: () => checkCapture?.(),
+    setPilot(enabled: boolean) {
+      pilot = enabled;
+      flushSync(() => { rememberLiveFrontendPerformancePolicy(fixtureStatus()); });
+    },
+  };
 }
 
 export async function runDesktopPerfFixture(): Promise<string[]> {
@@ -278,19 +312,18 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   localStorage.setItem("cowboy:active", sessions[0]!.id);
   const originalFetch = globalThis.fetch;
   const fetchCounts = new Map<string, number>();
+  const capture = fixtureCapturePolicy();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input instanceof Request ? input.url : input);
     const url = new URL(path, location.href);
     if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
     fetchCounts.set(url.pathname, (fetchCounts.get(url.pathname) ?? 0) + 1);
     if (url.pathname === "/api/auth/status") {
-      return Response.json({
-        setup_required: false,
-        registration: { enabled: false, mode: "disabled", accepts_registration: false },
-        providers: [],
-        host_plugins: [],
-        me: { account: "Performance fixture", user_id: "perf-fixture", role: "owner" },
-      });
+      return Response.json(capture.fixtureStatus());
+    }
+    if (url.pathname === "/api/telemetry/v1/metrics" && init?.priority === "low") {
+      capture.upload();
+      return originalFetch(input, init);
     }
     if (url.pathname === "/api/sync/dataset") {
       return Response.json({
@@ -344,7 +377,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
         <CssBaseline />
         <SurfaceScope profile={desktopProfile}>
           <ProductAuthGate>
-            <DesktopWorkspaceProvider>
+            <FrontendPerformancePilot surface="desktop" scheduleCheck={capture.scheduleCheck}>
+              <DesktopWorkspaceProvider>
               <DesktopCommandProvider>
                 <App
                   themeMode={localStorage.getItem("cowboy-theme-mode") === "dark"
@@ -354,7 +388,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
                   surface="desktop"
                 />
               </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+              </DesktopWorkspaceProvider>
+            </FrontendPerformancePilot>
           </ProductAuthGate>
         </SurfaceScope>
       </BrowserProductTheme>,
@@ -504,6 +539,9 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     stream,
     churn,
     switchSessions: (count) => switchSessions(container, count),
+    setPilot: capture.setPilot,
+    checkCapture: capture.checkCapture,
+    uploads: capture.uploads,
     openNewFrom: (count) => openNewFrom(idleHawkSessions(sessions, count), sessions, until),
     measure,
   };

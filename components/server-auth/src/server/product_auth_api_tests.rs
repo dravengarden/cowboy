@@ -69,8 +69,8 @@ async fn frontend_performance_pilot_auth_status_is_opt_in_and_reloads_live() {
         serde_json::from_slice::<serde_json::Value>(&body).unwrap()
     };
     assert_eq!(
-        read(state.clone()).await["frontend_performance_pilot"],
-        false
+        read(state.clone()).await["frontend_performance_scope"],
+        "off"
     );
     let report = cowboy::config::check_text(
         cowboy::config::Scope::Service,
@@ -78,7 +78,24 @@ async fn frontend_performance_pilot_auth_status_is_opt_in_and_reloads_live() {
         None,
     );
     state.service_config.reload(&report).unwrap();
-    assert_eq!(read(state).await["frontend_performance_pilot"], true);
+    assert_eq!(
+        read(state.clone()).await["frontend_performance_scope"],
+        "off"
+    );
+    let report = cowboy::config::check_text(
+        cowboy::config::Scope::Service,
+        "schema = 1\n[telemetry]\nfrontend_performance_pilot = true\nfrontend_performance_scope = \"desktop-blink\"\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    let status = read(state).await;
+    assert_eq!(status["frontend_performance_scope"], "desktop-blink");
+    assert!(
+        !status
+            .as_object()
+            .unwrap()
+            .contains_key("frontend_performance_pilot")
+    );
 }
 
 #[test]

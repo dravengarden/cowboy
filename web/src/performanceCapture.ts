@@ -1,11 +1,24 @@
-import { createClientOtel } from "./otel";
+import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
 import { OtlpTransport } from "./otelTransport";
-import type { BufferedPerformanceMonitor, PerformanceSurface } from "./services/performanceMonitor";
+import { encodePerformanceBatch } from "./performanceOtlp";
+import {
+  type BufferedPerformanceMonitor,
+  type PerformanceCoverage,
+  type PerformanceOperation,
+  type PerformanceSurface,
+  performanceOperations,
+} from "./services/performanceMonitor";
 import { isUiTelemetryBusy } from "./uiTelemetry";
+import { newUuid } from "./uuid";
 
 const CHECK_INTERVAL_MS = 5 * 60_000;
 const MIN_IDLE_BUDGET_MS = 8;
 const MAX_SAMPLES_PER_CHECK = 16;
+const MAX_IDLE_TURNS_PER_CHECK = 4;
+const OPERATIONS = Object.keys(performanceOperations) as PerformanceOperation[];
+const EMPTY_COVERAGE: PerformanceCoverage = {
+  begun: 0, ended: 0, droppedActive: 0, droppedBuffer: 0, pending: 0,
+};
 
 function periodicCheck(check: () => void): () => void {
   const interval = setInterval(check, CHECK_INTERVAL_MS);
@@ -15,7 +28,8 @@ function periodicCheck(check: () => void): () => void {
 interface CaptureOptions {
   monitor: BufferedPerformanceMonitor;
   surface: PerformanceSurface;
-  platform: "ios" | "macos" | "web";
+  platform: PerformancePlatform;
+  engine: PerformanceEngine;
   scheduleCheck?: (check: () => void) => () => void;
   transport?: OtlpTransport;
   interactionBusy?: () => boolean;
@@ -28,6 +42,7 @@ export function startPerformanceCapture({
   monitor,
   surface,
   platform,
+  engine,
   transport: suppliedTransport,
   onRefused,
   interactionBusy = isUiTelemetryBusy,
@@ -44,13 +59,23 @@ export function startPerformanceCapture({
       onRefused?.();
     }
     return response;
-  });
-  let client: ReturnType<typeof createClientOtel> | undefined;
+  }, Date.now, newUuid, 3 * CHECK_INTERVAL_MS);
+  const page = newUuid();
+  const startedAt = Date.now();
+  const identity = {
+    surface,
+    platform,
+    engine,
+    build: document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content ?? "unknown",
+  };
+  const attempted = new Map<PerformanceOperation, { sequence: number; counts: PerformanceCoverage; at: number }>();
   let idle: number | undefined;
   let stopped = false;
   let pageHidden = false;
   let collecting = false;
   let droppedSamples = 0;
+  let capturedRevision = 0;
+  let turns = 0;
   const canSend = (): boolean =>
     !stopped && !pageHidden && document.visibilityState === "visible" &&
     navigator.onLine !== false && !interactionBusy();
@@ -59,24 +84,39 @@ export function startPerformanceCapture({
     if (!canSend() || collecting) return;
     collecting = true;
     try {
-      if (monitor.pending > 0) {
+      if (monitor.pending > 0 || monitor.revision !== capturedRevision) {
+        capturedRevision = monitor.revision;
         const { samples, dropped } = monitor.drain(MAX_SAMPLES_PER_CHECK);
         droppedSamples += dropped;
-        client ??= createClientOtel(transport, { platform, surface }, 0);
-        for (const sample of samples) client.recordPerformanceSample(sample);
-        await client.collect();
+        const at = Date.now();
+        for (const operation of OPERATIONS) {
+          const batch = samples.filter((sample) => sample.operation === operation && sample.surface === surface);
+          const prior = attempted.get(operation);
+          const previous = prior?.counts ?? EMPTY_COVERAGE;
+          const current = monitor.coverage(operation);
+          if (batch.length === 0 && current.begun === previous.begun &&
+            current.ended === previous.ended && current.pending === previous.pending) continue;
+          const sequence = (prior?.sequence ?? 0) + 1;
+          const { bytes, points } = encodePerformanceBatch(operation, batch, identity, {
+            page, sequence, previous, current, fromMs: Math.min(prior?.at ?? startedAt, at), toMs: at,
+          });
+          attempted.set(operation, { sequence, counts: current, at });
+          transport.enqueue("metrics", bytes, points);
+        }
       }
       if (canSend()) await transport.flush({ canSend, keepalive: false, priority: "low" });
     } finally {
       collecting = false;
+      if (turns > 0 && monitor.pending > 0) schedule();
     }
   };
 
   const schedule = (): void => {
-    if (idle !== undefined || collecting || !canSend() ||
-      (monitor.pending === 0 && transport.pendingItems === 0)) return;
+    if (turns === 0 || idle !== undefined || collecting || !canSend() ||
+      (monitor.pending === 0 && monitor.revision === capturedRevision && transport.pendingItems === 0)) return;
     idle = requestIdleCallback((deadline) => {
       idle = undefined;
+      turns--;
       if (deadline.timeRemaining() >= MIN_IDLE_BUDGET_MS) void collect().catch(() => {});
     });
   };
@@ -94,7 +134,10 @@ export function startPerformanceCapture({
   const onVisibilityChange = (): void => {
     if (document.visibilityState === "hidden") cancelIdle();
   };
-  const cancelCheck = scheduleCheck(schedule);
+  const cancelCheck = scheduleCheck(() => {
+    turns = MAX_IDLE_TURNS_PER_CHECK;
+    schedule();
+  });
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
@@ -102,7 +145,6 @@ export function startPerformanceCapture({
     cancelIdle();
     transport.stop();
     monitor.reset();
-    if (client) void client.stop().catch(() => {});
     globalThis.removeEventListener("cowboy:product-sign-out", stop);
     globalThis.removeEventListener("pagehide", onPageHide);
     globalThis.removeEventListener("pageshow", onPageShow);

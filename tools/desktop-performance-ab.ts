@@ -1,0 +1,171 @@
+/** Same-build measurement in a disposable Hawk Chrome context, with the
+ * production collector and an intercepted same-origin OTLP endpoint. */
+import { writeFile } from "node:fs/promises";
+import { openFixturePage, type FixturePage } from "./cdp-fixture.ts";
+
+const [endpoint, output] = process.argv.slice(2);
+if (!endpoint || !output) throw new Error("Pass the loopback CDP endpoint and an output JSON path");
+
+const metrics = {
+  switch_median_ms: 12,
+  frame_gap_p95_ms: 17,
+  long_tasks: 1,
+  input_delay_median_ms: 4,
+};
+type Metric = keyof typeof metrics;
+type Values = Record<Metric, number>;
+type Trial = Values & { enabled: boolean; uploads: number };
+
+const METRICS = Object.keys(metrics) as Metric[];
+const CONTROL_PAIRS = 6;
+const PAIRED_TRIALS = 12;
+
+function quantile(values: number[], fraction: number): number {
+  if (values.length === 0) throw new Error("No measurements");
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(Math.floor(sorted.length * fraction), sorted.length - 1)]!;
+}
+
+function interval(values: number[]): [number, number] {
+  // Repeatable bootstrap of paired median differences.
+  let seed = 1717;
+  const medians = Array.from({ length: 4000 }, () =>
+    quantile(
+      values.map(() => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return values[seed % values.length]!;
+      }),
+      0.5,
+    ),
+  );
+  return [quantile(medians, 0.025), quantile(medians, 0.975)];
+}
+
+async function keyboard(page: FixturePage): Promise<number> {
+  await page.evaluate(`(() => {
+    const field = document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea");
+    if (!field) throw new Error("Prompt did not mount");
+    field.focus({ preventScroll: true });
+    globalThis.fixtureInputDelays = [];
+    field.addEventListener("keydown", event => {
+      if (event.isTrusted) fixtureInputDelays.push(performance.now() - event.timeStamp);
+    }, { signal: AbortSignal.timeout(1600) });
+    cowboyPerf.checkCapture();
+    return true;
+  })()`);
+  for (const key of "synthetic sample") {
+    await page.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key,
+      text: key,
+      unmodifiedText: key,
+    });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key });
+    await Bun.sleep(25);
+  }
+  const samples = await page.evaluate<number[]>("fixtureInputDelays");
+  if (samples.length < 12) throw new Error(`Prompt accepted only ${samples.length} trusted events`);
+  return quantile(samples, 0.5);
+}
+
+async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
+  await page.evaluate(`cowboyPerf.setPilot(${enabled})`);
+  const before = await page.evaluate<number>("cowboyPerf.uploads()");
+  const switchRun = await page.evaluate<{
+    result: number[];
+    p95FrameMs: number;
+    longTasks: number;
+  }>(
+    `cowboyPerf.measure(async () => {
+      const first = await cowboyPerf.switchSessions(2);
+      cowboyPerf.checkCapture();
+      const second = await cowboyPerf.switchSessions(2);
+      cowboyPerf.checkCapture();
+      return [...first, ...second];
+    })`,
+  );
+  await page.evaluate("cowboyPerf.switchSessions(1)");
+  const input = await keyboard(page);
+  const uploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
+  if (enabled ? uploads < 2 : uploads !== 0) {
+    throw new Error(`Expected ${enabled ? "two or more" : "zero"} pilot requests, got ${uploads}`);
+  }
+  await page.evaluate("cowboyPerf.setPilot(false)");
+  return {
+    enabled,
+    uploads,
+    switch_median_ms: quantile(switchRun.result, 0.5),
+    frame_gap_p95_ms: switchRun.p95FrameMs,
+    long_tasks: switchRun.longTasks,
+    input_delay_median_ms: input,
+  };
+}
+
+const page = await openFixturePage(
+  endpoint,
+  "desktop-perf",
+  (token) => `<!doctype html>
+<meta name="cowboy-web-build" content="cowboy-v1796290000000">
+<script>
+localStorage.setItem("cowboy:theme-system-default-v1", "1");
+localStorage.setItem("cowboy-theme-mode", "light");
+globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
+</script><script type="module">
+let result;
+try { const { runDesktopPerfFixture } = await import("/fixture.js"); await runDesktopPerfFixture(); result = {ok:true}; }
+catch(error) { result = {ok:false, error:String(error)}; }
+await fetch("/report/${token}", {method:"POST", body:JSON.stringify(result)});
+</script>`,
+  {
+    "/api/telemetry/v1/metrics": { type: "application/x-protobuf", body: new Uint8Array() },
+  },
+);
+
+try {
+  const mounted = await Promise.race([
+    page.report,
+    Bun.sleep(30_000).then(() => {
+      throw new Error("Performance fixture failed to mount");
+    }),
+  ]);
+  if (mounted?.ok !== true) throw new Error(JSON.stringify(mounted));
+  await page.evaluate("cowboyPerf.switchSessions(4)");
+  const control: [Trial, Trial][] = [];
+  const comparison: [Trial, Trial][] = [];
+  for (let i = 0; i < CONTROL_PAIRS; i++) {
+    control.push([await trial(page, false), await trial(page, false)]);
+  }
+  for (let i = 0; i < PAIRED_TRIALS; i++) {
+    const first = await trial(page, i % 2 !== 0);
+    const second = await trial(page, !first.enabled);
+    comparison.push(first.enabled ? [second, first] : [first, second]);
+  }
+  const results = Object.fromEntries(
+    METRICS.map((metric) => {
+      const noise = quantile(
+        control.map(([a, b]) => Math.abs(b[metric] - a[metric])),
+        0.9,
+      );
+      const differences = comparison.map(([off, on]) => on[metric] - off[metric]);
+      const confidence = interval(differences);
+      const limit = metrics[metric];
+      const pass = noise <= limit && confidence[1] <= limit;
+      return [metric, { noise, limit, delta: quantile(differences, 0.5), confidence, pass }];
+    }),
+  );
+  const passed = Object.values(results).every((item) => item.pass);
+  const receipt = {
+    schema: "cowboy.desktop-performance-ab/v1",
+    passed,
+    browser: page.browser,
+    fixture_sha256: page.digest,
+    control_pairs: control,
+    comparison_pairs: comparison,
+    results,
+  };
+  await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
+  console.log(JSON.stringify({ passed, browser: page.browser, results }));
+  if (!passed) process.exitCode = 1;
+} finally {
+  await page.close();
+}

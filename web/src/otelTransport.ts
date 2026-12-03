@@ -41,6 +41,7 @@ export class OtlpTransport {
       globalThis.fetch(...args),
     private readonly now: () => number = Date.now,
     private readonly id: () => string = newUuid,
+    private readonly maxAge = MAX_AGE,
   ) {}
 
   get pendingBytes(): number {
@@ -80,7 +81,7 @@ export class OtlpTransport {
   private prune(): void {
     this.queue = this.queue.filter((b) => {
       if (b === this.inFlight) return true;
-      if (this.now() - b.born < MAX_AGE && b.attempts < 5) return true;
+      if (this.now() - b.born < this.maxAge && b.attempts < 5) return true;
       this.health.droppedBatches++;
       return false;
     });

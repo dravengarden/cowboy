@@ -166,7 +166,7 @@ export interface AuthStatus {
   capacity?: ProductCapacityServerPolicy;
   logout?: ProductLogoutServerPolicy;
   automation?: ProductAutomationServerPolicy;
-  frontend_performance_pilot?: boolean;
+  frontend_performance_scope?: "off" | "desktop-blink";
   providers?: ProductOidcProvider[];
   host_plugins?: AuthHostPlugin[];
   me?: ProductMe;
@@ -322,7 +322,7 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
     capacity?: Partial<ProductCapacityServerPolicy>;
     logout?: Partial<ProductLogoutServerPolicy>;
     automation?: Partial<ProductAutomationServerPolicy>;
-    frontend_performance_pilot?: unknown;
+    frontend_performance_scope?: unknown;
     providers?: unknown;
     host_plugins?: unknown;
     me?: Partial<ProductMe>;
@@ -392,8 +392,8 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
   ) {
     status.logout = logout as ProductLogoutServerPolicy;
   }
-  if (typeof record.frontend_performance_pilot === "boolean") {
-    status.frontend_performance_pilot = record.frontend_performance_pilot;
+  if (record.frontend_performance_scope === "desktop-blink" || record.frontend_performance_scope === "off") {
+    status.frontend_performance_scope = record.frontend_performance_scope;
   }
   const automation = record.automation;
   if (

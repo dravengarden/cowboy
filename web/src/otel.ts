@@ -1,7 +1,6 @@
 import {
   type Attributes,
   type Histogram,
-  type Meter,
   type Context,
   ROOT_CONTEXT,
   SpanKind,
@@ -41,13 +40,6 @@ import {
   type OtlpSignal,
   OtlpTransport,
 } from "./otelTransport.ts";
-import {
-  type PerformanceMilestone,
-  type PerformanceOperation,
-  type PerformanceOperationDefinition,
-  type PerformanceSample,
-  performanceOperations,
-} from "./services/performanceMonitor";
 import {
   cleanTelemetryAttributes,
   cleanTelemetryMessage,
@@ -114,27 +106,6 @@ function labels(input: Record<string, string>): Attributes {
       [key, value],
     ) => [key, allowed[key]?.includes(value) ? value : "other"]),
   );
-}
-
-function performanceRecorder(meter: Meter, surface: string, stopped: () => boolean) {
-  const histograms: Partial<Record<PerformanceOperation, Histogram>> = {};
-  return (sample: PerformanceSample): void => {
-    if (stopped() || sample.surface !== surface) return;
-    const definition: PerformanceOperationDefinition = performanceOperations[sample.operation];
-    const record = (milestone: string, ms: number): void => {
-      if (!Number.isFinite(ms) || ms < 0 || ms > 1_800_000) return;
-      const histogram = (histograms[sample.operation] ??= meter.createHistogram(definition.metric, { unit: "s" }));
-      histogram.record(ms / 1000, { milestone, outcome: sample.outcome });
-    };
-    record("end", sample.durationMs);
-    for (const [key, milestone] of Object.entries(definition.milestones)) {
-      const ms = sample.milestones[key as PerformanceMilestone];
-      if (ms === undefined) continue;
-      const interval = definition.intervalsToEnd?.[key];
-      record(milestone, ms);
-      if (interval) record(interval, sample.durationMs - ms);
-    }
-  };
 }
 
 function durationRecorder(durations: Record<Duration, Histogram>, stopped: () => boolean) {
@@ -308,7 +279,6 @@ export function createClientOtel(
   return {
     transport,
     duration,
-    recordPerformanceSample: performanceRecorder(meter, identity.surface, () => stopped),
     metric(
       name: string,
       value: number,

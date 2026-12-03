@@ -193,6 +193,7 @@ export type { MobileReviewTabState, MobileReviewState } from "./mobileReviewStat
 export { useQueueEditHoldStatus } from "./queueEditingHold";
 export { type ErrorNotice, type QueuedMessage, type State, type TranscriptSource, contentOf, type SessionObligations, type HeldDeliverySummary, type TrashSelection } from "./store/types";
 export { sessionTurnActivityAt, peekSession, holdStorePresentation, canonicalTimeline, notify, useConnected, subscribe, readPresentedDrafts, useStore, currentSessions, useStoreSelector } from "./store/state";
+export { readPresentedTranscriptStatus } from "./store/state";
 export { useCachedTailSessions, prefetchSessionTail, useHeldDeliveries, heldDeliveryDetails, saveHeldDeliveryAsDraft, hasPendingPriorSends, useSessionObligations, useSyncStatus, getSyncStatus, canApplyUpdateNow } from "./store/replica";
 export { useMobileReviewState, mutateMobileReview, trashFolderKeeping, stopAndTrashSession, trashItems, restoreItems, purgeItems, createSessionFolder, renameSessionFolder, moveSessionFolder, reorderSessionFolders, bindSessionFolderProject, setSessionFolderDefault, setSessionFolderDefaults, placeSessions, removeSessionFolder, organizeSessionsByProject, renameSession, reorderWorkspaceItems, reorderSessions, reorderQueue, reorderDrafts } from "./store/workspace";
 export { loadOlder, loadPreviousQuestionPage, loadQuestionPage, isQuestionPageLoaded, releaseFollowedHistory, releaseInactiveHistory } from "./store/history";

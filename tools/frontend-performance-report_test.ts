@@ -1,15 +1,42 @@
 import { test } from "bun:test";
 import { assertEquals } from "./test-assert.ts";
+import { performanceBounds } from "../web/src/services/performanceMonitor.ts";
 import { performanceReport } from "./frontend-performance-report.ts";
 
-const bounds = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120];
+const bounds = performanceBounds;
 const SWITCH_METRIC = "cowboy.client.performance.session_switch.duration";
 
-function record(count: number, bucket: number, temporality = 1) {
+function record(
+  count: number,
+  bucket: number,
+  sequence = 1,
+  begunBefore = 0,
+  begun = begunBefore + count,
+  temporality = 1,
+) {
   return {
     signal: "metrics",
     event: SWITCH_METRIC,
-    attributes: { platform: "ios", surface: "mobile", milestone: "history", outcome: "completed" },
+    attributes: {
+      platform: "web",
+      surface: "desktop",
+      engine: "blink",
+      build: "cowboy-v1796290000000",
+      source: "network",
+      milestone: "end",
+      outcome: "completed",
+      page: "a".repeat(32),
+      sequence,
+      begun,
+      begun_before: begunBefore,
+      ended: begun,
+      dropped_active: 0,
+      dropped_active_before: 0,
+      dropped_buffer: 0,
+      dropped_buffer_before: 0,
+      pending: 0,
+      pending_before: 0,
+    },
     metric: {
       name: SWITCH_METRIC,
       unit: "s",
@@ -46,40 +73,53 @@ function report(items: unknown[], nextCursor: string | null = null, issues: stri
   };
 }
 
-test("merges compatible delta buckets across pages and retains unknown client coverage", async () => {
+test("merges delta buckets, counts retried points once, and marks the unobserved tail", async () => {
+  const first = record(16, 3);
+  const second = record(8, 5, 2, 16);
   const rows = await performanceReport(
-    async (cursor) => (cursor ? report([record(5, 5)]) : report([record(95, 3)], "next")),
+    async (cursor) => (cursor ? report([first, second]) : report([first], "next")),
     1000,
     2000,
   );
-  const { from_ms, to_ms, issues, ...coverage } = rows[0].fields;
-  assertEquals([from_ms, to_ms, issues], [1000, 2000, null]);
-  assertEquals(coverage, {
-    schema_version: 1,
-    local_query_complete: true,
-    client_coverage: "unknown",
-    histogram_records: 2,
-  });
-  assertEquals(rows[1].fields.surface, "mobile");
-  assertEquals(rows[1].fields.samples, 100);
-  assertEquals(rows[1].fields.p95_upper_bound_ms, 50);
-  assertEquals(rows[1].fields.bucket_counts, "0,0,0,95,0,5,0,0,0,0,0,0,0,0,0");
+  const coverage = rows[0]!.fields;
+  assertEquals([coverage.from_ms, coverage.to_ms, coverage.issues], [1000, 2000, null]);
+  assertEquals(coverage.schema_version, 2);
+  assertEquals(coverage.local_query_complete, true);
+  assertEquals(coverage.client_coverage, 1);
+  assertEquals(coverage.histogram_records, 2);
+  assertEquals(coverage.unobserved_page_tail, "unknown");
+  assertEquals(rows[1]!.fields.surface, "desktop");
+  assertEquals(rows[1]!.fields.build, "cowboy-v1796290000000");
+  assertEquals(rows[1]!.fields.samples, 24);
+  assertEquals(rows[1]!.fields.p50_upper_bound_ms, 33);
+  assertEquals(rows[1]!.fields.p95_upper_bound_ms, 75);
 });
 
-test("suppresses the percentile for invalid, incomplete, tiny, or overflow-only data", async () => {
+test("suppresses percentiles for losses, conflicts, incomplete, tiny or overflow-only data", async () => {
+  const first = record(16, 3);
+  const second = record(8, 5, 2, 16);
+  const complete = [first, second];
   for (const read of [
-    async () => report([record(25, 3), record(10, 0, 2)]),
-    async () => report([record(25, 3)], null, ["requested_window_precedes_retained_evidence"]),
-    async () => report([record(19, 3)]),
-    async () => report([record(25, bounds.length)]),
-    async () => report([record(25, 3)], "repeating"),
-    async () => report([record(25, 3), { ...record(20, 3), attributes: {} }]),
+    async () => report([first, record(8, 5, 3, 40)], null),
+    async () => report([...complete, record(16, 4)]),
+    async () => report(complete, null, ["requested_window_precedes_retained_evidence"]),
+    async () => report([first]),
+    async () => report([record(16, bounds.length), record(8, bounds.length, 2, 16)]),
+    async () => report(complete, "repeating"),
+    async () => report([...complete, { ...first, attributes: {} }]),
+    async () => report([...complete, record(8, 5, 3, 24, 32, 2)]),
   ]) {
     const rows = await performanceReport(read, 1000, 2000);
-    assertEquals(rows[1].fields.p95_upper_bound_ms, null);
+    assertEquals(rows[1]!.fields.p95_upper_bound_ms, null);
   }
+  const gaps = await performanceReport(
+    async () => report([first, record(8, 5, 3, 40)]),
+    1000,
+    2000,
+  );
+  assertEquals(gaps[0]!.fields.sequence_gaps, 1);
+  assertEquals(gaps[0]!.fields.missing_samples, 24);
 });
-
 test("bounds continuation and reports missing sources instead of claiming an empty window", async () => {
   let requests = 0;
   const bounded = await performanceReport(
@@ -87,7 +127,7 @@ test("bounds continuation and reports missing sources instead of claiming an emp
     1000,
     2000,
   );
-  assertEquals(requests, 16);
+  assertEquals(requests, 64);
   assertEquals(bounded[0].fields.issues, "page_budget_exhausted");
   assertEquals(bounded[1].fields.p95_upper_bound_ms, null);
   const unavailable = await performanceReport(

@@ -176,9 +176,7 @@ pub async fn api_otlp(
         signal,
         &query.batch_id,
         &body,
-        state
-            .service_config
-            .get(&crate::config::schema::TELEMETRY_FRONTEND_PERFORMANCE_PILOT),
+        crate::config::schema::frontend_performance_scope(&state.service_config) == "desktop-blink",
     ) {
         // All three standard Export*ServiceResponse messages encode a complete
         // success as empty protobuf. Acknowledgement means bounded admission,
