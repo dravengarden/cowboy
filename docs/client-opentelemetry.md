@@ -35,7 +35,8 @@ Disable the master switch in the Service configuration to stop new
 admission without a restart. If reverting to a release that predates a key,
 remove that key with the current Controller's configuration writer, then
 run the exact predecessor's `cowboy config check --scope service` before
-component activation. See [binary rollback](configuration.md#rolling-back-a-binary).
+component activation. Keep the master switch off when rolling back to a
+Controller that predates scoped admission. See [binary rollback](configuration.md#rolling-back-a-binary).
 
 ### Capture, retention and authorized aggregates
 

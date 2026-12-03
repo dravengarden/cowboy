@@ -920,6 +920,58 @@ struct ExportItem {
     metrics_delivered: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
+fn writer_payload(
+    batch: PendingData,
+    incident_tx: Option<&mpsc::Sender<TelemetryBatch>>,
+    health: &ObservabilityHealth,
+) -> (String, Option<ExportBatch>, bool) {
+    match batch {
+        PendingData::Otlp {
+            records,
+            export,
+            frontend_performance,
+        } => (
+            records,
+            export.map(|export| ExportBatch {
+                logs: String::new(),
+                metrics: String::new(),
+                otlp: Some(export),
+            }),
+            frontend_performance,
+        ),
+        PendingData::Legacy(batch) => {
+            let batch = *batch;
+            if let Some(tx) = incident_tx
+                && !batch.incidents.is_empty()
+                && tx.try_send(batch.clone()).is_err()
+            {
+                health
+                    .failed_incident_batches
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            let logs = logs_payload(&batch);
+            let records = local_payload(&batch, &logs);
+            // Incident-only submissions are the durable product ledger,
+            // not a second diagnostic export. The client emits their OTel
+            // log independently, including when traces are unsampled.
+            let logs = if batch.logs.is_empty() && batch.metrics.is_empty() {
+                String::new()
+            } else {
+                logs
+            };
+            (
+                records,
+                Some(ExportBatch {
+                    logs,
+                    metrics: metrics_payload(&batch),
+                    otlp: None,
+                }),
+                false,
+            )
+        }
+    }
+}
+
 async fn run_writer(
     file: Box<dyn EvidenceSink>,
     mut rx: mpsc::Receiver<PendingBatch>,
@@ -961,51 +1013,8 @@ async fn run_writer(
         let Some(PendingBatch { batch, bytes }) = pending else {
             break;
         };
-        let (records, export, local_performance) = match batch {
-            PendingData::Otlp {
-                records,
-                export,
-                frontend_performance,
-            } => (
-                records,
-                export.map(|export| ExportBatch {
-                    logs: String::new(),
-                    metrics: String::new(),
-                    otlp: Some(export),
-                }),
-                frontend_performance,
-            ),
-            PendingData::Legacy(batch) => {
-                let batch = *batch;
-                if let Some(tx) = incident_tx.as_ref()
-                    && !batch.incidents.is_empty()
-                    && tx.try_send(batch.clone()).is_err()
-                {
-                    health
-                        .failed_incident_batches
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                let logs = logs_payload(&batch);
-                let records = local_payload(&batch, &logs);
-                // Incident-only submissions are the durable product ledger,
-                // not a second diagnostic export. The client emits their OTel
-                // log independently, including when traces are unsampled.
-                let logs = if batch.logs.is_empty() && batch.metrics.is_empty() {
-                    String::new()
-                } else {
-                    logs
-                };
-                (
-                    records,
-                    Some(ExportBatch {
-                        logs,
-                        metrics: metrics_payload(&batch),
-                        otlp: None,
-                    }),
-                    false,
-                )
-            }
-        };
+        let (records, export, local_performance) =
+            writer_payload(batch, incident_tx.as_ref(), &health);
         let writer = if local_performance {
             // Admission refused local metrics if this private sink was absent.
             Arc::clone(
