@@ -13,6 +13,8 @@ const ACK_PROTOCOL_VERSION = 1;
 const EXTENSIONS_DISCOVERY_TIMEOUT_MS = 70_000;
 // Safely below the worker's 15 s PendingAck deadline.
 const EXTENSION_ACK_TIMEOUT_MS = 12_000;
+// Re-probe live workflow availability across mixed-version Target/Runtime rollouts.
+const WORKFLOW_CAPABILITY_REFRESH_MS = 30_000;
 
 async function acknowledgeCall(connection, cowboyAck) {
   const callId = cowboyAck?.callId;
@@ -65,6 +67,10 @@ export class Extensions {
       capabilities?.cowboySwarm === true &&
       this.routes.has("cowboy_execute") &&
       this.routes.has("cowboy_read");
+    this.cowboyWorkflows =
+      capabilities?.cowboyWorkflows === true &&
+      this.routes.has("cowboy_execute") &&
+      this.routes.has("cowboy_read");
     this.experimental =
       capabilities?.experimental &&
       typeof capabilities.experimental === "object" &&
@@ -81,7 +87,9 @@ export class Extensions {
       this.durableSubagents ||
       this.subagentWorktrees ||
       this.cowboySwarm ||
+      this.cowboyWorkflows ||
       capabilities?.confirmed === true;
+    this._lastWorkflowSyncAtMs = 0;
     this._capabilitySyncPromise = null;
   }
 
@@ -100,11 +108,35 @@ export class Extensions {
   }
 
   /**
+   * Whether workflow capability should be re-probed from `cowboy_status`
+   * independently of older confirmed capabilities (so mixed-version rollouts
+   * and degradations update `RunWorkflow`/`StopWorkflow` without proxy restart).
+   */
+  needsWorkflowCapabilityRefresh(nowMs = Date.now()) {
+    if (
+      !this.routes.has("cowboy_status") ||
+      !this.routes.has("cowboy_execute") ||
+      !this.routes.has("cowboy_read")
+    ) {
+      return false;
+    }
+    return (
+      this._lastWorkflowSyncAtMs === 0 ||
+      nowMs - this._lastWorkflowSyncAtMs >= WORKFLOW_CAPABILITY_REFRESH_MS
+    );
+  }
+
+  /**
    * Refresh capabilities from live `cowboy_status` once the session's call gateway
    * is active. Never throws; returns `true` when any advertised capability changed.
    */
-  async syncCapabilities(connection) {
-    if (!this.needsCapabilitySync() || !connection) return false;
+  async syncCapabilities(connection, { force = false, nowMs = Date.now() } = {}) {
+    if (
+      !connection ||
+      (!force && !this.needsCapabilitySync() && !this.needsWorkflowCapabilityRefresh(nowMs))
+    ) {
+      return false;
+    }
     if (this._capabilitySyncPromise) return await this._capabilitySyncPromise;
     this._capabilitySyncPromise = (async () => {
       try {
@@ -124,6 +156,7 @@ export class Extensions {
         const prevSub = this.durableSubagents;
         const prevWt = this.subagentWorktrees;
         const prevSwarm = this.cowboySwarm;
+        const prevWorkflows = this.cowboyWorkflows;
         this.backgroundCommands =
           status.commands?.enabled === true && this.routes.has("cowboy_execute");
         this.orchestratorAccepted = status.orchestrator_accepted === true;
@@ -136,13 +169,19 @@ export class Extensions {
           status.swarm?.enabled === true &&
           this.routes.has("cowboy_execute") &&
           this.routes.has("cowboy_read");
+        this.cowboyWorkflows =
+          status.workflows?.enabled === true &&
+          this.routes.has("cowboy_execute") &&
+          this.routes.has("cowboy_read");
         this.capabilitiesSynced = true;
+        this._lastWorkflowSyncAtMs = nowMs;
         return (
           this.backgroundCommands !== prevBg ||
           this.orchestratorAccepted !== prevOrch ||
           this.durableSubagents !== prevSub ||
           this.subagentWorktrees !== prevWt ||
-          this.cowboySwarm !== prevSwarm
+          this.cowboySwarm !== prevSwarm ||
+          this.cowboyWorkflows !== prevWorkflows
         );
       } catch {
         return false;
@@ -176,6 +215,11 @@ export class Extensions {
   /** Whether Controller and Machine 59 advertised Stage 3 Cowboy-hosted Swarm. */
   supportsSwarm() {
     return this.cowboySwarm;
+  }
+
+  /** Whether Controller and Machine 60 advertised Stage 4 Target-hosted workflows. */
+  supportsWorkflows() {
+    return this.cowboyWorkflows;
   }
 
   /** Bounded experimental capabilities forwarded from Cowboy MCP initialize. */

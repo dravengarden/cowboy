@@ -1871,7 +1871,9 @@ async fn connection_manager(
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
-        if let Err(error) = connected(&shared, reader, writer, buffered, &mut notify_rx).await {
+        if let Err(error) =
+            Box::pin(connected(&shared, reader, writer, buffered, &mut notify_rx)).await
+        {
             tracing::warn!(error = %error, "Machine broker connection dropped");
         }
         notice_recovery::set_connected(&shared, false);
@@ -2216,14 +2218,18 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     if forking && !shared.native_fork_protocol {
         return false;
     }
-    let (has_subagent_policy, has_swarm_policy) =
-        command_start_session(command).map_or((false, false), |session| {
+    let (has_subagent_policy, has_swarm_policy, has_workflow_agent_policy) =
+        command_start_session(command).map_or((false, false, false), |session| {
             (
                 session.subagent_policy.is_some(),
                 session.swarm_policy.is_some(),
+                session.workflow_agent_policy.is_some(),
             )
         });
-    if has_subagent_policy && has_swarm_policy {
+    let active_policies = usize::from(has_subagent_policy)
+        + usize::from(has_swarm_policy)
+        + usize::from(has_workflow_agent_policy);
+    if active_policies > 1 {
         return false;
     }
     if has_subagent_policy
@@ -2234,6 +2240,11 @@ fn command_supported(shared: &Shared, command: &CoreCommand) -> bool {
     }
     if has_swarm_policy
         && shared.machine_protocol < crate::machine_protocol::SWARM_LAUNCH_POLICY_PROTOCOL_VERSION
+    {
+        return false;
+    }
+    if has_workflow_agent_policy
+        && shared.machine_protocol < crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION
     {
         return false;
     }
@@ -2318,6 +2329,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
         || launch.mcp_plan != session.mcp_plan
         || launch.subagent_policy != session.subagent_policy
         || launch.swarm_policy != session.swarm_policy
+        || launch.workflow_agent_policy != session.workflow_agent_policy
         || launch.provider != session.provider
         || launch.provider_account_id != session.provider_account_id
         || launch.provider_version != session.provider_version
@@ -4082,6 +4094,7 @@ mod tests {
                 native_fork: None,
                 subagent_policy: None,
                 swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: Some("agent-1".to_owned()),
@@ -4789,6 +4802,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         });
         runtime.ensure(session.clone());
         assert!(!runtime.shared.declarations.lock().contains_key("s"));
@@ -4818,6 +4832,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: true,
             memory_recall: true,
+            experiment: None,
         });
         let mut worker = snapshot("s");
         worker.launch.as_mut().expect("reported launch").extensions = None;
@@ -7692,13 +7707,13 @@ mod tests {
         let (_notify_tx, mut notify_rx) = mpsc::unbounded_channel();
         let stopped = tokio::time::timeout(
             Duration::from_secs(2),
-            connected(
+            Box::pin(connected(
                 &runtime.shared,
                 FrameReader::new(reader),
                 writer,
                 Vec::new(),
                 &mut notify_rx,
-            ),
+            )),
         )
         .await;
         assert!(
@@ -7859,6 +7874,7 @@ mod tests {
                 native_fork: None,
                 subagent_policy: None,
                 swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Running,
             agent_session_id: Some("ag-1".to_owned()),

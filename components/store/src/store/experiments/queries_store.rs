@@ -1,0 +1,572 @@
+//! `Store` public dispatch facade for experiment CRUD, proposals, assignments,
+//! safety fences, call-fact ingestion, and live metrics reporting.
+
+#![allow(clippy::too_many_arguments)]
+
+use anyhow::Result;
+use serde_json::Value;
+
+use super::queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport, now_ms};
+use super::types::{
+    AssignmentSource, ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
+    ExperimentLayer, ExperimentMcpCallFact, ExperimentPolicyFloors, ExperimentProposalRecord,
+    ExperimentRecord, ExperimentRevisionRecord, ExperimentSpec, ExperimentState, ExposureState,
+    FactBatchIngestResult, ProposalState, SessionExperimentAssignmentRecord,
+};
+use crate::store::{StorageBackend, Store};
+
+impl Store {
+    pub async fn create_experiment(
+        &self,
+        owner_user_id: &str,
+        spec: &ExperimentSpec,
+        floors: ExperimentPolicyFloors,
+        actor_kind: ExperimentActorKind,
+        actor_session_id: Option<&str>,
+        origin_principal_json: &str,
+        operation_id: Option<&str>,
+        reason: &str,
+    ) -> Result<ExperimentRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.create_experiment(
+                    owner_user_id,
+                    spec,
+                    floors,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.create_experiment(
+                    owner_user_id,
+                    spec,
+                    floors,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn update_experiment_draft(
+        &self,
+        owner_user_id: &str,
+        expected_revision: i64,
+        spec: &ExperimentSpec,
+        floors: ExperimentPolicyFloors,
+        actor_kind: ExperimentActorKind,
+        actor_session_id: Option<&str>,
+        origin_principal_json: &str,
+        operation_id: Option<&str>,
+        reason: &str,
+    ) -> Result<ExperimentRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.update_experiment_draft(
+                    owner_user_id,
+                    expected_revision,
+                    spec,
+                    floors,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.update_experiment_draft(
+                    owner_user_id,
+                    expected_revision,
+                    spec,
+                    floors,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Declarative upsert for CLI `cowboy experiments apply`: creates a new draft
+    /// if absent, or updates an existing draft if still in `draft`.
+    pub async fn apply_experiment_spec(
+        &self,
+        owner_user_id: &str,
+        spec: &ExperimentSpec,
+        floors: ExperimentPolicyFloors,
+        actor_kind: ExperimentActorKind,
+        origin_principal_json: &str,
+        reason: &str,
+    ) -> Result<ExperimentRecord> {
+        if let Some(existing) = self.get_experiment(owner_user_id, &spec.id).await? {
+            self.update_experiment_draft(
+                owner_user_id,
+                existing.revision,
+                spec,
+                floors,
+                actor_kind,
+                None,
+                origin_principal_json,
+                None,
+                reason,
+            )
+            .await
+        } else {
+            self.create_experiment(
+                owner_user_id,
+                spec,
+                floors,
+                actor_kind,
+                None,
+                origin_principal_json,
+                None,
+                reason,
+            )
+            .await
+        }
+    }
+
+    pub async fn get_experiment(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+    ) -> Result<Option<ExperimentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.get_experiment(owner_user_id, experiment_id).await,
+            StorageBackend::Sqlite(db) => db.get_experiment(owner_user_id, experiment_id).await,
+        }
+    }
+
+    pub async fn get_experiment_revision(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        revision: i64,
+    ) -> Result<Option<ExperimentRevisionRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.get_experiment_revision(owner_user_id, experiment_id, revision)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.get_experiment_revision(owner_user_id, experiment_id, revision)
+                    .await
+            }
+        }
+    }
+
+    pub async fn list_experiments(
+        &self,
+        owner_user_id: &str,
+        state_filter: Option<ExperimentState>,
+        layer_filter: Option<ExperimentLayer>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<ExperimentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_experiments(owner_user_id, state_filter, layer_filter, limit, offset)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.list_experiments(owner_user_id, state_filter, layer_filter, limit, offset)
+                    .await
+            }
+        }
+    }
+
+    pub async fn list_running_experiments_all_owners(&self) -> Result<Vec<ExperimentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.list_running_experiments_all_owners().await,
+            StorageBackend::Sqlite(db) => db.list_running_experiments_all_owners().await,
+        }
+    }
+
+    pub async fn list_experiment_audit_log(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ExperimentAuditRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_experiment_audit_log(owner_user_id, experiment_id, limit)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.list_experiment_audit_log(owner_user_id, experiment_id, limit)
+                    .await
+            }
+        }
+    }
+
+    pub async fn create_experiment_proposal(
+        &self,
+        input: &CreateProposalInput,
+    ) -> Result<ExperimentProposalRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.create_experiment_proposal(input).await,
+            StorageBackend::Sqlite(db) => db.create_experiment_proposal(input).await,
+        }
+    }
+
+    pub async fn list_experiment_proposals(
+        &self,
+        owner_user_id: &str,
+        experiment_id: Option<&str>,
+        state_filter: Option<ProposalState>,
+    ) -> Result<Vec<ExperimentProposalRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_experiment_proposals(owner_user_id, experiment_id, state_filter)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.list_experiment_proposals(owner_user_id, experiment_id, state_filter)
+                    .await
+            }
+        }
+    }
+
+    pub async fn commit_experiment_proposal(
+        &self,
+        input: &CommitProposalInput,
+    ) -> Result<(ExperimentRecord, ExperimentProposalRecord)> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.commit_experiment_proposal(input).await,
+            StorageBackend::Sqlite(db) => db.commit_experiment_proposal(input).await,
+        }
+    }
+
+    pub async fn reject_experiment_proposal(
+        &self,
+        owner_user_id: &str,
+        proposal_id: &str,
+        approver_kind: ExperimentActorKind,
+        reason: &str,
+    ) -> Result<ExperimentProposalRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.reject_experiment_proposal(owner_user_id, proposal_id, approver_kind, reason)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.reject_experiment_proposal(owner_user_id, proposal_id, approver_kind, reason)
+                    .await
+            }
+        }
+    }
+
+    pub async fn pause_experiment(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        expected_revision: Option<i64>,
+        actor_kind: ExperimentActorKind,
+        actor_session_id: Option<&str>,
+        origin_principal_json: &str,
+        operation_id: Option<&str>,
+        reason: &str,
+    ) -> Result<ExperimentRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.pause_experiment(
+                    owner_user_id,
+                    experiment_id,
+                    expected_revision,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.pause_experiment(
+                    owner_user_id,
+                    experiment_id,
+                    expected_revision,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    operation_id,
+                    reason,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn halt_experiment_safety(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        fenced_capability: &Value,
+        actor_kind: ExperimentActorKind,
+        actor_session_id: Option<&str>,
+        origin_principal_json: &str,
+        reason: &str,
+    ) -> Result<ExperimentRecord> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.halt_experiment_safety(
+                    owner_user_id,
+                    experiment_id,
+                    fenced_capability,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    reason,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.halt_experiment_safety(
+                    owner_user_id,
+                    experiment_id,
+                    fenced_capability,
+                    actor_kind,
+                    actor_session_id,
+                    origin_principal_json,
+                    reason,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn list_session_experiment_assignments(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_session_experiment_assignments(session_id).await
+            }
+            StorageBackend::Sqlite(db) => db.list_session_experiment_assignments(session_id).await,
+        }
+    }
+
+    pub async fn list_experiment_assignments(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        arm_filter: Option<&str>,
+        source_filter: Option<AssignmentSource>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_experiment_assignments(
+                    owner_user_id,
+                    experiment_id,
+                    arm_filter,
+                    source_filter,
+                    limit,
+                    offset,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.list_experiment_assignments(
+                    owner_user_id,
+                    experiment_id,
+                    arm_filter,
+                    source_filter,
+                    limit,
+                    offset,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn mark_session_assignment_exposed(
+        &self,
+        session_id: &str,
+        session_created_at_ms: i64,
+        experiment_id: &str,
+    ) -> Result<bool> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.update_assignment_exposure(
+                    session_id,
+                    session_created_at_ms,
+                    experiment_id,
+                    ExposureState::Exposed,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.update_assignment_exposure(
+                    session_id,
+                    session_created_at_ms,
+                    experiment_id,
+                    ExposureState::Exposed,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn mark_session_assignment_unexposed(
+        &self,
+        session_id: &str,
+        session_created_at_ms: i64,
+        experiment_id: &str,
+    ) -> Result<bool> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.update_assignment_exposure(
+                    session_id,
+                    session_created_at_ms,
+                    experiment_id,
+                    ExposureState::AssignedUnexposed,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.update_assignment_exposure(
+                    session_id,
+                    session_created_at_ms,
+                    experiment_id,
+                    ExposureState::AssignedUnexposed,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn active_safety_fences_for_session(
+        &self,
+        session_id: &str,
+        layer: ExperimentLayer,
+    ) -> Result<Vec<(String, Option<String>)>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.active_safety_fences_for_session(session_id, layer).await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.active_safety_fences_for_session(session_id, layer).await
+            }
+        }
+    }
+
+    pub async fn any_session_enrolled_in_layer(
+        &self,
+        lineage_session_ids: &[String],
+        layer: ExperimentLayer,
+    ) -> Result<bool> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.any_session_enrolled_in_layer(lineage_session_ids, layer)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.any_session_enrolled_in_layer(lineage_session_ids, layer)
+                    .await
+            }
+        }
+    }
+
+    pub async fn insert_experiment_mcp_call_facts_batch(
+        &self,
+        facts: &[ExperimentMcpCallFact],
+    ) -> Result<FactBatchIngestResult> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.insert_experiment_mcp_call_facts_batch(facts).await,
+            StorageBackend::Sqlite(db) => db.insert_experiment_mcp_call_facts_batch(facts).await,
+        }
+    }
+
+    pub async fn prune_experiment_mcp_call_facts(&self, retention_days: i64) -> Result<u64> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.prune_experiment_mcp_call_facts(retention_days).await
+            }
+            StorageBackend::Sqlite(db) => db.prune_experiment_mcp_call_facts(retention_days).await,
+        }
+    }
+
+    pub async fn insert_experiment_decision_snapshot(
+        &self,
+        snap: &ExperimentDecisionSnapshotRecord,
+    ) -> Result<()> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.insert_experiment_decision_snapshot(snap).await,
+            StorageBackend::Sqlite(db) => db.insert_experiment_decision_snapshot(snap).await,
+        }
+    }
+
+    pub async fn list_experiment_decision_snapshots(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+    ) -> Result<Vec<ExperimentDecisionSnapshotRecord>> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_experiment_decision_snapshots(owner_user_id, experiment_id)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.list_experiment_decision_snapshots(owner_user_id, experiment_id)
+                    .await
+            }
+        }
+    }
+
+    pub async fn compute_experiment_metrics_report(
+        &self,
+        owner_user_id: &str,
+        experiment_id: &str,
+        mode: &str,
+        provider_filter: Option<&str>,
+        floors: ExperimentPolicyFloors,
+        facts_loss_detected: bool,
+        cutoff_ms: Option<i64>,
+    ) -> Result<ExperimentMetricsReport> {
+        let cutoff = cutoff_ms.unwrap_or_else(now_ms);
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.compute_experiment_metrics_report(
+                    owner_user_id,
+                    experiment_id,
+                    mode,
+                    provider_filter,
+                    floors,
+                    facts_loss_detected,
+                    cutoff,
+                )
+                .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.compute_experiment_metrics_report(
+                    owner_user_id,
+                    experiment_id,
+                    mode,
+                    provider_filter,
+                    floors,
+                    facts_loss_detected,
+                    cutoff,
+                )
+                .await
+            }
+        }
+    }
+}

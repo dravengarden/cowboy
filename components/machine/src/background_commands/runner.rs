@@ -148,10 +148,9 @@ impl TaskCgroup {
             };
             own
         };
-        let in_bg_unit = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("cowboy-bg-") && n.ends_with(".service"));
+        let in_bg_unit = root.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            (n.starts_with("cowboy-bg-") || n.starts_with("cowboy-wf-")) && n.ends_with(".service")
+        });
         let sub_name = if in_bg_unit {
             "task".to_owned()
         } else {
@@ -475,6 +474,7 @@ fn supervise_until_terminal(
     let mut reason: Option<String> = None;
     let cleanup_confirmed: bool;
 
+    let mut lease_check_ticks: u32 = 0;
     loop {
         if let Ok(maybe_exit) = exit_rx.try_recv() {
             match maybe_exit {
@@ -510,6 +510,15 @@ fn supervise_until_terminal(
             reason = Some("timeout_expired".to_owned());
             cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
             break;
+        }
+        if let Some(lease_path) = &spec.lease_file {
+            lease_check_ticks = lease_check_ticks.wrapping_add(1);
+            if lease_check_ticks.is_multiple_of(20) && !lease_is_valid(lease_path) {
+                terminal_status = TerminalStatus::Expired;
+                reason = Some("lease_expired".to_owned());
+                cleanup_confirmed = cleanup_child(task_cgroup, pid1_host, helper, STOP_GRACE);
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -582,6 +591,11 @@ fn verify_pre_exec_with_pipes(
         spec.state_dir.as_path()
     };
 
+    let extra_ro_targets: Vec<PathBuf> = spec
+        .extra_ro_mounts
+        .iter()
+        .map(|m| m.target_dir.clone())
+        .collect();
     verify_pre_exec(&VerifyExpectations {
         pid: pid1_host,
         expected_cgroup_suffix,
@@ -589,6 +603,7 @@ fn verify_pre_exec_with_pipes(
         state_dir: state_dir_for_mask,
         passthrough_paths,
         gate_slots_target: Path::new("/tmp/cowboy-gate-slots"),
+        extra_ro_mounts: &extra_ro_targets,
         external_sockets: &spec.external_sockets,
         allowed_fds,
         uid,
@@ -722,6 +737,71 @@ struct ScratchDirGuard(PathBuf);
 impl Drop for ScratchDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Format a boot-scoped monotonic lease deadline (`<boot_id>:<mono_deadline_ms>\n`).
+#[must_use]
+pub(crate) fn format_monotonic_lease_deadline(lease_ttl_ms: u64) -> String {
+    let boot = current_boot_id();
+    let deadline = monotonic_now_ms().saturating_add(lease_ttl_ms);
+    format!("{boot}:{deadline}\n")
+}
+
+/// Fail-closed check: returns `true` ONLY when `lease_path` is readable, valid,
+/// matches the current kernel boot ID, and has not expired on `CLOCK_MONOTONIC`.
+#[cfg(target_os = "linux")]
+pub(crate) fn lease_is_valid(lease_path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(lease_path) else {
+        return false;
+    };
+    let Some((boot, deadline_str)) = raw.trim().split_once(':') else {
+        return false;
+    };
+    let Ok(deadline_mono_ms) = deadline_str.parse::<u64>() else {
+        return false;
+    };
+    if boot.is_empty() || boot != current_boot_id() {
+        return false;
+    }
+    monotonic_now_ms() < deadline_mono_ms
+}
+
+fn current_boot_id() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown-boot".to_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "non-linux".to_owned()
+    }
+}
+
+#[allow(unsafe_code)]
+fn monotonic_now_ms() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid out-pointer to `libc::timespec`.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        if rc != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
+            return u64::MAX;
+        }
+        (ts.tv_sec as u64)
+            .saturating_mul(1_000)
+            .saturating_add((ts.tv_nsec as u64) / 1_000_000)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
     }
 }
 

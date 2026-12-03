@@ -61,6 +61,7 @@ pub struct WorkerArgs {
     pub execution_binding: Option<crate::execution_environment::ExecutionBinding>,
     pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
     pub swarm_policy: Option<crate::runtime_wire::SwarmLaunchPolicy>,
+    pub workflow_agent_policy: Option<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
 }
 
 pub(super) struct PendingTurnSettlement {
@@ -588,6 +589,7 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         native_fork: args.native_fork.clone().map(Box::new),
         subagent_policy: args.subagent_policy.clone(),
         swarm_policy: args.swarm_policy.clone().map(Box::new),
+        workflow_agent_policy: args.workflow_agent_policy.clone().map(Box::new),
     };
     Ok(PreparedWorkerLaunch {
         prepared,
@@ -3047,6 +3049,7 @@ mod tests {
             native_fork: None,
             subagent_policy: None,
             swarm_policy: None,
+            workflow_agent_policy: None,
         });
         let sink = RemoteSink {
             shared: Arc::clone(&shared),

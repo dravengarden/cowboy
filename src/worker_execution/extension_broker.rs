@@ -116,6 +116,8 @@ struct Discovery {
     subagent_worktrees: bool,
     /// True when the `cowboy` MCP server advertised Stage 3 Cowboy-hosted Swarm support.
     cowboy_swarm: bool,
+    /// True when the `cowboy` MCP server advertised Stage 4 Target-hosted Workflow support.
+    cowboy_workflows: bool,
     /// Bounded copy of `cowboy` MCP `capabilities.experimental` (<= 16 entries, <= 4 KiB).
     experimental: Option<serde_json::Map<String, Value>>,
     /// Set when a required server failed: the session must not start.
@@ -130,6 +132,7 @@ struct ServerInit {
     durable_subagents: bool,
     subagent_worktrees: bool,
     cowboy_swarm: bool,
+    cowboy_workflows: bool,
     experimental: Option<serde_json::Map<String, Value>>,
 }
 
@@ -424,6 +427,9 @@ impl Broker {
                         if init.cowboy_swarm {
                             discovery.cowboy_swarm = true;
                         }
+                        if init.cowboy_workflows {
+                            discovery.cowboy_workflows = true;
+                        }
                         if init.experimental.is_some() {
                             discovery.experimental = init.experimental;
                         }
@@ -529,7 +535,9 @@ impl Broker {
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let swarm_policy = client.swarm_policy();
-        let allow_user_mcp = swarm_policy.is_none_or(|policy| policy.enable_mcp_tools);
+        let workflow_policy = client.workflow_agent_policy();
+        let allow_user_mcp = swarm_policy.is_none_or(|policy| policy.enable_mcp_tools)
+            && workflow_policy.is_none_or(|policy| policy.enable_mcp_tools);
         let user_found = if ack_protocol >= 1 && client.binding.managed.is_none() && allow_user_mcp
         {
             self.discover_user_mcp_cached(client, &found).await
@@ -538,7 +546,8 @@ impl Broker {
         };
         let is_tier_b_child = client.subagent_policy().is_some();
         let is_swarm_worker = swarm_policy.is_some();
-        let is_orchestrated_child = is_tier_b_child || is_swarm_worker;
+        let is_workflow_agent = workflow_policy.is_some();
+        let is_orchestrated_child = is_tier_b_child || is_swarm_worker || is_workflow_agent;
         let tools: Vec<Value> = found
             .tools
             .iter()
@@ -551,6 +560,14 @@ impl Broker {
                         matches!(tool.route, Route::Memory),
                         matches!(tool.route, Route::UserServer(_)),
                         swarm.enable_mcp_tools,
+                    )
+                } else if let Some(wf) = workflow_policy {
+                    super::read_only_gate::is_workflow_agent_allowed_list_tool(
+                        &tool.server,
+                        &tool.original,
+                        matches!(tool.route, Route::Memory),
+                        matches!(tool.route, Route::UserServer(_)),
+                        wf.enable_mcp_tools,
                     )
                 } else if is_tier_b_child {
                     super::read_only_gate::is_child_allowed_extension_tool(
@@ -584,6 +601,7 @@ impl Broker {
             "durableSubagents": !is_orchestrated_child && found.durable_subagents,
             "subagentWorktrees": !is_orchestrated_child && found.subagent_worktrees,
             "cowboySwarm": !is_orchestrated_child && found.cowboy_swarm,
+            "cowboyWorkflows": !is_orchestrated_child && found.cowboy_workflows,
         });
         if !is_orchestrated_child && let Some(experimental) = &found.experimental {
             capabilities["experimental"] = Value::Object(experimental.clone());
@@ -752,6 +770,21 @@ fn check_child_tool_policy(
             arguments,
         ) {
             return Some("swarm worker is not permitted to call this extension tool or action");
+        }
+        return None;
+    }
+    if let Some(wf) = client.workflow_agent_policy() {
+        if !super::read_only_gate::is_workflow_agent_allowed_call(
+            &tool.server,
+            &tool.original,
+            matches!(tool.route, Route::Memory),
+            matches!(tool.route, Route::UserServer(_)),
+            wf,
+            arguments,
+        ) {
+            return Some(
+                "workflow child agent is not permitted to call this extension tool or action",
+            );
         }
         return None;
     }
@@ -927,6 +960,10 @@ impl Server {
             .pointer("/capabilities/experimental/cowboySwarm/enabled")
             .and_then(Value::as_bool)
             == Some(true);
+        let cowboy_workflows = ready
+            .pointer("/capabilities/experimental/cowboyWorkflows/enabled")
+            .and_then(Value::as_bool)
+            == Some(true);
         let experimental = bounded_experimental(&ready);
         let tools = listed
             .get("tools")
@@ -941,6 +978,7 @@ impl Server {
             durable_subagents,
             subagent_worktrees,
             cowboy_swarm,
+            cowboy_workflows,
             experimental,
         })
     }

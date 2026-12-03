@@ -83,6 +83,24 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             if active_swarm_members > 0 { return Ok(false); }
+            let active_workflows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM workflows \
+                 WHERE provider_account_id = $1 \
+                   AND (state IN ('starting', 'running', 'cancelling') OR cleanup_state <> 'confirmed')",
+            )
+            .bind(receipt.account_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_workflows > 0 { return Ok(false); }
+            let active_workflow_agents: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM workflow_agents \
+                 WHERE provider_account_id = $1 \
+                   AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
+            )
+            .bind(receipt.account_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_workflow_agents > 0 { return Ok(false); }
             receipt.revocation_completed = true;
             sqlx::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;

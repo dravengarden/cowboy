@@ -44,6 +44,10 @@ impl SessionRow {
             swarm_member_id: None,
             swarm_member_name: None,
             swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             // Transient — the manual pause is in-memory only (not persisted), so a
             // restored session always comes back un-paused.
             paused: false,
@@ -279,6 +283,7 @@ impl PostgresStorage {
             background_commands::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
             subagents::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
             swarms::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
+            workflows::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sqlx::query(
@@ -704,6 +709,18 @@ impl PostgresStorage {
     }
 
     pub(super) async fn insert_session_idempotent(&self, m: &SessionMeta) -> Result<()> {
+        let _ = self
+            .insert_session_idempotent_with_enrollment(m, None)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn insert_session_idempotent_with_enrollment(
+        &self,
+        m: &SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
@@ -734,25 +751,29 @@ impl PostgresStorage {
         .bind(m.owner_user_id.as_deref())
         .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(m.provider_account_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("INSERT session {}", m.id))?;
         if result.rows_affected() == 1 {
-            return Ok(());
+            let assignments =
+                crate::store::experiments::enroll_session_in_tx_pg(&mut tx, m, enrollment).await?;
+            tx.commit().await?;
+            return Ok(assignments);
         }
         let existing: Option<CreationIdentityRow> = sqlx::query_as(
             "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
              execution_binding, provider_account_id FROM sessions WHERE id = $1",
         )
         .bind(&m.id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .with_context(|| format!("verify existing session {}", m.id))?;
         if existing
             .as_ref()
             .is_some_and(|row| creation_identity_matches(m, row))
         {
-            return Ok(());
+            tx.commit().await?;
+            return Ok(Vec::new());
         }
         Err(anyhow::Error::new(SessionInsertConflictError(format!(
             "session {} already exists with a different creation identity",

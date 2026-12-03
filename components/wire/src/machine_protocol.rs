@@ -30,6 +30,7 @@ pub mod telemetry_binding;
 pub mod telemetry_export;
 pub mod telemetry_recovery;
 pub mod telemetry_recovery_audit;
+pub mod workflow;
 
 mod challenge_proof;
 mod convergence;
@@ -70,7 +71,13 @@ pub const SWARM_LAUNCH_POLICY_PROTOCOL_VERSION: u16 = 59;
 /// preflight, stop fencing, `CoW` checkpoints, and reconciliation
 /// (`docs/automations.md` §2, §5).
 pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
-pub const MACHINE_PROTOCOL_VERSION: u16 = 60;
+/// Machines speaking Machine 61+ accept Controller-owned Target-hosted
+/// `MachineCommand::Workflow` RPCs, emit `WorkflowResponse`/`WorkflowRpc`/
+/// `WorkflowTerminal`/`WorkflowCapability`, and accept
+/// `StartSession::workflow_agent_policy` verified against `--workflow-agent-policy`
+/// (`docs/antigravity-stage4-run-workflow-design.md`).
+pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
+pub const MACHINE_PROTOCOL_VERSION: u16 = 61;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -888,6 +895,11 @@ pub enum MachineCommand {
         request_id: String,
         request: Box<background_command::Command>,
     },
+    /// Controller-owned Target Machine workflow RPC (Machine 60+).
+    Workflow {
+        request_id: String,
+        request: Box<workflow::Command>,
+    },
     PrepareNativeBinding {
         request_id: String,
         binding: Box<crate::provider_account::PreparedBinding>,
@@ -1345,6 +1357,27 @@ pub enum MachineEvent {
         capability: background_command::Capability,
         observed_at_ms: i64,
     },
+    /// Reply to `MachineCommand::Workflow` (Machine 60+).
+    WorkflowResponse {
+        request_id: String,
+        response: Box<workflow::Response>,
+    },
+    /// Target-initiated RPC from a running Python workflow over its local bridge.
+    WorkflowRpc {
+        workflow_id: String,
+        run_incarnation: String,
+        rpc_id: String,
+        request: Box<workflow::RpcRequest>,
+    },
+    /// Unsolicited terminal report when a workflow exits, expires, or stops.
+    WorkflowTerminal {
+        report: Box<workflow::TerminalReport>,
+    },
+    /// Capability update emitted when Target workflow containment self-probe converges.
+    WorkflowCapability {
+        capability: workflow::Capability,
+        observed_at_ms: i64,
+    },
     NativeBindingPrepared {
         request_id: String,
         binding: Option<Box<crate::provider_account::PreparedBinding>>,
@@ -1501,53 +1534,8 @@ pub enum MachineEvent {
     Browser { browser: machine_browser::Event },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum MachineFrame {
-    Challenge {
-        challenge_id: String,
-        nonce: String,
-        expires_at_ms: i64,
-        #[serde(default = "default_machine_proof_version")]
-        proof_version: u16,
-    },
-    Hello {
-        hello: MachineHello,
-    },
-    Welcome {
-        protocol: u16,
-        controller_epoch: u64,
-        heartbeat_interval_ms: u64,
-        #[serde(default)]
-        desired_components: Vec<DesiredComponent>,
-    },
-    Reject {
-        reason: String,
-    },
-    Command {
-        command: MachineCommand,
-    },
-    Event {
-        event: MachineEvent,
-    },
-    Runtime {
-        frame: crate::runtime_wire::Frame,
-    },
-    Heartbeat {
-        sent_at_ms: i64,
-    },
-}
-
-const fn default_machine_proof_version() -> u16 {
-    1
-}
-
-#[must_use]
-pub fn negotiate(local_min: u16, local_max: u16, peer_min: u16, peer_max: u16) -> Option<u16> {
-    let low = local_min.max(peer_min);
-    let high = local_max.min(peer_max);
-    (low <= high).then_some(high)
-}
+mod frame;
+pub use frame::{MachineFrame, negotiate};
 
 #[cfg(test)]
 mod tests {

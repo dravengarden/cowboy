@@ -103,7 +103,7 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
-Component release 3.180.0 records `cowboy.provider-runtime` 1.3.55, upgrading
+Component release 3.181.0 records `cowboy.provider-runtime` 1.3.56, upgrading
 all pinned ACP adapters and the Rust ACP SDK to their latest upstream releases:
 `agent-client-protocol` 5.6.1 (`agent-client-protocol-schema` 1.22.0),
 `@agentclientprotocol/claude-agent-acp` 0.114.0 (`@anthropic-ai/claude-agent-sdk`
@@ -112,9 +112,19 @@ all pinned ACP adapters and the Rust ACP SDK to their latest upstream releases:
 and `--initialize-fields` flags for bound sessions), and
 `@agentclientprotocol/codex-acp` 2.13.0 (`@openai/codex` 0.173.0, with all 8
 Cowboy deltas rebased onto v2.13.0). All 7 `agent_provider` plugins advance by
-one patch version (`antigravity` 0.2.61, `claude-code` 3.20.104,
-`claude-deepseek` 3.1.121, `codex` 3.6.63, `codex-deepseek` 3.1.120,
-`deepseek-harness` 1.0.77, `grok` 3.2.62).
+one patch version (`antigravity` 0.2.62, `claude-code` 3.20.105,
+`claude-deepseek` 3.1.122, `codex` 3.6.64, `codex-deepseek` 3.1.121,
+`deepseek-harness` 1.0.78, `grok` 3.2.63).
+
+Component release 3.180.0 records `cowboy.provider-runtime` 1.3.55
+(`cowboy-antigravity-acp` 1.0.47), adding Stage 4 `run_workflow` (`RunWorkflow`,
+`StopWorkflow`, `Finish` schema tool, workflow child launch-policy enforcement,
+chunked `process/read` cursor protocol, and fail-closed git verification on
+writable workflow child `Finish`) on Machine protocol 61. All 7 agent provider
+plugins pinning `cowboy.provider-runtime` advance by one patch version
+(`antigravity` 0.2.61, `claude-code` 3.20.104, `claude-deepseek` 3.1.121,
+`codex` 3.6.63, `codex-deepseek` 3.1.120, `deepseek-harness` 1.0.77, `grok`
+3.2.62).
 
 Component release 3.179.0 records `cowboy.provider-sdk` 3.8.0,
 `cowboy.plugin-sdk` 1.22.0, `cowboy.provider-ui` 3.9.0 (`PROVIDER_SDK_VERSION =

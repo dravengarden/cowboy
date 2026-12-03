@@ -47,6 +47,45 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         )
         .route("/api/logs", get(api_diagnostic_logs))
         .route("/api/logs/{id}", get(api_diagnostic_log_detail))
+        .route(
+            "/api/experiments",
+            get(experiments_api::list).post(experiments_api::apply),
+        )
+        .route(
+            "/api/experiments/proposals",
+            get(experiments_api::proposals),
+        )
+        .route(
+            "/api/experiments/proposals/{proposal_id}/approve",
+            post(experiments_api::approve_proposal),
+        )
+        .route(
+            "/api/experiments/proposals/{proposal_id}/reject",
+            post(experiments_api::reject_proposal),
+        )
+        .route("/api/experiments/{id}", get(experiments_api::show))
+        .route(
+            "/api/experiments/{id}/metrics",
+            get(experiments_api::metrics),
+        )
+        .route(
+            "/api/experiments/{id}/assignments",
+            get(experiments_api::assignments),
+        )
+        .route("/api/experiments/{id}/pause", post(experiments_api::pause))
+        .route("/api/experiments/{id}/fence", post(experiments_api::fence))
+        .route(
+            "/api/experiments/{id}/clear-fence",
+            post(experiments_api::clear_fence),
+        )
+        .route(
+            "/api/experiments/{id}/conclude",
+            post(experiments_api::conclude),
+        )
+        .route(
+            "/api/experiments/{id}/debug-session",
+            post(experiments_api::create_debug_session),
+        )
         .route("/metrics", get(prometheus_metrics))
         .route("/api/web-push/config", get(api_web_push_config))
         .route(
@@ -446,6 +485,10 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             get(cache_metrics_api::session_cache_metrics),
         )
         .route(
+            "/api/sessions/{id}/experiments",
+            get(experiments_api::session_assignments),
+        )
+        .route(
             "/api/sessions/{id}/context-rollover",
             get(session_context::rollover::get).put(session_context::rollover::set),
         )
@@ -528,4 +571,5 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
         )
         .merge(mcp_bindings::routes())
         .merge(swarms::http::routes())
+        .merge(workflows::http::routes())
 }

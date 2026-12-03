@@ -72,6 +72,7 @@ struct ControllerConfig {
     memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
     execution: Arc<execution::Manager>,
     background_commands: Arc<crate::background_commands::Manager>,
+    workflows: Arc<crate::workflows::Manager>,
     controller_url: String,
     service_id: Option<String>,
     plugin_operation_admission: bool,
@@ -126,6 +127,7 @@ impl ControllerConfig {
             protocol,
             execution_manager: Arc::clone(&self.execution),
             background_commands: Arc::clone(&self.background_commands),
+            workflows: Arc::clone(&self.workflows),
             service_id: self.service_id.clone(),
             machine_id: self.machine_id.clone(),
             plugin_operation_admission: self.plugin_operation_admission,
@@ -671,7 +673,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
             .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
     });
     let durable_state = crate::machine_broker::DurableStateView::default();
-    let (execution, background_commands) =
+    let (execution, background_commands, workflows) =
         command_sessions::start_execution_and_background(command_sessions::ExecutionStartup {
             service_id: args.service_id.clone(),
             machine_id: machine_id.clone(),
@@ -694,6 +696,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         memory_relay,
         execution,
         background_commands,
+        workflows,
         controller_url,
         service_id: args.service_id,
         plugin_operation_admission: args.plugin_operation_admission,
@@ -1362,6 +1365,15 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     config
         .background_commands
         .attach_controller_connection(protocol, &event_tx);
+    config
+        .workflows
+        .attach_controller_connection(protocol, &event_tx);
+    let _workflow_worker_policy_watcher = command_sessions::spawn_workflow_worker_policy_watcher(
+        protocol,
+        &config.workflows,
+        &config.providers,
+        &event_tx,
+    );
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
     let plugin_execution = Arc::new(PluginExecutionScope::new(
         config.service_id.as_deref(),
@@ -2498,6 +2510,7 @@ struct MachineCommandContext {
     protocol: u16,
     execution_manager: Arc<execution::Manager>,
     background_commands: Arc<crate::background_commands::Manager>,
+    workflows: Arc<crate::workflows::Manager>,
     service_id: Option<String>,
     machine_id: String,
     plugin_operation_admission: bool,
@@ -2546,6 +2559,7 @@ fn handle_machine_command(
         | MachineCommand::AccountSandboxRemove { .. }
         | MachineCommand::PurgeNativeConversation { .. }
         | MachineCommand::BackgroundCommand { .. }
+        | MachineCommand::Workflow { .. }
         | MachineCommand::AdapterRequest { .. }
         | MachineCommand::InvokePluginHost { .. }
         | MachineCommand::Reconcile { .. }) => {
@@ -4701,6 +4715,7 @@ mod tests {
                     native_fork: None,
                     subagent_policy: None,
                     swarm_policy: None,
+                    workflow_agent_policy: None,
                 },
             },
         };

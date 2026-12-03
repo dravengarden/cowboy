@@ -234,7 +234,8 @@ pub fn project_outbound(
         Outbound::Snapshot { ref session_id, .. }
         | Outbound::ConfigOptions { ref session_id, .. }
         | Outbound::CallApproval { ref session_id, .. }
-        | Outbound::SwarmUpdated { ref session_id, .. } => {
+        | Outbound::SwarmUpdated { ref session_id, .. }
+        | Outbound::WorkflowUpdated { ref session_id, .. } => {
             session_is_visible(hub, principal, session_id).then_some(message)
         }
         Outbound::Event { ref envelope } => {
@@ -814,7 +815,15 @@ pub async fn handle_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::Cancel { session_id } => state.supervisor.send(&session_id, AgentCommand::Cancel),
+        Inbound::Cancel { session_id } => {
+            let st = Arc::clone(state);
+            let sid = session_id.clone();
+            tokio::spawn(async move {
+                super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled")
+                    .await;
+            });
+            state.supervisor.send(&session_id, AgentCommand::Cancel)
+        }
         Inbound::CancelSubagent {
             session_id,
             subagent_session_id,

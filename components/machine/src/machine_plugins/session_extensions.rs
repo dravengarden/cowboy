@@ -47,11 +47,20 @@ impl MachinePluginStore {
     /// Resolve the descriptor for one session from this Machine's active
     /// session-extension Plugins. More than one active memory backend is
     /// ambiguous, so memory is then disabled rather than guessed.
+    #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
     pub fn session_extensions(&self, switches: SessionExtensions) -> Result<Value> {
         ensure!(
             switches.schema == SESSION_EXTENSIONS_SCHEMA,
             "unsupported session extension schema"
         );
+        let exp = switches.experiment.as_deref();
+        let validated_mcp_path: Option<&str> = match exp.and_then(|e| e.memory_mcp_path.as_deref())
+        {
+            None => None,
+            Some(path @ ("/mcp" | "/mcp/direct" | "/mcp/blitz")) => Some(path),
+            Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
+        };
+        let surface_id = exp.and_then(|e| e.memory_surface_id.as_deref());
         let mut memory = Vec::new();
         let mut profiles = Vec::new();
         for installed in self.inventory_non_agent()? {
@@ -72,15 +81,49 @@ impl MachinePluginStore {
                 "digest": installed.generation_digest,
             });
             match package.payload {
-                PluginPayload::MemoryBackend(contract) => memory.push(json!({
-                    "plugin": plugin,
-                    "protocol": contract.protocol,
-                    "tools": contract.tools,
-                    "recall": contract.recall,
-                    "observe": contract.observe,
-                    "enable_tools": switches.memory_tools && !contract.tools.is_empty(),
-                    "enable_recall": switches.memory_recall && contract.recall,
-                })),
+                PluginPayload::MemoryBackend(contract) => {
+                    let effective_tools: Vec<String> = match validated_mcp_path {
+                        Some("/mcp/direct") => contract
+                            .tools
+                            .iter()
+                            .filter(|t| {
+                                matches!(
+                                    t.as_str(),
+                                    "memory_search" | "memory_get" | "memory_put" | "memory_forget"
+                                )
+                            })
+                            .cloned()
+                            .collect(),
+                        Some("/mcp/blitz") => contract
+                            .tools
+                            .iter()
+                            .filter(|t| {
+                                matches!(
+                                    t.as_str(),
+                                    "memory_read" | "memory_execute" | "memory_receipt"
+                                )
+                            })
+                            .cloned()
+                            .collect(),
+                        _ => contract.tools.clone(),
+                    };
+                    let mut entry = json!({
+                        "plugin": plugin,
+                        "protocol": contract.protocol,
+                        "tools": effective_tools,
+                        "recall": contract.recall,
+                        "observe": contract.observe,
+                        "enable_tools": switches.memory_tools && !effective_tools.is_empty(),
+                        "enable_recall": switches.memory_recall && contract.recall,
+                    });
+                    if let Some(sid) = surface_id {
+                        entry["surface_id"] = json!(sid);
+                    }
+                    if let Some(path) = validated_mcp_path {
+                        entry["mcp_path"] = json!(path);
+                    }
+                    memory.push(entry);
+                }
                 PluginPayload::CallProfile(contract) => profiles.push(json!({
                     "plugin": plugin,
                     "purposes": contract.purposes,
@@ -106,11 +149,24 @@ impl MachinePluginStore {
             );
             profiles.truncate(MAX_CALL_PROFILES);
         }
-        Ok(json!({
+        let cowboy_mcp = exp
+            .and_then(|e| e.cowboy_mcp_profile.as_deref())
+            .map(|profile| {
+                json!({
+                    "profile": profile,
+                    "catalog_digest": exp.and_then(|e| e.cowboy_mcp_catalog_digest.as_deref()),
+                    "min_shim_version": exp.and_then(|e| e.cowboy_mcp_min_shim_version.as_deref()),
+                })
+            });
+        let mut descriptor = json!({
             "schema": SESSION_EXTENSIONS_SCHEMA,
             "memory": memory,
             "calls": (!profiles.is_empty()).then(|| json!({"profiles": profiles})),
-        }))
+        });
+        if let Some(cm) = cowboy_mcp {
+            descriptor["cowboy_mcp"] = cm;
+        }
+        Ok(descriptor)
     }
 
     /// Atomically publish the session's descriptor (mode 0600) and return its
@@ -166,10 +222,11 @@ mod tests {
             schema: SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         };
         let mut plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap();
         let path = store
-            .write_session_extensions(root.path(), "session", switches, None, Some(&plan))
+            .write_session_extensions(root.path(), "session", switches.clone(), None, Some(&plan))
             .unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -203,8 +260,9 @@ mod tests {
             schema: SESSION_EXTENSIONS_SCHEMA,
             memory_tools: true,
             memory_recall: false,
+            experiment: None,
         };
-        let empty = store.session_extensions(switches).unwrap();
+        let empty = store.session_extensions(switches.clone()).unwrap();
         assert!(empty["memory"].is_null() && empty["calls"].is_null());
 
         let matrix = super::super::tests::session_extension_release(
@@ -220,7 +278,7 @@ mod tests {
         let installed = store.install(&matrix).await.unwrap();
         store.install(&review).await.unwrap();
         let path = store
-            .write_session_extensions(&root.join("state"), "sess-1", switches, None, None)
+            .write_session_extensions(&root.join("state"), "sess-1", switches.clone(), None, None)
             .unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -247,10 +305,28 @@ mod tests {
         let off = SessionExtensions {
             memory_tools: false,
             memory_recall: false,
-            ..switches
+            ..switches.clone()
         };
-        assert!(store.session_extensions(off).unwrap()["memory"].is_null());
+        assert!(store.session_extensions(off.clone()).unwrap()["memory"].is_null());
         assert!(!store.session_extensions(off).unwrap()["calls"].is_null());
+        // Direct surface filters tools to the 4 direct tools and exposes surface_id + mcp_path.
+        let direct = SessionExtensions {
+            experiment: Some(Box::new(
+                crate::runtime_wire::ExperimentExtensionOverrides {
+                    memory_surface_id: Some("direct_v1".to_owned()),
+                    memory_mcp_path: Some("/mcp/direct".to_owned()),
+                    cowboy_mcp_profile: Some("v2_compact".to_owned()),
+                    cowboy_mcp_catalog_digest: Some("sha256:test".to_owned()),
+                    cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
+                },
+            )),
+            ..switches.clone()
+        };
+        let direct_desc = store.session_extensions(direct).unwrap();
+        assert_eq!(direct_desc["memory"]["surface_id"], "direct_v1");
+        assert_eq!(direct_desc["memory"]["mcp_path"], "/mcp/direct");
+        assert_eq!(direct_desc["memory"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(direct_desc["cowboy_mcp"]["profile"], "v2_compact");
         store
             .uninstall("matrix", &installed.generation_digest)
             .await

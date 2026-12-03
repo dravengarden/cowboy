@@ -16,7 +16,9 @@ use tower::ServiceExt as _;
 
 mod account_routes;
 mod browser_routes;
+mod config_routes;
 mod context_routes;
+mod experiments_control;
 mod spawn;
 mod substate_routes;
 
@@ -438,6 +440,7 @@ fn write_gate(
     input: &Value,
 ) -> Result<(), &'static str> {
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
+    experiments_control::check_ai_write_policy(state, parent, name, input)?;
     tools_widening(&state.hub, parent, name, input)
 }
 
@@ -935,53 +938,10 @@ async fn dispatch(
         return Ok(serde_json::to_value(frame).map_err(|_| "unavailable")?["value"].clone());
     }
     if name.starts_with("configuration.") {
-        if name == "configuration.service" {
-            only_keys(&input, &[])?;
-            return crate::config::editable(
-                crate::config::Scope::Service,
-                &state.service_config_path,
-            )
-            .map_err(|_| "configuration_unavailable".into());
-        }
-        if auth.principal.role != crate::admin::AdminRole::Owner {
-            return Err("permission_denied".into());
-        }
-        only_keys(&input, &["expected_revision", "changes"])?;
-        let expected = arg_str(&input, "expected_revision")?.to_owned();
-        let path = state.service_config_path.clone();
-        let changes = input["changes"].clone();
-        let (effect_state, effect_parent, effect_auth) =
-            (Arc::clone(state), parent.clone(), auth.clone());
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            crate::config::patch_checked(
-                crate::config::Scope::Service,
-                &path,
-                &expected,
-                &changes,
-                || {
-                    runtime
-                        .block_on(current_identity(
-                            &effect_state,
-                            &effect_parent,
-                            &effect_auth,
-                        ))
-                        .map_err(anyhow::Error::msg)
-                },
-            )
-        })
-        .await
-        .map_err(|_| "unavailable")?
-        .map_err(|error| match error.to_string().as_str() {
-            "revision_conflict" => "revision_conflict",
-            "permission_denied" => "permission_denied",
-            _ => "invalid_configuration",
-        })?;
-        // The existing watcher is the sole live activation owner. Reloading the
-        // returned report here could race a later writer and install stale values.
-        return Ok(
-            json!({"status":"committed","activation":"Service watcher reloads live fields; restart fields await restart. Read configuration.read('service') to observe activation."}),
-        );
+        return config_routes::dispatch_configuration(state, parent, name, &input, auth).await;
+    }
+    if name.starts_with("experiments.") {
+        return experiments_control::dispatch(state, parent, name, input, operation, auth).await;
     }
     if matches!(
         name,
@@ -1533,7 +1493,8 @@ mod tests {
                             | "plugins.uninstall_plan"
                             | "plugins.uninstall"
                     )
-                    || op.name.starts_with("configuration."),
+                    || op.name.starts_with("configuration.")
+                    || op.name.starts_with("experiments."),
                 "{}",
                 op.name
             );

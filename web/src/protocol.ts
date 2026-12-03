@@ -503,6 +503,7 @@ export type Outbound =
       message: string;
     }
   | { type: "swarm_updated"; session_id: string; swarm_id: string }
+  | { type: "workflow_updated"; session_id: string; workflow_id: string; state: string }
   // Absent for a global error; Controllers before 2026-11-05 sent null.
   | { type: "error"; session_id?: string | null; message: string };
 

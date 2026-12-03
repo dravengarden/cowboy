@@ -14,7 +14,9 @@ import { useSubagentTranscript } from "../SubagentTranscript";
 import { taskTone } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
 import { countSwarmMembers, useSwarm } from "../useSwarm";
+import { countWorkflows, useWorkflows } from "../useWorkflows";
 import { SwarmPanel } from "./SwarmPanel";
+import { WorkflowPanel } from "./WorkflowPanel";
 import { LegacyCallsSwitch } from "./TaskDiagnostics";
 import { focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
@@ -183,6 +185,28 @@ function MobileSwarmSection({ sessionId, open, onOpenMemberSession }: { sessionI
   );
 }
 
+function MobileWorkflowsSection({ sessionId, open, onOpenChildSession }: { sessionId: string; open: boolean; onOpenChildSession: (id: string) => void }): React.JSX.Element | null {
+  const [expanded, setExpanded] = useState(false);
+  const workflows = useWorkflows(sessionId, open);
+  if (workflows.workflows.length === 0) return null;
+  const counts = countWorkflows(workflows.workflows);
+  return (
+    <Box data-mobile-workflows-section={sessionId} sx={{ border: 1, borderColor: "divider", borderRadius: 2, overflow: "hidden" }}>
+      <ButtonBase onClick={(): void => setExpanded((prev) => !prev)} sx={{ width: "100%", px: 1.25, py: 0.85, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, textAlign: "left" }}>
+        <Typography variant="body2" fontWeight={650} noWrap>
+          Workflows
+        </Typography>
+        <Chip size="small" color={counts.active > 0 ? "primary" : "default"} label={`${String(counts.active)}/${String(counts.total)}`} sx={{ height: 20, fontSize: "0.7rem" }} />
+      </ButtonBase>
+      {expanded && (
+        <Box sx={{ maxHeight: "42dvh", display: "flex", flexDirection: "column", borderTop: 1, borderColor: "divider" }}>
+          <WorkflowPanel workflows={workflows} onOpenChildSession={onOpenChildSession} />
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessionId: string; background: BackgroundTasks; onOpenTool?: ((toolKey: string) => void) | undefined }): React.JSX.Element | null {
   const { tasks, calls, refreshCalls, backgroundActivity } = background;
   const [hideEnded, setHideEnded] = useState(false);
@@ -314,6 +338,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
                       </Stack>
                     )}
                     <MobileSwarmSection sessionId={sessionId} open={nav.open} onOpenMemberSession={nav.openChildSession} />
+                    <MobileWorkflowsSection sessionId={sessionId} open={nav.open} onOpenChildSession={nav.openChildSession} />
                     <TaskRoster sessionId={sessionId} tasks={tasks} calls={calls} selectedKey={null} desktop={false} hideEnded={hideEnded} onToggleHideEnded={(): void => setHideEnded((value) => !value)} collapsedKeys={collapsedKeys} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={nav.openWorkerFromPeek} onRefreshCalls={refreshCalls} onReviewRequest={answerApproval} />
                     <LegacyCallsSwitch onSwitch={nav.close} />
                   </>

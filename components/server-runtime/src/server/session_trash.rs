@@ -84,6 +84,7 @@ pub fn trash(
         tokio::spawn(async move {
             super::subagents::mark_stopping_for_parent_delete(&st, &sid).await;
             super::swarms::mark_closing_for_coordinator_delete(&st, &sid).await;
+            super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_trashed").await;
         });
     }
     tracing::info!(

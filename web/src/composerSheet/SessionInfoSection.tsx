@@ -12,10 +12,15 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { type SessionAction } from "../agentCommands";
 import { CacheProtectionDisableButton, useCacheProtectionStatus } from "../ContextRolloverSettings";
 import { COMPACTED_CONTEXT_HINT, contextStaleAfterCompaction } from "../contextUsageRecord";
+import {
+  fetchSessionExperiments,
+  formatSessionAssignmentBadge,
+  type SessionExperimentAssignment,
+} from "../experimentsApi";
 import { haptic } from "../haptic";
 import { isImeKeyEvent } from "../imeKey";
 import { originLabel, type SessionMeta } from "../protocol";
@@ -368,6 +373,51 @@ function SessionContextMeter({
   );
 }
 
+function useSessionExperimentRows(
+  sessionId: string,
+): { label: string; value: string; mono?: boolean }[] {
+  const [assignments, setAssignments] = useState<SessionExperimentAssignment[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchSessionExperiments(sessionId, controller.signal)
+      .then((resp) => {
+        if (!controller.signal.aborted) {
+          setAssignments(resp.assignments.filter((a) => a.arm_id !== null));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAssignments([]);
+      });
+    return (): void => controller.abort();
+  }, [sessionId]);
+  return assignments.map((assignment) => ({
+    label: `Experiment (${assignment.layer})`,
+    value: formatSessionAssignmentBadge(assignment),
+    mono: true,
+  }));
+}
+
+function buildSessionInfoRows(
+  session: SessionMeta,
+  project: string,
+  execution: ReturnType<typeof sessionExecution>,
+  machineName: (id: string | undefined) => string,
+  experimentRows: { label: string; value: string; mono?: boolean }[],
+): { label: string; value: string; mono?: boolean }[] {
+  return [
+    { label: "Project", value: project },
+    { label: "Working dir", value: execution.cwd, mono: true },
+    ...(execution.state === "local" ? [] : [
+      { label: "Agent runtime", value: machineName(session.machine_id) },
+      { label: "Environment", value: execution.machineId ? machineName(execution.machineId) : "Unavailable" },
+    ]),
+    { label: "Source", value: originLabel(session.origin) },
+    { label: "Status", value: session.status },
+    ...experimentRows,
+    { label: "Session id", value: session.id, mono: true },
+  ];
+}
+
 export function SessionInfoSection({
   session,
   title,
@@ -436,17 +486,8 @@ export function SessionInfoSection({
   const { cacheProtection, cacheProtectionUnavailable, refreshCacheProtection } = useCacheProtectionStatus(cacheProtectionSupported, session.id);
   const cacheProtectionVisible = cacheProtectionSupported && (cacheProtectionAboveThreshold || cacheProtection?.state === "protected");
   const [cacheMetricsNonce, setCacheMetricsNonce] = useState(0);
-  const rows: { label: string; value: string; mono?: boolean }[] = [
-    { label: "Project", value: project },
-    { label: "Working dir", value: execution.cwd, mono: true },
-    ...(execution.state === "local" ? [] : [
-      { label: "Agent runtime", value: machineName(session.machine_id) },
-      { label: "Environment", value: execution.machineId ? machineName(execution.machineId) : "Unavailable" },
-    ]),
-    { label: "Source", value: originLabel(session.origin) },
-    { label: "Status", value: session.status },
-    { label: "Session id", value: session.id, mono: true },
-  ];
+  const experimentRows = useSessionExperimentRows(session.id);
+  const rows = buildSessionInfoRows(session, project, execution, machineName, experimentRows);
   const cacheBaseInterval =
     compactCacheDuration(cacheProtection?.base_interval_ms) ||
     usageCacheIntervalLabel(usageAccount);

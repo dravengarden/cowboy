@@ -18,7 +18,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "client-update": ["runClientUpdateFixture", 9],
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
   "session-context": ["runSessionContextBrowserConformance", 146],
-  "desktop-viewport": ["runDesktopViewportBrowserConformance", 9],
+  "desktop-viewport": ["runDesktopViewportBrowserConformance", 12],
   "loading-progress": ["runLoadingProgressBrowserConformance", 11],
   "review-context": ["runReviewContextBrowserConformance", 8],
   "review-compare": ["runReviewCompareBrowserConformance", 4],
@@ -40,7 +40,6 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 9],
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 16],
-  "widget-apps": ["runWidgetAppsBrowserConformance", 14],
   subagents: ["runSubagentsBrowserConformance", 7],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 14],
 };

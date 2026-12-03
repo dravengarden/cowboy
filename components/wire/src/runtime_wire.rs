@@ -602,15 +602,22 @@ pub struct StartSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_policy: Option<SubagentLaunchPolicy>,
     /// Trusted Stage 3 Cowboy-hosted Swarm worker launch policy (Machine
-    /// protocol 59+). Mutually exclusive with `subagent_policy`; delivered
-    /// through worker CLI args -> 0600 execution descriptor, never optional
-    /// Cowboy MCP, so read-only, depth, and MCP restrictions fail closed.
+    /// protocol 59+). Mutually exclusive with `subagent_policy` and
+    /// `workflow_agent_policy`; delivered through worker CLI args -> 0600
+    /// execution descriptor, never optional Cowboy MCP, so read-only, depth,
+    /// and MCP restrictions fail closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_policy: Option<Box<SwarmLaunchPolicy>>,
+    /// Trusted Stage 4 Target-hosted workflow child agent launch policy
+    /// (Machine protocol 60+). Mutually exclusive with `subagent_policy` and
+    /// `swarm_policy`; delivered through worker CLI args -> 0600 execution
+    /// descriptor so read-only, Finish, and MCP restrictions fail closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_policy: Option<Box<WorkflowAgentLaunchPolicy>>,
 }
 
 pub use crate::launch_policy::{
-    SubagentLaunchPolicy, SwarmLaunchPolicy, is_valid_swarm_member_name,
+    SubagentLaunchPolicy, SwarmLaunchPolicy, WorkflowAgentLaunchPolicy, is_valid_swarm_member_name,
 };
 
 /// Source of a native fork. Both identities belong to the same account and
@@ -678,19 +685,24 @@ impl StartSession {
     }
 }
 
+pub use crate::experiment_wire::ExperimentExtensionOverrides;
+
 /// Per-session switches for session-extension Plugins. Which memory backend
 /// and call profiles serve them is resolved by the runtime Machine from its
 /// own installed, active Plugins; no endpoint or credential travels here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionExtensions {
     pub schema: u16,
     pub memory_tools: bool,
     pub memory_recall: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<Box<ExperimentExtensionOverrides>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
     CancelTurn {
         session_id: String,

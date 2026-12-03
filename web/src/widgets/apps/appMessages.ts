@@ -1,27 +1,7 @@
-// Messages an app asks to send (docs/widget-apps.md §7). The text never leaves
-// the device before the person confirms it: it is checked and shown locally,
-// and only the confirmed send reaches the Controller, carrying the digest of
-// the exact text and the code identity it was written under. Each
-// confirmation is one occurrence, saved to a local outbox before it is sent
-// and kept until the Controller acknowledges or authoritatively refuses it.
-// An uncertain send is retried in the background under the same occurrence
-// (so it is never sent twice), whatever became of its widget since.
-// Fixtures substitute the transport.
-
-export type AppMessageTarget = {
-  sessionId: string;
-  widgetId: string;
-  nodeId: string;
-  code: string;
-  /** A `dom_app` identity is `dom_app:<hex>`, never a plain digest. An
-   *  `mcp_app` passes its signed view's digest as `code` and its frame
-   *  lease: its identity is `mcp_app:<hex>`. */
-  kind?: "app" | "dom_app" | "mcp_app";
-  lease?: string;
-};
+// Drain confirmations saved by Cowboy clients before executable widgets retired.
 
 /** One confirmation: frozen when the app asked, sent unchanged. */
-export type PendingAppMessage = {
+type PendingAppMessage = {
   occurrence: string;
   sessionId: string;
   widgetId: string;
@@ -37,7 +17,7 @@ export type PendingAppMessage = {
   lease?: string;
 };
 
-export type AppMessageResult =
+type AppMessageResult =
   | { kind: "sent" }
   | { kind: "refused"; code: string; message: string; final: boolean };
 
@@ -58,63 +38,8 @@ const post: Transport = async (url, body) => {
   };
 };
 
-let transport: Transport = post;
-
-export function setAppMessageTransport(next: Transport | null): void {
-  transport = next ?? post;
-}
-
-async function sha256(text: string): Promise<string> {
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
-  );
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 const OUTBOX = "cowboy:app-outbox:";
-const MAX_CHARS = 2000;
-const MAX_BYTES = 8 * 1024;
-// Controls other than newline and tab, and every format character (bidi
-// controls, zero-width and invisible ones). The Controller refuses the same.
-const HIDDEN = /[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 
-/** Why `text` cannot be sent, or null. Matches the Controller's rules. */
-export function appMessageProblem(text: string): string | null {
-  if (
-    !text.trim() ||
-    [...text].length > MAX_CHARS ||
-    new TextEncoder().encode(text).length > MAX_BYTES
-  ) {
-    return "The app's message must be 1 to 2,000 characters.";
-  }
-  if (HIDDEN.test(text)) return "The app's message contains invisible or control characters.";
-  return null;
-}
-
-/** Freezes a confirmation locally; nothing is sent. */
-export async function prepareAppMessage(
-  target: AppMessageTarget,
-  text: string,
-): Promise<PendingAppMessage> {
-  return {
-    occurrence: crypto.randomUUID(),
-    sessionId: target.sessionId,
-    widgetId: target.widgetId,
-    nodeId: target.nodeId,
-    codeSha256:
-      target.kind === "mcp_app"
-        ? `mcp_app:${target.code}`
-        : target.kind === "dom_app"
-          ? `dom_app:${await sha256(target.code)}`
-          : await sha256(target.code),
-    text,
-    textSha256: await sha256(text),
-    state: "confirming",
-    ...(target.lease ? { lease: target.lease } : {}),
-  };
-}
-
-/** Persists `pending`; false if the device would not store it. */
 function save(pending: PendingAppMessage): boolean {
   try {
     localStorage.setItem(OUTBOX + pending.occurrence, JSON.stringify(pending));
@@ -131,7 +56,7 @@ function forget(pending: PendingAppMessage): void {
 }
 
 /** Every uncertain send left in this browser's outbox. */
-export function pendingAppMessages(): PendingAppMessage[] {
+function pendingAppMessages(): PendingAppMessage[] {
   const found: PendingAppMessage[] = [];
   try {
     for (let index = 0; index < localStorage.length; index += 1) {
@@ -145,6 +70,7 @@ export function pendingAppMessages(): PendingAppMessage[] {
 }
 
 const REFUSALS: Readonly<Record<string, string>> = {
+  app_retired: "Interactive widgets have been retired. This message was not sent.",
   app_updated: "The agent updated this app, so this message was not sent.",
   closed: "The agent closed this widget.",
   invalid_message: "The app's message contains characters Cowboy will not send.",
@@ -170,7 +96,7 @@ const inFlight = new Map<string, Promise<AppMessageResult>>();
 
 /** Sends a confirmed message under its own occurrence. Nothing is sent
  *  unless the outbox entry was saved first. */
-export function sendAppMessage(pending: PendingAppMessage): Promise<AppMessageResult> {
+function sendAppMessage(pending: PendingAppMessage): Promise<AppMessageResult> {
   const running = inFlight.get(pending.occurrence);
   if (running) return running;
   const attempt = transmit(pending).finally(() => inFlight.delete(pending.occurrence));
@@ -188,13 +114,14 @@ async function transmit(pending: PendingAppMessage): Promise<AppMessageResult> {
     return {
       kind: "refused",
       code: "storage",
-      message: "Not sent: this browser would not save the message first. Free some storage and try again.",
+      message:
+        "Not sent: this browser would not save the message first. Free some storage and try again.",
       final: false,
     };
   }
   let reply: { status: number; body: Record<string, unknown> };
   try {
-    reply = await transport(url(sending), {
+    reply = await post(url(sending), {
       code_sha256: sending.codeSha256,
       occurrence: sending.occurrence,
       text: sending.text,
@@ -232,7 +159,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 /** Retries every uncertain send; final answers and old entries leave the
  *  outbox. A request that comes too soon after the last attempt, or entries
  *  still left afterwards, schedule the next attempt instead of being lost. */
-export async function retryAppMessages(): Promise<void> {
+async function retryAppMessages(): Promise<void> {
   if (retrying) return;
   const wait = lastRetry + RETRY_GAP_MS - Date.now();
   if (wait > 0) return scheduleRetry(wait);

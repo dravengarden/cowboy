@@ -1468,6 +1468,7 @@ mod crashed_drain_tests {
                 native_fork: None,
                 subagent_policy: None,
                 swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: None,

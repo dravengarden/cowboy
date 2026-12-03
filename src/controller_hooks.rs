@@ -50,6 +50,7 @@ pub fn launch_extensions(
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         },
     }
 }

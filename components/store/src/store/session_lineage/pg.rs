@@ -642,10 +642,40 @@ async fn gc_unreferenced_segments_pg(tx: &mut Transaction<'_, Postgres>) -> Resu
     Ok(())
 }
 
+const PG_PURGE_GUARDS_SQL: &str = "\
+ AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
+     WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
+     AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
+ AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
+     WHERE bg.session_id = sessions.id \
+     AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
+ AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
+     WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
+     AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
+ AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
+     WHERE sw.coordinator_session_id = sessions.id \
+     AND (sw.state <> 'closed' \
+         OR EXISTS (SELECT 1 FROM swarm_members AS sm \
+             WHERE sm.swarm_id = sw.swarm_id \
+             AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
+ AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
+     JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
+     WHERE sm.session_id = sessions.id \
+     AND (sw.state <> 'closed' \
+         OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
+ AND NOT EXISTS (SELECT 1 FROM workflows AS wf \
+     WHERE wf.parent_session_id = sessions.id \
+     AND (wf.state IN ('starting', 'running', 'cancelling') OR wf.cleanup_state <> 'confirmed')) \
+ AND NOT EXISTS (SELECT 1 FROM workflow_agents AS wa \
+     WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
+     AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
+ AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
+     WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
+     AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
+
 /// Purge expired soft-deleted sessions while archiving referenced lineage
 /// prefixes for surviving descendants, revalidating retention protection at
 /// deletion time, and separating display GC from auth-only edge retention.
-#[allow(clippy::too_many_lines)]
 pub(in crate::store) async fn purge_deleted_pg(
     storage: &PostgresStorage,
     retention_days: i64,
@@ -653,38 +683,16 @@ pub(in crate::store) async fn purge_deleted_pg(
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
     let mut tx = storage.pool.begin().await?;
-    let purging: Vec<String> = sqlx::query_scalar(
+    let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
          AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
-         AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-             WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-             AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
-         AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
-             WHERE bg.session_id = sessions.id \
-             AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
-         AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
-             WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
-             AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
-         AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
-             WHERE sw.coordinator_session_id = sessions.id \
-             AND (sw.state <> 'closed' \
-                 OR EXISTS (SELECT 1 FROM swarm_members AS sm \
-                     WHERE sm.swarm_id = sw.swarm_id \
-                     AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
-         AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
-             JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
-             WHERE sm.session_id = sessions.id \
-             AND (sw.state <> 'closed' \
-                 OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
-         AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-             WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
-             AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
-         FOR UPDATE",
-    )
-    .bind(days)
-    .fetch_all(&mut *tx)
-    .await
-    .context("select expired soft-deleted sessions")?;
+         {PG_PURGE_GUARDS_SQL} FOR UPDATE"
+    );
+    let purging: Vec<String> = sqlx::query_scalar(&select_sql)
+        .bind(days)
+        .fetch_all(&mut *tx)
+        .await
+        .context("select expired soft-deleted sessions")?;
 
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
@@ -725,40 +733,18 @@ pub(in crate::store) async fn purge_deleted_pg(
     let actually_purged: Vec<String> = if purging.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_scalar(
+        let delete_sql = format!(
             "DELETE FROM sessions WHERE id = ANY($1::text[]) \
              AND deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
-             AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-                 WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-                 AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
-             AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
-                 WHERE bg.session_id = sessions.id \
-                 AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
-             AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
-                 WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
-                 AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
-             AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
-                 WHERE sw.coordinator_session_id = sessions.id \
-                 AND (sw.state <> 'closed' \
-                     OR EXISTS (SELECT 1 FROM swarm_members AS sm \
-                         WHERE sm.swarm_id = sw.swarm_id \
-                         AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
-             AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
-                 JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
-                 WHERE sm.session_id = sessions.id \
-                 AND (sw.state <> 'closed' \
-                     OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
-             AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-                 WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
-                 AND operation.phase NOT IN ('completed', 'compensated', 'aborted')) \
-             RETURNING id",
-        )
-        .bind(&purging)
-        .bind(days)
-        .fetch_all(&mut *tx)
-        .await
-        .context("purge soft-deleted sessions")?
+             {PG_PURGE_GUARDS_SQL} RETURNING id"
+        );
+        sqlx::query_scalar(&delete_sql)
+            .bind(&purging)
+            .bind(days)
+            .fetch_all(&mut *tx)
+            .await
+            .context("purge soft-deleted sessions")?
     };
     for session_id in &actually_purged {
         if let Some(scope) = native_scopes.get(session_id) {

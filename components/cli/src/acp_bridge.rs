@@ -1980,6 +1980,7 @@ impl Bridge {
             | Outbound::AccountUsageChanged { .. }
             | Outbound::CallApproval { .. }
             | Outbound::SwarmUpdated { .. }
+            | Outbound::WorkflowUpdated { .. }
             | Outbound::Settings { .. } => {}
         }
         Ok(())
@@ -2413,6 +2414,7 @@ fn apply_bootstrap_outbound(state: &Arc<Mutex<BridgeState>>, outbound: Outbound)
         | Outbound::AccountUsageChanged { .. }
         | Outbound::CallApproval { .. }
         | Outbound::SwarmUpdated { .. }
+        | Outbound::WorkflowUpdated { .. }
         | Outbound::CommandResult { .. }
         | Outbound::Error { .. } => {}
     }
@@ -2898,6 +2900,10 @@ mod tests {
             swarm_member_id: None,
             swarm_member_name: None,
             swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,

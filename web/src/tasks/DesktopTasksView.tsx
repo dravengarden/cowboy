@@ -16,7 +16,9 @@ import { taskToneColor } from "../SubagentCard";
 import { taskTone } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
 import { countSwarmMembers, useSwarm } from "../useSwarm";
+import { countWorkflows, useWorkflows } from "../useWorkflows";
 import { SwarmPanel } from "./SwarmPanel";
+import { WorkflowPanel } from "./WorkflowPanel";
 import { LegacyCallsSwitch } from "./TaskDiagnostics";
 import { dispatchLocateTask, dispatchOpenTaskOriginTool, focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { defaultReaderMode, type TaskReaderContentMode, type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
@@ -26,21 +28,28 @@ import { useDesktopTasksCommands, useDesktopTasksController, useDesktopTasksPane
 
 const SPLIT_MIN_WIDTH_PX = 900;
 
-function SwarmSectionSwitch({
+type TasksSection = "tasks" | "swarm" | "workflows";
+
+function TasksSectionSwitch({
   section,
-  activeCount,
-  totalCount,
+  swarmCounts,
+  workflowCounts,
   onSelect,
 }: {
-  section: "tasks" | "swarm";
-  activeCount: number;
-  totalCount: number;
-  onSelect: (next: "tasks" | "swarm") => void;
+  section: TasksSection;
+  swarmCounts: { active: number; total: number } | null;
+  workflowCounts: { active: number; total: number } | null;
+  onSelect: (next: TasksSection) => void;
 }): React.JSX.Element {
   return (
     <Stack direction="row" spacing={0.5} alignItems="center" data-desktop-tasks-swarm-switch sx={{ px: 1.25, py: 0.6, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
       <Chip size="small" clickable label="Tasks" variant={section === "tasks" ? "filled" : "outlined"} color={section === "tasks" ? "primary" : "default"} onClick={(): void => onSelect("tasks")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
-      <Chip size="small" clickable label={`Swarm · ${String(activeCount)}/${String(totalCount)}`} variant={section === "swarm" ? "filled" : "outlined"} color={section === "swarm" ? "primary" : "default"} onClick={(): void => onSelect("swarm")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      {swarmCounts && (
+        <Chip size="small" clickable label={`Swarm · ${String(swarmCounts.active)}/${String(swarmCounts.total)}`} variant={section === "swarm" ? "filled" : "outlined"} color={section === "swarm" ? "primary" : "default"} onClick={(): void => onSelect("swarm")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      )}
+      {workflowCounts && (
+        <Chip size="small" clickable label={`Workflows · ${String(workflowCounts.active)}/${String(workflowCounts.total)}`} variant={section === "workflows" ? "filled" : "outlined"} color={section === "workflows" ? "primary" : "default"} onClick={(): void => onSelect("workflows")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      )}
     </Stack>
   );
 }
@@ -203,11 +212,14 @@ export function DesktopTasksView({
 }): React.JSX.Element {
   const workspace = useDesktopWorkspace();
   const rootRef = useRef<HTMLDivElement>(null);
-  const [section, setSection] = useState<"tasks" | "swarm">("tasks");
+  const [section, setSection] = useState<TasksSection>("tasks");
   const [swarmChannel, setSwarmChannel] = useState<string | undefined>(undefined);
   const swarm = useSwarm(sessionId, active, swarmChannel);
+  const workflows = useWorkflows(sessionId, active);
   const hasSwarm = Boolean(swarm.status?.swarm);
+  const hasWorkflows = workflows.workflows.length > 0;
   const swarmCounts = hasSwarm ? countSwarmMembers(swarm.status?.members ?? []) : null;
+  const workflowCounts = hasWorkflows ? countWorkflows(workflows.workflows) : null;
   const paneWidth = useDesktopTasksPaneWidth(rootRef, active);
   const ctrl = useDesktopTasksController(sessionId, active, providedBackground);
   const { background, summary, visibleTasks, selected } = ctrl;
@@ -324,17 +336,100 @@ export function DesktopTasksView({
 
   return (
     <Box ref={rootRef} data-desktop-tasks-view={sessionId} data-desktop-tasks-layout={wide ? "split" : "compact"} onKeyDown={handleKeyDown} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-      {hasSwarm && swarmCounts && <SwarmSectionSwitch section={section} activeCount={swarmCounts.active} totalCount={swarmCounts.total} onSelect={setSection} />}
-      {hasSwarm && section === "swarm" ? (
-        <SwarmPanel swarm={swarm} channelFilter={swarmChannel} onChannelFilterChange={setSwarmChannel} onOpenMemberSession={handleOpenChildSession} />
-      ) : (
-        <>
-          {!wide && background.tasks.length > 0 && (
-            <DesktopTasksCompactStrip totalCount={background.tasks.length} visibleTasks={visibleTasks} selectedKey={selected?.key ?? null} showRoster={ctrl.compactShowRoster} onToggleRoster={(): void => { setStopTrigger(null); const next = !ctrl.compactShowRoster; ctrl.setCompactShowRoster(next); requestAnimationFrame(() => workspace.focusRegion(next ? "tasks.roster" : "tasks.reader")); }} onSelect={chooseAndFocus} />
-          )}
-          <DesktopTasksPanes sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} hideEnded={ctrl.hideEnded} collapsedKeys={ctrl.collapsedKeys} now={ctrl.now} stopTrigger={stopTrigger} legacySwitch={legacySwitch} onToggleHideEnded={(): void => ctrl.setHideEnded((value) => !value)} onToggleFold={ctrl.toggleFold} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} />
-        </>
-      )}
+      {(hasSwarm || hasWorkflows) && <TasksSectionSwitch section={section} swarmCounts={swarmCounts} workflowCounts={workflowCounts} onSelect={setSection} />}
+      <DesktopTasksSectionBody section={section} hasSwarm={hasSwarm} hasWorkflows={hasWorkflows} swarm={swarm} workflows={workflows} swarmChannel={swarmChannel} onSwarmChannelChange={setSwarmChannel} sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} legacySwitch={legacySwitch} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
     </Box>
+  );
+}
+
+function DesktopTasksSectionBody(props: {
+  section: TasksSection;
+  hasSwarm: boolean;
+  hasWorkflows: boolean;
+  swarm: ReturnType<typeof useSwarm>;
+  workflows: ReturnType<typeof useWorkflows>;
+  swarmChannel: string | undefined;
+  onSwarmChannelChange: (channel: string | undefined) => void;
+  sessionId: string;
+  wide: boolean;
+  showRosterPane: boolean;
+  showReaderPane: boolean;
+  effectiveMode: TaskReaderViewMode;
+  selected: TaskSummary | null;
+  background: BackgroundTasks;
+  subagentTranscript: ReturnType<typeof useSubagentTranscript>;
+  summaryExtraActivity: boolean;
+  visibleTasks: readonly TaskSummary[];
+  ctrl: ReturnType<typeof useDesktopTasksController>;
+  stopTrigger: { key: string; nonce: number } | null;
+  legacySwitch: React.JSX.Element;
+  workspace: ReturnType<typeof useDesktopWorkspace>;
+  onSelect: (key: string) => void;
+  onModeChange: (next: TaskReaderViewMode) => void;
+  onAnswerApproval: (task: TaskSummary) => void;
+  onLocate: (task: TaskSummary) => void;
+  onOpenOriginTool: (toolKey: string) => void;
+  onOpenChildSession: (childId: string) => void;
+  onQuoteRequest: (task: TaskSummary) => void;
+  onStopTriggerConsumed: () => void;
+  onClearStopTrigger: () => void;
+}): React.JSX.Element {
+  if (props.hasSwarm && props.section === "swarm") {
+    return (
+      <SwarmPanel
+        swarm={props.swarm}
+        channelFilter={props.swarmChannel}
+        onChannelFilterChange={props.onSwarmChannelChange}
+        onOpenMemberSession={props.onOpenChildSession}
+      />
+    );
+  }
+  if (props.hasWorkflows && props.section === "workflows") {
+    return <WorkflowPanel workflows={props.workflows} onOpenChildSession={props.onOpenChildSession} />;
+  }
+  return (
+    <>
+      {!props.wide && props.background.tasks.length > 0 && (
+        <DesktopTasksCompactStrip
+          totalCount={props.background.tasks.length}
+          visibleTasks={props.visibleTasks}
+          selectedKey={props.selected?.key ?? null}
+          showRoster={props.ctrl.compactShowRoster}
+          onToggleRoster={(): void => {
+            props.onClearStopTrigger();
+            const next = !props.ctrl.compactShowRoster;
+            props.ctrl.setCompactShowRoster(next);
+            requestAnimationFrame(() => props.workspace.focusRegion(next ? "tasks.roster" : "tasks.reader"));
+          }}
+          onSelect={props.onSelect}
+        />
+      )}
+      <DesktopTasksPanes
+        sessionId={props.sessionId}
+        wide={props.wide}
+        showRosterPane={props.showRosterPane}
+        showReaderPane={props.showReaderPane}
+        effectiveMode={props.effectiveMode}
+        selected={props.selected}
+        background={props.background}
+        subagentTranscript={props.subagentTranscript}
+        summaryExtraActivity={props.summaryExtraActivity}
+        hideEnded={props.ctrl.hideEnded}
+        collapsedKeys={props.ctrl.collapsedKeys}
+        now={props.ctrl.now}
+        stopTrigger={props.stopTrigger}
+        legacySwitch={props.legacySwitch}
+        onToggleHideEnded={(): void => props.ctrl.setHideEnded((value) => !value)}
+        onToggleFold={props.ctrl.toggleFold}
+        onSelect={props.onSelect}
+        onModeChange={props.onModeChange}
+        onAnswerApproval={props.onAnswerApproval}
+        onLocate={props.onLocate}
+        onOpenOriginTool={props.onOpenOriginTool}
+        onOpenChildSession={props.onOpenChildSession}
+        onQuoteRequest={props.onQuoteRequest}
+        onStopTriggerConsumed={props.onStopTriggerConsumed}
+      />
+    </>
   );
 }

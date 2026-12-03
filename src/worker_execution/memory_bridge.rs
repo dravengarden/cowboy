@@ -23,6 +23,7 @@ const FORWARDED_REQUEST_HEADERS: &[&str] = &["accept", "content-type", "x-matrix
 pub struct MemoryBridge {
     endpoint: reqwest::Url,
     token: String,
+    mcp_path: String,
     client: reqwest::Client,
     recall: bool,
     observe: bool,
@@ -53,6 +54,15 @@ impl MemoryBridge {
         if !loopback || token.is_empty() || token.len() > 512 {
             return None;
         }
+        let mcp_path = match memory.get("mcp_path") {
+            None | Some(Value::Null) => "/mcp".to_owned(),
+            Some(Value::String(path))
+                if matches!(path.as_str(), "/mcp" | "/mcp/direct" | "/mcp/blitz") =>
+            {
+                path.clone()
+            }
+            _ => return None,
+        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -62,6 +72,7 @@ impl MemoryBridge {
         Some(Self {
             endpoint,
             token,
+            mcp_path,
             client,
             recall: flag("enable_recall"),
             observe: flag("observe"),
@@ -138,7 +149,7 @@ impl MemoryBridge {
     async fn post_mcp(&self, message: &Value) -> Result<(u16, bool, Vec<u8>), String> {
         let url = self
             .endpoint
-            .join("/mcp")
+            .join(&self.mcp_path)
             .map_err(|_| "relay URL".to_owned())?;
         let response = self
             .client

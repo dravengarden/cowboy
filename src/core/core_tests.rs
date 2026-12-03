@@ -4946,6 +4946,7 @@ fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identit
         native_fork: None,
         subagent_policy: None,
         swarm_policy: None,
+        workflow_agent_policy: None,
     });
     let history = serde_json::to_value(hub.snapshot(&before.id).unwrap().0).unwrap();
     for mismatch in ["native", "home", "cwd", "placeholder"] {

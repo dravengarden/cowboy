@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
+import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -13,6 +14,93 @@ import {
   resetProviderCatalog,
 } from "./providerCatalogRegistry";
 import type { Envelope, SessionMeta } from "./protocol";
+import { getTranscriptViewport } from "./transcriptViewportStore";
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function waitFor<T>(read: () => T | null | false, label: string): Promise<T> {
+  for (let i = 0; i < 200; i++) {
+    const value = read();
+    if (value) return value;
+    await delay(25);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function verifyStreamingLinkLayout(
+  scroller: HTMLElement,
+  append: (text: string) => void,
+): Promise<string> {
+  const prose = "[data-md-p]";
+  const previousParagraph = Array.from(scroller.querySelectorAll<HTMLElement>(prose)).at(-1);
+  if (!previousParagraph) throw new Error("Missing previously rendered Markdown");
+  const target = `https://example.invalid/${"investigation-notes/".repeat(18)}`;
+  append(`\n\n[Resolution notes](${target}`);
+  await waitFor(
+    () => [...scroller.querySelectorAll(prose)].find((node) => node.textContent === "Resolution notes") ?? null,
+    "noninteractive link label before closure",
+  );
+  const before = previousParagraph.getBoundingClientRect().top;
+  append(")");
+  await waitFor(
+    () => scroller.querySelector(`a[href="${target}"]`),
+    "closed link",
+  );
+  if (!previousParagraph.isConnected || Math.abs(previousParagraph.getBoundingClientRect().top - before) > 0.5) {
+    throw new Error("Closing a streamed link displaced an already-rendered paragraph");
+  }
+  return "Closing a streamed link preserves the earlier paragraph's position";
+}
+
+async function verifyDetachedScroll(
+  scroller: HTMLElement,
+  sessionId: string,
+  selectOther: () => void,
+  selectOriginal: () => void,
+  otherId: string,
+): Promise<string[]> {
+  const scrollTo = async (offset: number): Promise<void> => {
+    let delivered = false;
+    scroller.addEventListener("scroll", () => { delivered = true; }, { once: true });
+    scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -40 }));
+    scroller.scrollTop = offset;
+    await waitFor(() => delivered, "reader-owned scroll");
+  };
+  const readSaved = () => sessionStorage.getItem("cowboy:transcript-viewports:v1");
+  const previous = readSaved();
+  await scrollTo(-200);
+  if (readSaved() !== previous) throw new Error("Scroll sample persisted before settle");
+  await waitFor(() => {
+    const saved = getTranscriptViewport(sessionId, "history");
+    return saved?.scrollOffset === -200 && !saved.following && saved.anchorKey !== null;
+  }, "precise scroll checkpoint after settle");
+
+  await scrollTo(-340);
+  selectOther();
+  await waitFor(
+    () => document.querySelector(`[data-transcript-session="${otherId}"]`)?.textContent
+      ?.includes("Second transcript marker") ?? false,
+    "incoming session's own transcript",
+  );
+  await delay(300);
+  if (getTranscriptViewport(sessionId, "history")?.scrollOffset !== -340) {
+    throw new Error("Switching sessions lost the outgoing reader's position");
+  }
+  if (getTranscriptViewport(otherId, "history")?.following === false) {
+    throw new Error("An outgoing settle wrote to the incoming session");
+  }
+  selectOriginal();
+  await waitFor(() => {
+    const restored = document.querySelector<HTMLElement>(
+      `[data-transcript-session="${sessionId}"]`,
+    );
+    return restored && Math.abs(restored.scrollTop + 340) <= 1;
+  }, "restored detached position");
+  return [
+    "Reader-owned scroll persists an exact anchor only on settle",
+    "Switching sessions mid-scroll restores the outgoing reading position",
+  ];
+}
 
 export async function runDesktopViewportBrowserConformance(
   keepFixture = false,
@@ -34,6 +122,12 @@ export async function runDesktopViewportBrowserConformance(
       environment: { protocol: 1, machine_id: "hawk" },
       workspace: { cwd: "/fixture" },
     },
+  };
+  const otherSession: SessionMeta = {
+    ...session,
+    id: "desktop-viewport-other",
+    title: "Second viewport session",
+    status: "running",
   };
   const entry = managementEntryFixture("example");
   entry.publisher = entry.manifest.publisher;
@@ -62,7 +156,7 @@ export async function runDesktopViewportBrowserConformance(
       FixtureSocket.current = this;
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "sessions", sessions: [session] });
+        this.publish({ type: "sessions", sessions: [session, otherSession] });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
@@ -80,6 +174,15 @@ export async function runDesktopViewportBrowserConformance(
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (!path.startsWith("/api/")) return originalFetch(input, init);
+    if (path === "/api/auth/status") {
+      return Response.json({
+        setup_required: false,
+        registration: { enabled: false, mode: "disabled", accepts_registration: false },
+        providers: [],
+        host_plugins: [],
+        me: { account: "Viewport fixture", user_id: "viewport-fixture", role: "owner" },
+      });
+    }
     if (path === "/api/sync/dataset") {
       return Response.json({
         schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -97,11 +200,19 @@ export async function runDesktopViewportBrowserConformance(
       });
     }
     if (path.endsWith("/bootstrap")) {
+      const other = path.includes(otherSession.id);
       return Response.json({
         messages: [{
           type: "snapshot",
-          session_id: session.id,
-          events: timeline,
+          session_id: other ? otherSession.id : session.id,
+          events: other ? [{
+            ...timeline[0],
+            session_id: otherSession.id,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Second transcript marker" },
+            },
+          }] : timeline,
           reached_start: true,
         }],
       });
@@ -124,15 +235,17 @@ export async function runDesktopViewportBrowserConformance(
         <BrowserProductTheme>
           <CssBaseline />
           <SurfaceProvider>
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <App
-                  themeMode="light"
-                  onSetThemeMode={() => {}}
-                  surface="desktop"
-                />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+            <ProductAuthGate>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <App
+                    themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+                    onSetThemeMode={() => {}}
+                    surface="desktop"
+                  />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </ProductAuthGate>
           </SurfaceProvider>
         </BrowserProductTheme>,
       )
@@ -142,9 +255,13 @@ export async function runDesktopViewportBrowserConformance(
       i < 200 && !container.querySelector("[data-desktop-session-row]");
       i++
     ) await new Promise((r) => setTimeout(r, 25));
-    (container.querySelector("[data-desktop-session-row]") as
-      | HTMLElement
-      | null)?.click();
+    const select = (title: string): void => {
+      const row = [...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")]
+        .find((element) => element.textContent?.includes(title));
+      if (!row) throw new Error(`Missing session row: ${title}`);
+      row.click();
+    };
+    select(session.title ?? "");
     for (
       let i = 0;
       i < 200 &&
@@ -201,9 +318,8 @@ export async function runDesktopViewportBrowserConformance(
         throw new Error(`Title glyph clipped at ${scale}`);
       }
       results.push(`Active session glyph fits at ${scale}`);
-      const sidebar = container.querySelector<HTMLElement>(
-        "[data-desktop-session-row]",
-      )!;
+      const sidebar = [...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")]
+        .find((row) => row.textContent?.includes(session.title ?? ""))!;
       const badge = sidebar.querySelector<HTMLElement>(".MuiChip-root")!;
       const label = badge.querySelector(".MuiChip-label")!;
       const range = document.createRange();
@@ -218,6 +334,23 @@ export async function runDesktopViewportBrowserConformance(
       }
       results.push(`Machine badge text fits at ${scale}`);
     }
+    results.push(await verifyStreamingLinkLayout(scroller, (text) => {
+      FixtureSocket.current.publish({
+        type: "event",
+        envelope: {
+          ...timeline[0],
+          seq: ++seq,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        },
+      });
+    }));
+    results.push(...await verifyDetachedScroll(
+      scroller,
+      session.id,
+      () => select(otherSession.title ?? ""),
+      () => select(session.title ?? ""),
+      otherSession.id,
+    ));
     return results;
   } finally {
     if (!keepFixture) {

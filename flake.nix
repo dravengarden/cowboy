@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=8faf1c5137e737d96e580c66356446d53db82054";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=d58d1357f131ebd468994923f1bf3a9224100108";
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
@@ -529,7 +529,7 @@
         version = "0.1.0";
         src = web-build-src;
         workspaces = web-workspaces;
-        depsHash = "sha256-9XBxHIiqM5cAAjQE6rxCHEbgtCRMiiWHAHTsgajYOlE=";
+        depsHash = "sha256-LJsSHBirYoYBHdGc6vo692Kk7slXf4OgnHLF13pFoNY=";
       };
       cowboy-web-check = pkgs.stdenvNoCC.mkDerivation {
         pname = "cowboy-web-check";
@@ -770,7 +770,7 @@
           wrapProgram $out/bin/cowboy \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
           wrapProgram $out/bin/cowboy-machine \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
+            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 ]}
         '';
         meta = {
           description = "Stable Cowboy Machine host for detached ACP workers";

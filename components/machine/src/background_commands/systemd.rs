@@ -173,7 +173,10 @@ pub async fn start_unit(binary: &Path, unit: &str, spec_path: &Path) -> Result<S
     Ok(unit)
 }
 
-/// Query current runtime state of `cowboy-bg-<id>.service`.
+/// Query current runtime state of a transient `cowboy-bg-*` / `cowboy-wf-*` unit.
+/// Fails closed with `Err` whenever `systemctl --user show` exits non-zero or
+/// omits an explicit `ActiveState=` line, so user-bus outages or manager re-execs
+/// are never misinterpreted as `UnitState::Inactive`.
 pub async fn query_unit_state(unit: &str) -> Result<UnitState> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
@@ -191,21 +194,34 @@ pub async fn query_unit_state(unit: &str) -> Result<UnitState> {
     .await
     .context("timed out querying background-command unit")?
     .context("running systemctl --user show")?;
+    ensure!(
+        output.status.success(),
+        "systemctl --user show failed for {unit} (status={:?}): {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     let text = String::from_utf8_lossy(&output.stdout);
-    let mut active_state = "";
+    let mut active_state: Option<&str> = None;
     let mut result = "";
     for line in text.lines() {
         if let Some(val) = line.strip_prefix("ActiveState=") {
-            active_state = val.trim();
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                active_state = Some(trimmed);
+            }
         } else if let Some(val) = line.strip_prefix("Result=") {
             result = val.trim();
         }
     }
-    Ok(match active_state {
+    let Some(state) = active_state else {
+        anyhow::bail!("systemctl --user show for {unit} omitted ActiveState=");
+    };
+    Ok(match state {
         "active" | "activating" | "reloading" | "deactivating" => UnitState::Active,
         "failed" if result == "oom-kill" => UnitState::FailedOom,
         "failed" => UnitState::FailedOther,
-        _ => UnitState::Inactive,
+        "inactive" => UnitState::Inactive,
+        other => anyhow::bail!("unexpected ActiveState={other:?} for {unit}"),
     })
 }
 

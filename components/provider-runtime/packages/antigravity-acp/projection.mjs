@@ -9,7 +9,7 @@ import { posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inside } from "./facade.mjs";
 import { HomeReads, mapBounded } from "./facade-tools.mjs";
-import { UNAVAILABLE_SKILLS_NOTE } from "./presentation.mjs";
+import { UNAVAILABLE_SKILLS_NOTE, unavailableSkillsNote } from "./presentation.mjs";
 import { discoverSkills, skillsSection } from "./skills.mjs";
 
 export const PROJECTION_LIMITS = Object.freeze({
@@ -94,11 +94,16 @@ const ROUTING_TAIL = [
 
 export { UNAVAILABLE_SKILLS_NOTE };
 
-export function routingText({ urlFetchConfined = false } = {}) {
+export function routingText({ urlFetchConfined = false, workflowsEnabled = false } = {}) {
   return [
     ...routingHead({ urlFetchConfined }),
-    UNAVAILABLE_SKILLS_NOTE,
+    unavailableSkillsNote({ workflowsEnabled }),
     ROOT_DELEGATION,
+    ...(workflowsEnabled
+      ? [
+          "To run a multi-step Python workflow script (parallel/pipeline fan-out, structured agent outputs, or deterministic tool pipelines), use mcp_cowboy_RunWorkflow (and mcp_cowboy_StopWorkflow to cancel).",
+        ]
+      : []),
     ...ROUTING_TAIL,
   ].join("\n");
 }
@@ -264,13 +269,14 @@ export async function buildProjection(
   {
     routing,
     urlFetchConfined = false,
+    workflowsEnabled = false,
     onSkills,
     skills: listSkills = true,
     home: useHome = true,
     probe: cachedProbe,
   } = {},
 ) {
-  const effectiveRouting = routing ?? routingText({ urlFetchConfined });
+  const effectiveRouting = routing ?? routingText({ urlFetchConfined, workflowsEnabled });
   const info = facade.connection.info ?? {};
   if (info.platformOs !== "linux") throw new Error("The target OS differs from the runtime OS");
   if (!posix.isAbsolute(cwd) || !inside(facade.root, cwd)) {

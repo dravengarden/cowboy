@@ -741,6 +741,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
   const lastTopNonceRef = useRef({ sessionId, nonce: topNonce });
   useEffect(() => {
     if (!shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)) return;
+    refs.expandRecycledRowsRef.current(true);
     stick.current = false;
     setFollowingLive(false);
     setSticky(sessionId, false);

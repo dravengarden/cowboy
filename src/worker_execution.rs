@@ -83,6 +83,8 @@ pub struct Client {
     subagent_policy: OnceLock<crate::runtime_wire::SubagentLaunchPolicy>,
     /// Trusted Swarm worker launch policy for Stage 3 Cowboy-hosted Swarm workers.
     swarm_policy: OnceLock<crate::runtime_wire::SwarmLaunchPolicy>,
+    /// Trusted workflow child launch policy for Stage 4 Target-hosted workflows.
+    workflow_agent_policy: OnceLock<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
     /// Relays whose reply the unit is still owed (design L1c).
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
@@ -101,6 +103,13 @@ impl Client {
         let _ = self.swarm_policy.set(policy);
     }
 
+    pub fn set_workflow_agent_policy(
+        &self,
+        policy: crate::runtime_wire::WorkflowAgentLaunchPolicy,
+    ) {
+        let _ = self.workflow_agent_policy.set(policy);
+    }
+
     #[must_use]
     pub fn subagent_policy(&self) -> Option<&crate::runtime_wire::SubagentLaunchPolicy> {
         self.subagent_policy.get()
@@ -112,19 +121,29 @@ impl Client {
     }
 
     #[must_use]
+    pub fn workflow_agent_policy(&self) -> Option<&crate::runtime_wire::WorkflowAgentLaunchPolicy> {
+        self.workflow_agent_policy.get()
+    }
+
+    #[must_use]
     pub fn subagent_read_only(&self) -> bool {
         self.subagent_policy
             .get()
             .is_some_and(|policy| !policy.enable_write_tools)
     }
 
-    /// True when either a Stage 2 subagent or Stage 3 Swarm worker has
-    /// `enable_write_tools == false` and must be gated by `read_only_gate`.
+    /// True when a Stage 2 subagent, Stage 3 Swarm worker, or Stage 4 workflow
+    /// child agent has `enable_write_tools == false` and must be gated by
+    /// `read_only_gate`.
     #[must_use]
     pub fn read_only_enforced(&self) -> bool {
         self.subagent_read_only()
             || self
                 .swarm_policy
+                .get()
+                .is_some_and(|policy| !policy.enable_write_tools)
+            || self
+                .workflow_agent_policy
                 .get()
                 .is_some_and(|policy| !policy.enable_write_tools)
     }
@@ -158,6 +177,7 @@ impl Client {
             extensions: OnceLock::new(),
             subagent_policy: OnceLock::new(),
             swarm_policy: OnceLock::new(),
+            workflow_agent_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
         })
@@ -787,6 +807,18 @@ impl Endpoint {
                 "depth": policy.depth,
                 "read_only": !policy.enable_write_tools,
                 "allow_mcp": policy.enable_mcp_tools,
+            });
+        }
+        if let Some(policy) = client.workflow_agent_policy() {
+            descriptor_value["workflow_agent_policy"] = json!({
+                "workflow_id": policy.workflow_id,
+                "parent_session_id": policy.parent_session_id,
+                "agent_id": policy.agent_id,
+                "role": policy.role,
+                "type_name": policy.type_name,
+                "read_only": !policy.enable_write_tools,
+                "allow_mcp": policy.enable_mcp_tools,
+                "system_prompt": policy.system_prompt,
             });
         }
         // The Machine's file-buffer settings; absent on older Machines.

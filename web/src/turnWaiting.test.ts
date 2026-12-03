@@ -8,6 +8,7 @@ import {
   isTurnActivityUpdate,
   QUIET_BADGE_MIN,
   quietMinutes,
+  shouldPreviewAssistantLinks,
   shouldShowQuietBadge,
   WAITING_ELAPSED_VISIBLE_SECONDS,
   waitingActivityLabel,
@@ -112,6 +113,30 @@ test("thoughts and retained history respect canonical turn boundaries", () => {
   );
   assertEquals(isCurrentTurnStreamingItem(true, thought, []), true);
   assertEquals(isCurrentTurnStreamingItem(true, undefined, []), false);
+});
+
+test("the shown response can preview a link through a stale canonical turn end", () => {
+  const partial: Envelope[] = [{
+    kind: "update",
+    session_id: "s",
+    seq: 9,
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "[label](https://example.test/partial" },
+    },
+  }];
+  const reply = derive(partial).at(-1);
+  const ended: Envelope[] = [...partial, {
+    kind: "turn_end",
+    session_id: "s",
+    seq: 10,
+    stop_reason: "end_turn",
+  }];
+  assertEquals(shouldPreviewAssistantLinks(true, true, reply, partial, partial), true);
+  assertEquals(isCurrentTurnStreamingItem(false, reply, partial), false);
+  assertEquals(shouldPreviewAssistantLinks(true, false, reply, partial, ended), true);
+  assertEquals(shouldPreviewAssistantLinks(true, false, reply, ended, ended), false);
+  assertEquals(shouldPreviewAssistantLinks(false, true, reply, partial, partial), false);
 });
 
 test("mid-turn duplicate busy lifecycle does not strip streaming state from live thought or reply", () => {

@@ -3,6 +3,7 @@
 use super::{
     Arc, PathBuf, RemoteRuntime, Status, Supervisor, refuse_trashed, resolve_session_workspace,
 };
+use crate::workspace::{current_project_checkout, session_belongs_to_project};
 
 impl Supervisor {
     /// Validate a session's persisted cwd before any operation that may reuse a
@@ -176,5 +177,56 @@ impl Supervisor {
             runtime.stop(session_id);
         }
         Ok(had_worker)
+    }
+
+    /// Reconcile and recycle every session rooted in a Columbus project after
+    /// its checkout was replaced. This is the migration fence for the case
+    /// where the pathname stayed stable but a running worker still owns the old
+    /// directory inode. It preserves Cowboy and native agent session ids.
+    pub fn reconcile_project_sessions(
+        &self,
+        project: &str,
+        dry_run: bool,
+    ) -> Result<Vec<String>, String> {
+        let _lifecycle = self.lifecycle.lock();
+        let columbus = self.workspace_root.join("columbus");
+        current_project_checkout(&columbus, project).ok_or_else(|| {
+            format!(
+                "cannot reconcile Cowboy sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
+                columbus.display()
+            )
+        })?;
+        let sessions: Vec<_> = self
+            .hub
+            .session_list()
+            .into_iter()
+            .filter(|meta| {
+                session_belongs_to_project(&columbus, PathBuf::from(&meta.cwd).as_path(), project)
+            })
+            .collect();
+        let active: Vec<_> = sessions
+            .iter()
+            .filter(|meta| {
+                matches!(meta.status, Status::Busy | Status::Starting)
+                    || self.hub.session_has_in_flight_prompt(&meta.id)
+            })
+            .map(|meta| format!("{} ({:?})", meta.id, meta.status))
+            .collect();
+        if !active.is_empty() {
+            return Err(format!(
+                "cannot migrate Columbus project {project:?} while Cowboy sessions are active: {}. Wait for those turns to finish and retry the migration",
+                active.join(", ")
+            ));
+        }
+        let session_ids: Vec<_> = sessions.into_iter().map(|meta| meta.id).collect();
+        if dry_run {
+            return Ok(session_ids);
+        }
+
+        for session_id in &session_ids {
+            self.resolve_and_persist_cwd(session_id)?;
+            self.recycle_session_inner(session_id)?;
+        }
+        Ok(session_ids)
     }
 }

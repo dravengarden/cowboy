@@ -1275,6 +1275,7 @@ mod tests {
             native_fork: None,
             subagent_policy: None,
             swarm_policy: None,
+            workflow_agent_policy: None,
         });
         let runtime = super::super::RemoteRuntime::for_test(hub.clone(), vec![good_worker.clone()]);
         let cmd = CoreCommand::Prompt {
@@ -1877,6 +1878,7 @@ mod tests {
             native_fork: None,
             subagent_policy: None,
             swarm_policy: None,
+            workflow_agent_policy: None,
         });
         let rt_ev = super::super::RemoteRuntime::for_test(hub_ev.clone(), vec![good]);
         // Mismatched epoch sends Ready with hijacked native session ID -> MUST be rejected!
@@ -1967,6 +1969,7 @@ mod tests {
             native_fork: None,
             subagent_policy: None,
             swarm_policy: None,
+            workflow_agent_policy: None,
         });
 
         rt.project_trace_fixture(Frame::Snapshot {

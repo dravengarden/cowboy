@@ -2609,6 +2609,15 @@ impl SqliteStorage {
     pub(super) async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
         self.insert_session_idempotent(meta).await
     }
+
+    pub(super) async fn insert_session_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
+        self.insert_session_idempotent_with_enrollment(meta, enrollment)
+            .await
+    }
 }
 
 impl SqliteStorage {

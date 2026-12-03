@@ -101,6 +101,20 @@ pub const AUTOMATIONS_MAX_ARTIFACT_STORAGE_BYTES: Key<u64> = Key::new(
     "automations.max_artifact_storage_bytes_per_owner",
 );
 
+pub const EXPERIMENTS_ENABLED: Key<bool> = Key::new(Scope::Service, "experiments.enabled");
+pub const EXPERIMENTS_MAX_ACTIVE: Key<i64> =
+    Key::new(Scope::Service, "experiments.max_active_experiments");
+pub const EXPERIMENTS_AI_CONTROL_POLICY: Key<String> =
+    Key::new(Scope::Service, "experiments.ai_control_policy");
+pub const EXPERIMENTS_FACTS_RETENTION_DAYS: Key<i64> =
+    Key::new(Scope::Service, "experiments.facts_retention_days");
+pub const EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM: Key<i64> =
+    Key::new(Scope::Service, "experiments.hard_min_sessions_per_arm");
+pub const EXPERIMENTS_HARD_MIN_DAYS: Key<i64> =
+    Key::new(Scope::Service, "experiments.hard_min_days");
+pub const EXPERIMENTS_HARD_SRM_ALPHA: Key<String> =
+    Key::new(Scope::Service, "experiments.hard_srm_alpha");
+
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
         key: "memory.home_machines",
@@ -462,6 +476,55 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Bytes(256 << 20),
         reload: Reload::Live,
         doc: "Maximum total Automation run artifact bytes stored for one owner.",
+    },
+    Field {
+        key: "experiments.enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Enable session-open A/B experiment enrollment on the Controller.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.max_active_experiments",
+        kind: Kind::Integer { min: 0, max: 32 },
+        default: Value::Integer(8),
+        reload: Reload::Live,
+        doc: "Maximum concurrent running experiments allowed across all layers for one owner.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.ai_control_policy",
+        kind: Kind::Choice(&["read_only", "draft_and_pause"]),
+        default: Value::Choice("draft_and_pause"),
+        reload: Reload::Live,
+        doc: "AI control-plane authority over experiments: read_only permits reads only;\ndraft_and_pause also allows creating/updating drafts, proposing transitions,\ncreating debug sessions, and pausing active experiments. Live activations\nalways require explicit human operator approval.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.facts_retention_days",
+        kind: Kind::Integer { min: 1, max: 365 },
+        default: Value::Integer(90),
+        reload: Reload::Live,
+        doc: "Retention window in days for raw deduplicated experiment_mcp_call_facts rows.\nImmutable aggregate decision snapshots are retained independently.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_min_sessions_per_arm",
+        kind: Kind::Integer { min: 10, max: 1000 },
+        default: Value::Integer(20),
+        reload: Reload::Live,
+        doc: "Hard lower bound on randomized sessions per arm before decision_rule_insitu_v1\ncan emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_min_days",
+        kind: Kind::Integer { min: 1, max: 90 },
+        default: Value::Integer(3),
+        reload: Reload::Live,
+        doc: "Hard lower bound on experiment horizon days before decision_rule_insitu_v1\ncan emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_srm_alpha",
+        kind: Kind::Choice(&["0.0001", "0.0005", "0.001", "0.005", "0.01"]),
+        default: Value::Choice("0.001"),
+        reload: Reload::Live,
+        doc: "Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.\nOperator-only host setting; never editable via configuration.service_set.",
     },
 ];
 

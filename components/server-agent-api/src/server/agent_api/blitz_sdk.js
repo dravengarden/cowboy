@@ -6,6 +6,7 @@ const LIST_KEYS = {
   "calls.list": ["calls"],
   "commands.list": ["commands"],
   "subagents.list": ["subagents"],
+  "workflows.list": ["workflows"],
   "automations.list": ["automations"],
   "automations.runs": ["runs"],
   "automations.triage": ["items"],
@@ -201,6 +202,10 @@ export default function createSdk(rawCall) {
         status: none,
         models: none,
         read: query,
+      }),
+      workflows: namespace("workflows", {
+        list: none,
+        get: keyed("workflow_id", ["id"]),
       }),
       code: namespace("code", {
         search: (text, q) =>

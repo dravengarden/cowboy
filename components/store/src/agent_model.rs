@@ -97,6 +97,8 @@ pub const BG_COMMAND_NOTICE_PREFIX: &str = "bg-command-notice:";
 pub const SUBAGENT_NOTICE_PREFIX: &str = "subagent-notice:";
 /// Durable Cowboy-hosted Swarm wakeup notice prefix (`swarm-notice:<swarm_id>:<participant_id>:<wake_generation>`).
 pub const SWARM_NOTICE_PREFIX: &str = "swarm-notice:";
+/// Durable Target-hosted workflow completion notice prefix (`workflow-notice:<workflow_id>`).
+pub const WORKFLOW_NOTICE_PREFIX: &str = "workflow-notice:";
 
 /// Exhaustive classification of Controller-tracked durable completion notices.
 /// Using an enum ensures every notice-routing, recovery, and origin site
@@ -107,6 +109,7 @@ pub enum NoticeKind {
     BackgroundCommand,
     Subagent,
     Swarm,
+    Workflow,
 }
 
 impl NoticeKind {
@@ -120,6 +123,8 @@ impl NoticeKind {
             Some(Self::Subagent)
         } else if cmid.starts_with(SWARM_NOTICE_PREFIX) {
             Some(Self::Swarm)
+        } else if cmid.starts_with(WORKFLOW_NOTICE_PREFIX) {
+            Some(Self::Workflow)
         } else {
             None
         }
@@ -132,6 +137,7 @@ impl NoticeKind {
             Self::BackgroundCommand => BG_COMMAND_NOTICE_PREFIX,
             Self::Subagent => SUBAGENT_NOTICE_PREFIX,
             Self::Swarm => SWARM_NOTICE_PREFIX,
+            Self::Workflow => WORKFLOW_NOTICE_PREFIX,
         }
     }
 
@@ -142,6 +148,7 @@ impl NoticeKind {
             Self::BackgroundCommand => "bg-command-notice:%",
             Self::Subagent => "subagent-notice:%",
             Self::Swarm => "swarm-notice:%",
+            Self::Workflow => "workflow-notice:%",
         }
     }
 }

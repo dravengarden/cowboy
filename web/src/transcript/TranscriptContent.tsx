@@ -1,6 +1,6 @@
 import { Stop } from "@mui/icons-material";
 import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
-import type React from "react";
+import { memo, type ComponentProps } from "react";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import type { RenderItem } from "../derive";
@@ -13,10 +13,7 @@ import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
 import { CompactingWidget, ItemView, OptimisticUserBubble } from "../TranscriptItems";
-import {
-  shouldPaintTranscriptLifecycle,
-  transcriptRestoreCaption,
-} from "../transcriptLoadingPresentation";
+import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
 import { transcriptRowContainment } from "../transcriptMotion";
 import {
   type ConversationEmptyContext,
@@ -63,9 +60,9 @@ export interface TranscriptContentProps {
   pageFooter?: React.ReactNode;
   shortContentAtTop: boolean;
   optimisticMsgs: readonly PendingTranscriptMessage[];
-  optimisticCmids: ReadonlySet<string>;
   mountedItems: RenderItem[];
   streamingRowKey: string | null;
+  previewLinksRowKey: string | null;
   locatedToolKey: string | null;
   selectedToolKey: string | null;
   openTool: (key: string) => void;
@@ -236,6 +233,39 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
   );
 }
 
+// Growing the detached history in batches should only render the rows those
+// batches add. In particular, keep the existing row wrappers' styles stable.
+const TranscriptRow = memo(function TranscriptRow({
+  located,
+  ...view
+}: ComponentProps<typeof ItemView> & { located: boolean }): React.JSX.Element {
+  const { item, streaming, desktop } = view;
+  return (
+    <Box
+      data-key={item.key}
+      data-streaming-row={streaming ? "true" : undefined}
+      {...(desktop ? { "data-desktop-item": item.key, tabIndex: -1 } : {})}
+      sx={{
+        py: 0.625,
+        display: "flex",
+        flexDirection: "column",
+        // Growing rows and decoded images paint with the scroll flow so iOS
+        // does not reuse a stale row layer. See transcriptRowContainment.
+        contain: transcriptRowContainment(
+          Boolean(streaming) || isRunningTool(item),
+          item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
+          desktop,
+        ),
+        color: located ? "primary.main" : undefined,
+        animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
+        borderRadius: located ? 1 : undefined,
+      }}
+    >
+      <ItemView {...view} />
+    </Box>
+  );
+});
+
 function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element {
   const {
     sessionId,
@@ -245,9 +275,9 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     providerDigest,
     desktopNavigation,
     managesScrollHistory,
-    optimisticCmids,
     mountedItems,
     streamingRowKey,
+    previewLinksRowKey,
     locatedToolKey,
     selectedToolKey,
     openTool,
@@ -270,81 +300,31 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
       {mountedItems
         .slice()
         .reverse()
-        .filter(
-          (item) =>
-            // Provenance (forked/continued) lives in Session Settings;
-            // the conversation itself carries no branch mechanics.
-            item.kind !== "forked" &&
-            !(item.kind === "lifecycle" && !shouldPaintTranscriptLifecycle(item.status)) &&
-            !(
-              item.kind === "message" &&
-              item.role === "user" &&
-              item.cmid !== undefined &&
-              optimisticCmids.has(item.cmid)
-            ),
-        )
         .map((item) => (
-          <Box
+          <TranscriptRow
             key={item.key}
-            data-key={item.key}
-            data-streaming-row={item.key === streamingRowKey ? "true" : undefined}
-            {...(desktopNavigation
-              ? {
-                  "data-desktop-item": item.key,
-                  tabIndex: -1,
-                }
-              : {})}
-            sx={{
-              py: 0.625,
-              display: "flex",
-              flexDirection: "column",
-              // Settled text/tool rows stay independently painted so a
-              // streamed sibling cannot expose a stale layer. Lazy
-              // image rows keep layout containment only: iOS WebKit can
-              // otherwise retain an empty off-screen paint layer and
-              // hide the entire user bubble when it scrolls into view.
-              contain: transcriptRowContainment(
-                item.key === streamingRowKey || isRunningTool(item),
-                item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
-                desktopNavigation,
-              ),
-              color: locatedToolKey === item.key ? "primary.main" : undefined,
-              animation:
-                locatedToolKey === item.key ? `${toolLocateFlash} 1.4s ease-out` : undefined,
-              borderRadius: locatedToolKey === item.key ? 1 : undefined,
-              // Do not use content-visibility here. iOS WebKit can retain the
-              // intrinsic height but skip painting a row when it is inside a
-              // column-reverse scroller, leaving a large blank hole until the
-              // user scrolls. Correct transcript rendering is more important
-              // than avoiding paint for off-screen Markdown rows.
-            }}
-          >
-            <ItemView
-              item={item}
-              streaming={item.key === streamingRowKey}
-              sessionId={sessionId}
-              status={status}
-              provider={provider}
-              providerVersion={providerVersion}
-              providerDigest={providerDigest}
-              desktop={desktopNavigation}
-              selectedToolKey={selectedToolKey}
-              onOpenTool={openTool}
-              tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
-              stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
-              forkPoint={desktopForkPoints?.get(item.key)}
-            />
-          </Box>
+            item={item}
+            streaming={item.key === streamingRowKey}
+            previewLinks={item.key === previewLinksRowKey}
+            located={locatedToolKey === item.key}
+            sessionId={sessionId}
+            status={status}
+            provider={provider}
+            providerVersion={providerVersion}
+            providerDigest={providerDigest}
+            desktop={desktopNavigation}
+            selectedToolKey={selectedToolKey}
+            onOpenTool={openTool}
+            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
+            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
+            forkPoint={desktopForkPoints?.get(item.key)}
+          />
         ))}
       {recycledHeight > 0 && (
         <Box
           aria-hidden
           data-transcript-recycled-spacer
-          sx={{
-            height: recycledHeight,
-            flex: `0 0 ${recycledHeight}px`,
-            pointerEvents: "none",
-          }}
+          style={{ height: recycledHeight, flex: "0 0 auto", pointerEvents: "none" }}
         />
       )}
       {/* The conversation's true first row: where it came from. */}

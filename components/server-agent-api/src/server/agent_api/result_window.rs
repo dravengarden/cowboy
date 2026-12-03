@@ -72,7 +72,15 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
         serde_json::to_vec(candidate).is_ok_and(|bytes| bytes.len() <= RESULT_JSON_BUDGET_BYTES)
     };
 
+    let compact = args
+        .get("compact")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let candidate = build_candidate(max_take);
+    let mut candidate = candidate;
+    if compact {
+        compact_envelope(&mut candidate);
+    }
     if max_take <= 1 || fits(&candidate) {
         *result = candidate;
         return Ok(());
@@ -85,9 +93,15 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
     let mut hi = max_take - 1;
     let mut best = 1usize;
     let mut best_candidate = build_candidate(1);
+    if compact {
+        compact_envelope(&mut best_candidate);
+    }
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let cand = build_candidate(mid);
+        let mut cand = build_candidate(mid);
+        if compact {
+            compact_envelope(&mut cand);
+        }
         if fits(&cand) {
             best = mid;
             best_candidate = cand;
@@ -102,6 +116,18 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
     let _ = best;
     *result = best_candidate;
     Ok(())
+}
+
+/// Strip redundant verbose metadata from a `calls.result` object when
+/// `compact: true` is requested (or active under `v2_compact`), freeing
+/// additional bytes inside the 16 KiB `TextWindow` budget.
+fn compact_envelope(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut() {
+        obj.remove("raw_events");
+        obj.remove("diagnostics");
+        obj.remove("meta");
+        obj.remove("headers");
+    }
 }
 
 /// A schema result's `structured` is `JSON.parse` of the complete text, so a
