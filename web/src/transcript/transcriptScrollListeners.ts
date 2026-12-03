@@ -14,7 +14,6 @@ import {
 } from "../transcriptFollowIntent";
 import { markTranscriptScrollActivity } from "../transcriptRenderPacing";
 import {
-  columnReverseAwayDirection,
   columnReverseDistanceFromLatest,
   desktopTranscriptScrollSteps,
   pinTranscriptToLatest,
@@ -29,7 +28,7 @@ import {
   type ScrollCoreHelpers,
   type ScrollMutableState,
 } from "./transcriptScrollCore";
-import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 function createDirectManipulationHandlers(
   refs: TranscriptSharedRefs,
@@ -486,10 +485,9 @@ function createNavigationScrollHandlers(
     else if (action === "page-up") scrollAway(page);
     else if (action === "page-down") scrollTowardLatest(page);
     else if (action === "oldest") {
-      refs.expandRecycledRowsRef.current(true);
       markNativeScrollActive("desktop_nav");
       detach("desktop_nav");
-      el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "auto" });
+      requestTranscriptOldest(refs, "auto");
     } else if (action === "latest") followLatest();
     else if (action === "toggle-following") {
       if (stick.current && columnReverseDistanceFromLatest(el.scrollTop) <= 1) {

@@ -74,6 +74,13 @@ routinely breaks another.
   unchanged rows (`sessionIdentity.ts`, `SessionRowMemo`; time-relative row
   content keeps its own clock), and highlighted code keeps the cached
   renderer (`syntaxRenderer.ts`), never the library's per-token default.
+- For monitored interaction entry points, follow the [frontend performance
+  monitor contract](../docs/client-opentelemetry.md#frontend-performance-monitor)
+  and verify the affected Mobile and Desktop flows.
+- In a PR or commit review checklist, name the operation and browser fixture
+  for a changed monitored entry point. If measurement adds no signal for the
+  change, record the reason. A new operation must pass the contract check for
+  the registry, docs table, Controller admission, report and browser fixture.
 - Desktop keyboard, leader, label, modal or Draft-page changes must pass
   `just desktop-browser-gate` (pinned Firefox and Chromium in both themes, then
   trusted-input acceptance with screenshots on hawk Chrome). Exit code 3 means

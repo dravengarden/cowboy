@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=d58d1357f131ebd468994923f1bf3a9224100108";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=79fe332ee0dad9bac8b0b4b2bdfb44e65edbeb42";
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
@@ -569,6 +569,9 @@
         test "${service-worker-generation}" -gt 2108
         sed -i -E 's/^const VERSION = "cowboy-v[0-9]+";$/const VERSION = "cowboy-v${service-worker-generation}";/' "$out/sw.js"
         grep -qx 'const VERSION = "cowboy-v${service-worker-generation}";' "$out/sw.js"
+        substituteInPlace "$out/index.html" --replace-fail \
+          'name="cowboy-web-build" content="development"' \
+          'name="cowboy-web-build" content="cowboy-v${service-worker-generation}"'
       '';
 
       # This host's pinned Nixpkgs still has the first fetchCargoVendor
@@ -974,12 +977,29 @@
           touch "$out"
         '';
 
+      frontend-performance-report-src = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./tools/frontend-performance-report.ts
+          ./tools/frontend-performance-delivery.ts
+          ./tools/lib/command.ts
+          ./web/src/services/performanceMonitor.ts
+        ];
+      };
       cowboy-controller-release =
         pkgs.runCommand "cowboy-controller-release" { } ''
           test -e ${cowboy-structure-check}
           mkdir -p "$out/bin" "$out/etc/cowboy-release"
           ln -s ${cowboy}/bin/cowboy "$out/bin/cowboy"
           ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
+          mkdir -p "$out/libexec"
+          ${bun}/bin/bun build ${frontend-performance-report-src}/tools/frontend-performance-report.ts \
+            --target=bun --outfile="$out/libexec/frontend-performance-report.js"
+          cat >"$out/bin/cowboy-frontend-performance-report" <<EOF
+          #!${pkgs.runtimeShell}
+          exec ${bun}/bin/bun "$out/libexec/frontend-performance-report.js" --cowboy "$out/bin/cowboy" "\$@"
+          EOF
+          chmod +x "$out/bin/cowboy-frontend-performance-report"
           cat >"$out/etc/cowboy-release/source.json" <<'EOF'
           ${builtins.toJSON (release-source "controller" false)}
           EOF

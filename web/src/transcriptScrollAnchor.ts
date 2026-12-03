@@ -120,6 +120,10 @@ export function columnReverseDistanceFromLatest(
   return Math.max(0, scrollTop * awayDirection);
 }
 
+export function scrollTranscriptToOldest(el: HTMLElement, behavior: ScrollBehavior): void {
+  el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior });
+}
+
 export function columnReverseAwayDirection(el: HTMLElement): 1 | -1 {
   if (el.scrollTop > 0.5) return 1;
   if (el.scrollTop < -0.5) return -1;

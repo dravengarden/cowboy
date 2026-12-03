@@ -6,6 +6,7 @@ const outDir = process.argv[2];
 const suite = process.argv[3] ?? "idb";
 if (
   suite !== "desktop-viewport" &&
+  suite !== "mobile-session-switch" &&
   suite !== "desktop-perf" &&
   suite !== "idb" &&
   suite !== "idb-outbox" &&
@@ -70,6 +71,7 @@ await build({
   define: {
     "process.env.NODE_ENV": JSON.stringify(
       suite === "desktop-viewport" ||
+        suite === "mobile-session-switch" ||
         suite === "provider-ui" ||
         suite === "provider-management" ||
         suite === "plugin-lifecycle" ||
@@ -147,6 +149,7 @@ await build({
     // CodeMirror's language loaders otherwise extract shared static chunks.
     // Keep the isolated runner's one served/hashed artifact, not an open file server.
     ...(suite === "desktop-viewport" ||
+    suite === "mobile-session-switch" ||
     suite === "desktop-perf" ||
     suite === "review-diff" ||
     suite === "review-document-refresh" ||
@@ -194,7 +197,7 @@ await build({
                     ? "../web/src/bootSnapshotBrowserConformance.ts"
                     : suite === "client-update"
                       ? "../web/src/clientUpdateBrowserFixture.tsx"
-                      : suite === "desktop-viewport"
+                      : suite === "desktop-viewport" || suite === "mobile-session-switch"
                         ? "../web/src/desktopViewportBrowserConformance.tsx"
                         : suite === "desktop-perf"
                           ? "../web/src/desktopPerfBrowserFixture.tsx"

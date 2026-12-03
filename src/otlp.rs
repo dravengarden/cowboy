@@ -23,6 +23,10 @@ mod controller {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fmt::Write as _;
 
+    mod frontend_performance;
+    #[cfg(test)]
+    pub(crate) use frontend_performance::BOUNDS as PERFORMANCE_TEST_BOUNDS;
+
     pub fn now_nanos() -> u64 {
         chrono::Utc::now()
             .timestamp_nanos_opt()
@@ -70,6 +74,7 @@ mod controller {
         .to_owned();
         let surface = match value_text(attrs, "cowboy.surface") {
             Some("mobile") => "mobile",
+            Some("tablet") => "tablet",
             Some("desktop") => "desktop",
             _ => "other",
         }
@@ -190,21 +195,112 @@ mod controller {
         *attrs = result;
     }
 
+    pub const SESSION_SWITCH_DURATION: &str = "cowboy.client.performance.session_switch.duration";
+    pub const TRANSCRIPT_SCROLLBACK_DURATION: &str =
+        "cowboy.client.performance.transcript_scrollback.duration";
+
+    fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
+        match instrument {
+            SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "end"]),
+            TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
+            "cowboy.client.performance.prompt_input.duration" => {
+                Some(&["typing_frame", "ime_frame", "end"])
+            }
+            "cowboy.client.performance.prompt_long_input.duration" => {
+                Some(&["event_timing", "end"])
+            }
+            "cowboy.client.performance.transcript_stream.duration" => Some(&[
+                "peak_long_animation_frame",
+                "peak_attributed_script",
+                "peak_webkit_frame_gap",
+                "end",
+            ]),
+            _ => None,
+        }
+    }
+
+    fn sanitize_histogram(
+        point: &mut metrics::HistogramDataPoint,
+        now: u64,
+        platform: &str,
+        surface: &str,
+        owner: &str,
+        instrument: &str,
+    ) -> Result<()> {
+        let performance = performance_milestones(instrument);
+        let valid_bounds =
+            if performance.is_some() && value_text(&point.attributes, "engine").is_some() {
+                point.explicit_bounds == frontend_performance::BOUNDS
+                    && point.bucket_counts.len() == frontend_performance::BOUNDS.len() + 1
+                    && point
+                        .bucket_counts
+                        .iter()
+                        .try_fold(0u64, |count, bucket| count.checked_add(*bucket))
+                        == Some(point.count)
+            } else {
+                crate::metrics_egress::valid_client_histogram(point)
+            };
+        ensure!(
+            point.count <= 1_000_000_000 && valid_bounds,
+            "invalid histogram bounds, buckets, or count"
+        );
+        ensure!(
+            point
+                .sum
+                .is_some_and(|n| n.is_finite() && (0.0..=1e12).contains(&n)),
+            "invalid histogram sum"
+        );
+        ensure!(
+            [point.min, point.max]
+                .into_iter()
+                .flatten()
+                .all(|n| n.is_finite() && (0.0..=1800.0).contains(&n)),
+            "invalid histogram extrema"
+        );
+        ensure!(
+            !matches!((point.min, point.max), (Some(min), Some(max)) if min > max),
+            "reversed histogram extrema"
+        );
+        ensure!(
+            point.time_unix_nano >= point.start_time_unix_nano,
+            "invalid metric interval"
+        );
+        point.time_unix_nano = time(point.time_unix_nano, now);
+        point.start_time_unix_nano =
+            time(point.start_time_unix_nano, now).min(point.time_unix_nano);
+        point.exemplars.clear();
+        point.flags = 0;
+        if let Some(milestones) = performance {
+            frontend_performance::sanitize(
+                point,
+                platform,
+                surface,
+                owner,
+                milestones,
+                instrument == SESSION_SWITCH_DURATION,
+            )?;
+        } else {
+            finite_metric_attributes(&mut point.attributes, platform, surface);
+        }
+        Ok(())
+    }
+
     /// Closed instruments prevent unbounded state even for an authenticated client.
     fn instrument(metric: &metrics::Metric) -> Result<bool> {
         let counter = matches!(
             metric.name.as_str(),
             "cowboy.client.websocket.reconnects" | "cowboy.client.long_tasks"
         );
-        let histogram = matches!(
-            metric.name.as_str(),
-            "cowboy.client.websocket.connect.duration"
-                | "cowboy.client.websocket.reconnect.duration"
-                | "cowboy.client.long_task.duration"
-                | "cowboy.client.navigation.duration"
-                | "cowboy.client.command.duration"
-                | "cowboy.client.first_output.duration"
-        );
+        let histogram = performance_milestones(&metric.name).is_some()
+            || matches!(
+                metric.name.as_str(),
+                "cowboy.client.websocket.connect.duration"
+                    | "cowboy.client.websocket.reconnect.duration"
+                    | "cowboy.client.long_task.duration"
+                    | "cowboy.client.navigation.duration"
+                    | "cowboy.client.command.duration"
+                    | "cowboy.client.first_output.duration"
+            );
         ensure!(
             (counter && metric.unit == "{event}") || (histogram && metric.unit == "s"),
             "unknown OTLP instrument or unit"
@@ -216,6 +312,8 @@ mod controller {
     pub trait RequestControllerExt {
         fn sanitize(&mut self, principal: &str) -> Result<()>;
         fn records(&self) -> String;
+        fn local_only(&self) -> Result<bool>;
+        fn allows_desktop_performance(&self) -> bool;
     }
 
     impl RequestControllerExt for Request {
@@ -393,44 +491,9 @@ mod controller {
                                             "client histograms must be delta"
                                         );
                                         for p in &mut v.data_points {
-                                            ensure!(
-                                                p.count <= 1_000_000_000
-                                                    && crate::metrics_egress::valid_client_histogram(p),
-                                                "invalid histogram bounds, buckets, or count"
-                                            );
-                                            ensure!(
-                                                p.sum
-                                                    .is_some_and(|n| n.is_finite()
-                                                        && (0.0..=1e12).contains(&n)),
-                                                "invalid histogram sum"
-                                            );
-                                            ensure!(
-                                                [p.min, p.max]
-                                                    .into_iter()
-                                                    .flatten()
-                                                    .all(|n| n.is_finite()
-                                                        && (0.0..=1800.0).contains(&n)),
-                                                "invalid histogram extrema"
-                                            );
-                                            ensure!(
-                                                !matches!((p.min, p.max), (Some(min), Some(max)) if min > max),
-                                                "reversed histogram extrema"
-                                            );
-                                            ensure!(
-                                                p.time_unix_nano >= p.start_time_unix_nano,
-                                                "invalid metric interval"
-                                            );
-                                            p.time_unix_nano = time(p.time_unix_nano, now);
-                                            p.start_time_unix_nano =
-                                                time(p.start_time_unix_nano, now)
-                                                    .min(p.time_unix_nano);
-                                            p.exemplars.clear();
-                                            p.flags = 0;
-                                            finite_metric_attributes(
-                                                &mut p.attributes,
-                                                &platform,
-                                                &surface,
-                                            );
+                                            sanitize_histogram(
+                                                p, now, &platform, &surface, &owner, &m.name,
+                                            )?;
                                         }
                                     }
                                     _ => anyhow::bail!("unsupported client metric aggregation"),
@@ -441,6 +504,51 @@ mod controller {
                 }
             }
             Ok(())
+        }
+
+        /// The disposition is derived from the closed instrument registry.
+        /// Reject mixed requests so a local instrument cannot ride an exportable batch.
+        fn local_only(&self) -> Result<bool> {
+            let Self::Metrics(request) = self else {
+                return Ok(false);
+            };
+            let mut instruments = request
+                .resource_metrics
+                .iter()
+                .flat_map(|resource| &resource.scope_metrics)
+                .flat_map(|scope| &scope.metrics);
+            let Some(first) = instruments.next() else {
+                return Ok(false);
+            };
+            let local = performance_milestones(&first.name).is_some();
+            ensure!(
+                instruments.all(|metric| performance_milestones(&metric.name).is_some() == local),
+                "local-only and exportable OTLP instruments must be submitted separately"
+            );
+            Ok(local)
+        }
+
+        fn allows_desktop_performance(&self) -> bool {
+            let Self::Metrics(request) = self else {
+                return false;
+            };
+            let mut metrics = request
+                .resource_metrics
+                .iter()
+                .flat_map(|resource| &resource.scope_metrics)
+                .flat_map(|scope| &scope.metrics);
+            let Some(metric) = metrics.next() else {
+                return false;
+            };
+            let Some(metric::Data::Histogram(histogram)) = &metric.data else {
+                return false;
+            };
+            metrics.next().is_none()
+                && !histogram.data_points.is_empty()
+                && histogram
+                    .data_points
+                    .iter()
+                    .all(frontend_performance::allows_desktop_blink)
         }
 
         fn records(&self) -> String {
@@ -668,7 +776,11 @@ mod controller {
 }
 
 #[cfg(feature = "full")]
-pub use controller::{Aggregator, RequestControllerExt};
+pub use controller::{
+    Aggregator, RequestControllerExt, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,
+};
+#[cfg(all(test, feature = "full"))]
+pub(crate) use controller::{PERFORMANCE_TEST_BOUNDS, text as test_otlp_text};
 
 #[cfg(feature = "full")]
 pub fn runtime_span(owner: &str, record: &crate::runtime_trace::SpanRecord) -> Request {

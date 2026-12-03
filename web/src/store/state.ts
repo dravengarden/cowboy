@@ -573,6 +573,13 @@ export function subscribe(listener: () => void): () => void {
 
 export function readPresentedDrafts(sessionId: string): readonly QueuedMessage[] { return rt.presentedState.drafts.get(sessionId) ?? []; }
 
+export function readPresentedTranscriptStatus(sessionId: string) {
+  return {
+    hydrated: rt.presentedState.hydrated.has(sessionId),
+    source: rt.presentedState.transcriptSources.get(sessionId)?.source,
+  };
+}
+
 export function useStore(): State {
   return useSyncExternalStore(subscribe, () => rt.presentedState);
 }

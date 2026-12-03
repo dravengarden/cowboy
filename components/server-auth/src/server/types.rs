@@ -155,6 +155,7 @@ impl Drop for ActiveCapacityChannel {
 
 #[derive(Clone)]
 pub struct ProductAuthState {
+    pub service_config: cowboy::config::Handle,
     pub hub: Hub,
     pub store: Option<Store>,
     pub rate_limits: Arc<crate::product_auth::AuthRateLimiter>,

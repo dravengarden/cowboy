@@ -1,3 +1,4 @@
+import { Box } from "@mui/material";
 import { LineageEmptyContinuation } from "./InlineAncestorTranscript";
 import { PreparingConversation } from "./PreparingConversation";
 import { useConversationEmptyMode } from "./useTranscriptAuxStore";
@@ -63,4 +64,37 @@ export function ConversationEmptyState(props: {
     return <PreparingConversation sessionId={sessionId} location={location} />;
   }
   return <ConversationEmptyView {...props} emptyMode={emptyMode} />;
+}
+
+export function TranscriptViewportRestoreMask({ padding, provider, providerVersion, providerDigest }: {
+  padding: number;
+  provider: string;
+  providerVersion?: string | undefined;
+  providerDigest?: string | undefined;
+}): React.JSX.Element {
+  return (
+    <Box
+      data-transcript-viewport-restore
+      role="status"
+      aria-live="polite"
+      aria-label="Restoring conversation position"
+      sx={{
+        position: "absolute",
+        inset: 0,
+        zIndex: 1,
+        overflow: "hidden",
+        px: `${padding}px`,
+        py: 2,
+        bgcolor: "background.default",
+        pointerEvents: "none",
+      }}
+    >
+      <TranscriptSkeleton
+        desktop
+        provider={provider}
+        providerVersion={providerVersion}
+        providerDigest={providerDigest}
+      />
+    </Box>
+  );
 }

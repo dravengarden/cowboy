@@ -1,5 +1,6 @@
 import {
   type Attributes,
+  type Histogram,
   type Context,
   ROOT_CONTEXT,
   SpanKind,
@@ -105,6 +106,14 @@ function labels(input: Record<string, string>): Attributes {
       [key, value],
     ) => [key, allowed[key]?.includes(value) ? value : "other"]),
   );
+}
+
+function durationRecorder(durations: Record<Duration, Histogram>, stopped: () => boolean) {
+  return (name: Duration, milliseconds: number, dimensions: Record<string, string> = {}): void => {
+    if (!stopped() && Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 1_800_000) {
+      durations[name].record(milliseconds / 1000, labels(dimensions));
+    }
+  };
 }
 
 /** Explicit, instance-owned providers; no global context/DOM/console patches,
@@ -266,16 +275,7 @@ export function createClientOtel(
   const tracer = tracerProvider.getTracer("cowboy.web", "1");
   const propagator = new W3CTraceContextPropagator();
   const spans = new Map<ClientSpan, number>();
-  const duration = (
-    name: Duration,
-    milliseconds: number,
-    dimensions: Record<string, string> = {},
-  ) => {
-    if (
-      !stopped && Number.isFinite(milliseconds) && milliseconds >= 0 &&
-      milliseconds <= 1_800_000
-    ) durations[name].record(milliseconds / 1000, labels(dimensions));
-  };
+  const duration = durationRecorder(durations, () => stopped);
   return {
     transport,
     duration,

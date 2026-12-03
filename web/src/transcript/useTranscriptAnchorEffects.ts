@@ -18,6 +18,7 @@ import {
   pinTranscriptToLatest,
   restoreFreezeAnchor,
   revealLocatedTranscriptRow,
+  scrollTranscriptToOldest,
   shouldTriggerSessionNonce,
 } from "../transcriptScrollAnchor";
 import { trackAnchorRestore, transcriptScrollTracker } from "../transcriptScrollTelemetry";
@@ -34,7 +35,7 @@ import {
   getTranscriptViewport,
   saveTranscriptViewport,
 } from "../transcriptViewportStore";
-import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export function useTranscriptLocateAndReveal(args: {
   sessionId: string;
@@ -124,14 +125,13 @@ export function useTranscriptLocateAndReveal(args: {
     let attempts = 0;
     const seek = (before: number): void => {
       const key = lastRowBefore(revealKeysRef.current, before);
-      const mounted =
-        key !== undefined && parentRef.current?.querySelector(`[data-key="${CSS.escape(key)}"]`);
-      if (key !== undefined && mounted) {
+      // locateTool detaches and opens the window before it seeks the DOM row.
+      if (key !== undefined) {
         locateTool(key);
         return;
       }
       if (attempts++ >= 80) return;
-      if (key === undefined && !pagingRef.current?.reachedStart) {
+      if (!pagingRef.current?.reachedStart) {
         void loadOlder(sessionId);
       }
       timer = setTimeout(() => seek(before), 100);
@@ -365,7 +365,10 @@ export function useTranscriptViewportRestore(args: {
       return undefined;
     }
     const mode = managesScrollHistory ? "history" : "page";
-    const saved = getTranscriptViewport(sessionId, mode);
+    const initial = refs.initialHistory;
+    const saved = mode === "history" && initial?.sessionId === sessionId
+      ? initial.viewport
+      : getTranscriptViewport(sessionId, mode);
     const canRestore = canRestoreTranscriptViewport(saved, mode, pageId ?? null);
     const restoreDetached = canRestore && !saved.following && saved.anchorKey !== null;
     const restoreOffset = canRestore && !saved.following;
@@ -685,6 +688,13 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     cancelHistoryRelease,
   } = refs;
   useLayoutEffect(() => {
+    const behavior = refs.pendingOldestRef.current;
+    const el = parentRef.current;
+    if (behavior === null || windowLive || !el) return;
+    refs.pendingOldestRef.current = null;
+    if (!stick.current) scrollTranscriptToOldest(el, behavior);
+  }, [windowLive]);
+  useLayoutEffect(() => {
     const el = parentRef.current;
     if (!el) return;
     if (stick.current) {
@@ -741,14 +751,11 @@ export function useTranscriptDetachedAndNonceEffects(args: {
   const lastTopNonceRef = useRef({ sessionId, nonce: topNonce });
   useEffect(() => {
     if (!shouldTriggerSessionNonce(lastTopNonceRef.current, sessionId, topNonce)) return;
-    refs.expandRecycledRowsRef.current(true);
     stick.current = false;
     setFollowingLive(false);
     setSticky(sessionId, false);
     freezeRef.current.key = null;
     cancelHistoryRelease();
-    const el = parentRef.current;
-    if (el)
-      el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "smooth" });
+    requestTranscriptOldest(refs, "smooth");
   }, [sessionId, topNonce]);
 }

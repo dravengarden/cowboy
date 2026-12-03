@@ -12,11 +12,13 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
+import { ProductAuthGate } from "./auth/ProductAuthGate";
+import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
+import { rememberLiveFrontendPerformancePolicy } from "./frontendPerformancePolicy";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { SurfaceProvider } from "./surface/SurfaceProfile";
+import { SurfaceScope, type SurfaceProfile } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
-import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import {
   loadProviderCatalog,
@@ -27,6 +29,14 @@ import { newFromFetch, newFromMachine, openNewFrom } from "./desktopPerfNewFrom"
 
 const SESSIONS = 250;
 const BUSY = 8;
+// Headless Chrome may report no fine pointer, which selects the touch editor.
+const desktopProfile: SurfaceProfile = {
+  kind: "desktop",
+  input: "keyboard-pointer",
+  touchCapable: false,
+  finePointer: true,
+  hover: true,
+};
 
 const delay = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -126,6 +136,11 @@ interface PerfApi {
   churn(ms: number, everyMs: number): Promise<number>;
   /** Activate `count` different session rows one after another. */
   switchSessions(count: number): Promise<number[]>;
+  setPilot(enabled: boolean): void;
+  checkCapture(): void;
+  uploads(): number;
+  observeUploadInstruments(): void;
+  uploadInstruments(): string[];
   /** Open Replace or fork (the Sessions `f` action) `count` times. */
   openNewFrom(count: number): Promise<{ openMs: number; menuMs: number }[]>;
   measure<T>(
@@ -156,7 +171,78 @@ function idleHawkSessions(sessions: readonly SessionMeta[], count: number): stri
   return Array.from({ length: count }, (_, i) => sessions[BUSY + 20 + 2 * i]!.id);
 }
 
-export async function runDesktopPerfFixture(): Promise<string[]> {
+function sessionRows(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")];
+}
+
+function hasTranscript(container: HTMLElement, sessionId: string): boolean {
+  return container.querySelector(
+    `[data-desktop-transcript-scroller][data-transcript-session="${CSS.escape(sessionId)}"] [data-key]`,
+  ) !== null;
+}
+
+async function switchSessions(container: HTMLElement, count: number): Promise<number[]> {
+  const timings: number[] = [];
+  const targets = sessionRows(container)
+    .filter((row) => row.getAttribute("data-desktop-current") !== "true")
+    .slice(0, count)
+    .map((row) => row.getAttribute("data-desktop-item")!);
+  if (targets.length !== count) throw new Error("not enough sessions to switch");
+  for (const id of targets) {
+    const target = sessionRows(container).find((row) => row.getAttribute("data-desktop-item") === id);
+    if (!target) throw new Error(`missing session row: ${id}`);
+    const began = performance.now();
+    target.click();
+    await until(() => hasTranscript(container, id), `transcript for ${id}`);
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    );
+    timings.push(performance.now() - began);
+    await delay(200);
+  }
+  return timings;
+}
+
+function fixtureCapturePolicy() {
+  let pilot = false;
+  let pilotUploads = 0;
+  let inspectUploads = false;
+  const instruments = new Set<string>();
+  let checkCapture: (() => void) | undefined;
+  const scheduleCheck = (check: () => void): (() => void) => {
+    checkCapture = check;
+    return () => { if (checkCapture === check) checkCapture = undefined; };
+  };
+  const fixtureStatus = () => ({
+    setup_required: false,
+    registration: { enabled: false, mode: "disabled", accepts_registration: false } as const,
+    providers: [],
+    host_plugins: [],
+    me: { account: "Performance fixture", user_id: "perf-fixture", role: "owner" as const },
+    frontend_performance_scope: pilot ? "desktop-blink" as const : "off" as const,
+  });
+  return {
+    fixtureStatus,
+    scheduleCheck,
+    uploads: () => pilotUploads,
+    upload(body?: BodyInit | null) {
+      pilotUploads++;
+      if (!inspectUploads || !(body instanceof Uint8Array)) return;
+      const wire = new TextDecoder().decode(body);
+      const metric = /cowboy\.client\.performance\.[a-z_]+\.duration/.exec(wire);
+      if (metric) instruments.add(metric[0]);
+    },
+    observeUploadInstruments() { inspectUploads = true; },
+    uploadInstruments: () => [...instruments].sort(),
+    checkCapture: () => checkCapture?.(),
+    setPilot(enabled: boolean) {
+      pilot = enabled;
+      flushSync(() => { rememberLiveFrontendPerformancePolicy(fixtureStatus()); });
+    },
+  };
+}
+
+async function loadFixtureBootstraps(): Promise<Record<string, unknown[]>> {
   let realBootstraps: Record<string, unknown[]> = {};
   try {
     const response = await fetch("/perf-data.json");
@@ -168,6 +254,11 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   } catch {
     // Synthetic data only.
   }
+  return realBootstraps;
+}
+
+export async function runDesktopPerfFixture(): Promise<string[]> {
+  const realBootstraps = await loadFixtureBootstraps();
   const realIds = Object.keys(realBootstraps);
   const now = Date.now();
   const sessions: SessionMeta[] = Array.from({ length: SESSIONS }, (_, i) => {
@@ -235,15 +326,22 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     }
   }
   globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket;
-  bindProductSyncPrincipal("perf-fixture");
   localStorage.setItem("cowboy:active", sessions[0]!.id);
   const originalFetch = globalThis.fetch;
   const fetchCounts = new Map<string, number>();
+  const capture = fixtureCapturePolicy();
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input instanceof Request ? input.url : input);
     const url = new URL(path, location.href);
     if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
     fetchCounts.set(url.pathname, (fetchCounts.get(url.pathname) ?? 0) + 1);
+    if (url.pathname === "/api/auth/status") {
+      return Response.json(capture.fixtureStatus());
+    }
+    if (url.pathname === "/api/telemetry/v1/metrics" && init?.priority === "low") {
+      capture.upload(init.body);
+      return originalFetch(input, init);
+    }
     if (url.pathname === "/api/sync/dataset") {
       return Response.json({
         schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -285,6 +383,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   resetProviderCatalog();
   await loadProviderCatalog();
 
+  document.documentElement.style.setProperty("--cowboy-desktop-size-unit", "1rem");
   const container = document.createElement("div");
   container.style.cssText = "height:100vh;width:100vw;overflow:hidden";
   document.body.append(container);
@@ -293,32 +392,31 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     root.render(
       <BrowserProductTheme>
         <CssBaseline />
-        <SurfaceProvider>
-          <DesktopWorkspaceProvider>
-            <DesktopCommandProvider>
-              <App
-                themeMode={localStorage.getItem("cowboy-theme-mode") === "dark"
-                  ? "dark"
-                  : "light"}
-                onSetThemeMode={() => {}}
-                surface="desktop"
-              />
-            </DesktopCommandProvider>
-          </DesktopWorkspaceProvider>
-        </SurfaceProvider>
+        <SurfaceScope profile={desktopProfile}>
+          <ProductAuthGate>
+            <FrontendPerformancePilot surface="desktop" scheduleCheck={capture.scheduleCheck}>
+              <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <App
+                  themeMode={localStorage.getItem("cowboy-theme-mode") === "dark"
+                    ? "dark"
+                    : "light"}
+                  onSetThemeMode={() => {}}
+                  surface="desktop"
+                />
+              </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </FrontendPerformancePilot>
+          </ProductAuthGate>
+        </SurfaceScope>
       </BrowserProductTheme>,
     )
   );
-  const rows = () => [
-    ...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]"),
-  ];
-  const transcriptRows = () =>
-    container.querySelectorAll("[data-desktop-transcript-scroller] [data-key]")
-      .length;
   const ready = (async () => {
-    await until(() => rows().length > 0, "session rows");
-    rows()[0]!.click();
-    await until(() => transcriptRows() > 0, "transcript rows");
+    await until(() => sessionRows(container).length > 0, "session rows");
+    const first = sessionRows(container)[0]!;
+    first.click();
+    await until(() => hasTranscript(container, first.getAttribute("data-desktop-item")!), "transcript rows");
   })();
   await ready;
 
@@ -359,7 +457,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   const stream: PerfApi["stream"] = async (ms, opts = {}) => {
     const chunkMs = opts.chunkMs ?? 30;
     const churnMs = opts.churnMs ?? 1000;
-    const opened = localStorage.getItem("cowboy:active") ?? sessions[0]!.id;
+    const opened = container.querySelector<HTMLElement>("[data-desktop-transcript-scroller][data-transcript-session]")
+      ?.dataset.transcriptSession ?? sessions[0]!.id;
     const socket = FixtureSocket.current;
     const words = PROSE.split(/(?<= )/);
     const end = performance.now() + ms;
@@ -429,22 +528,6 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     }
   };
 
-  const switchSessions: PerfApi["switchSessions"] = async (count) => {
-    const timings: number[] = [];
-    for (let i = 1; i <= count; i++) {
-      const target = rows()[i % rows().length]!;
-      const began = performance.now();
-      target.click();
-      await new Promise((resolve) =>
-        requestAnimationFrame(() => setTimeout(resolve, 0))
-      );
-      await until(() => transcriptRows() > 0, "switched transcript");
-      timings.push(performance.now() - began);
-      await delay(200);
-    }
-    return timings;
-  };
-
   const churn: PerfApi["churn"] = async (ms, everyMs) => {
     const end = performance.now() + ms;
     let broadcasts = 0;
@@ -473,7 +556,12 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     sessions,
     stream,
     churn,
-    switchSessions,
+    switchSessions: (count) => switchSessions(container, count),
+    setPilot: capture.setPilot,
+    checkCapture: capture.checkCapture,
+    uploads: capture.uploads,
+    observeUploadInstruments: capture.observeUploadInstruments,
+    uploadInstruments: capture.uploadInstruments,
     openNewFrom: (count) => openNewFrom(idleHawkSessions(sessions, count), sessions, until),
     measure,
   };

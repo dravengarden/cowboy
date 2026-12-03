@@ -7,6 +7,7 @@ import {
   captureDeviceAuthorizationFromLocation,
   DeviceAuthorizationRoute,
 } from "./auth/DeviceAuthorizationPage";
+import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
 import { BootSkeleton } from "./BootSkeleton";
 import { rememberBootSurface } from "./bootSnapshot";
 import { SurfaceProvider, useSurfaceProfile } from "./surface/SurfaceProfile";
@@ -120,7 +121,9 @@ function Root(): React.JSX.Element {
       <AppErrorBoundary>
         <ProductAuthGate>
           <DeviceAuthorizationRoute active={deviceAuthorizationActive}>
-            <Suspense fallback={<BootSkeleton />}>{subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}</Suspense>
+            <FrontendPerformancePilot surface={surface.kind}>
+              <Suspense fallback={<BootSkeleton />}>{subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}</Suspense>
+            </FrontendPerformancePilot>
             <DocumentNotifications mobile={!desktop} />
             <UndoHistoryHost />
             <SessionActionWaitDialog />

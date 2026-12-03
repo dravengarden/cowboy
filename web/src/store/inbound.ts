@@ -306,7 +306,7 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       }
       if (env.kind === "update") {
         if (env.update.sessionUpdate === "user_message_chunk") telemetryOperations.userEcho(env.session_id, env.cmid);
-        if (env.update.sessionUpdate === "agent_message_chunk") telemetryOperations.firstOutput(env.session_id);
+        if (env.update.sessionUpdate === "agent_message_chunk") telemetryOperations.firstOutput(env.session_id, env.session_id === rt.openedSessionId);
         if (isTurnActivityUpdate(env.update.sessionUpdate)) {
           markSessionTurnActivity(env.session_id);
         }

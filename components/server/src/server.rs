@@ -11,6 +11,36 @@ use tower_http::trace::TraceLayer;
 
 use cowboy_server_agent_api::server::agent_api;
 
+fn start_frontend_performance_store(
+    data_dir: &std::path::Path,
+) -> Option<crate::logs::SqliteStore> {
+    crate::logs::SqliteStore::open_with_policy(
+        data_dir.join("frontend-performance"),
+        true,
+        crate::logs::storage::Policy {
+            retain_seconds: 30 * 86_400,
+            segment_bytes: 1024 * 1024,
+            max_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        },
+    )
+    .inspect_err(|error| tracing::warn!(%error, "local frontend performance store unavailable"))
+    .ok()
+}
+
+fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
+    match crate::ui_logs::UiLogWriter::start(
+        data_dir.join("ui-logs"),
+        crate::ui_logs::UiLogPolicy::default(),
+    ) {
+        Ok(writer) => writer,
+        Err(error) => {
+            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
+            crate::ui_logs::UiLogWriter::disabled()
+        }
+    }
+}
+
 /// Start the HTTP/WebSocket server and the agent supervisor.
 pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if args.check_startup_admission {
@@ -214,18 +244,10 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             )?,
         },
         Some(log_directory),
+        start_frontend_performance_store(&args.data_dir),
     );
     let telemetry_shutdown = observability.clone();
-    let ui_logs = match crate::ui_logs::UiLogWriter::start(
-        args.data_dir.join("ui-logs"),
-        crate::ui_logs::UiLogPolicy::default(),
-    ) {
-        Ok(writer) => writer,
-        Err(error) => {
-            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
-            crate::ui_logs::UiLogWriter::disabled()
-        }
-    };
+    let ui_logs = start_ui_logs(&args.data_dir);
     let ui_logs_shutdown = ui_logs.clone();
 
     // Background dispatcher: the Hub owns each session's send-queue but can't
@@ -370,6 +392,7 @@ async fn serve_axum(
     }
     let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
     let auth_state = ProductAuthState {
+        service_config: state.service_config.clone(),
         hub: state.hub.clone(),
         store: state.store.clone(),
         rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),

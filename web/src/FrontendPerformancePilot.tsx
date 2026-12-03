@@ -1,0 +1,49 @@
+import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useProductAuth } from "./auth/ProductAuthGate";
+import {
+  disableFrontendPerformancePilot,
+  frontendPerformanceAllowed,
+  frontendPerformanceIdentity,
+  frontendPerformancePilotUser,
+  subscribeFrontendPerformancePilot,
+} from "./frontendPerformancePolicy";
+import { startPerformanceCapture } from "./performanceCapture";
+import { ServicesProvider } from "./services/context";
+import { createPerformanceMonitor } from "./services/performanceMonitor";
+import type { PerformanceSurface } from "./services/performanceMonitor";
+
+export function FrontendPerformancePilot({
+  surface,
+  children,
+  scheduleCheck,
+}: {
+  surface: PerformanceSurface;
+  children: ReactNode;
+  scheduleCheck?: (check: () => void) => () => void;
+}): React.JSX.Element {
+  const { me } = useProductAuth();
+  const pilotUser = useSyncExternalStore(subscribeFrontendPerformancePilot, frontendPerformancePilotUser);
+  const identity = useMemo(() => frontendPerformanceIdentity(navigator.userAgent, navigator.maxTouchPoints), []);
+  const enabled = pilotUser !== null && pilotUser === me.user_id &&
+    frontendPerformanceAllowed(surface, identity) &&
+    typeof requestIdleCallback === "function" && typeof cancelIdleCallback === "function";
+  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser]);
+  useEffect(() => {
+    if (!monitor) return undefined;
+    const capture = startPerformanceCapture({
+      monitor,
+      surface,
+      ...identity,
+      ...(scheduleCheck && { scheduleCheck }),
+      onRefused: disableFrontendPerformancePilot,
+    });
+    globalThis.addEventListener("cowboy:product-sign-out", disableFrontendPerformancePilot);
+    return () => {
+      capture.stop();
+      globalThis.removeEventListener("cowboy:product-sign-out", disableFrontendPerformancePilot);
+    };
+  }, [monitor, surface, identity, scheduleCheck]);
+  // Keep the provider mounted across live flag changes so the app does not
+  // remount or lose focused editor state during a policy refresh.
+  return <ServicesProvider services={monitor ? { performanceMonitor: monitor } : {}}>{children}</ServicesProvider>;
+}

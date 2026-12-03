@@ -1877,6 +1877,7 @@ impl Store {
         dispatch_storage!(self, runtime_incidents(limit))
     }
 
+    /// Fetch one page plus a lookahead row so callers can determine whether to emit a cursor.
     pub async fn diagnostic_logs(
         &self,
         filter: &DiagnosticLogFilter,
