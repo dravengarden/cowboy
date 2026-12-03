@@ -359,23 +359,24 @@ composer) and Discard. `rejected` rows show the server reason and the
 actions that fit it (see the conflict catalog).
 
 **Outgoing.** A prompt the Hub has accepted but not yet handed to the agent
-stays in the conversation. While no turn runs, the queue is neither paused
-nor held for an edit and no new agent is staged, the head of the session
-queue (Owner-written, not a wrap-up or scheduled row) is exactly what the Hub
-sends next, so the transcript shows those rows as outgoing user bubbles and
-the Queue panel leaves them out. The bubble names what delivery waits for,
-most specific first: the session's Machine reconnecting or updating (the
-browser's own `Live` says nothing about the Controller↔Machine link), the
-Hub's resource admission, the agent starting, then "Sending…". Cancel moves
-the row to drafts with its text and attachments (`queued_to_draft`); it never
-deletes. A row that leaves the queue for the agent stays until its echo is
-presented, for at most 8 s, so the queue patch and the echo cannot blink the
-prompt out between them. A composer send to such a session joins them at the
-transcript tail instead of opening the delivery picker. Once a turn runs or
-the queue is paused, the same rows return to the Queue panel, whose Send now
-says it waits for a disconnected Machine instead of bouncing off the Hub.
-This is presentation over the same server rows: ordering, durability and
-deduplication are unchanged.
+stays visible in the conversation. When the Hub will send the head of the
+queue by itself (the agent is running or starting, or dispatch is deferred on
+resource admission or a reconnecting Machine) and the queue is neither paused
+nor held for an edit and no new agent is staged, the transcript mirrors those
+rows (Owner-written, with a client id, not wrap-up or scheduled) as outgoing
+user bubbles. The bubble names what delivery waits for, most specific first:
+the session's Machine reconnecting or updating (the browser's own `Live` says
+nothing about the Controller↔Machine link), the Hub's resource admission, the
+agent starting, then "Sending…". While the row is still queued, Cancel moves
+it to drafts with its text and attachments (`queued_to_draft`); it never
+deletes. A row that leaves the queue for the agent stays, without Cancel,
+until its echo is in the presented timeline, for at most 8 s; a row requeued
+under a new id is matched by client id and never shown twice. A stopped agent
+with no such wait is not mirrored: its rows need an explicit Send now. The
+Queue panel keeps every row and all its controls (order, clear, edit, send
+now), and its Send now names a disconnected Machine it will wait for. This is
+presentation over the same server rows: placement, ordering, durability,
+recovery and deduplication are unchanged.
 
 A transcript prompt whose acknowledgement or stall deadline ends without a
 Hub refusal is not left in the transcript as a red row. Its fate is unknown

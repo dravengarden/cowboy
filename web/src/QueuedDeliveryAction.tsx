@@ -72,24 +72,9 @@ export function QueuedDeliveryAction({
       });
   };
 
-  const primary = dispatchable && machineWait !== null ? (
-    // The Hub refuses a send-now while the session's Machine is away; say so
-    // instead of a click that only bounces back with a toast.
-    <Tooltip title={`${machineWait} · it stays queued`}>
-      <span>
-        <IconButton
-          data-desktop-item-action="default"
-          size="small"
-          color="primary"
-          aria-label="send now (waiting for Machine)"
-          disabled
-        >
-          <Send fontSize="small" />
-        </IconButton>
-      </span>
-    </Tooltip>
-  ) : dispatchable ? (
-    <Tooltip title="Send now">
+  const primary = dispatchable ? (
+    // A disconnected Machine still records the explicit send; it runs on reconnect.
+    <Tooltip title={machineWait === null ? "Send now" : `Send when it reconnects · ${machineWait}`}>
       <NetworkIconButton
         data-desktop-item-action="default"
         size="small"

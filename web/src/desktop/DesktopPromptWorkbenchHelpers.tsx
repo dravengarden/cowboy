@@ -22,7 +22,6 @@ import { ConfirmSheet } from "../Sheet";
 import type { QueuedMessage } from "../store/types";
 import { confirmedPending, notify, waitForPendingEdit } from "./useDesktopStoreControllers";
 import { useRemoteQueueEditing } from "../queueEditingHold";
-import { usePanelQueue } from "../useOutgoingQueue";
 import { recoverPendingEditId } from "../pendingEditStore";
 import { setActiveVimOwner } from "../vimModeStore";
 import { useConfirmedQueueEditHold } from "../queueEditingHold";
@@ -91,20 +90,18 @@ export function DesktopPendingPanels({
   onNewDraft: () => void;
 }): React.JSX.Element | null {
   const remoteEditing = useRemoteQueueEditing(sessionId);
-  // Outgoing rows are shown in the conversation, not twice.
-  const panelQueue = usePanelQueue(sessionId, queue);
-  if (panelQueue.length === 0 && drafts.length === 0 && !emptyDraftOpen) return null;
+  if (queue.length === 0 && drafts.length === 0 && !emptyDraftOpen) return null;
   const queueAutoDrainHeld = activeBuffer.kind === "queued" ||
     Boolean(remoteEditing && queue.some((m) => m.id === remoteEditing));
   return (
     <Box data-composer-stack-slot="pending" sx={{ flexShrink: 0, minHeight: 0 }}>
-      {panelQueue.length > 0 && (
+      {queue.length > 0 && (
         <PendingPanel
           desktop
           keyboardOpen={false}
           kind="queued"
           sessionId={sessionId}
-          items={panelQueue}
+          items={[...queue]}
           status={status}
           nextAgentContext={nextAgentContext}
           commands={commands}

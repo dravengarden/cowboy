@@ -19,7 +19,6 @@ import type { QueuedMessage } from "../store/types";
 import { unscheduleDraft } from "./useComposerStoreController";
 import { TurnStatusOverlay } from "../TurnStatusOverlay";
 import type { ComposerEditorHandle } from "./PlatformComposerEditor";
-import { usePanelQueue } from "../useOutgoingQueue";
 
 const DesktopApprovalCommands = lazy(async () => {
   const module = await import("../desktop/DesktopApprovalCommands");
@@ -339,8 +338,6 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
     otherSessions,
     surfaces,
   } = props;
-  // Outgoing rows are shown in the conversation, not twice.
-  const panelQueue = usePanelQueue(sessionId, queue);
   return (
     <>
       {scheduleTarget !== null && (
@@ -360,7 +357,7 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
       {/* Queue and drafts stay a stacked pair of headers. Exclusive
           disclosure means only one body is open, so each panel can own its
           own inner scroller instead of a shared outer scrollbar. */}
-      {(panelQueue.length > 0 || draftList.length > 0) && !desktop && (
+      {(queue.length > 0 || draftList.length > 0) && !desktop && (
         <Box
           data-composer-stack-slot="pending"
           data-mobile-input-context="pending"
@@ -377,13 +374,13 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
         >
           {/* Queued prompts: while the agent is busy, messages stack here and
               drain one per turn-end. */}
-          {panelQueue.length > 0 && (
+          {queue.length > 0 && (
             <PendingPanel
               desktop={false}
               keyboardOpen={mobileKeyboardPresentationOpen}
               kind="queued"
               sessionId={sessionId}
-              items={panelQueue}
+              items={queue}
               status={status}
               nextAgentContext={nextAgentContext}
               commands={(): AvailableCommand[] => availableCommands}

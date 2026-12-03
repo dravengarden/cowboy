@@ -6,8 +6,7 @@ import { shouldUseTranscriptDelivery } from "../durableDelivery.ts";
 import { destinationForPrompt } from "../localFirstDelivery.ts";
 import { revealPendingArrival } from "../pendingPanelState";
 import { type Delivery } from "../protocol";
-import { outgoingQueueRows } from "../outgoingDelivery";
-import { getQueueEditHoldId, getRemoteQueueEditing, setQueueEditHold } from "../queueEditingHold";
+import { setQueueEditHold } from "../queueEditingHold";
 import { type QueuedSendArgs, queuedSendTarget } from "../queueMutators.ts";
 import { SessionActionCancelled, sessionActionSnapshot } from "../sessionActionWait";
 import { ContextNavigationNotice, loadSessionContext, requireCurrentAgentContext, sendWithContext, stagedNextAgent } from "../sessionContext";
@@ -131,18 +130,10 @@ export async function submitPrompt(
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
   const sess = rt.state.sessions.find((s) => s.id === sessionId);
-  // Starting is dispatchable for placement: the Hub queues the prompt until
-  // the agent runs, and the transcript shows it as outgoing meanwhile.
   const dispatchable = sess !== undefined
     && !sess.paused
-    && ["running", "starting", "exited", "crashed", "interrupted"].includes(sess.status);
-  // Rows the transcript already shows as outgoing do not push a new prompt
-  // into the Queue panel; it joins them at the tail of the conversation.
-  const queue = rt.state.queues.get(sessionId) ?? [];
-  const queueEmpty = queue.length === 0 || outgoingQueueRows(sess, queue, {
-    held: getQueueEditHoldId(sessionId) !== null || getRemoteQueueEditing(sessionId) !== null,
-    agentSwitchPending: false,
-  }).length === queue.length;
+    && ["running", "exited", "crashed", "interrupted"].includes(sess.status);
+  const queueEmpty = (rt.state.queues.get(sessionId)?.length ?? 0) === 0;
   if (shouldUseTranscriptDelivery(dispatchable, queueEmpty)) {
     return optimisticMessage(sessionId, trimmed, attachments, "composer", cmid);
   }

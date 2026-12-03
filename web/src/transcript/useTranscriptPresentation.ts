@@ -139,15 +139,19 @@ function useOptimisticTranscriptMessages(
     lingeringOptimisticRef.current = { sessionId, messages: merged };
     return merged;
   }, [pendingMessages, presentedTimeline, timeline, sessionId, visibleItemKeys, liveTail]);
-  // Server-queued prompts the Hub sends next stay here as outgoing messages
-  // instead of moving to the Queue panel (docs/offline-first-sync.md).
-  const outgoing = useOutgoingTranscriptRows(sessionId);
+  // Server-queued prompts the Hub sends next are mirrored here as outgoing
+  // messages naming their wait; the Queue panel keeps them too
+  // (docs/offline-first-sync.md).
+  const outgoing = useOutgoingTranscriptRows(sessionId, presentedTimeline);
   const transcriptMsgs = useMemo((): readonly PendingTranscriptMessage[] => {
     if (outgoing.rows.length === 0) return optimisticMsgs;
     const local = new Set(optimisticMsgs.flatMap((message) => (message.cmid === undefined ? [] : [message.cmid])));
     const rows = outgoing.rows
-      .filter((row) => row.cmid === undefined || !local.has(row.cmid))
-      .map((row): PendingTranscriptMessage => ({ ...row, outgoing: outgoing.wait }));
+      .filter(({ row }) => row.cmid === undefined || !local.has(row.cmid))
+      .map(({ row, departed }): PendingTranscriptMessage => ({
+        ...row,
+        outgoing: departed ? { label: "Sending…", tone: "progress", departed } : { ...outgoing.wait, departed },
+      }));
     return rows.length === 0 ? optimisticMsgs : [...rows, ...optimisticMsgs];
   }, [optimisticMsgs, outgoing]);
   const optimisticCmids = useMemo(() => {

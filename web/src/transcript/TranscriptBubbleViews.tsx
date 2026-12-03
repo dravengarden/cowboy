@@ -436,6 +436,7 @@ export function OptimisticUserBubble({
           queuedId={message.id}
           label={outgoing.label}
           waiting={outgoing.tone === "waiting"}
+          cancellable={!outgoing.departed}
         />
       )}
       {syncing && (
@@ -499,18 +500,21 @@ export function OptimisticUserBubble({
 }
 
 // A server-queued prompt the Hub sends next. It says what delivery waits for
-// (Machine, resources, agent start) and can be cancelled back to drafts with
-// its text and attachments; nothing is lost and nothing is sent twice.
+// (Machine, resources, agent start) and, while still queued, can be cancelled
+// back to drafts with its text and attachments. Once the Hub took it, only
+// its echo is awaited and there is nothing left to cancel.
 function OutgoingDeliveryLine({
   sessionId,
   queuedId,
   label,
   waiting,
+  cancellable,
 }: {
   sessionId: string;
   queuedId: string;
   label: string;
   waiting: boolean;
+  cancellable: boolean;
 }): React.JSX.Element {
   const tone = waiting ? "warning.main" : "text.secondary";
   return (
@@ -525,7 +529,7 @@ function OutgoingDeliveryLine({
           {label}
         </Typography>
       </Stack>
-      <Tooltip title="Cancel and keep it in Drafts">
+      {cancellable && (<Tooltip title="Cancel and keep it in Drafts">
         <IconButton
           size="small"
           data-desktop-transcript-stop="action"
@@ -536,7 +540,7 @@ function OutgoingDeliveryLine({
         >
           <Undo fontSize="small" />
         </IconButton>
-      </Tooltip>
+      </Tooltip>)}
     </Stack>
   );
 }

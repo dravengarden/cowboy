@@ -8,7 +8,7 @@ import {
   outgoingWait,
   retainDepartedOutgoing,
 } from "./outgoingDelivery";
-import type { MachineSummary } from "./protocol";
+import type { Envelope, MachineSummary } from "./protocol";
 import { useQueueEditHoldStatus, useRemoteQueueEditing } from "./queueEditingHold";
 import { promptEchoReadyToReplaceOptimistic } from "./sendImagePreviews";
 import { pendingAgentSwitch } from "./sessionContext";
@@ -17,67 +17,39 @@ import { useStoreSelector } from "./store";
 import type { QueuedMessage } from "./store/types";
 
 const EMPTY_ROWS: readonly QueuedMessage[] = [];
-const EMPTY_COMPOSER_QUEUE: QueuedMessage[] = [];
 const EMPTY_MACHINES: readonly MachineSummary[] = [];
 
-/** Ids of the queue rows the transcript presents as outgoing; the Queue panel
- *  leaves them out so one prompt has one place. */
-export function useOutgoingQueueIds(sessionId: string): ReadonlySet<string> {
-  const rows = useOutgoingQueueRows(sessionId);
-  return useMemo(() => new Set(rows.map((row) => row.id)), [rows]);
-}
-
-/** The Queue panel's rows: the session queue minus the outgoing rows the
- *  transcript already shows. */
-export function usePanelQueue<T extends QueuedMessage>(sessionId: string, queue: readonly T[]): T[] {
-  const outgoing = useOutgoingQueueIds(sessionId);
-  return useMemo(
-    () => (outgoing.size === 0 ? [...queue] : queue.filter((row) => !outgoing.has(row.id))),
-    [outgoing, queue],
-  );
-}
-
-/** The Composer's queue and its panel rows. Outgoing rows (shown in the
- *  conversation) do not turn Send into the delivery picker. */
-export function useComposerQueues(sessionId: string): { queue: QueuedMessage[]; panelQueue: QueuedMessage[] } {
-  const queue = useStoreSelector((snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_COMPOSER_QUEUE);
-  const panelQueue = usePanelQueue(sessionId, queue);
-  return { queue, panelQueue };
-}
-
-function useSessionQueue(sessionId: string): readonly QueuedMessage[] {
-  return useStoreSelector((snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_ROWS);
-}
-
-function useOutgoingQueueRows(sessionId: string): QueuedMessage[] {
-  const session = useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
-  const queue = useSessionQueue(sessionId);
-  const localHold = useQueueEditHoldStatus(sessionId);
-  const remoteEditing = useRemoteQueueEditing(sessionId);
-  const agentSwitchPending = pendingAgentSwitch(useAnnouncedSessionContext(sessionId)) !== undefined;
-  return useMemo(
-    () => outgoingQueueRows(session, queue, {
-      held: localHold !== "none" || remoteEditing !== null,
-      agentSwitchPending,
-    }),
-    [session, queue, localHold, remoteEditing, agentSwitchPending],
-  );
+export interface OutgoingTranscriptRow {
+  row: QueuedMessage;
+  /** Left the queue for the agent; waiting only for its echo, no longer cancellable. */
+  departed: boolean;
 }
 
 export interface OutgoingTranscriptRows {
-  rows: readonly QueuedMessage[];
+  rows: readonly OutgoingTranscriptRow[];
   wait: OutgoingWait;
 }
 
-/** Outgoing rows for the transcript tail, including rows that just left the
+/** Outgoing mirrors for the transcript tail, including rows that just left the
  *  queue for the agent and whose echo the presented timeline does not hold yet. */
-export function useOutgoingTranscriptRows(sessionId: string): OutgoingTranscriptRows {
-  const current = useOutgoingQueueRows(sessionId);
-  const queue = useSessionQueue(sessionId);
+export function useOutgoingTranscriptRows(
+  sessionId: string,
+  presentedTimeline: readonly Envelope[],
+): OutgoingTranscriptRows {
   const session = useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
-  const machines = useStoreSelector((snapshot) => snapshot.machines ?? EMPTY_MACHINES);
+  const queue = useStoreSelector((snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_ROWS);
   const drafts = useStoreSelector((snapshot) => snapshot.drafts.get(sessionId) ?? EMPTY_ROWS);
-  const timeline = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId));
+  const machines = useStoreSelector((snapshot) => snapshot.machines ?? EMPTY_MACHINES);
+  const localHold = useQueueEditHoldStatus(sessionId);
+  const remoteEditing = useRemoteQueueEditing(sessionId);
+  const agentSwitchPending = pendingAgentSwitch(useAnnouncedSessionContext(sessionId)) !== undefined;
+  const current = useMemo(
+    () => outgoingQueueRows(session, queue, machines, {
+      held: localHold !== "none" || remoteEditing !== null,
+      agentSwitchPending,
+    }),
+    [session, queue, machines, localHold, remoteEditing, agentSwitchPending],
+  );
   const previousRef = useRef<{ sessionId: string; rows: readonly QueuedMessage[]; lingering: LingeringOutgoing[] }>({
     sessionId,
     rows: EMPTY_ROWS,
@@ -88,18 +60,20 @@ export function useOutgoingTranscriptRows(sessionId: string): OutgoingTranscript
     const previous = previousRef.current.sessionId === sessionId
       ? previousRef.current
       : { rows: EMPTY_ROWS, lingering: [] };
+    // The handoff uses the timeline the transcript actually paints, so a
+    // frozen presentation never drops the bubble before its echo appears.
     const next = retainDepartedOutgoing(
       previous.rows,
       previous.lingering,
       queue,
       drafts,
-      (row) => promptEchoReadyToReplaceOptimistic(row, timeline ?? []),
+      (row) => promptEchoReadyToReplaceOptimistic(row, presentedTimeline),
       Date.now(),
     );
     previousRef.current = { sessionId, rows: current, lingering: next };
     return next;
     // `expiry` re-evaluates the grace window without any store change.
-  }, [sessionId, current, queue, drafts, timeline, expiry]);
+  }, [sessionId, current, queue, drafts, presentedTimeline, expiry]);
   useEffect(() => {
     if (lingering.length === 0) return undefined;
     const oldest = Math.min(...lingering.map((item) => item.leftAt));
@@ -110,7 +84,10 @@ export function useOutgoingTranscriptRows(sessionId: string): OutgoingTranscript
     return () => globalThis.clearTimeout(timer);
   }, [lingering]);
   const rows = useMemo(
-    () => (lingering.length === 0 ? current : [...lingering.map((item) => item.row), ...current]),
+    (): OutgoingTranscriptRow[] => [
+      ...lingering.map((item) => ({ row: item.row, departed: true })),
+      ...current.map((row) => ({ row, departed: false })),
+    ],
     [current, lingering],
   );
   const wait = useMemo(() => outgoingWait(session, machines), [session, machines]);

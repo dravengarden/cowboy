@@ -18,7 +18,7 @@ Drop-When: Cowboy's worker reads ACP prompt_suggestions_update and codex-acp pub
 Tests: src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f611e1315a 100644
+index aa6063c5c8f26f22567d0392691ec3f1adca97e3..ef3630077122ed2ef0f0a90d5d1db4fd7d6478ed 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -210,6 +210,12 @@ import {
@@ -53,7 +53,7 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f6
                  default:
                      throw RequestError.invalidParams();
              }
-@@ -3074,6 +3085,24 @@ export class CodexAcpServer {
+@@ -3074,6 +3085,27 @@ export class CodexAcpServer {
          sessionState.fastModeEnabled = value === FAST_MODE_ON;
      }
  
@@ -70,15 +70,18 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f6
 +        if (!enabled) await sessionState.promptSuggestions?.clear();
 +    }
 +
-+    /** Only Cowboy's opt-in offers the switch; AIR keeps upstream's options unchanged. */
-+    private promptSuggestionsSwitchable(sessionState: SessionState): boolean {
-+        return sessionState.promptSuggestions !== undefined && cowboyPromptSuggestions();
++    /**
++     * Cowboy's opt-in always offers the switch, even when upstream's kill switch left no generator, so a persisted
++     * preference never fails Cowboy's configuration fence. AIR keeps upstream's option list unchanged.
++     */
++    private promptSuggestionsSwitchable(_sessionState: SessionState): boolean {
++        return cowboyPromptSuggestions();
 +    }
 +
      private stringConfigValue(params: acp.SetSessionConfigOptionRequest): string {
          if (typeof params.value !== "string") {
              throw RequestError.invalidParams();
-@@ -3531,6 +3560,9 @@ export class CodexAcpServer {
+@@ -3531,6 +3563,9 @@ export class CodexAcpServer {
              ),
              createCollaborationModeConfigOption(sessionState.collaborationMode),
          );
@@ -88,7 +91,7 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f6
          return configOptions;
      }
  
-@@ -4214,7 +4246,9 @@ export class CodexAcpServer {
+@@ -4214,7 +4249,9 @@ export class CodexAcpServer {
      }
  
      private createPromptSuggestions(sessionState: SessionState): PromptSuggestionGenerator | undefined {
@@ -99,7 +102,7 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f6
          return new PromptSuggestionGenerator(
              this.codexAcpClient.appServerClient,
              async text => {
-@@ -5637,7 +5671,7 @@ export class CodexAcpServer {
+@@ -5637,7 +5674,7 @@ export class CodexAcpServer {
              }
  
              // Same fire-and-forget rule: a predicted follow-up comes after the answer, never before it. No prediction in plan mode or after a turn that did not complete.
@@ -110,10 +113,10 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..f6bdfb9b8b2a79d24335ec4587db27f6
              // never happened from the client's view, so it must not leave a title behind either.
 diff --git a/src/CowboyPromptSuggestions.ts b/src/CowboyPromptSuggestions.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1e9c9c035914c5e41a79ab6c8a5c45f68d0146b
+index 0000000000000000000000000000000000000000..b474302d651d939b6cff48c0aa300c56c4bcc6d6
 --- /dev/null
 +++ b/src/CowboyPromptSuggestions.ts
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,47 @@
 +import type {SessionConfigOption} from "@agentclientprotocol/sdk/unstable";
 +import {managedProfileActive} from "./CowboyManagedProfile";
 +
@@ -152,19 +155,21 @@ index 0000000000000000000000000000000000000000..f1e9c9c035914c5e41a79ab6c8a5c45f
 +    };
 +}
 +
-+/** Accepts the select values and a boolean, like the fast mode option. */
++/**
++ * Accepts only the advertised select values. A boolean would be reported back as `on`/`off`, which a client
++ * confirming its exact write would read as a mismatch.
++ */
 +export function promptSuggestionsConfigValue(value: unknown): boolean | undefined {
-+    if (typeof value === "boolean") return value;
 +    if (value === PROMPT_SUGGESTIONS_ON) return true;
 +    if (value === PROMPT_SUGGESTIONS_OFF) return false;
 +    return undefined;
 +}
 diff --git a/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts b/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d7c5dc380f9f71cf7a9931f39ea5edece4fab8b
+index 0000000000000000000000000000000000000000..fa45c22e01c36683421e4f3a525043acea5ff2b1
 --- /dev/null
 +++ b/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,205 @@
 +import {afterEach, describe, expect, it, vi} from "vitest";
 +import {
 +    connectSession,
@@ -332,6 +337,33 @@ index 0000000000000000000000000000000000000000..4d7c5dc380f9f71cf7a9931f39ea5ede
 +        await runTurn(client, 2, "Commit it", "Committed.");
 +        await vi.waitFor(() => expect(sampleParams).toHaveLength(2));
 +        expect(sampleParams[1]).toMatchObject({expectedTurnId: "turn-3"});
++    });
++
++    it("accepts only the advertised values", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "1");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        await expect(client.request("session/set_config_option", {
++            sessionId: "thread-1",
++            configId: PROMPT_SUGGESTIONS_CONFIG_ID,
++            value: false,
++        })).rejects.toThrow();
++        expect(suggestionOption(client)?.currentValue ?? "on").toBe("on");
++    });
++
++    it("keeps the switch under the opt-in when upstream's kill switch leaves no generator", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "1");
++        vi.stubEnv("CODEX_ACP_PROMPT_SUGGESTIONS", "false");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        const off = await setSuggestions(client, "off");
++        expect(off.configOptions.find((option: {id: string}) => option.id === PROMPT_SUGGESTIONS_CONFIG_ID))
++            .toMatchObject({currentValue: "off"});
++        await runTurn(client, 0, "Fix the bug", "Fixed the bug.");
++        await settle();
++        expect(sampleParams).toEqual([]);
 +    });
 +
 +    it("offers no switch and refuses one where it never predicts", async () => {

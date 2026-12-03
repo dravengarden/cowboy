@@ -1,6 +1,7 @@
 /** Real Transcript, Composer and store over an isolated transport: a prompt the
- *  Hub holds while the session's Machine reconnects stays in the conversation
- *  as an outgoing message that names the wait and can be cancelled to Drafts. */
+ *  Hub holds while the session's Machine reconnects is mirrored in the
+ *  conversation as an outgoing message that names the wait, stays in the Queue
+ *  panel, and can be cancelled to Drafts until the Hub takes it. */
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Box, CssBaseline } from "@mui/material";
@@ -191,7 +192,7 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       container.textContent?.includes("Waiting for Machine ovh to reconnect"),
       "outgoing bubble names the disconnected Machine",
     );
-    check(queuePanel() === null, "the Queue panel does not show the same prompt twice");
+    check(queuePanel() !== null, "the Queue panel keeps the row and its controls");
 
     socket!.publish({ type: "machines", revision: 2, machines: [machine(true)] });
     await until(
@@ -201,21 +202,37 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     check(!container.textContent?.includes("Waiting for Machine"), "Machine wait clears on reconnect");
 
     socket!.publish({ type: "sessions", sessions: [{ ...session, status: "busy" }] });
-    await until(() => queuePanel() !== null && bubble() === null, "a running turn returns the row to the Queue panel");
-    check(true, "queued behind a running turn, the prompt lives in the Queue panel");
+    await until(() => bubble() === null, "a running turn ends the mirror");
+    check(queuePanel() !== null, "queued behind a running turn, the prompt lives in the Queue panel");
+
+    socket!.publish({ type: "sessions", sessions: [{ ...session, status: "crashed" }] });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    check(bubble() === null, "a stopped agent with no wait claims no automatic send");
 
     socket!.publish({ type: "sessions", sessions: [session] });
-    await until(() => bubble() !== null && queuePanel() === null, "idle again, the prompt is outgoing");
+    await until(() => bubble() !== null, "running again, the prompt is outgoing");
     const cancel = container.querySelector<HTMLButtonElement>("button[aria-label='cancel send']");
-    check(cancel !== null, "outgoing bubble offers cancel");
+    check(cancel !== null, "a queued outgoing prompt offers cancel");
     cancel!.click();
     await until(() => bubble() === null, "cancel retires the outgoing bubble");
     await until(
-      () => commands.some((command) => String(command.type).includes("draft")),
+      () => commands.some((command) => command.type === "queued_to_draft"),
       "cancel asks the Hub to keep the prompt as a draft",
     );
-    check(true, "cancel sends a draft move, not a removal");
-    check(!commands.some((command) => command.type === "remove_queued"), "cancel never deletes the prompt");
+    check(!commands.some((command) => command.type === "remove_queued"), "cancel moves to drafts and never deletes");
+
+    // The Hub takes the next prompt: it lingers for its echo without Cancel.
+    queue = [{ ...prompt, id: "q-2", cmid: "c-next", text: "Next prompt" }];
+    drafts = [];
+    publishQueue();
+    await until(() => bubble() !== null, "a new queued prompt is outgoing");
+    queue = [];
+    publishQueue();
+    await until(
+      () => bubble() !== null && container.querySelector("button[aria-label='cancel send']") === null,
+      "a prompt the Hub took lingers without Cancel",
+    );
+    check(true, "a departed prompt cannot be cancelled into nothing");
     return results;
   } finally {
     root.unmount();
