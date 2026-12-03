@@ -770,7 +770,7 @@
           wrapProgram $out/bin/cowboy \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
           wrapProgram $out/bin/cowboy-machine \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
+            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 ]}
         '';
         meta = {
           description = "Stable Cowboy Machine host for detached ACP workers";

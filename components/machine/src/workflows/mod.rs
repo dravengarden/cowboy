@@ -269,6 +269,12 @@ impl Manager {
         loop {
             match self.run_self_probe().await {
                 Ok((py_path, py_ver)) => {
+                    tracing::info!(
+                        python = %py_path.display(),
+                        python_version = %py_ver,
+                        max_concurrent = self.config.max_concurrent,
+                        "workflow self-probe ready"
+                    );
                     *self.python_path.lock() = Some(py_path);
                     let cap = {
                         let mut guard = self.capability.lock();
@@ -285,12 +291,18 @@ impl Manager {
                     return;
                 }
                 Err(err) => {
+                    let detail = sanitize_str(&format!("{err:#}"));
+                    tracing::warn!(
+                        error = %detail,
+                        backoff_secs = backoff.as_secs(),
+                        "workflow self-probe failed; retrying"
+                    );
                     let cap = {
                         let mut guard = self.capability.lock();
                         guard.ready = false;
                         guard.max_concurrent = self.config.max_concurrent;
                         guard.python_version = None;
-                        guard.detail = Some(sanitize_str(&format!("{err:#}")));
+                        guard.detail = Some(detail);
                         guard.clone()
                     };
                     self.emit_event(MachineEvent::WorkflowCapability {
