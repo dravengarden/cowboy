@@ -3,10 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineMain } from "@storybook/react-vite/node";
-// @ts-expect-error — Cowboy Vite plugins are plain ESM .mjs files
-import { cowboyAppRuntime } from "../../web/appRuntimePlugin.mjs";
-// @ts-expect-error — Cowboy Vite plugins are plain ESM .mjs files
-import { cowboyDomRuntime } from "../../web/domRuntimePlugin.mjs";
 
 const storybookDir = path.dirname(fileURLToPath(import.meta.url));
 const storybookRoot = path.resolve(storybookDir, "..");
@@ -68,11 +64,7 @@ export default defineMain({
 
     return {
       ...config,
-      plugins: [
-        ...(config.plugins ?? []),
-        cowboyAppRuntime(),
-        cowboyDomRuntime(),
-      ],
+      plugins: config.plugins ?? [],
       resolve: {
         ...config.resolve,
         dedupe: [

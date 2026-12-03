@@ -66,8 +66,6 @@
   "include": [
     ".storybook/preview.tsx",
     "src",
-    "../web/src/widgets/apps/virtualRuntime.d.ts",
-    "../web/src/widgets/dom/virtualDomRuntime.d.ts",
     "../web/node_modules/vite/client.d.ts",
     "../web/src/machineBrowser/novnc.d.ts"
   ],
