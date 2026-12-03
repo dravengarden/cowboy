@@ -66,6 +66,7 @@ export interface TranscriptContentProps {
   optimisticCmids: ReadonlySet<string>;
   mountedItems: RenderItem[];
   streamingRowKey: string | null;
+  previewLinksRowKey: string | null;
   locatedToolKey: string | null;
   selectedToolKey: string | null;
   openTool: (key: string) => void;
@@ -281,6 +282,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     optimisticCmids,
     mountedItems,
     streamingRowKey,
+    previewLinksRowKey,
     locatedToolKey,
     selectedToolKey,
     openTool,
@@ -321,6 +323,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
             key={item.key}
             item={item}
             streaming={item.key === streamingRowKey}
+            previewLinks={item.key === previewLinksRowKey}
             located={locatedToolKey === item.key}
             sessionId={sessionId}
             status={status}

@@ -74,8 +74,7 @@ export interface TranscriptProps {
   suppressTasksInspector?: boolean;
 }
 
-// Callers key the Transcript by session/page so scroll ownership and any
-// paused timeline leave with that viewport, even during an active gesture.
+// Callers key the Transcript by session/page to scope scroll ownership.
 export function Transcript({
   sessionId,
   timeline,
@@ -212,7 +211,6 @@ export function Transcript({
       (hist.paging?.reachedStart ?? true) &&
       pres.allItems.every((item) => item.kind === "lifecycle" || item.kind === "forked"),
   });
-
   return (
     <Box
       sx={(theme) => ({
@@ -303,6 +301,7 @@ export function Transcript({
           optimisticCmids={pres.optimisticCmids}
           mountedItems={pres.mountedItems}
           streamingRowKey={pres.streamingRowKey}
+          previewLinksRowKey={pres.previewLinksRowKey}
           locatedToolKey={pres.locatedToolKey}
           selectedToolKey={pres.selectedToolKey}
           openTool={pres.openTool}

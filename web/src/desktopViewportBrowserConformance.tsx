@@ -26,6 +26,31 @@ async function waitFor<T>(read: () => T | null | false, label: string): Promise<
   throw new Error(`Timed out: ${label}`);
 }
 
+async function verifyStreamingLinkLayout(
+  scroller: HTMLElement,
+  append: (text: string) => void,
+): Promise<string> {
+  const prose = "[data-md-p]";
+  const previousParagraph = Array.from(scroller.querySelectorAll<HTMLElement>(prose)).at(-1);
+  if (!previousParagraph) throw new Error("Missing previously rendered Markdown");
+  const target = `https://example.invalid/${"investigation-notes/".repeat(18)}`;
+  append(`\n\n[Resolution notes](${target}`);
+  await waitFor(
+    () => [...scroller.querySelectorAll(prose)].find((node) => node.textContent === "Resolution notes") ?? null,
+    "noninteractive link label before closure",
+  );
+  const before = previousParagraph.getBoundingClientRect().top;
+  append(")");
+  await waitFor(
+    () => scroller.querySelector(`a[href="${target}"]`),
+    "closed link",
+  );
+  if (!previousParagraph.isConnected || Math.abs(previousParagraph.getBoundingClientRect().top - before) > 0.5) {
+    throw new Error("Closing a streamed link displaced an already-rendered paragraph");
+  }
+  return "Closing a streamed link preserves the earlier paragraph's position";
+}
+
 async function verifyDetachedScroll(
   scroller: HTMLElement,
   sessionId: string,
@@ -297,6 +322,16 @@ export async function runDesktopViewportBrowserConformance(
       }
       results.push(`Machine badge text fits at ${scale}`);
     }
+    results.push(await verifyStreamingLinkLayout(scroller, (text) => {
+      FixtureSocket.current.publish({
+        type: "event",
+        envelope: {
+          ...timeline[0],
+          seq: ++seq,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        },
+      });
+    }));
     results.push(...await verifyDetachedScroll(
       scroller,
       session.id,

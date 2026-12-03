@@ -31,7 +31,7 @@ import {
 } from "../transcriptLiveWindow";
 import { shouldShowClearedConversationEmptyState } from "../transcriptViewport";
 import { completedTurnForkPointMap } from "../turnForkPoints";
-import { hasUnresolvedPermission, isCurrentTurnStreamingItem } from "../turnWaiting";
+import { hasUnresolvedPermission, isCurrentTurnStreamingItem, shouldPreviewAssistantLinks } from "../turnWaiting";
 import { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import {
   EMPTY_OPTIMISTIC_MESSAGES,
@@ -424,6 +424,9 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const quietMin = useQuietMinutes(sessionId, lastSig, working, waitingOnHuman);
   const lastIsStreamingAssistant = isCurrentTurnStreamingItem(working, lastItem, timeline);
   const streamingRowKey = lastIsStreamingAssistant ? (lastItem?.key ?? null) : null;
+  const previewLinksRowKey = shouldPreviewAssistantLinks(
+    liveTail, busy, lastItem, presentedTimeline, timeline,
+  ) ? (lastItem?.key ?? null) : null;
   const compacting = working && isCompactingTail(timeline);
   const showLiveCompactionRequest = working && isCompactionRequestTail(timeline);
   const compactedAtTail = isCompactionCompletionTail(timeline);
@@ -467,6 +470,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
     waitingOnHuman,
     quietMin,
     streamingRowKey,
+    previewLinksRowKey,
     compacting,
     showLiveCompactionRequest,
     showTrailingDots,
