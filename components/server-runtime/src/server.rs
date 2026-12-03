@@ -63,7 +63,7 @@ pub use futures::{SinkExt, StreamExt};
 pub use serde::{Deserialize, Serialize};
 pub use sha2::{Digest as _, Sha256};
 
-pub use agent_client_protocol::schema::v1::ContentBlock;
+pub use agent_client_protocol::v1::schema::ContentBlock;
 
 pub use crate::acp::AgentCommand;
 pub use crate::core::{

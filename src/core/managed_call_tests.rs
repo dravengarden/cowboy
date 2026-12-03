@@ -367,7 +367,7 @@ fn managed_turn_usage_is_scoped_to_the_first_end_after_its_cursor() {
     let hub = Hub::new();
     hub.create_session(child("child"));
     let usage = crate::agent_model::TurnUsage::from_acp(
-        &agent_client_protocol::schema::v1::Usage::new(100, 90, 10),
+        &agent_client_protocol::v1::schema::Usage::new(100, 90, 10),
     )
     .unwrap();
     let end = |usage| Event::TurnEnd {

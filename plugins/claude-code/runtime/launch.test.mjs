@@ -62,6 +62,8 @@ test("bound launch preserves model and resume while replacing local execution su
       '{"hooks":{"SessionStart":[]}}',
       "--mcp-config",
       '{"mcpServers":{"local":{}}}',
+      "--await-initialize",
+      "--initialize-fields=settings",
       "--plugin-dir",
       "/runtime-user-plugin",
       "--setting-sources=user,project,local",
@@ -82,7 +84,12 @@ test("bound launch preserves model and resume while replacing local execution su
   assert.equal(args[args.indexOf("--setting-sources") + 1], "");
   assert.equal(args.filter((arg) => arg === "--plugin-dir").length, 1);
   assert.equal(args[args.indexOf("--plugin-dir") + 1], "/private-owned-plugin");
-  assert.ok(!args.includes("--settings") && !args.includes("--mcp-config"));
+  assert.ok(
+    !args.includes("--settings") &&
+      !args.includes("--mcp-config") &&
+      !args.includes("--await-initialize") &&
+      !args.includes("--initialize-fields"),
+  );
 });
 
 test("bare mode, local worktrees and unsupported flags are rejected", () => {

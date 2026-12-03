@@ -996,7 +996,7 @@ impl TurnUsage {
     /// inclusive input. Require the reported totals to reconcile before
     /// projecting a common representation; never count reasoning twice.
     #[must_use]
-    pub fn from_acp(usage: &agent_client_protocol::schema::v1::Usage) -> Option<Self> {
+    pub fn from_acp(usage: &agent_client_protocol::v1::schema::Usage) -> Option<Self> {
         let total = usage.total_tokens;
         let output = usage.output_tokens;
         let input = total.checked_sub(output)?;
@@ -1032,7 +1032,7 @@ impl TurnUsage {
     #[must_use]
     pub fn from_acp_for_provider(
         provider: &str,
-        usage: &agent_client_protocol::schema::v1::Usage,
+        usage: &agent_client_protocol::v1::schema::Usage,
     ) -> Option<Self> {
         let mut projected = Self::from_acp(usage)?;
         if projected.cache_write_tokens == Some(0)
@@ -2045,7 +2045,7 @@ mod tests {
     #[test]
     fn turn_usage_for_provider_nulls_unmetered_zero_cache_write_and_keeps_positive_and_claude_zero()
     {
-        let zero_write = agent_client_protocol::schema::v1::Usage::new(100, 90, 10)
+        let zero_write = agent_client_protocol::v1::schema::Usage::new(100, 90, 10)
             .cached_read_tokens(50)
             .cached_write_tokens(0);
         assert_eq!(
@@ -2073,7 +2073,7 @@ mod tests {
             assert_eq!(projected.uncached_input_tokens, Some(40), "{provider}");
             assert_eq!(projected.cache_write_tokens, None, "{provider}");
         }
-        let positive_write = agent_client_protocol::schema::v1::Usage::new(100, 90, 10)
+        let positive_write = agent_client_protocol::v1::schema::Usage::new(100, 90, 10)
             .cached_read_tokens(50)
             .cached_write_tokens(20);
         for provider in ["claude-code", "codex", "antigravity", "grok"] {

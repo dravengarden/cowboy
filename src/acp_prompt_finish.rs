@@ -5,7 +5,7 @@ use super::{
     ActivePrompt, AgentSink, Arc, ClientState, Error, Event, Ordering, Result, Status,
     echo_prompt_blocks, finish_prompt_state, mpsc, oneshot, projected_auth_error,
 };
-use agent_client_protocol::schema::v1::PromptResponse;
+use agent_client_protocol::v1::schema::PromptResponse;
 
 /// Wait until any prior turn's async execution-ledger settlement has emitted
 /// `TurnEnded` so the next turn (or clean recycle exit) cannot race ahead (R4-#4).
@@ -329,7 +329,7 @@ mod tests {
     use super::*;
     use crate::acp::{GrokPermissionMode, SessionActivity, model_usage, subagents};
     use crate::agent_model::{SessionUsage, TurnUsage};
-    use agent_client_protocol::schema::v1::StopReason;
+    use agent_client_protocol::v1::schema::StopReason;
     use parking_lot::Mutex;
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::AtomicBool;

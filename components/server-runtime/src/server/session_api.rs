@@ -540,7 +540,7 @@ fn submit_wrap_up_prompt(
     session_id: &str,
     caller: &crate::prompt_origin::RequestCaller,
     req: SessionPromptRequest,
-    built_blocks: &[agent_client_protocol::schema::v1::ContentBlock],
+    built_blocks: &[agent_client_protocol::v1::schema::ContentBlock],
 ) -> Response {
     if !caller.is_person() {
         return (

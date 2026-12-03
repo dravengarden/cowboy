@@ -167,7 +167,7 @@ pub const PEER_NOTICE_PREFIX: &str = "session-notice:";
 #[cfg(test)]
 mod usage_tests {
     use super::*;
-    use agent_client_protocol::schema::v1::Usage;
+    use agent_client_protocol::v1::schema::Usage;
 
     #[test]
     fn turn_usage_normalizes_cache_without_double_counting_reasoning() {

@@ -356,7 +356,7 @@ fn append_proxy_diagnostics(mut fields: Fields, cowboy: &Map<String, Value>) -> 
     if let Some(partial) = cowboy
         .get("partial_turn_usage")
         .and_then(|raw| {
-            serde_json::from_value::<agent_client_protocol::schema::v1::Usage>(raw.clone()).ok()
+            serde_json::from_value::<agent_client_protocol::v1::schema::Usage>(raw.clone()).ok()
         })
         .and_then(|usage| TurnUsage::from_acp_for_provider("antigravity", &usage))
     {

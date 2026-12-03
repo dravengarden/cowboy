@@ -2835,7 +2835,7 @@ mod tests {
             .send(
                 "s",
                 AgentCommand::Prompt(
-                    vec![agent_client_protocol::schema::v1::ContentBlock::from(
+                    vec![agent_client_protocol::v1::schema::ContentBlock::from(
                         "retry me".to_owned(),
                     )],
                     None,

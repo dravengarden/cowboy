@@ -148,7 +148,7 @@ impl Hub {
         let normalized: Vec<serde_json::Value> = content
             .iter()
             .filter_map(|v| {
-                serde_json::from_value::<agent_client_protocol::schema::v1::ContentBlock>(v.clone())
+                serde_json::from_value::<agent_client_protocol::v1::schema::ContentBlock>(v.clone())
                     .ok()
                     .and_then(|block| serde_json::to_value(block).ok())
             })

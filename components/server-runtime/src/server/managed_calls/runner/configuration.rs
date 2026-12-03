@@ -168,7 +168,7 @@ mod tests {
                 "equivalent_values":["claude-fable-5-1[1m]"]
             }}
         });
-        let decoded: agent_client_protocol::schema::v1::SessionConfigOption =
+        let decoded: agent_client_protocol::v1::schema::SessionConfigOption =
             serde_json::from_value(value).unwrap();
         let observed = serde_json::to_value(decoded).unwrap();
         assert!(confirmed(&observed, &json!("claude-fable-5-1[1m]")));

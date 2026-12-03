@@ -2,8 +2,9 @@
 //! P2 initialize capability parsing/clamping, per-attempt nonce injection,
 //! and reliable-first `cowboy/wrapUpHint` dispatch.
 
-use agent_client_protocol::schema::v1::{ContentBlock, PromptRequest, SessionId};
-use agent_client_protocol::{Agent, ConnectionTo, JsonRpcNotification};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{ContentBlock, PromptRequest, SessionId};
+use agent_client_protocol::{Agent, JsonRpcNotification};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -584,7 +585,7 @@ pub(crate) fn turn_usage_from_error_data(
     data: Option<&Value>,
 ) -> Option<crate::agent_model::TurnUsage> {
     let raw = data?.get("cowboy")?.get("turn_usage")?;
-    let usage: agent_client_protocol::schema::v1::Usage =
+    let usage: agent_client_protocol::v1::schema::Usage =
         serde_json::from_value(raw.clone()).ok()?;
     crate::agent_model::TurnUsage::from_acp_for_provider(provider, &usage)
 }
@@ -678,7 +679,7 @@ pub(crate) fn is_acp_transport_error(error: &agent_client_protocol::Error) -> bo
     if error.data.is_some() {
         return false;
     }
-    if error.code == agent_client_protocol::ErrorCode::InternalError {
+    if error.code == agent_client_protocol::ErrorCode::INTERNAL_ERROR {
         let lower = error.message.to_ascii_lowercase();
         if lower.contains("closed")
             || lower.contains("eof")
@@ -944,7 +945,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let block = |s: &str| {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(s),
+                agent_client_protocol::v1::schema::TextContent::new(s),
             )]
         };
         let seq_disarmed = undispatched.push((
@@ -1027,7 +1028,7 @@ mod tests {
         let undispatched = UndispatchedPrompts::default();
         let block = |s: &str| {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(s),
+                agent_client_protocol::v1::schema::TextContent::new(s),
             )]
         };
         let seq_b = undispatched.push_with_ack(

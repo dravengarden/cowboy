@@ -37,7 +37,8 @@ use std::time::{Duration, Instant};
 // not change that protocol version. `ProtocolVersion` stays at the
 // version-agnostic schema root and the `Agent`/`Client` traits at the crate root.
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientNotification, ClientSessionCapabilities,
     CompactionCapabilities, CompleteElicitationNotification, ContentBlock,
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAction,
@@ -52,8 +53,8 @@ use agent_client_protocol::schema::v1::{
     SubagentCapabilities,
 };
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, ConnectionTo, Error, ErrorCode, JsonRpcNotification,
-    JsonRpcRequest, JsonRpcResponse,
+    Agent, ByteStreams, Client, Error, ErrorCode, JsonRpcNotification, JsonRpcRequest,
+    JsonRpcResponse,
 };
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -1030,7 +1031,7 @@ fn finish_prompt_state(
     prompt: &Arc<ActivePrompt>,
     sink: &dyn crate::agent_sink::AgentSink,
     sid: &str,
-    response: &Result<agent_client_protocol::schema::v1::PromptResponse, Error>,
+    response: &Result<agent_client_protocol::v1::schema::PromptResponse, Error>,
     recycled_by_watchdog: bool,
     no_backoff: bool,
 ) {
@@ -1076,12 +1077,12 @@ fn projected_auth_error(
     // `InitializeResponse.auth_methods` advertises supported login mechanisms
     // even for an authenticated Agent. Only ACP's AuthRequired error is an
     // authoritative rejection of the projected Service credentials.
-    if !service_auth_projected || error.code != ErrorCode::AuthRequired {
+    if !service_auth_projected || error.code != ErrorCode::AUTH_REQUIRED {
         return error;
     }
     let diagnostic = error.data.unwrap_or_else(|| error.message.into());
     Error::new(
-        i32::from(ErrorCode::AuthRequired),
+        i32::from(ErrorCode::AUTH_REQUIRED),
         crate::provider::provider_auth_required_detail(provider_id, session_can_rebind),
     )
     .data(diagnostic)
@@ -1396,7 +1397,7 @@ mod startup_mode_tests {
         select_resume_method, session_config_value, startup_full_access_mode, turn_is_wedged,
     };
     use agent_client_protocol::JsonRpcMessage as _;
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         PermissionOption, PermissionOptionKind, SessionConfigOption, SessionConfigOptionValue,
         SessionConfigSelectOption, SessionId,
     };
@@ -1430,7 +1431,7 @@ mod startup_mode_tests {
 
     #[test]
     fn a_form_elicitation_is_presented_and_answered_as_a_permission() {
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "form",
                 "sessionId": "s",
@@ -1490,7 +1491,7 @@ mod startup_mode_tests {
 
     #[test]
     fn a_url_elicitation_offers_done_and_accepts_without_content() {
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "url",
                 "requestId": 7,
@@ -1518,7 +1519,7 @@ mod startup_mode_tests {
         // single-select (`oneOf`), multi-select (`items.anyOf`), companion
         // `qN_other` free-form string, and free-form-only question; `required`
         // is omitted.
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "sessionId": "agy-sess-1",
                 "toolCallId": "call_2211613383716556954",
@@ -1609,7 +1610,7 @@ mod startup_mode_tests {
         let rejected = Error::auth_required().data("no auth method id provided");
         let detail = projected_auth_error("grok", true, true, rejected);
 
-        assert_eq!(detail.code, ErrorCode::AuthRequired);
+        assert_eq!(detail.code, ErrorCode::AUTH_REQUIRED);
         assert!(crate::provider_behavior::is_provider_auth_required_error(
             &detail.to_string()
         ));
@@ -1620,7 +1621,7 @@ mod startup_mode_tests {
         );
         assert_eq!(
             projected_auth_error("grok", true, true, Error::internal_error()).code,
-            ErrorCode::InternalError
+            ErrorCode::INTERNAL_ERROR
         );
         assert!(
             projected_auth_error("grok", true, false, Error::auth_required())
@@ -1750,7 +1751,7 @@ mod startup_mode_tests {
     fn elicitation_payloads_keep_option_previews_and_codex_auto_resolution() {
         // Shapes from claude-agent-acp 0.99.1 `askUserQuestionsToCreateRequest`
         // and codex-acp 2.5.0 `buildUserInputRequest`.
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "form",
                 "sessionId": "native",
@@ -1989,7 +1990,7 @@ mod startup_mode_tests {
 
     #[test]
     fn grok_session_metadata_becomes_standard_model_and_reasoning_options() {
-        let mut meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut meta = agent_client_protocol::v1::schema::Meta::new();
         meta.insert(
             "x.ai/sessionConfig".to_owned(),
             serde_json::json!({ "options": [
@@ -2096,7 +2097,7 @@ mod startup_mode_tests {
 
     #[test]
     fn released_grok_initialize_metadata_supplies_model_and_effort_options() {
-        let mut meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut meta = agent_client_protocol::v1::schema::Meta::new();
         meta.insert(
             "modelState".to_owned(),
             serde_json::json!({
@@ -2152,7 +2153,7 @@ mod startup_mode_tests {
 
     #[test]
     fn grok_reasoning_menu_id_maps_to_the_canonical_wire_value() {
-        let mut initialize_meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut initialize_meta = agent_client_protocol::v1::schema::Meta::new();
         initialize_meta.insert(
             "modelState".to_owned(),
             serde_json::json!({
@@ -2172,7 +2173,7 @@ mod startup_mode_tests {
                 }]
             }),
         );
-        let mut session_meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut session_meta = agent_client_protocol::v1::schema::Meta::new();
         session_meta.insert(
             "x.ai/sessionConfig".to_owned(),
             serde_json::json!({ "options": [
@@ -3221,7 +3222,7 @@ async fn agent_main(
     let run_progress = startup_phase.clone();
 
     let conn = Client
-        .builder()
+        .v1()
         .name("cowboy")
         .on_receive_notification(
             async move |notif: SessionNotification,
@@ -5187,7 +5188,7 @@ pub async fn run_oneshot(spec: &LaunchSpec, cwd: PathBuf, prompt: String) -> Res
     let provider_id = &spec.id;
 
     let result = Client
-        .builder()
+        .v1()
         .name("cowboy-oneshot")
         .on_receive_notification(
             async move |notif: SessionNotification,

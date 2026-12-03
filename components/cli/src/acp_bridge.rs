@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
     ConfigOptionUpdate, DeleteSessionRequest, DeleteSessionResponse, Implementation,
     InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
@@ -24,7 +25,7 @@ use agent_client_protocol::schema::v1::{
     SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::{
-    Agent, Client, ConnectionTo, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Stdio,
+    Agent, Client, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, Stdio,
 };
 use anyhow::{Context as _, anyhow, bail};
 use futures::{SinkExt as _, StreamExt as _};
@@ -47,6 +48,10 @@ mod auth;
 use auth::*;
 #[path = "acp_bridge_subagents.rs"]
 mod subagents;
+
+fn internal_error(message: impl ToString) -> agent_client_protocol::Error {
+    agent_client_protocol::Error::internal_error().data(message.to_string())
+}
 
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(10);
 const CONFIG_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -647,7 +652,7 @@ async fn run_acp_server(
     let main_bridge = bridge;
 
     Agent
-        .builder()
+        .v1()
         .name("cowboy-serve-acp")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _cx: ConnectionTo<Client>| {
@@ -682,9 +687,7 @@ async fn run_acp_server(
                 cx.spawn(async move {
                     match bridge.ready_sessions(request.cwd.as_ref()).await {
                         Ok(sessions) => responder.respond(ListSessionsResponse::new(sessions))?,
-                        Err(error) => responder.respond_with_error(
-                            agent_client_protocol::util::internal_error(error),
-                        )?,
+                        Err(error) => responder.respond_with_error(internal_error(error))?,
                     }
                     Ok(())
                 })?;
@@ -708,9 +711,7 @@ async fn run_acp_server(
                                     Ok(options) => options,
                                     Err(error) => {
                                         bridge.state.lock().detach_session(&session_id);
-                                        responder.respond_with_error(
-                                            agent_client_protocol::util::internal_error(error),
-                                        )?;
+                                        responder.respond_with_error(internal_error(error))?;
                                         return Ok(());
                                     }
                                 };
@@ -721,9 +722,7 @@ async fn run_acp_server(
                             )?;
                         }
                         Err(error) => {
-                            responder.respond_with_error(
-                                agent_client_protocol::util::internal_error(error),
-                            )?;
+                            responder.respond_with_error(internal_error(error))?;
                         }
                     }
                     Ok(())
@@ -746,9 +745,7 @@ async fn run_acp_server(
                         .validate_ready_session(&session_id, Some(&request.cwd))
                         .await
                     {
-                        responder.respond_with_error(
-                            agent_client_protocol::util::internal_error(error),
-                        )?;
+                        responder.respond_with_error(internal_error(error))?;
                         return Ok(());
                     }
                     let was_attached = bridge.attach(&session_id, true);
@@ -769,9 +766,7 @@ async fn run_acp_server(
                             if !was_attached {
                                 bridge.state.lock().detach_session(&session_id);
                             }
-                            responder.respond_with_error(
-                                agent_client_protocol::util::internal_error(error),
-                            )?;
+                            responder.respond_with_error(internal_error(error))?;
                         }
                     }
                     Ok(())
@@ -789,8 +784,7 @@ async fn run_acp_server(
                 if close_bridge.knows_session(&session_id)
                     && let Err(error) = close_bridge.validate_session(&session_id, None)
                 {
-                    return responder
-                        .respond_with_error(agent_client_protocol::util::internal_error(error));
+                    return responder.respond_with_error(internal_error(error));
                 }
                 close_bridge.detach(&session_id);
                 responder.respond(CloseSessionResponse::new())
@@ -807,8 +801,7 @@ async fn run_acp_server(
                     return responder.respond(DeleteSessionResponse::new());
                 }
                 if let Err(error) = bridge.validate_session(&session_id, None) {
-                    return responder
-                        .respond_with_error(agent_client_protocol::util::internal_error(error));
+                    return responder.respond_with_error(internal_error(error));
                 }
                 let deleted = bridge.register_delete_waiter(&session_id);
                 bridge.send_command(Inbound::DeleteSession {
@@ -817,16 +810,14 @@ async fn run_acp_server(
                 cx.spawn(async move {
                     match tokio::time::timeout(DELETE_SESSION_TIMEOUT, deleted).await {
                         Ok(Ok(Ok(()))) => responder.respond(DeleteSessionResponse::new())?,
-                        Ok(Ok(Err(error))) => responder.respond_with_error(
-                            agent_client_protocol::util::internal_error(error),
-                        )?,
+                        Ok(Ok(Err(error))) => {
+                            responder.respond_with_error(internal_error(error))?
+                        }
                         Ok(Err(_)) | Err(_) => {
                             bridge.state.lock().delete_waiters.remove(&session_id);
-                            responder.respond_with_error(
-                                agent_client_protocol::util::internal_error(
-                                    "timed out waiting for Cowboy to delete the session",
-                                ),
-                            )?;
+                            responder.respond_with_error(internal_error(
+                                "timed out waiting for Cowboy to delete the session",
+                            ))?;
                         }
                     }
                     Ok(())
@@ -840,8 +831,7 @@ async fn run_acp_server(
                 let bridge = prompt_bridge.clone();
                 let session_id = request.session_id.0.to_string();
                 if let Err(error) = bridge.validate_session(&session_id, None) {
-                    return responder
-                        .respond_with_error(agent_client_protocol::util::internal_error(error));
+                    return responder.respond_with_error(internal_error(error));
                 }
                 let content = request
                     .prompt
@@ -874,12 +864,12 @@ async fn run_acp_server(
                             }
                             Ok(PromptOutcome::Failed(error)) => {
                                 responder.respond_with_error(
-                                    agent_client_protocol::util::internal_error(error),
+                                    internal_error(error),
                                 )?;
                             }
                             Err(_) => {
                                 responder.respond_with_error(
-                                    agent_client_protocol::util::internal_error(
+                                    internal_error(
                                         "cowboy daemon disconnected before the turn finished",
                                     ),
                                 )?;
@@ -923,8 +913,7 @@ async fn run_acp_server(
                 let bridge = config_bridge.clone();
                 let session_id = request.session_id.0.to_string();
                 if let Err(error) = bridge.validate_session(&session_id, None) {
-                    return responder
-                        .respond_with_error(agent_client_protocol::util::internal_error(error));
+                    return responder.respond_with_error(internal_error(error));
                 }
                 let value = request
                     .value
@@ -956,11 +945,8 @@ async fn run_acp_server(
             async move |request: CowboyStatusRequest, responder, _cx: ConnectionTo<Client>| {
                 match status_bridge.status(&request.session_id) {
                     Some(status) => responder.respond(status),
-                    None => {
-                        responder.respond_with_error(agent_client_protocol::util::internal_error(
-                            "unknown session or provider mismatch",
-                        ))
-                    }
+                    None => responder
+                        .respond_with_error(internal_error("unknown session or provider mismatch")),
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -1244,9 +1230,9 @@ impl Bridge {
     }
 
     fn send_command(&self, command: Inbound) -> Result<(), agent_client_protocol::Error> {
-        self.command_tx.send(command).map_err(|_| {
-            agent_client_protocol::util::internal_error("cowboy daemon connection is closed")
-        })
+        self.command_tx
+            .send(command)
+            .map_err(|_| internal_error("cowboy daemon connection is closed"))
     }
 
     fn register_prompt(&self, session_id: &str) -> (String, oneshot::Receiver<PromptOutcome>) {
@@ -1674,9 +1660,7 @@ impl Bridge {
             let socket = match self.connect_daemon().await {
                 Ok(socket) => socket,
                 Err(error) if daemon_auth_rejected(&error) => {
-                    return Err(agent_client_protocol::util::internal_error(
-                        error.to_string(),
-                    ));
+                    return Err(internal_error(error.to_string()));
                 }
                 Err(error) => {
                     tracing::warn!(

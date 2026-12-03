@@ -358,7 +358,7 @@ async fn exercise_rejected(
     let notifications = state.clone();
     let main_state = state.clone();
     let client = Client
-        .builder()
+        .v1()
         .name("cowboy-session-conformance")
         .on_receive_notification(
             async move |notification: SessionNotification,
@@ -510,7 +510,7 @@ async fn exercise_managed_read_only(provider: &str) {
     let main_state = state.clone();
     let notifications = state.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification,
                         _: ConnectionTo<Agent>|
@@ -619,7 +619,7 @@ async fn exercise_managed_read_only(provider: &str) {
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(request["method"], "session/prompt");
         let usage =
-            agent_client_protocol::schema::v1::Usage::new(110, 80, 10).cached_read_tokens(20);
+            agent_client_protocol::v1::schema::Usage::new(110, 80, 10).cached_read_tokens(20);
         send_json(
             &mut write,
             json!({"jsonrpc":"2.0","id":request["id"],"result":{"stopReason":"end_turn","usage":usage}}),
@@ -655,7 +655,7 @@ async fn exercise_configured_resume(reject: bool, cancel: bool) {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -1156,7 +1156,7 @@ async fn native_background_resume_restores_busy_after_prompt_response_over_acp()
     let notifications = state.clone();
     let main_state = state.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: ClaudeSdkMessageNotification,
                         _: ConnectionTo<Agent>|
@@ -1220,7 +1220,7 @@ async fn native_background_resume_restores_busy_after_prompt_response_over_acp()
         command_tx
             .send(AgentCommand::Prompt(
                 vec![ContentBlock::Text(
-                    agent_client_protocol::schema::v1::TextContent::new("build"),
+                    agent_client_protocol::v1::schema::TextContent::new("build"),
                 )],
                 None,
                 None,
@@ -1298,7 +1298,7 @@ async fn current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle() {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -1333,7 +1333,7 @@ async fn current_turn_injects_without_cancel_or_new_prompt_and_refuses_idle() {
             .unwrap();
         let blocks = || {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new("correction"),
+                agent_client_protocol::v1::schema::TextContent::new("correction"),
             )]
         };
         command_tx
@@ -1474,7 +1474,7 @@ async fn partial_stream_failure_keeps_native_session_without_replaying_completed
     let notifications = state.clone();
     let main_state = state.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification,
                         _: ConnectionTo<Agent>|
@@ -1532,7 +1532,7 @@ async fn partial_stream_failure_keeps_native_session_without_replaying_completed
             command_tx
                 .send(AgentCommand::Prompt(
                     vec![ContentBlock::Text(
-                        agent_client_protocol::schema::v1::TextContent::new(*text),
+                        agent_client_protocol::v1::schema::TextContent::new(*text),
                     )],
                     Some(format!("stream-prompt-{index}")),
                     Some(complete),
@@ -1752,7 +1752,7 @@ async fn a_self_started_cycle_is_steerable_only_by_its_exact_name() {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -1800,7 +1800,7 @@ async fn a_self_started_cycle_is_steerable_only_by_its_exact_name() {
         );
         let blocks = || {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new("correction"),
+                agent_client_protocol::v1::schema::TextContent::new("correction"),
             )]
         };
         let steer = |cmid: &str, cycle: &str, next_checkpoint: bool| AgentCommand::Steer {
@@ -1926,7 +1926,7 @@ async fn a_child_session_is_one_live_row_and_stops_alone() {
     let notifications = state.clone();
     let main_state = state.clone();
     let client = Client
-        .builder()
+        .v1()
         .on_receive_notification(
             async move |notification: SessionNotification,
                         _: ConnectionTo<Agent>|
@@ -1985,7 +1985,7 @@ async fn a_child_session_is_one_live_row_and_stops_alone() {
         command_tx
             .send(AgentCommand::Prompt(
                 vec![ContentBlock::Text(
-                    agent_client_protocol::schema::v1::TextContent::new("delegate"),
+                    agent_client_protocol::v1::schema::TextContent::new("delegate"),
                 )],
                 None,
                 None,
@@ -2269,7 +2269,7 @@ async fn stopped_prompt_ending(provider: &'static str, error: Value) -> String {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -2307,7 +2307,7 @@ async fn stopped_prompt_ending(provider: &'static str, error: Value) -> String {
         command_tx
             .send(AgentCommand::Prompt(
                 vec![ContentBlock::Text(
-                    agent_client_protocol::schema::v1::TextContent::new("hi"),
+                    agent_client_protocol::v1::schema::TextContent::new("hi"),
                 )],
                 Some("first".into()),
                 None,
@@ -2416,7 +2416,7 @@ fn child_terminal_tool_update_retires_only_matching_child_request() {
     let (state, sink) = fixture_state(false);
 
     let announce = |child_id: &str| {
-        serde_json::from_value::<agent_client_protocol::schema::v1::SessionNotification>(json!({
+        serde_json::from_value::<agent_client_protocol::v1::schema::SessionNotification>(json!({
             "sessionId": SESSION,
             "update": {
                 "sessionUpdate": "subagent_update",
@@ -2451,7 +2451,7 @@ fn child_terminal_tool_update_retires_only_matching_child_request() {
         .lock()
         .insert("req-root".into(), (SESSION.to_owned(), "call_1".into()));
 
-    let child_done: agent_client_protocol::schema::v1::SessionNotification =
+    let child_done: agent_client_protocol::v1::schema::SessionNotification =
         serde_json::from_value(json!({
             "sessionId": "child-1",
             "update": {
@@ -2498,7 +2498,7 @@ async fn recycle_worker_reply_skips_running_exits_cleanly_and_requeues_undispatc
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -2535,7 +2535,7 @@ async fn recycle_worker_reply_skips_running_exits_cleanly_and_requeues_undispatc
             .unwrap();
         let text_blocks = |text: &str| {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(text),
+                agent_client_protocol::v1::schema::TextContent::new(text),
             )]
         };
         command_tx
@@ -2675,7 +2675,7 @@ async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -2717,7 +2717,7 @@ async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
             .unwrap();
         let text_blocks = |text: &str| {
             vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(text),
+                agent_client_protocol::v1::schema::TextContent::new(text),
             )]
         };
         command_tx
@@ -2776,7 +2776,7 @@ async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
     let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel();
     let (startup2, mut phase2) = watch::channel(StartupPhase::Initialize);
     let main_state2 = state2.clone();
-    let client2 = Client.builder().connect_with(
+    let client2 = Client.v1().connect_with(
         ByteStreams::new(client_write2.compat_write(), client_read2.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(
@@ -2815,7 +2815,7 @@ async fn r3_initialize_clean_recycle_error_recycle_and_cancelled_error_usage() {
         cancel_tx
             .send(AgentCommand::Prompt(
                 vec![ContentBlock::Text(
-                    agent_client_protocol::schema::v1::TextContent::new("cancel with usage"),
+                    agent_client_protocol::v1::schema::TextContent::new("cancel with usage"),
                 )],
                 Some("cmid-cancel".into()),
                 Some(done_tx),
@@ -2883,7 +2883,7 @@ async fn retired_or_failed_config_never_blocks_later_prompts() {
     let (command_tx, mut command_rx) = mpsc::unbounded_channel();
     let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
     let main_state = state.clone();
-    let client = Client.builder().connect_with(
+    let client = Client.v1().connect_with(
         ByteStreams::new(client_write.compat_write(), client_read.compat()),
         async move |cx: ConnectionTo<Agent>| {
             run_session(

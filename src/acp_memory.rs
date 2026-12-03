@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     ContentBlock, HttpHeader, McpServer, McpServerHttp, SessionUpdate, ToolCallStatus,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -545,7 +545,7 @@ async fn deliver_periodically(memory: Weak<AcpMemory>) {
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         ContentChunk, ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
     };
 

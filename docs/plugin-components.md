@@ -103,6 +103,19 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.180.0 records `cowboy.provider-runtime` 1.3.55, upgrading
+all pinned ACP adapters and the Rust ACP SDK to their latest upstream releases:
+`agent-client-protocol` 5.6.1 (`agent-client-protocol-schema` 1.22.0),
+`@agentclientprotocol/claude-agent-acp` 0.114.0 (`@anthropic-ai/claude-agent-sdk`
+0.3.333, keeping `@anthropic-ai/claude-code` 2.1.330, with
+`plugins/claude-code/runtime/launch.mjs` stripping the new `--await-initialize`
+and `--initialize-fields` flags for bound sessions), and
+`@agentclientprotocol/codex-acp` 2.13.0 (`@openai/codex` 0.173.0, with all 8
+Cowboy deltas rebased onto v2.13.0). All 7 `agent_provider` plugins advance by
+one patch version (`antigravity` 0.2.61, `claude-code` 3.20.104,
+`claude-deepseek` 3.1.121, `codex` 3.6.63, `codex-deepseek` 3.1.120,
+`deepseek-harness` 1.0.77, `grok` 3.2.62).
+
 Component release 3.179.0 records `cowboy.provider-sdk` 3.8.0,
 `cowboy.plugin-sdk` 1.22.0, `cowboy.provider-ui` 3.9.0 (`PROVIDER_SDK_VERSION =
 "3.8.0"`), and `cowboy.provider-authoring` 1.0.21, releasing the additive

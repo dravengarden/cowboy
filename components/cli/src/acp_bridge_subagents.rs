@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use agent_client_protocol::schema::v1::{SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate};
 use serde_json::{Value, json};
 
 pub(super) use crate::runtime_wire::SUBAGENT_UPDATE;

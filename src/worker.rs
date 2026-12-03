@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_client_protocol::schema::v1::ContentBlock;
+use agent_client_protocol::v1::schema::ContentBlock;
 use anyhow::{Context as _, Result};
 use parking_lot::Mutex;
 use tokio::net::UnixStream;
@@ -1118,7 +1118,7 @@ fn turn_prompt_command(
     turn_id: &str,
     command_id: &str,
     acknowledged_uncertain_sequence: Option<u64>,
-    blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
     cmid: Option<String>,
 ) -> AgentCommand {
     AgentCommand::TurnPrompt {
