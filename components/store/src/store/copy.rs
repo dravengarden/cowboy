@@ -139,6 +139,13 @@ const TABLES: &[&str] = &[
     "automation_notification_deliveries",
     "web_push_subscription_capabilities",
     "automation_notification_prefs",
+    "experiments",
+    "experiment_revisions",
+    "experiment_proposals",
+    "session_experiment_assignments",
+    "experiment_mcp_call_facts",
+    "experiment_decision_snapshots",
+    "experiment_audit_log",
 ];
 
 #[derive(Debug, Serialize)]
