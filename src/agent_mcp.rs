@@ -703,6 +703,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_render_help_passes_the_shim_topic_grammar() {
+        let help = action("cowboy_read", &json!({"help": "widgets.json_render"})).unwrap();
+        assert!(matches!(
+            help, Action::AgentRead { code, .. } if code.contains("widgets.json_render")
+        ));
+    }
+
+    #[test]
     fn a_help_read_keeps_the_callers_deadline() {
         let timeout = |args: Value| match action("cowboy_read", &args) {
             Ok(Action::AgentRead { timeout_ms, .. }) => Ok(timeout_ms),

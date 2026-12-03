@@ -31,7 +31,7 @@ receipts for recorded prompts. Previously unrecorded app sends receive
 
 The Controller accepts nested `cowboy.widget/1` and the
 `cowboy.widget/json-render/1` input documented by
-`help("widgets.json-render")`. Both pass the same canonical admission rules.
+`help("widgets.json_render")`. Both pass the same canonical admission rules.
 The flat input is available on publish and full replace. Read, patch and
 Markdown fences use the nested representation. The raw document and the
 canonical document each have a 24 KiB cap. Control fields such as `on`,

@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
+import { ProductAuthGate } from "./auth/ProductAuthGate";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
@@ -173,6 +174,15 @@ export async function runDesktopViewportBrowserConformance(
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (!path.startsWith("/api/")) return originalFetch(input, init);
+    if (path === "/api/auth/status") {
+      return Response.json({
+        setup_required: false,
+        registration: { enabled: false, mode: "disabled", accepts_registration: false },
+        providers: [],
+        host_plugins: [],
+        me: { account: "Viewport fixture", user_id: "viewport-fixture", role: "owner" },
+      });
+    }
     if (path === "/api/sync/dataset") {
       return Response.json({
         schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -225,15 +235,17 @@ export async function runDesktopViewportBrowserConformance(
         <BrowserProductTheme>
           <CssBaseline />
           <SurfaceProvider>
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <App
-                  themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
-                  onSetThemeMode={() => {}}
-                  surface="desktop"
-                />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+            <ProductAuthGate>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <App
+                    themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+                    onSetThemeMode={() => {}}
+                    surface="desktop"
+                  />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </ProductAuthGate>
           </SurfaceProvider>
         </BrowserProductTheme>,
       )
