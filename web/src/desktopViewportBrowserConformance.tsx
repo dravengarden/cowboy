@@ -25,7 +25,7 @@ import type { Envelope, SessionMeta } from "./protocol";
 import { requestStickToBottom } from "./stickyStore";
 import { requestSessionReveal } from "./sessionReveal";
 import { TRANSCRIPT_LIVE_MOUNTED_ROWS } from "./transcriptLiveWindow";
-import { getTranscriptViewport } from "./transcriptViewportStore";
+import { getTranscriptViewport, saveTranscriptViewport } from "./transcriptViewportStore";
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const olderPrompt = "Older fixture prompt";
@@ -119,12 +119,61 @@ async function verifyDetachedScroll(
     const restored = document.querySelector<HTMLElement>(
       `[data-transcript-session="${sessionId}"]`,
     );
-    return restored && Math.abs(restored.scrollTop + 340) <= 1;
+    return restored && !document.querySelector("[data-transcript-viewport-restore]") &&
+      Math.abs(restored.scrollTop + 340) <= 1;
   }, "restored detached position");
   return [
     "Reader-owned scroll persists an exact anchor only on settle",
     "Switching sessions mid-scroll restores the outgoing reading position",
   ];
+}
+
+async function verifyDetachedBoundaryRestore(
+  sessionId: string,
+  selectOther: () => void,
+  selectOriginal: () => void,
+): Promise<string> {
+  const currentScroller = () => document.querySelector<HTMLElement>(
+    `[data-transcript-session="${sessionId}"]`,
+  );
+  const original = currentScroller();
+  const anchor = Array.from(original?.querySelectorAll<HTMLElement>("[data-key]") ?? []).at(-1);
+  const anchorKey = anchor?.dataset.key;
+  if (!original || !anchor || !anchorKey) throw new Error("Missing the old viewport anchor");
+  const oldest = original.clientHeight - original.scrollHeight;
+  // Simulate retaining the anchor after the rows above it were trimmed. The
+  // row still exists, but would need another 120px past the oldest edge.
+  const oldAnchorOffset = anchor.getBoundingClientRect().top -
+    original.getBoundingClientRect().top + original.scrollTop - oldest + 120;
+  selectOther();
+  await waitFor(() => currentScroller() === null, "old viewport unmounted");
+  saveTranscriptViewport({
+    sessionId,
+    mode: "history",
+    pageId: null,
+    anchorKey,
+    anchorOffset: oldAnchorOffset,
+    scrollOffset: oldest - 120,
+    following: false,
+  });
+  selectOriginal();
+  const restored = await waitFor(() => {
+    const scroller = currentScroller();
+    if (!scroller || document.querySelector("[data-transcript-viewport-restore]")) return null;
+    return Math.abs(scroller.scrollTop - (scroller.clientHeight - scroller.scrollHeight)) <= 1
+      ? scroller
+      : null;
+  }, "clamped reading anchor revealed at the oldest edge");
+  const atBoundary = restored.scrollTop;
+  let delivered = false;
+  restored.addEventListener("scroll", () => { delivered = true; }, { once: true });
+  restored.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
+  restored.scrollTop = atBoundary + 120;
+  await waitFor(
+    () => delivered && Math.abs(restored.scrollTop - (atBoundary + 120)) <= 1,
+    "reader scroll after restore",
+  );
+  return "A mounted anchor outside the scroll range reveals History at the boundary and permits scrolling";
 }
 
 async function verifyScrollbackPerformance(
@@ -655,6 +704,11 @@ export async function runDesktopViewportBrowserConformance(
       () => select(windowedSession.title ?? ""),
       () => select(session.title ?? ""),
       windowedSession.id,
+    ));
+    results.push(await verifyDetachedBoundaryRestore(
+      session.id,
+      () => select(windowedSession.title ?? ""),
+      () => select(session.title ?? ""),
     ));
     results.push(...await verifyWindowNavigation(windowedSession.id, () => select(windowedSession.title ?? "")));
     results.push(await verifyUnderfilledHistory(shortSession, () => select(shortSession.title ?? "")));

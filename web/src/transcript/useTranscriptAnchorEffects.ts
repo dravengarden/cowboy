@@ -165,12 +165,50 @@ export function useTranscriptLocateAndReveal(args: {
   return { locateTask, locateTool };
 }
 
+function positionTranscriptViewport(
+  el: HTMLElement,
+  saved: ReturnType<typeof getTranscriptViewport>,
+  following: boolean,
+  oldestOffset: (el: HTMLElement, scrollHeight: number) => number,
+) {
+  const anchorAttr = saved?.anchorAttr ?? "data-key";
+  const anchorRow = saved?.anchorKey == null
+    ? null
+    : el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved.anchorKey)}"]`);
+  const anchorTop = anchorRow
+    ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
+    : null;
+  const offsetBefore = el.scrollTop;
+  const scrollHeight = el.scrollHeight;
+  let target = saved
+    ? transcriptRestoreTargetOffset({
+        savedOffset: saved.scrollOffset,
+        currentOffset: offsetBefore,
+        anchorTop,
+        savedAnchorTop: saved.anchorOffset,
+      })
+    : following ? 0 : oldestOffset(el, scrollHeight);
+  if (anchorTop !== null) {
+    // After a resize or tail trim, the old position of a mounted anchor
+    // can fall beyond the scroll range. Settle at the nearest reachable pixel.
+    const oldest = oldestOffset(el, scrollHeight);
+    target = Math.max(Math.min(0, oldest), Math.min(target, Math.max(0, oldest)));
+  }
+  const tolerance = target === 0 || anchorTop !== null ? 1 : 0.5;
+  if (Math.abs(offsetBefore - target) > tolerance) el.scrollTop = target;
+  const offsetAfter = el.scrollTop;
+  return {
+    scrollHeight,
+    settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
+    stableOffset: Math.abs(offsetAfter - target) <= tolerance,
+  };
+}
+
 function startViewportRestoreLoop(args: {
   sessionId: string;
   mode: "history" | "page";
   saved: ReturnType<typeof getTranscriptViewport>;
   canRestore: boolean;
-  restoreDetached: boolean;
   restoreOffset: boolean;
   refs: TranscriptSharedRefs;
   scrollbackFillRunRef: React.MutableRefObject<number>;
@@ -182,7 +220,6 @@ function startViewportRestoreLoop(args: {
     mode,
     saved,
     canRestore,
-    restoreDetached,
     restoreOffset,
     refs,
     scrollbackFillRunRef,
@@ -203,48 +240,34 @@ function startViewportRestoreLoop(args: {
     stableFrames = 0,
     previousHeight = -1,
     anchorFound = false;
-  const restoreLiveEdge = mode === "history" && stick.current && !restoreOffset;
+  let awayDirection: 1 | -1 | undefined;
+  const detachedViewport = restoreOffset ? saved : null;
+  const restoreLiveEdge = mode === "history" && stick.current && detachedViewport === null;
   const restoreStartedAt = performance.now();
+  const oldestOffset = (el: HTMLElement, scrollHeight: number): number => {
+    const range = Math.max(0, scrollHeight - el.clientHeight);
+    return range === 0 ? 0 : (awayDirection ??= columnReverseAwayDirection(el)) * range;
+  };
   const position = (): void => {
     if (!viewportRestoreActiveRef.current) return;
     const el = parentRef.current;
+    let settledAnchorTop: number | null = null;
     if (el) {
-      const anchorAttr = saved?.anchorAttr ?? "data-key";
-      const anchorRow =
-        restoreDetached && saved!.anchorKey !== null
-          ? el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved!.anchorKey)}"]`)
-          : null;
-      if (anchorRow !== null) anchorFound = true;
-      const expected =
-        restoreOffset && saved !== null
-          ? transcriptRestoreTargetOffset({
-              savedOffset: saved!.scrollOffset,
-              currentOffset: el.scrollTop,
-              anchorTop: anchorRow
-                ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
-                : null,
-              savedAnchorTop: saved!.anchorOffset,
-            })
-          : stick.current
-            ? 0
-            : columnReverseAwayDirection(el) * Math.max(0, el.scrollHeight - el.clientHeight);
-      const offsetTol = expected === 0 ? 1 : 0.5;
-      if (Math.abs(el.scrollTop - expected) > offsetTol) {
-        el.scrollTop = expected;
-      }
-      if (restoreDetached && saved !== null) {
+      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset);
+      settledAnchorTop = frame.settledAnchorTop;
+      anchorFound ||= settledAnchorTop !== null;
+      if (detachedViewport?.anchorKey != null) {
         freezeRef.current = {
-          attr: anchorAttr,
-          key: saved!.anchorKey,
-          top: saved!.anchorOffset,
+          attr: detachedViewport.anchorAttr ?? "data-key",
+          key: detachedViewport.anchorKey,
+          top: detachedViewport.anchorOffset,
           self: false,
         };
       }
       const stable =
-        Math.abs(el.scrollHeight - previousHeight) < 0.5 &&
-        Math.abs(el.scrollTop - expected) <= offsetTol;
+        Math.abs(frame.scrollHeight - previousHeight) < 0.5 && frame.stableOffset;
       stableFrames = stable ? stableFrames + 1 : 0;
-      previousHeight = el.scrollHeight;
+      previousHeight = frame.scrollHeight;
     }
     tries += 1;
     // Lazy Markdown, fonts, images and deeper pages can commit after the
@@ -280,6 +303,9 @@ function startViewportRestoreLoop(args: {
           scrollOffset: 0,
           following: true,
         });
+      } else if (settledAnchorTop !== null) {
+        // Keep late content updates anchored to the position we revealed.
+        freezeRef.current.top = settledAnchorTop;
       }
       if (el)
         transcriptScrollTracker(el).onViewportRestore(sessionId, {
@@ -370,7 +396,6 @@ export function useTranscriptViewportRestore(args: {
       ? initial.viewport
       : getTranscriptViewport(sessionId, mode);
     const canRestore = canRestoreTranscriptViewport(saved, mode, pageId ?? null);
-    const restoreDetached = canRestore && !saved.following && saved.anchorKey !== null;
     const restoreOffset = canRestore && !saved.following;
     setMaskingViewportRestore(
       shouldMaskRestoringTranscript({
@@ -403,7 +428,6 @@ export function useTranscriptViewportRestore(args: {
       mode,
       saved,
       canRestore,
-      restoreDetached,
       restoreOffset,
       refs,
       scrollbackFillRunRef,
