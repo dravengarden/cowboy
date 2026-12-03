@@ -17,6 +17,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
 import { Kbd } from "./Kbd";
 import { InfoContent } from "./InfoSheet";
+import { ExperimentsPanel } from "./ExperimentsPanel";
 import { UsageLogs } from "./UsageLogs";
 import { type Mode as ThemeMode } from "./theme";
 import { modalHandlerShouldSkip } from "./desktop/commands/modalGuard";
@@ -718,12 +719,12 @@ export function SettingsShell({
                                         />
                                     )}
                             </Stack>
-                        ) : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "account" ? <DesktopAccountTabContent /> : renderedTab === "info" ? (
+                        ) : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "account" ? <DesktopAccountTabContent /> : renderedTab === "experiments" ? <ExperimentsPanel /> : renderedTab === "info" ? (
                             <InfoContent desktop />
                         ) : <UsageLogs />}
                     </Box>
                 <ScrollEdges /></Box>
-            ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
+            ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}
