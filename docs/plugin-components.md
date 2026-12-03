@@ -83,14 +83,13 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
-Antigravity 0.2.61 changes only its Plugin source on component release
-3.179.0: `gemini-neon-high` (`gemini-4-neon` + `thought_level=high`) is
-restored as the safe plugin default (`is_default: true` and
-`default_preferences`) so accounts without an `accounts.antigravity_orchestrator_grants`
-entry — and `agy` build upgrades before grants are re-verified — never fail
-closed on the default path. `orchestrator-neon` remains an explicit preset
-(grant-filtered in session/fork/folder pickers and excluded from managed
-calls), so owners can set it as a directory default where granted.
+Antigravity 0.2.63 uses component release 3.181.0 and retains the native
+launch source and runtime artifacts from 0.2.62. It restores
+`gemini-neon-high` (`gemini-4-neon` with `thought_level=high`) as the default
+preset and sets matching `default_preferences`. Accounts can create a session
+with that default before they have an Orchestrator grant or after an `agy`
+upgrade while the grant awaits verification. Session, fork, and folder pickers
+offer `orchestrator-neon` to granted accounts. Managed calls exclude it.
 
 Antigravity 0.2.60 changes only its Plugin source on component release
 3.179.0: an `orchestrator-neon` preset (model `gemini-pro-orchestrator-neon`,
