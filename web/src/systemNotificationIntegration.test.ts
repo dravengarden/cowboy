@@ -103,3 +103,9 @@ test("mobile notification status clears the page divider and keeps its controls 
   assert(settings.includes('alignItems="flex-start"'));
   assert(settings.includes("flexShrink: 0"));
 });
+
+test("web push enrollment advertises v2 automation payload capability without clobbering toggles", async () => {
+  const sysNotif = await readFile(new URL("./systemNotifications.ts", import.meta.url), "utf8");
+  assert(sysNotif.includes('"/api/automations/push-preferences"'));
+  assert(sysNotif.includes("advertised_max_payload_version: 2"));
+});

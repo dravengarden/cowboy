@@ -554,9 +554,9 @@ async fn push_v2_eligibility_respects_generation_prefs_and_seen_state() {
             "ep-sha-1",
             "u-1",
             Some(2),
-            true,
-            true,
-            false,
+            Some(true),
+            Some(true),
+            Some(false),
             1_700_000_000_000,
         )
         .await
@@ -742,9 +742,9 @@ async fn push_v2_eligibility_respects_generation_prefs_and_seen_state() {
             "ep-sha-1",
             "u-1",
             Some(2),
-            true,
-            true,
-            false,
+            Some(true),
+            Some(true),
+            Some(false),
             1_700_000_004_100,
         )
         .await
@@ -787,4 +787,32 @@ async fn push_v2_eligibility_respects_generation_prefs_and_seen_state() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn coordinator_backoff_bounds_retries_and_clears_on_machine_reconnect() {
+    let coord = super::Coordinator::default();
+    let now = 1_700_000_000_000;
+    assert!(!coord.is_backed_off("arun_1", now));
+    assert_eq!(coord.earliest_retry_ms(), None);
+
+    let r1 = coord.record_backoff("arun_1", "hawk", now);
+    assert_eq!(r1, now + 2_000);
+    assert!(coord.is_backed_off("arun_1", now + 1_000));
+    assert!(!coord.is_backed_off("arun_1", now + 2_000));
+
+    let r2 = coord.record_backoff("arun_1", "hawk", now + 2_000);
+    assert_eq!(r2, now + 7_000);
+    let r3 = coord.record_backoff("arun_1", "hawk", now + 7_000);
+    assert_eq!(r3, now + 22_000);
+    let r4 = coord.record_backoff("arun_1", "hawk", now + 22_000);
+    assert_eq!(r4, now + 52_000);
+    assert_eq!(coord.earliest_retry_ms(), Some(now + 52_000));
+
+    // Reconnecting another Machine leaves hawk's backoff intact; reconnecting hawk clears it.
+    coord.on_machine_connected("sparrow");
+    assert!(coord.is_backed_off("arun_1", now + 25_000));
+    coord.on_machine_connected("hawk");
+    assert!(!coord.is_backed_off("arun_1", now + 25_000));
+    assert_eq!(coord.earliest_retry_ms(), None);
 }

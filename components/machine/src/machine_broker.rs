@@ -30,6 +30,7 @@ use crate::runtime_wire::{PROTOCOL_VERSION, write_frame};
 
 mod account_unit;
 mod account_worker;
+mod automation_worker;
 pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
 mod cleanups;
 mod core_overflow;

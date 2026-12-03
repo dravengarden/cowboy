@@ -248,7 +248,7 @@ fn open_dir_no_symlinks(path: &Path) -> Result<rustix::fd::OwnedFd> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_regular_tree_under(
+pub fn read_regular_tree_under(
     enrolled_root: &Path,
     rel_subdir: &Path,
 ) -> Result<BTreeMap<String, String>> {
@@ -402,7 +402,7 @@ fn walk_directory_fd(root_fd: rustix::fd::OwnedFd) -> Result<BTreeMap<String, St
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read_regular_tree_under(
+pub fn read_regular_tree_under(
     _enrolled_root: &Path,
     _rel_subdir: &Path,
 ) -> Result<BTreeMap<String, String>> {

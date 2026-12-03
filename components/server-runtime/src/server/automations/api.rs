@@ -12,7 +12,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 pub use approval::{
     ChallengeRequest, ConsumeChallengeRequest, IntentRequest, approve, archive, create_challenge,
@@ -29,7 +28,7 @@ use crate::automations::spec::{AutomationSpecV1, ExecutionProfile};
 use crate::automations::{
     compute_placement_bound_definition_digest, compute_stage_request_hash, sha256_prefixed,
 };
-use crate::core::{SessionOrigin, SessionRegistration};
+use crate::core::SessionOrigin;
 use crate::store::automations::{
     AdmitManualRunInput, AdmitRunOutcome, AutomationRecord, AutomationRunRecord,
     CallerMachinePlacement, MarkSeenOutcome, StageRevisionInput, StageRevisionResult,
@@ -88,12 +87,12 @@ pub struct OperationRequest {
 #[serde(deny_unknown_fields)]
 pub struct PushPrefsRequest {
     pub endpoint: String,
-    #[serde(default = "default_true")]
-    pub completed: bool,
-    #[serde(default = "default_true")]
-    pub needs_attention: bool,
-    #[serde(default = "default_true")]
-    pub failed: bool,
+    #[serde(default)]
+    pub completed: Option<bool>,
+    #[serde(default)]
+    pub needs_attention: Option<bool>,
+    #[serde(default)]
+    pub failed: Option<bool>,
     /// Must be explicitly advertised by the active service worker; omitted means
     /// leave stored capability unchanged (never assumes v2).
     #[serde(default)]
@@ -483,7 +482,7 @@ pub async fn pause_inner(
         )
         .await
         .map_err(map_store_err)?;
-    state.automations.wake();
+    state.automations.notify_stop();
     Ok(result)
 }
 
@@ -644,7 +643,11 @@ fn format_manual_admit_outcome(
             run,
             stopping_previous_run_id,
         } => {
-            state.automations.wake();
+            if stopping_previous_run_id.is_some() {
+                state.automations.notify_stop();
+            } else {
+                state.automations.wake();
+            }
             Ok(json!({
                 "run_id": run.id,
                 "state": run.state,
@@ -896,38 +899,48 @@ pub async fn continue_run(
             "Revision not found",
         );
     };
-    let session_id = format!("sess_{}", Uuid::new_v4().simple());
-    let cwd = if rev.workspace_canonical_path.is_empty() {
-        "/".to_owned()
-    } else {
-        rev.workspace_canonical_path.clone()
-    };
+    let session_id = state.supervisor.reserve_session_id();
     let account_id = rev
         .provider_account_id
         .as_deref()
-        .and_then(|s| crate::provider_account::ProviderAccountId::try_from(s.to_owned()).ok())
-        .unwrap_or_default();
-    let title = format!("Continue: {}", auto.title);
-    state.hub.create_session(SessionRegistration {
-        id: session_id.clone(),
+        .and_then(|s| crate::provider_account::ProviderAccountId::try_from(s.to_owned()).ok());
+    let runtime_machine_id = (rev.runtime_machine_id != rev.execution_machine_id)
+        .then(|| rev.runtime_machine_id.clone());
+    let cwd =
+        (!rev.workspace_canonical_path.is_empty()).then(|| rev.workspace_canonical_path.clone());
+    let new_req = super::super::NewSessionRequest {
+        context_sources: Vec::new(),
+        reserved_id: Some(session_id.clone()),
+        retained_auth_generation: None,
         provider: rev.provider_id.clone(),
-        provider_version: String::new(),
-        provider_generation_digest: String::new(),
         provider_account_id: account_id,
-        provider_auth_generation: None,
-        provider_behavior: None,
-        machine_id: rev.runtime_machine_id.clone(),
-        workspace_id: (!rev.workspace_id.is_empty()).then(|| rev.workspace_id.clone()),
-        workspace_name: None,
-        workspace_source_path: (!cwd.is_empty()).then(|| cwd.clone()),
-        execution_binding: None,
+        folder_id: None,
+        preset: None,
+        runtime_machine_id,
+        machine_id: rev.execution_machine_id.clone(),
         cwd,
-        title,
         origin: SessionOrigin::Web,
         system: false,
-        owner_user_id: Some(auth_req.principal.user_id.clone()),
-        owner_username: Some(auth_req.principal.username.clone()),
-    });
+        initial_prompt: None,
+    };
+    let caller = auth_req.caller.clone();
+    let create_res = super::super::session_api::api_new_session(
+        State(Arc::clone(&state)),
+        Extension(auth_req),
+        Json(new_req),
+    )
+    .await;
+    if !create_res.status().is_success() {
+        let status = create_res.status();
+        let detail = axum::body::to_bytes(create_res.into_body(), 16 * 1024)
+            .await
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_else(|_| "Failed to create continuation session".to_owned());
+        return json_error(status, "continue_session_failed", detail);
+    }
+    state
+        .hub
+        .rename_session(&session_id, format!("Continue: {}", auto.title));
     let seed_text = format!(
         "Continuing from Automation `{}` (run `{}` · state: `{}`)\n\nHeadline: {}\n\n{}",
         auto.slug,
@@ -938,7 +951,7 @@ pub async fn continue_run(
     );
     state
         .hub
-        .add_draft(&session_id, seed_text, Vec::new(), None, &auth_req.caller);
+        .add_draft(&session_id, seed_text, Vec::new(), None, &caller);
     Json(json!({
         "session_id": session_id,
         "url": format!("/?session={session_id}"),
@@ -1035,6 +1048,7 @@ pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, St
     } else if text.contains("archived")
         || text.contains("not_pending")
         || text.contains("circuit_not_open")
+        || text.contains("automation_not_resumable")
         || text.contains("no_active_revision")
     {
         (StatusCode::CONFLICT, "invalid_state", text)

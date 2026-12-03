@@ -403,6 +403,7 @@ pub(super) struct ExecutionStartup {
     pub worktree_roots: crate::session_workspace::WorktreeRoots,
     pub execution_env: Vec<String>,
     pub device_config: crate::config::Handle,
+    pub durable_state: crate::machine_broker::DurableStateView,
     pub sockets: [Option<PathBuf>; 4],
 }
 
@@ -431,7 +432,8 @@ pub(super) fn start_execution_and_background(
         execution_config,
         startup.systemd_user,
     )?
-    .with_placement(startup.worktree_roots, startup.execution_env.clone());
+    .with_placement(startup.worktree_roots, startup.execution_env.clone())
+    .with_broker_state(startup.durable_state);
     if startup.service_id.is_some() {
         match crate::managed_calls::host::CallHost::new(&startup.state_dir) {
             Ok(calls) => execution = execution.with_calls(calls),

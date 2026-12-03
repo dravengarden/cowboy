@@ -63,15 +63,18 @@ fn sample_stage_input(owner: &str, slug: &str, op: &str, digest: &str) -> StageR
 }
 
 async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, String) {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
     let staged = store
         .stage_automation_revision(&sample_stage_input(
             owner,
             slug,
-            &format!("op-{slug}"),
+            &format!("op-{slug}-{nonce}"),
             "v1",
         ))
         .await
         .unwrap();
+    let op_approve = format!("op-approve-{slug}-{nonce}");
+    let tok_sha = format!("tok-sha-{slug}-{nonce}");
     let challenge = store
         .create_automation_approval_challenge(&CreateChallengeInput {
             automation_id: staged.automation.id.clone(),
@@ -83,9 +86,9 @@ async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, S
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
             expected_pause_epoch: staged.automation.pause_epoch,
             expected_state: staged.automation.state.as_str().to_owned(),
-            operation_id: format!("op-approve-{slug}"),
+            operation_id: op_approve.clone(),
             browser_session_id: Some("bsess-1".to_owned()),
-            token_sha256: format!("tok-sha-{slug}"),
+            token_sha256: tok_sha.clone(),
             expires_at_ms: 1_700_000_600_000,
             now_ms: 1_700_000_000_100,
         })
@@ -97,9 +100,9 @@ async fn stage_and_approve(store: &Store, owner: &str, slug: &str) -> (String, S
             automation_id: staged.automation.id.clone(),
             owner_user_id: owner.to_owned(),
             action: ChallengeAction::Approve,
-            token_sha256: format!("tok-sha-{slug}"),
+            token_sha256: tok_sha,
             browser_session_id: "bsess-1".to_owned(),
-            operation_id: format!("op-approve-{slug}"),
+            operation_id: op_approve,
             expected_revision_id: Some(staged.revision.id.clone()),
             expected_definition_digest: Some(staged.revision.definition_digest.clone()),
             expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
@@ -552,7 +555,8 @@ async fn cancel_previous_retains_slot_in_stopping_and_mark_seen_is_atomic() {
     assert_eq!(fences.len(), 1);
     assert_eq!(fences[0].run_id, run1.id);
 
-    // Settling run1 as Cancelled confirms the fence and promotes replacement to Admitted.
+    // Settling run1 as Cancelled must NOT auto-confirm the Machine fence (R2-M5),
+    // and replacement stays blocked from dispatch until the fence is explicitly confirmed!
     let settled = store
         .settle_automation_run_terminal(&SettleRunInput {
             run_id: run1.id.clone(),
@@ -580,6 +584,59 @@ async fn cancel_previous_retains_slot_in_stopping_and_mark_seen_is_atomic() {
     assert_eq!(
         settled.promoted_followup_run_id.as_deref(),
         Some(replacement.id.as_str())
+    );
+    assert_eq!(
+        store
+            .list_pending_automation_fences(Some("hawk"), 10)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "terminal settlement alone must not confirm an unacknowledged Machine stop fence"
+    );
+    assert!(
+        store
+            .claim_admitted_run_for_dispatch(
+                &replacement.id,
+                RunState::PreflightRunning,
+                limits,
+                1_700_000_331_000,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "dispatch must defer while a pending stop fence remains unconfirmed"
+    );
+    assert_eq!(
+        store
+            .get_automation_run(&replacement.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .defer_reason
+            .as_deref(),
+        Some("pending_stop_fence")
+    );
+    // Confirm fence upon Machine quiescence, then re-admit replacement cleanly.
+    assert!(
+        store
+            .confirm_automation_fence(&run1.id, 1_700_000_332_000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .list_pending_automation_fences(Some("hawk"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .re_admit_deferred_automation_run(&replacement.id, limits, 60_000, 1_700_000_333_000,)
+            .await
+            .unwrap()
+            .is_some()
     );
     assert_eq!(
         store.list_admitted_automation_runs(10).await.unwrap().len(),
@@ -666,24 +723,25 @@ async fn push_enrollment_generation_prevents_key_confusion_and_late_410_delete()
             "ep-hash-1",
             "u-1",
             None,
-            true,
-            true,
-            true,
+            Some(true),
+            Some(true),
+            Some(true),
             1_700_000_001_000,
         )
         .await
         .unwrap();
     assert_eq!(generation, 1);
 
-    // Explicit capability v2 advertisement enables v2 on generation 1.
+    // Explicit capability v2 advertisement enables v2 on generation 1 without
+    // clobbering existing explicit category toggles (`completed = true` preserved!).
     store
         .upsert_automation_push_settings(
             "ep-hash-1",
             "u-1",
             Some(2),
-            true,
-            true,
-            true,
+            None,
+            None,
+            None,
             1_700_000_002_000,
         )
         .await
@@ -807,5 +865,198 @@ async fn push_enrollment_generation_prevents_key_confusion_and_late_410_delete()
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn paused_resume_run_now_consistency_wake_backoff_and_archived_slug_reuse() {
+    let store = test_store().await;
+    let (auto_id, _rev_id) = stage_and_approve(&store, "u-1", "reusable-slug").await;
+    let limits = AdmissionLimits {
+        max_concurrent_runs: 4,
+        max_concurrent_per_account: 2,
+        manual_run_min_interval_ms: 1_000,
+    };
+
+    // Pause automation -> run_now must refuse with automation_state_paused (R2-M6).
+    let (paused, _) = store
+        .pause_automation(
+            "u-1",
+            &auto_id,
+            None,
+            "op-pause-1",
+            "hash-pause-1",
+            1_700_000_100_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(paused.state, AutomationState::Paused);
+    let blocked = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-1".to_owned(),
+            automation_id: auto_id.clone(),
+            operation_id: "op-manual-paused".to_owned(),
+            request_hash: "hash-manual-paused".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_000_110_000,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(blocked, AdmitRunOutcome::NotRunnable { ref reason } if reason == "automation_state_paused"),
+        "paused automation must refuse manual run_now; got {blocked:?}"
+    );
+
+    // Fresh browser step-up resumes plainly Paused automation cleanly (R2-M6)!
+    let ch = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: auto_id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::ResumeCircuit,
+            revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: paused.pause_epoch,
+            expected_state: "paused".to_owned(),
+            operation_id: "op-resume-paused".to_owned(),
+            browser_session_id: Some("bsess-1".to_owned()),
+            token_sha256: "tok-resume-hash".to_owned(),
+            expires_at_ms: 1_700_000_500_000,
+            now_ms: 1_700_000_120_000,
+        })
+        .await
+        .unwrap();
+    let resumed = store
+        .consume_automation_approval_challenge(&ConsumeChallengeInput {
+            challenge_id: ch.challenge_id,
+            owner_user_id: "u-1".to_owned(),
+            automation_id: auto_id.clone(),
+            action: ChallengeAction::ResumeCircuit,
+            browser_session_id: "bsess-1".to_owned(),
+            token_sha256: "tok-resume-hash".to_owned(),
+            operation_id: "op-resume-paused".to_owned(),
+            expected_revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: paused.pause_epoch,
+            next_slot_at_ms: Some(1_700_000_900_000),
+            next_due_at_ms: Some(1_700_000_905_000),
+            now_ms: 1_700_000_125_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, AutomationState::Active);
+    assert_eq!(resumed.next_due_at_ms, Some(1_700_000_905_000));
+
+    // R2-L10: earliest_automation_wake_ms(false) returns None when disabled, and
+    // stopping/settling runs do NOT cause unconditional 0ms polling.
+    assert_eq!(
+        store.earliest_automation_wake_ms(false).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.earliest_automation_wake_ms(true).await.unwrap(),
+        Some(1_700_000_905_000)
+    );
+    let AdmitRunOutcome::Admitted { run, .. } = store
+        .admit_manual_automation_run(&AdmitManualRunInput {
+            owner_user_id: "u-1".to_owned(),
+            automation_id: auto_id.clone(),
+            operation_id: "op-manual-resumed".to_owned(),
+            request_hash: "hash-manual-resumed".to_owned(),
+            overlap_policy: "skip".to_owned(),
+            caller_placement: None,
+            limits,
+            now_ms: 1_700_000_130_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("resumed automation should admit manual run");
+    };
+    assert_eq!(
+        store.earliest_automation_wake_ms(false).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.earliest_automation_wake_ms(true).await.unwrap(),
+        Some(0)
+    );
+    assert!(
+        store
+            .request_stop_automation_run(&run.id, "user_stopped", 1_700_000_135_000)
+            .await
+            .unwrap()
+    );
+    // Stopping run must NOT force Some(0) tight polling.
+    assert_eq!(
+        store.earliest_automation_wake_ms(true).await.unwrap(),
+        Some(1_700_000_905_000)
+    );
+
+    // R2-L11: Archive frees the slug so a new Automation can reuse it cleanly.
+    let arch_ch = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: auto_id.clone(),
+            owner_user_id: "u-1".to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::Archive,
+            revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: resumed.pause_epoch,
+            expected_state: "active".to_owned(),
+            operation_id: "op-archive-1".to_owned(),
+            browser_session_id: Some("bsess-1".to_owned()),
+            token_sha256: "tok-archive-hash".to_owned(),
+            expires_at_ms: 1_700_000_500_000,
+            now_ms: 1_700_000_140_000,
+        })
+        .await
+        .unwrap();
+    let archived = store
+        .consume_automation_approval_challenge(&ConsumeChallengeInput {
+            challenge_id: arch_ch.challenge_id,
+            owner_user_id: "u-1".to_owned(),
+            automation_id: auto_id.clone(),
+            action: ChallengeAction::Archive,
+            browser_session_id: "bsess-1".to_owned(),
+            token_sha256: "tok-archive-hash".to_owned(),
+            operation_id: "op-archive-1".to_owned(),
+            expected_revision_id: None,
+            expected_definition_digest: None,
+            expected_context_tree_digest: None,
+            expected_pause_epoch: resumed.pause_epoch,
+            next_slot_at_ms: None,
+            next_due_at_ms: None,
+            now_ms: 1_700_000_145_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(archived.state, AutomationState::Archived);
+
+    // Re-staging the same slug creates a brand-new Automation while archived remains viewable by ID.
+    let (reused_id, _) = stage_and_approve(&store, "u-1", "reusable-slug").await;
+    assert_ne!(reused_id, auto_id);
+    assert_eq!(
+        store
+            .get_automation("u-1", "reusable-slug")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        reused_id
+    );
+    assert_eq!(
+        store
+            .get_automation("u-1", &auto_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        AutomationState::Archived
     );
 }

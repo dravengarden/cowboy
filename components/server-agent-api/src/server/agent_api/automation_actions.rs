@@ -24,11 +24,15 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::super::automations::{ServicePolicy, api, now_ms};
 use super::actions::document_owner;
-use crate::automations::capture::capture_context_dir_under;
+use crate::automations::capture::{build_canonical_bundle, read_regular_tree_under};
 use crate::automations::spec::AutomationSpecV1;
 use crate::automations::{AutomationOutcomeV1, sha256_prefixed};
 use crate::core::SessionMeta;
 use crate::execution_environment::{AUTOMATION_RUN_BINDING_PHASE, AutomationRunV1};
+use crate::machine_protocol::AUTOMATION_EXECUTION_PROTOCOL_VERSION;
+use crate::machine_protocol::execution::{
+    Action as ExecAction, Request as ExecRequest, Response as ExecResponse,
+};
 use crate::store::automations::{AutomationRevisionRecord, CallerMachinePlacement};
 
 enum BindingCheck {
@@ -309,8 +313,58 @@ pub(super) async fn read(
     }
 }
 
-/// Validate a spec or local workspace-relative context directory (`automations.check`).
-pub(super) fn execute_check(
+/// Capture an Automation context directory strictly on the caller's execution
+/// Machine: remote sessions execute `CaptureAutomationBundle` over Machine
+/// Protocol 59 (never touching the Controller's filesystem), while Controller-
+/// local sessions confine reads beneath `state.supervisor.workspace_root()`.
+async fn capture_dir_on_caller_machine(
+    state: &AppState,
+    meta: &SessionMeta,
+    dir: &str,
+) -> Result<BTreeMap<String, String>, &'static str> {
+    let placement = caller_machine_placement(meta);
+    if placement.execution_machine_id == "local" {
+        let local_root = std::fs::canonicalize(state.supervisor.workspace_root())
+            .map_err(|_| "workspace_not_enrolled")?;
+        let canon_cwd = std::fs::canonicalize(&meta.cwd).map_err(|_| "workspace_not_enrolled")?;
+        if !canon_cwd.starts_with(&local_root) {
+            return Err("workspace_not_enrolled");
+        }
+        return read_regular_tree_under(&canon_cwd, Path::new(dir))
+            .map_err(|_| "invalid_automation_bundle");
+    }
+    if !state.machine_control.machine_supports(
+        &placement.execution_machine_id,
+        AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+    ) {
+        return Err("machine_protocol_unsupported");
+    }
+    let resp = state
+        .machine_control
+        .execution_request(
+            &placement.execution_machine_id,
+            ExecRequest {
+                service_id: state.service_id.clone(),
+                machine_id: placement.execution_machine_id.clone(),
+                action: ExecAction::CaptureAutomationBundle {
+                    base_cwd: meta.cwd.clone(),
+                    relative_dir: dir.to_owned(),
+                },
+            },
+        )
+        .await
+        .map_err(|_| "machine_unavailable")?;
+    match resp {
+        ExecResponse::AutomationBundle { files } => Ok(files),
+        ExecResponse::AutomationRefused { code } if code == "workspace_not_enrolled" => {
+            Err("workspace_not_enrolled")
+        }
+        _ => Err("invalid_automation_bundle"),
+    }
+}
+
+/// Validate a spec or workspace-relative context directory (`automations.check`).
+pub(super) async fn execute_check(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
@@ -326,8 +380,9 @@ pub(super) fn execute_check(
     let input: CheckInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     let policy = ServicePolicy::from_state(state).validation_policy();
     if let Some(dir) = input.dir {
-        let bundle = capture_context_dir_under(Path::new(&meta.cwd), Path::new(&dir), policy)
-            .map_err(|_| "invalid_automation_bundle")?;
+        let files = capture_dir_on_caller_machine(state, meta, &dir).await?;
+        let bundle =
+            build_canonical_bundle(files, policy).map_err(|_| "invalid_automation_bundle")?;
         return Ok(json!({
             "schema": 1,
             "state": "ok",
@@ -365,7 +420,7 @@ pub(super) async fn execute(
         return execute_report_outcome(state, meta, args).await;
     }
     if action == "automations.check" {
-        return execute_check(state, meta, args);
+        return execute_check(state, meta, args).await;
     }
     let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
     let scoped_op = format!("mcp:{}:{operation}", meta.id);
@@ -460,8 +515,9 @@ async fn execute_stage(
     let input: McpStageInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     let files = if let Some(dir) = input.dir {
         let policy = ServicePolicy::from_state(state).validation_policy();
-        let bundle = capture_context_dir_under(Path::new(&meta.cwd), Path::new(&dir), policy)
-            .map_err(|_| "invalid_automation_bundle")?;
+        let captured = capture_dir_on_caller_machine(state, meta, &dir).await?;
+        let bundle =
+            build_canonical_bundle(captured, policy).map_err(|_| "invalid_automation_bundle")?;
         bundle.files
     } else if !input.files.is_empty() {
         input.files

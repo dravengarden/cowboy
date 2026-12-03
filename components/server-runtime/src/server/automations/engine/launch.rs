@@ -78,6 +78,7 @@ pub(super) async fn execute_claimed_run(
                     policy.max_consecutive_failures,
                     code,
                     StateDisposition::NeverStaged,
+                    None,
                     now,
                 )
                 .await;
@@ -93,6 +94,7 @@ pub(super) async fn execute_claimed_run(
                     code,
                     &detail,
                     StateDisposition::NeverStaged,
+                    None,
                     now,
                 )
                 .await;
@@ -157,6 +159,7 @@ pub(super) async fn execute_claimed_run(
                 code,
                 &detail,
                 StateDisposition::NeverStaged,
+                None,
                 now,
             )
             .await;
@@ -237,6 +240,7 @@ async fn resolve_provider_and_quota(
                     code,
                     &detail,
                     StateDisposition::NeverStaged,
+                    None,
                     now,
                 )
                 .await;
@@ -276,6 +280,7 @@ async fn resolve_provider_and_quota(
                 code,
                 "Quota policy rejected stale observation",
                 StateDisposition::NeverStaged,
+                None,
                 now,
             )
             .await;
@@ -658,10 +663,29 @@ async fn prepare_on_execution_machine(
             code: "invalid_context_files",
             detail: format!("Stored context files corrupted: {e}"),
         })?;
-    let cwd = if revision.workspace_canonical_path.is_empty() {
-        "/".to_owned()
-    } else {
-        revision.workspace_canonical_path.clone()
+    let (workspace_id, cwd) = match spec.target.workspace.mode {
+        WorkspaceMode::ContextOnly => (None, "/".to_owned()),
+        WorkspaceMode::ProjectCheckout => {
+            if revision.workspace_id.is_empty() || revision.workspace_canonical_path.is_empty() {
+                return Err(PrepareBlock::Fail {
+                    code: "workspace_not_enrolled",
+                    detail: "project_checkout automation requires an enrolled workspace".to_owned(),
+                });
+            }
+            (
+                Some(revision.workspace_id.clone()),
+                revision.workspace_canonical_path.clone(),
+            )
+        }
+        WorkspaceMode::ReadOnlySnapshot | WorkspaceMode::IsolatedWorktree => {
+            return Err(PrepareBlock::Fail {
+                code: "workspace_mode_unavailable_in_phase_1a",
+                detail: format!(
+                    "Workspace mode `{:?}` requires Machine snapshot/worktree materialization (deferred past Phase 1A)",
+                    spec.target.workspace.mode
+                ),
+            });
+        }
     };
     let binding = AutomationRunV1 {
         schema: 1,
@@ -672,7 +696,7 @@ async fn prepare_on_execution_machine(
         session_id: session_id.to_owned(),
         execution_machine_id: revision.execution_machine_id.clone(),
         runtime_machine_id: revision.runtime_machine_id.clone(),
-        workspace_id: (!revision.workspace_id.is_empty()).then(|| revision.workspace_id.clone()),
+        workspace_id,
         workspace_incarnation_id: format!("winc_{}", Uuid::new_v4().simple()),
         cwd,
         profile: runtime_profile,
@@ -843,6 +867,21 @@ async fn persist_and_bind_run_session(
         .await
         .unwrap_or(false);
     if !bound_ok {
+        let _ = state
+            .machine_control
+            .execution_request(
+                &revision.execution_machine_id,
+                ExecRequest {
+                    service_id: state.service_id.clone(),
+                    machine_id: revision.execution_machine_id.clone(),
+                    action: ExecAction::StopAutomationRun {
+                        automation_id: run.automation_id.clone(),
+                        run_id: run.id.clone(),
+                        session_id: Some(ids.session_id.clone()),
+                    },
+                },
+            )
+            .await;
         let _ = commit_machine_checkpoint(
             state,
             &revision.execution_machine_id,
@@ -975,8 +1014,48 @@ async fn settle_preflight_quiet(
     )
     .await;
     let (ver, dig, disp) = match checkpoint {
-        Ok((disp, ver, dig)) => (Some(ver), Some(dig), disp),
-        Err(_) => (None, None, StateDisposition::Unchanged),
+        Ok((disp, ver, dig)) => (
+            (disp == StateDisposition::Committed).then_some(ver),
+            (disp == StateDisposition::Committed).then_some(dig),
+            disp,
+        ),
+        Err(CheckpointError::Transport(error)) => {
+            tracing::warn!(
+                run_id = %run.id,
+                %error,
+                "automation preflight checkpoint RPC uncertain; entering Settling"
+            );
+            // Uncertain whether Machine committed; stay in `Settling` for reconciliation.
+            let _ = store
+                .transition_automation_run_state(
+                    &run.id,
+                    &[RunState::PreflightRunning, RunState::Running],
+                    RunState::Settling,
+                    now,
+                )
+                .await;
+            state
+                .automations
+                .record_backoff(&run.id, &revision.execution_machine_id, now);
+            state.automations.wake();
+            return;
+        }
+        Err(CheckpointError::Refused(code)) => {
+            let _ = settle_failed(
+                state,
+                store,
+                run,
+                Some(spec),
+                policy.max_consecutive_failures,
+                "checkpoint_refused",
+                &format!("Machine refused checkpoint commit: {code}"),
+                StateDisposition::Unchanged,
+                None,
+                now,
+            )
+            .await;
+            return;
+        }
     };
     let is_scheduled = run.trigger_source != TriggerSource::Manual;
     let next_after = if is_scheduled {
@@ -1014,6 +1093,12 @@ async fn settle_preflight_quiet(
     state.automations.wake();
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum CheckpointError {
+    Transport(String),
+    Refused(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn discard_and_fail(
     state: &AppState,
@@ -1026,7 +1111,10 @@ pub(super) async fn discard_and_fail(
     code: &str,
     detail: &str,
 ) {
-    let _ = commit_machine_checkpoint(
+    if let Some(session_id) = run.session_id.as_deref() {
+        let _ = state.supervisor.stop_automation_worker(session_id);
+    }
+    let (disp, committed_state) = match commit_machine_checkpoint(
         state,
         &revision.execution_machine_id,
         &run.automation_id,
@@ -1034,7 +1122,14 @@ pub(super) async fn discard_and_fail(
         base_state_version,
         false,
     )
-    .await;
+    .await
+    {
+        Ok((StateDisposition::Committed, ver, dig)) => {
+            (StateDisposition::Committed, Some((ver, dig)))
+        }
+        Ok((disp, _, _)) => (disp, None),
+        Err(_) => (StateDisposition::Discarded, None),
+    };
     let _ = settle_failed(
         state,
         store,
@@ -1043,7 +1138,8 @@ pub(super) async fn discard_and_fail(
         policy.max_consecutive_failures,
         code,
         detail,
-        StateDisposition::Discarded,
+        disp,
+        committed_state,
         now_ms(),
     )
     .await;
@@ -1056,7 +1152,7 @@ pub(super) async fn commit_machine_checkpoint(
     run_id: &str,
     base_state_version: i64,
     commit_state: bool,
-) -> Result<(StateDisposition, i64, String), String> {
+) -> Result<(StateDisposition, i64, String), CheckpointError> {
     let resp = state
         .machine_control
         .execution_request(
@@ -1072,7 +1168,8 @@ pub(super) async fn commit_machine_checkpoint(
                 },
             },
         )
-        .await?;
+        .await
+        .map_err(CheckpointError::Transport)?;
     match resp {
         ExecResponse::AutomationCheckpoint {
             disposition,
@@ -1086,7 +1183,11 @@ pub(super) async fn commit_machine_checkpoint(
             });
             Ok((parsed, state_version, digest))
         }
-        other => Err(format!("Unexpected checkpoint response: {other:?}")),
+        ExecResponse::AutomationRefused { code } => Err(CheckpointError::Refused(code)),
+        ExecResponse::Refused { reason } => Err(CheckpointError::Refused(format!("{reason:?}"))),
+        other => Err(CheckpointError::Transport(format!(
+            "Unexpected checkpoint response: {other:?}"
+        ))),
     }
 }
 

@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::Manager;
-use crate::automations::capture::valid_bundle_relative_path;
+use crate::automations::capture::{read_regular_tree_under, valid_bundle_relative_path};
 use crate::automations::sha256_prefixed;
 use crate::config::schema::DEVICE_AUTOMATIONS_ENABLED;
 use crate::execution_environment::AutomationRunV1;
+use crate::machine_protocol::MachineWorkspace;
 use crate::machine_protocol::execution::{
     Action, AutomationPreflightOutcomeV1, AutomationPreparedV1, AutomationRunPrepareV1, Refusal,
     Response,
@@ -183,37 +184,58 @@ impl Manager {
             == Some(run)
     }
 
-    pub(super) async fn handle_automation_action(&self, action: Action) -> Response {
+    pub(super) async fn handle_automation_action(
+        &self,
+        action: Action,
+        workspaces: &[MachineWorkspace],
+    ) -> Response {
         match action {
-            Action::PrepareAutomationRun { spec } => self.prepare_automation_run(&spec),
+            Action::PrepareAutomationRun { spec } => self.prepare_automation_run(&spec, workspaces),
             Action::StopAutomationRun {
                 automation_id,
                 run_id,
                 session_id,
-            } => self.stop_automation_run(&automation_id, &run_id, session_id.as_deref()),
+            } => {
+                self.stop_automation_run(&automation_id, &run_id, session_id.as_deref())
+                    .await
+            }
             Action::CommitAutomationCheckpoint {
                 automation_id,
                 run_id,
                 base_state_version,
                 commit_state,
-            } => self.commit_automation_checkpoint(
-                &automation_id,
-                &run_id,
-                base_state_version,
-                commit_state,
-            ),
+            } => {
+                self.commit_automation_checkpoint(
+                    &automation_id,
+                    &run_id,
+                    base_state_version,
+                    commit_state,
+                )
+                .await
+            }
             Action::ReconcileAutomationRun {
                 automation_id,
                 run_id,
                 session_id,
-            } => self.reconcile_automation_run(&automation_id, &run_id, session_id.as_deref()),
+            } => {
+                self.reconcile_automation_run(&automation_id, &run_id, session_id.as_deref())
+                    .await
+            }
+            Action::CaptureAutomationBundle {
+                base_cwd,
+                relative_dir,
+            } => self.capture_automation_bundle(&base_cwd, &relative_dir, workspaces),
             _ => Response::Refused {
                 reason: Refusal::InvalidRequest,
             },
         }
     }
 
-    fn prepare_automation_run(&self, spec: &AutomationRunPrepareV1) -> Response {
+    fn prepare_automation_run(
+        &self,
+        spec: &AutomationRunPrepareV1,
+        workspaces: &[MachineWorkspace],
+    ) -> Response {
         if self.service_id.is_none() || self.machine_id == "local" {
             return Response::AutomationRefused {
                 code: "machine_unconfigured".into(),
@@ -267,6 +289,15 @@ impl Manager {
             };
         }
 
+        let cwd = match self.resolve_prepared_cwd(spec, &staged_dir, workspaces) {
+            Ok(cwd) => cwd,
+            Err(code) => {
+                return Response::AutomationRefused {
+                    code: code.to_owned(),
+                };
+            }
+        };
+
         // Prepare CoW state staging from current committed version.
         let state_root = self
             .automations_root()
@@ -298,45 +329,15 @@ impl Manager {
             .as_ref()
             .map(|c| format!("sha256:{}", c.executor.sha256))
             .unwrap_or_else(|| spec.binding.target_executor_digest.clone());
-        let cwd = if spec.binding.cwd.trim().is_empty() || spec.binding.cwd == "/" {
-            staged_dir.to_string_lossy().into_owned()
-        } else {
-            spec.binding.cwd.clone()
-        };
 
         let mut persisted_binding = spec.binding.clone();
         persisted_binding.cwd = cwd.clone();
         persisted_binding.target_executor_digest = target_executor_digest.clone();
 
         // Persist Machine-owned launch marker (`0700` dir, `0600` file).
-        let run_dir = self
-            .automations_root()
-            .join("runs")
-            .join(&spec.binding.session_id);
-        if std::fs::create_dir_all(&run_dir)
-            .and_then(|()| {
-                std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700))
-            })
-            .is_err()
-        {
+        if let Err(code) = self.write_launch_marker(&persisted_binding) {
             return Response::AutomationRefused {
-                code: "marker_dir_failed".into(),
-            };
-        }
-        let marker_path = run_dir.join("automation-run.json");
-        let Ok(marker_bytes) = serde_json::to_vec(&persisted_binding) else {
-            return Response::AutomationRefused {
-                code: "marker_encode_failed".into(),
-            };
-        };
-        if std::fs::write(&marker_path, marker_bytes)
-            .and_then(|()| {
-                std::fs::set_permissions(&marker_path, std::fs::Permissions::from_mode(0o600))
-            })
-            .is_err()
-        {
-            return Response::AutomationRefused {
-                code: "marker_write_failed".into(),
+                code: code.to_owned(),
             };
         }
 
@@ -352,7 +353,51 @@ impl Manager {
         }
     }
 
-    fn stop_automation_run(
+    fn resolve_prepared_cwd(
+        &self,
+        spec: &AutomationRunPrepareV1,
+        staged_dir: &Path,
+        workspaces: &[MachineWorkspace],
+    ) -> Result<String, &'static str> {
+        let Some(ws_id) = spec.binding.workspace_id.as_deref() else {
+            // `context_only` always executes inside the isolated staged context directory.
+            return Ok(staged_dir.to_string_lossy().into_owned());
+        };
+        let ws = workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .ok_or("workspace_not_enrolled")?;
+        let enrolled_canon =
+            std::fs::canonicalize(&ws.canonical_path).map_err(|_| "workspace_unavailable")?;
+        let req_canon =
+            std::fs::canonicalize(&spec.binding.cwd).map_err(|_| "workspace_unavailable")?;
+        if enrolled_canon != req_canon {
+            return Err("workspace_path_mismatch");
+        }
+        Ok(enrolled_canon.to_string_lossy().into_owned())
+    }
+
+    fn write_launch_marker(&self, binding: &AutomationRunV1) -> Result<(), &'static str> {
+        let run_dir = self
+            .automations_root()
+            .join("runs")
+            .join(&binding.session_id);
+        std::fs::create_dir_all(&run_dir)
+            .and_then(|()| {
+                std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o700))
+            })
+            .map_err(|_| "marker_dir_failed")?;
+        let marker_path = run_dir.join("automation-run.json");
+        let marker_bytes = serde_json::to_vec(binding).map_err(|_| "marker_encode_failed")?;
+        std::fs::write(&marker_path, marker_bytes)
+            .and_then(|()| {
+                std::fs::set_permissions(&marker_path, std::fs::Permissions::from_mode(0o600))
+            })
+            .map_err(|_| "marker_write_failed")?;
+        Ok(())
+    }
+
+    async fn stop_automation_run(
         &self,
         automation_id: &str,
         run_id: &str,
@@ -363,22 +408,38 @@ impl Manager {
                 reason: Refusal::InvalidRequest,
             };
         }
-        // Remove launch marker so a stopped run can never be re-admitted by a stale worker.
         if let Some(sid) = session_id
-            && valid_safe_id(sid)
+            && !valid_safe_id(sid)
         {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        // Remove launch marker first so no concurrent `StartSession` can pass
+        // `owns_automation_run` while we terminate the live worker.
+        if let Some(sid) = session_id {
             let run_dir = self.automations_root().join("runs").join(sid);
             if run_dir.exists() {
                 let _ = std::fs::remove_dir_all(&run_dir);
             }
         }
+        let Some(sid) = session_id else {
+            return Response::AutomationStopped {
+                quiesced: true,
+                worker_exited: true,
+            };
+        };
+        let stopped = match self.broker_state.as_ref() {
+            Some(view) => view.stop_automation_session(sid).await.unwrap_or(false),
+            None => true,
+        };
         Response::AutomationStopped {
-            quiesced: true,
-            worker_exited: true,
+            quiesced: stopped,
+            worker_exited: stopped,
         }
     }
 
-    fn commit_automation_checkpoint(
+    async fn commit_automation_checkpoint(
         &self,
         automation_id: &str,
         run_id: &str,
@@ -390,16 +451,18 @@ impl Manager {
                 reason: Refusal::InvalidRequest,
             };
         }
+        let _lock = self.prepare.lock().await;
         let state_root = self.automations_root().join("state").join(automation_id);
         let staging_dir = state_root.join("staging").join(run_id);
         let current_dir = state_root.join("current");
 
         // Idempotency: if `current/.cowboy-checkpoint.json` already carries `run_id`,
-        // this run's commit already won prior to a crash.
+        // this run's commit already won prior to a crash or retry.
         if let Some(existing) = read_checkpoint_marker(&current_dir)
             && existing.run_id == run_id
         {
             let _ = std::fs::remove_dir_all(&staging_dir);
+            cleanup_run_launch_markers(&self.automations_root(), run_id);
             return Response::AutomationCheckpoint {
                 disposition: "committed".into(),
                 state_version: existing.state_version,
@@ -407,22 +470,32 @@ impl Manager {
             };
         }
 
+        let current_version = read_checkpoint_marker(&current_dir).map_or(0, |m| m.state_version);
         if !staging_dir.exists() {
+            cleanup_run_launch_markers(&self.automations_root(), run_id);
             let cur_digest = hash_dir_regular_files(&current_dir).unwrap_or_default();
             return Response::AutomationCheckpoint {
                 disposition: "never_staged".into(),
-                state_version: base_state_version,
+                state_version: current_version,
                 digest: cur_digest,
             };
         }
 
         if !commit_state {
             let _ = std::fs::remove_dir_all(&staging_dir);
+            cleanup_run_launch_markers(&self.automations_root(), run_id);
             let cur_digest = hash_dir_regular_files(&current_dir).unwrap_or_default();
             return Response::AutomationCheckpoint {
                 disposition: "discarded".into(),
-                state_version: base_state_version,
+                state_version: current_version,
                 digest: cur_digest,
+            };
+        }
+
+        // Enforce optimistic concurrency on committed state version before publishing.
+        if current_version != base_state_version {
+            return Response::AutomationRefused {
+                code: format!("state_version_mismatch:{current_version}"),
             };
         }
 
@@ -439,6 +512,7 @@ impl Manager {
         };
         if staged_digest == base_digest {
             let _ = std::fs::remove_dir_all(&staging_dir);
+            cleanup_run_launch_markers(&self.automations_root(), run_id);
             return Response::AutomationCheckpoint {
                 disposition: "unchanged".into(),
                 state_version: base_state_version,
@@ -447,54 +521,45 @@ impl Manager {
         }
 
         let next_version = base_state_version.saturating_add(1);
-        let next_dir = state_root.join("versions").join(format!("v{next_version}"));
-        if copy_dir_regular_files(&staging_dir, &next_dir).is_err() {
-            return Response::AutomationRefused {
-                code: "checkpoint_copy_failed".into(),
-            };
-        }
-        let marker = CheckpointMarker {
-            automation_id: automation_id.to_owned(),
-            run_id: run_id.to_owned(),
+        match publish_checkpoint_version(
+            &state_root,
+            &staging_dir,
+            &current_dir,
+            automation_id,
+            run_id,
             base_state_version,
-            state_version: next_version,
-            successor_digest: staged_digest.clone(),
-        };
-        let Ok(marker_bytes) = serde_json::to_vec(&marker) else {
-            return Response::AutomationRefused {
-                code: "checkpoint_marker_failed".into(),
-            };
-        };
-        if std::fs::write(next_dir.join(".cowboy-checkpoint.json"), marker_bytes).is_err() {
-            return Response::AutomationRefused {
-                code: "checkpoint_marker_failed".into(),
-            };
-        }
-        let tmp_link = state_root.join(format!(".current-next-{run_id}"));
-        let _ = std::fs::remove_file(&tmp_link);
-        if std::os::unix::fs::symlink(&next_dir, &tmp_link).is_err()
-            || std::fs::rename(&tmp_link, &current_dir).is_err()
-        {
-            let _ = std::fs::remove_file(&tmp_link);
-            return Response::AutomationRefused {
-                code: "checkpoint_swap_failed".into(),
-            };
-        }
-        let _ = std::fs::remove_dir_all(&staging_dir);
-        Response::AutomationCheckpoint {
-            disposition: "committed".into(),
-            state_version: next_version,
-            digest: staged_digest,
+            next_version,
+            &staged_digest,
+        ) {
+            Ok(()) => {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                cleanup_run_launch_markers(&self.automations_root(), run_id);
+                Response::AutomationCheckpoint {
+                    disposition: "committed".into(),
+                    state_version: next_version,
+                    digest: staged_digest,
+                }
+            }
+            Err(code) => Response::AutomationRefused {
+                code: code.to_owned(),
+            },
         }
     }
 
-    fn reconcile_automation_run(
+    async fn reconcile_automation_run(
         &self,
         automation_id: &str,
         run_id: &str,
         session_id: Option<&str>,
     ) -> Response {
         if !valid_safe_id(automation_id) || !valid_safe_id(run_id) {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        if let Some(sid) = session_id
+            && !valid_safe_id(sid)
+        {
             return Response::Refused {
                 reason: Refusal::InvalidRequest,
             };
@@ -517,20 +582,137 @@ impl Manager {
                 hash_dir_regular_files(&current_dir).unwrap_or_default(),
             )
         };
-        let marker_exists = session_id.is_some_and(|sid| {
-            valid_safe_id(sid)
-                && self
-                    .automations_root()
-                    .join("runs")
-                    .join(sid)
-                    .join("automation-run.json")
-                    .exists()
-        });
+        let worker_alive = match (session_id, self.broker_state.as_ref()) {
+            (Some(sid), Some(view)) => match view.automation_session_worker_alive(sid).await {
+                Ok(alive) => alive,
+                Err(_) => {
+                    return Response::AutomationRefused {
+                        code: "broker_unavailable".into(),
+                    };
+                }
+            },
+            _ => false,
+        };
         Response::AutomationReconciled {
-            worker_alive: marker_exists && checkpoint_disposition.is_none(),
+            worker_alive,
             checkpoint_disposition,
             state_version,
             state_digest,
+        }
+    }
+
+    fn capture_automation_bundle(
+        &self,
+        base_cwd: &str,
+        relative_dir: &str,
+        workspaces: &[MachineWorkspace],
+    ) -> Response {
+        let base_path = Path::new(base_cwd);
+        if base_cwd.is_empty() || !base_path.is_absolute() {
+            return Response::AutomationRefused {
+                code: "invalid_base_cwd".into(),
+            };
+        }
+        let Ok(canon_base) = std::fs::canonicalize(base_path) else {
+            return Response::AutomationRefused {
+                code: "workspace_unavailable".into(),
+            };
+        };
+        let authorized_workspace = workspaces.iter().any(|ws| {
+            std::fs::canonicalize(&ws.canonical_path)
+                .is_ok_and(|ws_root| canon_base.starts_with(&ws_root))
+        });
+        let authorized_worktree = self.worktrees.all().any(|root| {
+            std::fs::canonicalize(root).is_ok_and(|wt_root| canon_base.starts_with(&wt_root))
+        });
+        if !authorized_workspace && !authorized_worktree {
+            return Response::AutomationRefused {
+                code: "workspace_not_enrolled".into(),
+            };
+        }
+        match read_regular_tree_under(&canon_base, Path::new(relative_dir)) {
+            Ok(files) => Response::AutomationBundle { files },
+            Err(_) => Response::AutomationRefused {
+                code: "invalid_automation_bundle".into(),
+            },
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_checkpoint_version(
+    state_root: &Path,
+    staging_dir: &Path,
+    current_dir: &Path,
+    automation_id: &str,
+    run_id: &str,
+    base_state_version: i64,
+    next_version: i64,
+    staged_digest: &str,
+) -> Result<(), &'static str> {
+    let versions_dir = state_root.join("versions");
+    std::fs::create_dir_all(&versions_dir).map_err(|_| "checkpoint_copy_failed")?;
+    let next_dir = versions_dir.join(format!("v{next_version}"));
+    if std::fs::symlink_metadata(&next_dir).is_ok() {
+        return Err("checkpoint_version_exists");
+    }
+    let tmp_dir = versions_dir.join(format!(".tmp-{run_id}-{}", uuid::Uuid::new_v4().simple()));
+    if copy_dir_regular_files(staging_dir, &tmp_dir).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err("checkpoint_copy_failed");
+    }
+    let marker = CheckpointMarker {
+        automation_id: automation_id.to_owned(),
+        run_id: run_id.to_owned(),
+        base_state_version,
+        state_version: next_version,
+        successor_digest: staged_digest.to_owned(),
+    };
+    let marker_bytes = serde_json::to_vec(&marker).map_err(|_| {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        "checkpoint_marker_failed"
+    })?;
+    let marker_path = tmp_dir.join(".cowboy-checkpoint.json");
+    if std::fs::File::create(&marker_path)
+        .and_then(|mut file| {
+            use std::io::Write as _;
+            file.write_all(&marker_bytes)?;
+            file.sync_all()
+        })
+        .is_err()
+    {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err("checkpoint_marker_failed");
+    }
+    if std::fs::rename(&tmp_dir, &next_dir).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err("checkpoint_version_exists");
+    }
+    let tmp_link = state_root.join(format!(".current-next-{run_id}"));
+    let _ = std::fs::remove_file(&tmp_link);
+    if std::os::unix::fs::symlink(&next_dir, &tmp_link).is_err()
+        || std::fs::rename(&tmp_link, current_dir).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp_link);
+        return Err("checkpoint_swap_failed");
+    }
+    Ok(())
+}
+
+fn cleanup_run_launch_markers(automations_root: &Path, run_id: &str) {
+    let runs_root = automations_root.join("runs");
+    let Ok(entries) = std::fs::read_dir(&runs_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let marker_path = dir.join("automation-run.json");
+        let matches = std::fs::read(&marker_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AutomationRunV1>(&bytes).ok())
+            .is_some_and(|binding| binding.run_id == run_id);
+        if matches {
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
@@ -569,4 +751,222 @@ fn materialize_staged_context(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::config::Scope;
+    use crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE;
+    use cowboy_provider_sdk::AutomationRuntimeProfile;
+
+    fn test_manager(tmp: &Path, with_unattached_broker: bool) -> Manager {
+        let cfg_path = tmp.join("cowboy-device.toml");
+        std::fs::write(&cfg_path, "schema = 1\n[automations]\nenabled = true\n").unwrap();
+        let handle =
+            crate::config::Handle::new(crate::config::load(Scope::Device, &cfg_path).unwrap());
+        let mgr = Manager::new(
+            Some("svc-00000000000000000000000000000001".to_owned()),
+            "hawk".to_owned(),
+            tmp,
+            None,
+            false,
+        )
+        .unwrap()
+        .with_device_config(handle);
+        if with_unattached_broker {
+            mgr.with_broker_state(crate::machine_broker::DurableStateView::default())
+        } else {
+            mgr
+        }
+    }
+
+    fn sample_prepare_spec(
+        run_id: &str,
+        session_id: &str,
+        workspace_id: Option<String>,
+        cwd: String,
+        base_state_version: i64,
+    ) -> AutomationRunPrepareV1 {
+        let mut files = BTreeMap::new();
+        files.insert("PROMPT.md".to_owned(), "Run audit".to_owned());
+        let tree_digest = compute_tree_digest(&files);
+        AutomationRunPrepareV1 {
+            binding: AutomationRunV1 {
+                schema: 1,
+                phase: AUTOMATION_RUN_BINDING_PHASE.to_owned(),
+                automation_id: "auto_1".to_owned(),
+                run_id: run_id.to_owned(),
+                revision_id: "rev_1".to_owned(),
+                session_id: session_id.to_owned(),
+                execution_machine_id: "hawk".to_owned(),
+                runtime_machine_id: "hawk".to_owned(),
+                workspace_id,
+                workspace_incarnation_id: "winc_1".to_owned(),
+                cwd,
+                profile: AutomationRuntimeProfile::ReadOnlyV1,
+                provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+                target_executor_digest: tree_digest.clone(),
+            },
+            context_tree_digest: tree_digest,
+            context_files: files,
+            base_state_version,
+            preflight_enabled: false,
+            preflight_runtime: None,
+            preflight_script: None,
+            preflight_args: Vec::new(),
+            preflight_timeout_ms: 60_000,
+            preflight_quiet_exit_code: 10,
+        }
+    }
+
+    #[tokio::test]
+    async fn machine_automations_enforce_checkpoint_versioning_liveness_stop_and_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = test_manager(tmp.path(), false);
+
+        // 1. context_only always lands in staged_context_dir (never "/").
+        let prep = sample_prepare_spec("run_1", "asess_1", None, "/".to_owned(), 0);
+        let Response::AutomationPrepared { prepared } = mgr.prepare_automation_run(&prep, &[])
+        else {
+            panic!("expected AutomationPrepared");
+        };
+        assert_eq!(prepared.cwd, prepared.staged_context_dir);
+
+        // 2. Stale launch marker alone MUST NOT report worker_alive = true (R2-H2).
+        let Response::AutomationReconciled { worker_alive, .. } = mgr
+            .reconcile_automation_run("auto_1", "run_1", Some("asess_1"))
+            .await
+        else {
+            panic!("expected AutomationReconciled");
+        };
+        assert!(
+            !worker_alive,
+            "launch marker alone must not imply alive worker"
+        );
+
+        // 3. Atomic checkpoint commit enforces base_state_version and cleans launch marker (R2-H3).
+        let staging_1 = mgr.automations_root().join("state/auto_1/staging/run_1");
+        std::fs::write(staging_1.join("cursor.txt"), "v1").unwrap();
+
+        let mismatch = mgr
+            .commit_automation_checkpoint("auto_1", "run_1", 99, true)
+            .await;
+        assert!(
+            matches!(mismatch, Response::AutomationRefused { ref code } if code == "state_version_mismatch:0"),
+            "mismatched base_state_version must be refused; got {mismatch:?}"
+        );
+
+        let Response::AutomationCheckpoint {
+            disposition,
+            state_version,
+            digest,
+        } = mgr
+            .commit_automation_checkpoint("auto_1", "run_1", 0, true)
+            .await
+        else {
+            panic!("expected AutomationCheckpoint committed");
+        };
+        assert_eq!(disposition, "committed");
+        assert_eq!(state_version, 1);
+        assert!(
+            !mgr.automations_root()
+                .join("runs/asess_1/automation-run.json")
+                .exists(),
+            "committed checkpoint must clean up run launch marker"
+        );
+
+        // Idempotent replay with commit_state=false MUST still report committed!
+        let Response::AutomationCheckpoint {
+            disposition: replay_disp,
+            state_version: replay_ver,
+            digest: replay_dig,
+        } = mgr
+            .commit_automation_checkpoint("auto_1", "run_1", 0, false)
+            .await
+        else {
+            panic!("expected idempotent AutomationCheckpoint");
+        };
+        assert_eq!(replay_disp, "committed");
+        assert_eq!(replay_ver, 1);
+        assert_eq!(replay_dig, digest);
+
+        // Pre-existing versions/v2 dir must refuse instead of merging into it (R2-H3).
+        let prep2 = sample_prepare_spec("run_2", "asess_2", None, "/".to_owned(), 1);
+        assert!(matches!(
+            mgr.prepare_automation_run(&prep2, &[]),
+            Response::AutomationPrepared { .. }
+        ));
+        std::fs::write(
+            mgr.automations_root()
+                .join("state/auto_1/staging/run_2/cursor.txt"),
+            "v2",
+        )
+        .unwrap();
+        std::fs::create_dir_all(mgr.automations_root().join("state/auto_1/versions/v2")).unwrap();
+        let collision = mgr
+            .commit_automation_checkpoint("auto_1", "run_2", 1, true)
+            .await;
+        assert!(
+            matches!(collision, Response::AutomationRefused { ref code } if code == "checkpoint_version_exists"),
+            "existing version dir must refuse rather than merge; got {collision:?}"
+        );
+
+        // 4. Unattached broker view fails closed on stop & reconcile (R2-H1/H2).
+        let mgr_broker = test_manager(tmp.path(), true);
+        let stop_resp = mgr_broker
+            .stop_automation_run("auto_1", "run_2", Some("asess_2"))
+            .await;
+        assert!(
+            matches!(
+                stop_resp,
+                Response::AutomationStopped {
+                    quiesced: false,
+                    worker_exited: false,
+                }
+            ),
+            "stop must fail closed when broker cannot confirm exit; got {stop_resp:?}"
+        );
+        assert!(
+            !mgr_broker
+                .automations_root()
+                .join("runs/asess_2/automation-run.json")
+                .exists(),
+            "stop must still remove launch marker immediately to fence concurrent launches"
+        );
+        let rec_resp = mgr_broker
+            .reconcile_automation_run("auto_1", "run_2", Some("asess_2"))
+            .await;
+        assert!(
+            matches!(rec_resp, Response::AutomationRefused { ref code } if code == "broker_unavailable"),
+            "reconcile must fail closed when broker is unattached; got {rec_resp:?}"
+        );
+
+        // 5. Remote bundle capture confines reads strictly to enrolled workspaces (R2-M8).
+        let enrolled_dir = tmp.path().join("enrolled-repo");
+        let auto_dir = enrolled_dir.join(".automations/demo");
+        std::fs::create_dir_all(&auto_dir).unwrap();
+        std::fs::write(auto_dir.join("PROMPT.md"), "hello").unwrap();
+        let ws = MachineWorkspace {
+            id: "ws-1".to_owned(),
+            display_name: "demo".to_owned(),
+            canonical_path: enrolled_dir.to_string_lossy().into_owned(),
+        };
+        let cap_ok = mgr.capture_automation_bundle(
+            &enrolled_dir.to_string_lossy(),
+            ".automations/demo",
+            std::slice::from_ref(&ws),
+        );
+        assert!(
+            matches!(cap_ok, Response::AutomationBundle { ref files } if files.get("PROMPT.md").map(String::as_str) == Some("hello")),
+            "enrolled workspace capture should succeed; got {cap_ok:?}"
+        );
+        let cap_outside = mgr.capture_automation_bundle("/etc", ".", &[ws]);
+        assert!(
+            matches!(cap_outside, Response::AutomationRefused { ref code } if code == "workspace_not_enrolled"),
+            "capture outside enrolled workspaces must fail closed; got {cap_outside:?}"
+        );
+    }
 }

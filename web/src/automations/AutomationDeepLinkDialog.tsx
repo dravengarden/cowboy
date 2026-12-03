@@ -19,7 +19,7 @@ function formatActionLabel(action: string): string {
     case "reject":
       return "Reject Staged Revision";
     case "resume_circuit":
-      return "Resume Circuit-Open Automation";
+      return "Resume Automation";
     case "archive":
       return "Archive Automation";
     default:

@@ -437,18 +437,8 @@ macro_rules! automation_settlement_impl {
                 .await?;
                 ensure!(upd.rows_affected() == 1, "run_settlement_conflict");
 
-                // Mark any pending stop fence for this run confirmed upon terminal settlement.
-                sqlx::query(&format!(
-                    "UPDATE automation_machine_fences \
-                     SET state = 'confirmed', updated_at_ms = {}(updated_at_ms + 1, $1) \
-                     WHERE run_id = $2 AND state = 'pending'",
-                    $max_fn
-                ))
-                .bind(input.now_ms)
-                .bind(&input.run_id)
-                .execute(&mut *tx)
-                .await?;
-
+                // Stop fences remain pending until explicitly confirmed after Machine
+                // quiescence acknowledgement (`confirm_automation_fence`).
                 let circuit_opened =
                     Self::update_automation_on_settle_tx(&mut tx, &automation, &current, input)
                         .await?;
@@ -585,7 +575,9 @@ macro_rules! automation_settlement_impl {
 
                 let new_state_ver = input
                     .committed_state_version
-                    .unwrap_or(automation.state_version);
+                    .map_or(automation.state_version, |v| {
+                        v.max(automation.state_version)
+                    });
                 let new_state_digest = input
                     .state_digest
                     .as_deref()

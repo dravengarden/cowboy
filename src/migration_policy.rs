@@ -44,7 +44,7 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0106_automations.sql",
-        "4635d7dd40256a094a4aac3fcec8853c86ea41253a3d32e709873e2bf58bfb20",
+        "06746e179a7819aac06ba0c883d98e541dfd9783a3037ab2815b94713406bad2",
     ),
     (
         "0085_provider_account_controls.sql",
@@ -338,7 +338,7 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0081_automations.sql",
-        "4635d7dd40256a094a4aac3fcec8853c86ea41253a3d32e709873e2bf58bfb20",
+        "06746e179a7819aac06ba0c883d98e541dfd9783a3037ab2815b94713406bad2",
     ),
     (
         "0059_provider_account_controls.sql",

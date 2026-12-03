@@ -263,7 +263,7 @@ impl ChallengeAction {
         match raw {
             "approve" => Ok(Self::Approve),
             "reject" => Ok(Self::Reject),
-            "resume_circuit" => Ok(Self::ResumeCircuit),
+            "resume_circuit" | "resume" => Ok(Self::ResumeCircuit),
             "archive" => Ok(Self::Archive),
             other => bail!("unknown approval challenge action {other:?}"),
         }

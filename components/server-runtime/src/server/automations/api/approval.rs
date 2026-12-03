@@ -525,7 +525,11 @@ async fn consume_browser_action(
         .await
     {
         Ok(updated) => {
-            state.automations.wake();
+            if action == ChallengeAction::Archive {
+                state.automations.notify_stop();
+            } else {
+                state.automations.wake();
+            }
             Json(json!({
                 "automation_id": updated.id,
                 "state": updated.state,

@@ -14,6 +14,7 @@ use tokio::sync::watch;
 
 use super::super::AppState;
 use super::{ServicePolicy, now_ms};
+use crate::automations::parse_duration_ms;
 use crate::automations::schedule::{MisfireDecision, compute_next_slot, evaluate_misfire};
 use crate::automations::spec::{AutomationSpecV1, IntervalAnchor, TriggerKind};
 use crate::core::{Envelope, Status};
@@ -26,8 +27,11 @@ use crate::store::automations::{
     AdmitRunOutcome, AdvanceScheduleNeutralInput, AutomationRunRecord, ClaimScheduledSlotInput,
     RunState, SettleRunInput, StateDisposition, TriggerSource,
 };
-use launch::{ObserverGuard, commit_machine_checkpoint, execute_claimed_run};
-use observe::{finalize_observed_turn, observe_bound_run, persisted_turn_end};
+use launch::{CheckpointError, ObserverGuard, commit_machine_checkpoint, execute_claimed_run};
+use observe::{
+    finalize_observed_turn, notify_category_for, observe_bound_run, persisted_turn_end,
+    resolve_turn_outcome,
+};
 
 pub use quota::{
     QuotaGate, billing_provider_for, bounded_defer_backoff_ms, canonical_billing_provider,
@@ -37,7 +41,6 @@ pub use quota::{
 const MAX_SLEEP_MS: i64 = 30_000;
 pub(super) const NOTIFY_EXPIRY_MS: i64 = 24 * 60 * 60 * 1_000;
 const RECONNECT_RECOVERY_GRACE_MS: i64 = 60_000;
-const STOP_OFFLINE_MAX_WAIT_MS: i64 = 5 * 60_000;
 const MAX_HISTORY_STORE_PAGES: usize = 32;
 const HISTORY_STORE_PAGE_SIZE: usize = 128;
 
@@ -59,8 +62,11 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
         }
         let now = now_ms();
         let policy = ServicePolicy::from_state(&state);
-        // Always reconcile stopping runs and crashed/orphaned active runs even if
-        // scheduling is disabled so primary slots and checkpoints stay consistent.
+        // Always reconcile fences, stopping runs, and crashed/orphaned active runs
+        // even if scheduling is disabled so slots and checkpoints stay consistent.
+        if let Err(error) = deliver_pending_fences(&state, &store, now).await {
+            tracing::warn!(%error, "delivering pending automation stop fences");
+        }
         if let Err(error) = reconcile_stopping_runs(&state, &store, policy, now).await {
             tracing::warn!(%error, "reconciling stopping automation runs");
         }
@@ -80,7 +86,7 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
                 tracing::warn!(%error, "dispatching admitted automation runs");
             }
         }
-        let sleep_dur = next_sleep_duration(&store, now_ms()).await;
+        let sleep_dur = next_sleep_duration(&state, &store, policy.enabled, now_ms()).await;
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
             _ = state.automations.wake.notified() => {}
@@ -93,18 +99,116 @@ async fn run_loop(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     }
 }
 
-async fn next_sleep_duration(store: &Store, now: i64) -> Duration {
-    match store.earliest_automation_wake_ms().await {
-        Ok(Some(wake_ms)) => {
+async fn next_sleep_duration(
+    state: &AppState,
+    store: &Store,
+    dispatch_enabled: bool,
+    now: i64,
+) -> Duration {
+    let store_wake = store
+        .earliest_automation_wake_ms(dispatch_enabled)
+        .await
+        .ok()
+        .flatten();
+    let local_retry = state.automations.earliest_retry_ms();
+    let earliest = match (store_wake, local_retry) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    match earliest {
+        Some(wake_ms) => {
             let delta = wake_ms.saturating_sub(now).clamp(250, MAX_SLEEP_MS);
             Duration::from_millis(u64::try_from(delta).unwrap_or(1_000))
         }
-        Ok(None) | Err(_) => Duration::from_millis(u64::try_from(MAX_SLEEP_MS).unwrap_or(30_000)),
+        None => Duration::from_millis(u64::try_from(MAX_SLEEP_MS).unwrap_or(30_000)),
     }
 }
 
+/// Deliver unconfirmed stop fences whose runs are already terminal or missing,
+/// confirming them ONLY after the execution Machine acknowledges quiescence.
+async fn deliver_pending_fences(
+    state: &Arc<AppState>,
+    store: &Store,
+    now: i64,
+) -> anyhow::Result<()> {
+    let fences = store.list_pending_automation_fences(None, 32).await?;
+    for fence in fences {
+        let key = format!("fence:{}", fence.run_id);
+        if state.automations.is_backed_off(&key, now) {
+            continue;
+        }
+        let run = store.get_automation_run(&fence.run_id).await?;
+        if let Some(ref run) = run
+            && run.state == RunState::Stopping
+        {
+            // Owned by `reconcile_stopping_runs` so stop, checkpoint, confirm,
+            // and terminal settlement stay strictly ordered.
+            continue;
+        }
+        let Some(run) = run else {
+            continue;
+        };
+        if run.session_id.is_none() && run.worker_epoch.is_none() {
+            let _ = store.confirm_automation_fence(&fence.run_id, now).await;
+            state.automations.clear_backoff(&key);
+            continue;
+        }
+        let machine_ready = state
+            .machine_control
+            .machine_supports(&fence.machine_id, AUTOMATION_EXECUTION_PROTOCOL_VERSION);
+        if !machine_ready {
+            state
+                .automations
+                .record_backoff(&key, &fence.machine_id, now);
+            continue;
+        }
+        if let Some(sid) = run.session_id.as_deref() {
+            let _ = state.supervisor.stop_automation_worker(sid);
+        }
+        let quiesced = send_machine_stop(state, &run).await;
+        if quiesced {
+            let _ = store.confirm_automation_fence(&fence.run_id, now).await;
+            state.automations.clear_backoff(&key);
+            state.automations.wake();
+        } else {
+            state
+                .automations
+                .record_backoff(&key, &fence.machine_id, now);
+        }
+    }
+    Ok(())
+}
+
+async fn send_machine_stop(state: &AppState, run: &AutomationRunRecord) -> bool {
+    let resp = state
+        .machine_control
+        .execution_request(
+            &run.execution_machine_id,
+            ExecRequest {
+                service_id: state.service_id.clone(),
+                machine_id: run.execution_machine_id.clone(),
+                action: ExecAction::StopAutomationRun {
+                    automation_id: run.automation_id.clone(),
+                    run_id: run.id.clone(),
+                    session_id: run.session_id.clone(),
+                },
+            },
+        )
+        .await;
+    matches!(
+        resp,
+        Ok(ExecResponse::AutomationStopped {
+            quiesced: true,
+            worker_exited: true,
+        })
+    )
+}
+
 /// F11: Reconcile `Stopping` runs against the execution Machine and Hub before
-/// releasing primary slots and promoting queued follow-ups.
+/// releasing primary slots and promoting queued follow-ups. Never confirms a
+/// stop fence or releases a started run while its execution Machine is offline.
 async fn reconcile_stopping_runs(
     state: &Arc<AppState>,
     store: &Store,
@@ -116,96 +220,137 @@ async fn reconcile_stopping_runs(
         if let Some(session_id) = run.session_id.as_deref()
             && state.hub.session_info(session_id).is_some()
         {
-            let _ = state.supervisor.hibernate_session(session_id);
+            let _ = state.supervisor.cancel_automation_turn(session_id);
+            let _ = state.supervisor.stop_automation_worker(session_id);
+        }
+        // Never touch checkpoints or settle while an active observer holds `ObserverGuard`.
+        if state.automations.has_observer(&run.id) {
+            state.automations.stop_wake.notify_waiters();
+            continue;
+        }
+        if state.automations.is_backed_off(&run.id, now) {
+            continue;
         }
         let spec = load_run_spec(store, &run.revision_id).await;
+        let never_started = run.session_id.is_none() && run.worker_epoch.is_none();
         let machine_ready = state.machine_control.machine_supports(
             &run.execution_machine_id,
             AUTOMATION_EXECUTION_PROTOCOL_VERSION,
         );
 
-        if machine_ready {
-            let stop_resp = state
-                .machine_control
-                .execution_request(
-                    &run.execution_machine_id,
-                    ExecRequest {
-                        service_id: state.service_id.clone(),
-                        machine_id: run.execution_machine_id.clone(),
-                        action: ExecAction::StopAutomationRun {
-                            automation_id: run.automation_id.clone(),
-                            run_id: run.id.clone(),
-                            session_id: run.session_id.clone(),
-                        },
-                    },
-                )
-                .await;
-            let quiesced = matches!(
-                stop_resp,
-                Ok(ExecResponse::AutomationStopped { quiesced: true, .. })
-                    | Ok(ExecResponse::AutomationStopped {
-                        worker_exited: true,
-                        ..
-                    })
-            );
-            if !quiesced {
-                continue;
-            }
-            let _ = commit_machine_checkpoint(
-                state,
-                &run.execution_machine_id,
-                &run.automation_id,
-                &run.id,
-                run.base_state_version,
-                false,
-            )
-            .await;
+        if never_started && !machine_ready {
+            // No worker or session was ever bound on the Machine.
             let _ = store.confirm_automation_fence(&run.id, now).await;
-            let _ = settle_cancelled(
+            state.automations.clear_backoff(&run.id);
+            settle_stopped_run(
                 state,
                 store,
                 &run,
                 spec.as_ref(),
                 policy.max_consecutive_failures,
-                run.stop_reason.as_deref().unwrap_or("stopped"),
-                StateDisposition::Discarded,
+                StateDisposition::NeverStaged,
+                None,
                 now,
             )
             .await;
             continue;
         }
-
-        // Execution Machine not yet connected: never drop a started run before
-        // quiescence unless it never launched a worker or exceeded bounded wait.
-        let requested_at = run.stop_requested_at_ms.unwrap_or(run.updated_at_ms);
-        let never_started = run.session_id.is_none() && run.worker_epoch.is_none();
-        if never_started || now.saturating_sub(requested_at) >= STOP_OFFLINE_MAX_WAIT_MS {
-            let _ = store.confirm_automation_fence(&run.id, now).await;
-            let _ = settle_cancelled(
-                state,
-                store,
-                &run,
-                spec.as_ref(),
-                policy.max_consecutive_failures,
-                run.stop_reason
-                    .as_deref()
-                    .unwrap_or("stopped_machine_offline"),
-                if never_started {
-                    StateDisposition::NeverStaged
-                } else {
-                    StateDisposition::Discarded
-                },
-                now,
-            )
-            .await;
+        if !machine_ready {
+            // Started run with offline Machine: keep slot & pending fence until reconnect.
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+            continue;
         }
+
+        if !send_machine_stop(state, &run).await {
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+            continue;
+        }
+        let checkpoint = commit_machine_checkpoint(
+            state,
+            &run.execution_machine_id,
+            &run.automation_id,
+            &run.id,
+            run.base_state_version,
+            false,
+        )
+        .await;
+        let (disp, committed_state) = match checkpoint {
+            Ok((StateDisposition::Committed, ver, dig)) => {
+                (StateDisposition::Committed, Some((ver, dig)))
+            }
+            Ok((disp, _, _)) => (disp, None),
+            Err(_) => {
+                state
+                    .automations
+                    .record_backoff(&run.id, &run.execution_machine_id, now);
+                continue;
+            }
+        };
+        let _ = store.confirm_automation_fence(&run.id, now).await;
+        state.automations.clear_backoff(&run.id);
+        settle_stopped_run(
+            state,
+            store,
+            &run,
+            spec.as_ref(),
+            policy.max_consecutive_failures,
+            disp,
+            committed_state,
+            now,
+        )
+        .await;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn settle_stopped_run(
+    state: &AppState,
+    store: &Store,
+    run: &AutomationRunRecord,
+    spec: Option<&AutomationSpecV1>,
+    max_consecutive_failures: i64,
+    disposition: StateDisposition,
+    committed_state: Option<(i64, String)>,
+    now: i64,
+) {
+    if run.stop_reason.as_deref() == Some("run_timeout") {
+        let _ = settle_failed(
+            state,
+            store,
+            run,
+            spec,
+            max_consecutive_failures,
+            "run_timeout",
+            "Automation run exceeded timeout and was stopped",
+            disposition,
+            committed_state,
+            now,
+        )
+        .await;
+    } else {
+        let _ = settle_cancelled(
+            state,
+            store,
+            run,
+            spec,
+            max_consecutive_failures,
+            run.stop_reason.as_deref().unwrap_or("stopped"),
+            disposition,
+            committed_state,
+            now,
+        )
+        .await;
+    }
+}
+
 /// F22: Continuous post-restart reconciliation of active runs without an
-/// in-process observer. Waits for Machine reconnect before deciding worker fate
-/// and inspects both Machine checkpoint authorship and persisted TurnEnd events.
+/// in-process observer. Enforces deadlines, resolves `Settling` checkpoint
+/// uncertainty via `ReconcileAutomationRun`, and inspects true broker liveness.
 async fn reconcile_orphaned_active_runs(
     state: &Arc<AppState>,
     store: &Store,
@@ -224,136 +369,426 @@ async fn reconcile_orphaned_active_runs(
         ) {
             continue;
         }
-        if state.automations.has_observer(&run.id) {
-            continue;
-        }
-        // Re-attach live observer if session is still running in Hub.
-        if let Some(session_id) = run.session_id.as_deref()
-            && let Some(info) = state.hub.session_info(session_id)
-            && matches!(info.meta.status, Status::Busy | Status::Running)
+        if state.automations.has_observer(&run.id) || state.automations.is_backed_off(&run.id, now)
         {
-            if let Some(guard) = ObserverGuard::acquire(state, &run.id) {
-                let st = Arc::clone(state);
-                let run_clone = run.clone();
-                tokio::spawn(async move {
-                    let _guard = guard;
-                    observe_bound_run(st, run_clone, None).await;
-                });
-            }
             continue;
         }
-
-        // Check persisted TurnEnd first — handles cases where TurnEnd committed
-        // right before Controller restart even before Machine reconnects.
-        if let Some(session_id) = run.session_id.as_deref()
-            && let Some(stop_reason) =
-                persisted_turn_end(state, session_id, run.command_id.as_deref()).await
-            && let Ok(Some(revision)) = store.get_automation_revision(&run.revision_id).await
-            && let Ok(spec) =
-                serde_json::from_str::<AutomationSpecV1>(&revision.canonical_config_json)
-        {
-            let res = if matches!(stop_reason.as_str(), "end_turn" | "EndTurn") {
-                Ok(())
-            } else {
-                Err((
-                    "turn_aborted",
-                    format!("Recovered turn ended with stop_reason `{stop_reason}`"),
-                ))
-            };
-            finalize_observed_turn(
-                state, store, &revision, &spec, &run, session_id, policy, res,
-            )
-            .await;
+        if run.state == RunState::Settling {
+            reconcile_settling_run(state, store, &run, policy, now).await;
             continue;
         }
+        reconcile_one_orphaned_run(state, store, &run, policy, startup_ms, now).await;
+    }
+    Ok(())
+}
 
-        let machine_ready = state.machine_control.machine_supports(
+async fn reconcile_settling_run(
+    state: &Arc<AppState>,
+    store: &Store,
+    run: &AutomationRunRecord,
+    policy: ServicePolicy,
+    now: i64,
+) {
+    let machine_ready = state.machine_control.machine_supports(
+        &run.execution_machine_id,
+        AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+    );
+    if !machine_ready {
+        state
+            .automations
+            .record_backoff(&run.id, &run.execution_machine_id, now);
+        return;
+    }
+    let Some(spec) = load_run_spec(store, &run.revision_id).await else {
+        return;
+    };
+    let resp = state
+        .machine_control
+        .execution_request(
             &run.execution_machine_id,
-            AUTOMATION_EXECUTION_PROTOCOL_VERSION,
-        );
-        if machine_ready {
-            let resp = state
-                .machine_control
-                .execution_request(
-                    &run.execution_machine_id,
-                    ExecRequest {
-                        service_id: state.service_id.clone(),
-                        machine_id: run.execution_machine_id.clone(),
-                        action: ExecAction::ReconcileAutomationRun {
-                            automation_id: run.automation_id.clone(),
-                            run_id: run.id.clone(),
-                            session_id: run.session_id.clone(),
-                        },
-                    },
-                )
-                .await;
-            match resp {
-                Ok(ExecResponse::AutomationReconciled {
-                    worker_alive: true, ..
-                }) => {
-                    // Worker is still alive on Machine; wait for runtime router / next tick.
-                    continue;
-                }
-                Ok(ExecResponse::AutomationReconciled {
-                    worker_alive: false,
-                    ..
-                }) => {
-                    let _ = commit_machine_checkpoint(
-                        state,
-                        &run.execution_machine_id,
-                        &run.automation_id,
-                        &run.id,
-                        run.base_state_version,
-                        false,
-                    )
-                    .await;
-                    let spec = load_run_spec(store, &run.revision_id).await;
-                    let _ = settle_failed(
-                        state,
-                        store,
-                        &run,
-                        spec.as_ref(),
-                        policy.max_consecutive_failures,
-                        "worker_lost_after_restart",
-                        "Execution Machine confirmed worker exited without TurnEnd",
-                        StateDisposition::Discarded,
-                        now,
-                    )
-                    .await;
-                    continue;
-                }
-                _ => continue,
-            }
+            ExecRequest {
+                service_id: state.service_id.clone(),
+                machine_id: run.execution_machine_id.clone(),
+                action: ExecAction::ReconcileAutomationRun {
+                    automation_id: run.automation_id.clone(),
+                    run_id: run.id.clone(),
+                    session_id: run.session_id.clone(),
+                },
+            },
+        )
+        .await;
+    let already_committed = match resp {
+        Ok(ExecResponse::AutomationReconciled {
+            checkpoint_disposition,
+            state_version,
+            state_digest,
+            ..
+        }) => (checkpoint_disposition.as_deref() == Some("committed"))
+            .then_some((state_version, state_digest)),
+        _ => {
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+            return;
         }
+    };
 
-        // Machine still reconnecting after restart: respect reconnect grace before
-        // failing pre-launch runs, and respect max_timeout_ms for started runs.
-        let since_start = now.saturating_sub(startup_ms);
-        let since_update = now.saturating_sub(run.updated_at_ms);
-        let pre_session = run.session_id.is_none();
-        if (pre_session && since_start >= RECONNECT_RECOVERY_GRACE_MS)
-            || since_update >= policy.max_timeout_ms
-        {
-            let spec = load_run_spec(store, &run.revision_id).await;
+    let (terminal, unstructured, headline, commit_state) = if run.session_id.is_none() {
+        (
+            RunState::Quiet,
+            false,
+            format!("{} (quiet preflight)", spec.title),
+            true,
+        )
+    } else if run.malformed_outcome_attempted {
+        (
+            RunState::Failed,
+            false,
+            "Malformed structured outcome payload".to_owned(),
+            false,
+        )
+    } else {
+        let (t, u, h) = resolve_turn_outcome(run, &spec);
+        let commit = matches!(
+            t,
+            RunState::Completed | RunState::Quiet | RunState::NeedsAttention
+        );
+        (t, u, h, commit)
+    };
+
+    let (committed_ver, state_digest, disposition) = match resolve_settling_checkpoint(
+        state,
+        store,
+        run,
+        &spec,
+        policy,
+        already_committed,
+        commit_state,
+        now,
+    )
+    .await
+    {
+        Some(resolved) => resolved,
+        None => return,
+    };
+
+    let notify_cat = notify_category_for(&spec, terminal);
+    let is_scheduled = run.trigger_source != TriggerSource::Manual;
+    let next_after = if is_scheduled {
+        next_slot_after_completion(&run.automation_id, &spec, now)
+    } else {
+        None
+    };
+    let _ = store
+        .settle_automation_run_terminal(&SettleRunInput {
+            run_id: run.id.clone(),
+            terminal_state: terminal,
+            max_consecutive_failures: policy.max_consecutive_failures,
+            headline: Some(headline),
+            summary_md: run.summary_md.clone(),
+            outcome_json: run.outcome_json.clone(),
+            artifacts_json: run.artifacts_json.clone(),
+            unstructured,
+            usage_json: run.usage_json.clone(),
+            error_code: (terminal == RunState::Failed)
+                .then(|| "malformed_outcome_payload".to_owned()),
+            error_detail: None,
+            committed_state_version: committed_ver,
+            state_digest,
+            state_disposition: Some(disposition),
+            notify_category: notify_cat.map(str::to_owned),
+            notify_expires_at_ms: notify_cat.map(|_| now.saturating_add(NOTIFY_EXPIRY_MS)),
+            next_slot_after_completion: next_after,
+            update_schedule_anchor: is_scheduled,
+            now_ms: now,
+        })
+        .await;
+    if let Some(sid) = run.session_id.as_deref() {
+        let _ = state.supervisor.stop_automation_worker(sid);
+    }
+    state.automations.clear_backoff(&run.id);
+    state.automations.wake();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_settling_checkpoint(
+    state: &Arc<AppState>,
+    store: &Store,
+    run: &AutomationRunRecord,
+    spec: &AutomationSpecV1,
+    policy: ServicePolicy,
+    already_committed: Option<(i64, String)>,
+    commit_state: bool,
+    now: i64,
+) -> Option<(Option<i64>, Option<String>, StateDisposition)> {
+    if let Some((ver, dig)) = already_committed {
+        return Some((Some(ver), Some(dig), StateDisposition::Committed));
+    }
+    match commit_machine_checkpoint(
+        state,
+        &run.execution_machine_id,
+        &run.automation_id,
+        &run.id,
+        run.base_state_version,
+        commit_state,
+    )
+    .await
+    {
+        Ok((disp, ver, dig)) => Some((
+            (disp == StateDisposition::Committed).then_some(ver),
+            (disp == StateDisposition::Committed).then_some(dig),
+            disp,
+        )),
+        Err(CheckpointError::Transport(_)) => {
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+            None
+        }
+        Err(CheckpointError::Refused(code)) => {
+            state.automations.clear_backoff(&run.id);
             let _ = settle_failed(
                 state,
                 store,
-                &run,
+                run,
+                Some(spec),
+                policy.max_consecutive_failures,
+                "checkpoint_refused",
+                &format!("Machine refused checkpoint commit during reconciliation: {code}"),
+                StateDisposition::Unchanged,
+                None,
+                now,
+            )
+            .await;
+            None
+        }
+    }
+}
+
+async fn reconcile_one_orphaned_run(
+    state: &Arc<AppState>,
+    store: &Store,
+    run: &AutomationRunRecord,
+    policy: ServicePolicy,
+    startup_ms: i64,
+    now: i64,
+) {
+    // Check persisted TurnEnd first — handles cases where TurnEnd committed
+    // right before Controller restart even before Machine reconnects.
+    if try_finalize_persisted_turn_end(state, store, run, policy).await {
+        return;
+    }
+
+    let spec = load_run_spec(store, &run.revision_id).await;
+    let timeout_ms = spec
+        .as_ref()
+        .and_then(|s| parse_duration_ms(&s.agent.timeout).ok())
+        .unwrap_or(policy.default_timeout_ms)
+        .clamp(60_000, policy.max_timeout_ms);
+    let started_at = run.started_at_ms.unwrap_or(run.created_at_ms);
+    // Always enforce the run deadline BEFORE trusting `worker_alive: true`.
+    if now.saturating_sub(started_at) >= timeout_ms {
+        if run.session_id.is_some() || run.worker_epoch.is_some() {
+            let _ = store
+                .request_stop_automation_run(&run.id, "run_timeout", now)
+                .await;
+            if let Some(sid) = run.session_id.as_deref() {
+                let _ = state.supervisor.cancel_automation_turn(sid);
+                let _ = state.supervisor.stop_automation_worker(sid);
+            }
+            state.automations.clear_backoff(&run.id);
+            state.automations.notify_stop();
+        } else {
+            let _ = settle_failed(
+                state,
+                store,
+                run,
                 spec.as_ref(),
                 policy.max_consecutive_failures,
-                "controller_restarted_interrupted",
-                "Run could not be reconciled after Controller restart before timeout",
-                if pre_session {
-                    StateDisposition::NeverStaged
-                } else {
-                    StateDisposition::Discarded
-                },
+                "run_timeout",
+                "Automation run exceeded timeout before launch",
+                StateDisposition::NeverStaged,
+                None,
                 now,
             )
             .await;
         }
+        return;
     }
-    Ok(())
+
+    // Re-attach live observer ONLY if Hub holds a genuinely live runtime worker.
+    if let Some(session_id) = run.session_id.as_deref()
+        && let Some(info) = state.hub.session_info(session_id)
+        && matches!(info.meta.status, Status::Busy | Status::Running)
+        && state.supervisor.has_live_worker(session_id)
+    {
+        if let Some(guard) = ObserverGuard::acquire(state, &run.id) {
+            let st = Arc::clone(state);
+            let run_clone = run.clone();
+            tokio::spawn(async move {
+                let _guard = guard;
+                observe_bound_run(st, run_clone, None).await;
+            });
+        }
+        return;
+    }
+
+    let machine_ready = state.machine_control.machine_supports(
+        &run.execution_machine_id,
+        AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+    );
+    if machine_ready {
+        reconcile_orphaned_on_machine(state, store, run, spec.as_ref(), policy, now).await;
+        return;
+    }
+
+    // Execution Machine offline after restart: only pre-session runs can fail
+    // after reconnect grace; started runs wait for reconnect (or enter `Stopping`
+    // with a durable fence once their deadline expires above).
+    let pre_session = run.session_id.is_none() && run.worker_epoch.is_none();
+    if pre_session && now.saturating_sub(startup_ms) >= RECONNECT_RECOVERY_GRACE_MS {
+        state.automations.clear_backoff(&run.id);
+        let _ = settle_failed(
+            state,
+            store,
+            run,
+            spec.as_ref(),
+            policy.max_consecutive_failures,
+            "controller_restarted_interrupted",
+            "Run could not be reconciled after Controller restart before reconnect grace",
+            StateDisposition::NeverStaged,
+            None,
+            now,
+        )
+        .await;
+    } else {
+        state
+            .automations
+            .record_backoff(&run.id, &run.execution_machine_id, now);
+    }
+}
+
+async fn reconcile_orphaned_on_machine(
+    state: &Arc<AppState>,
+    store: &Store,
+    run: &AutomationRunRecord,
+    spec: Option<&AutomationSpecV1>,
+    policy: ServicePolicy,
+    now: i64,
+) {
+    let resp = state
+        .machine_control
+        .execution_request(
+            &run.execution_machine_id,
+            ExecRequest {
+                service_id: state.service_id.clone(),
+                machine_id: run.execution_machine_id.clone(),
+                action: ExecAction::ReconcileAutomationRun {
+                    automation_id: run.automation_id.clone(),
+                    run_id: run.id.clone(),
+                    session_id: run.session_id.clone(),
+                },
+            },
+        )
+        .await;
+    match resp {
+        Ok(ExecResponse::AutomationReconciled {
+            worker_alive: true, ..
+        }) => {
+            // Worker is confirmed alive on Machine; back off and re-check TurnEnd/deadline.
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+        }
+        Ok(ExecResponse::AutomationReconciled {
+            worker_alive: false,
+            checkpoint_disposition,
+            state_version,
+            state_digest,
+        }) => {
+            if try_finalize_persisted_turn_end(state, store, run, policy).await {
+                return;
+            }
+            let (disp, committed) = if checkpoint_disposition.as_deref() == Some("committed") {
+                (
+                    StateDisposition::Committed,
+                    Some((state_version, state_digest)),
+                )
+            } else {
+                match commit_machine_checkpoint(
+                    state,
+                    &run.execution_machine_id,
+                    &run.automation_id,
+                    &run.id,
+                    run.base_state_version,
+                    false,
+                )
+                .await
+                {
+                    Ok((StateDisposition::Committed, ver, dig)) => {
+                        (StateDisposition::Committed, Some((ver, dig)))
+                    }
+                    Ok((disp, _, _)) => (disp, None),
+                    Err(_) => {
+                        state
+                            .automations
+                            .record_backoff(&run.id, &run.execution_machine_id, now);
+                        return;
+                    }
+                }
+            };
+            state.automations.clear_backoff(&run.id);
+            let _ = settle_failed(
+                state,
+                store,
+                run,
+                spec,
+                policy.max_consecutive_failures,
+                "worker_lost_after_restart",
+                "Execution Machine confirmed worker exited without TurnEnd",
+                disp,
+                committed,
+                now,
+            )
+            .await;
+        }
+        _ => {
+            state
+                .automations
+                .record_backoff(&run.id, &run.execution_machine_id, now);
+        }
+    }
+}
+
+async fn try_finalize_persisted_turn_end(
+    state: &Arc<AppState>,
+    store: &Store,
+    run: &AutomationRunRecord,
+    policy: ServicePolicy,
+) -> bool {
+    let Some(session_id) = run.session_id.as_deref() else {
+        return false;
+    };
+    let Some(stop_reason) = persisted_turn_end(state, session_id, run.command_id.as_deref()).await
+    else {
+        return false;
+    };
+    let Ok(Some(revision)) = store.get_automation_revision(&run.revision_id).await else {
+        return false;
+    };
+    let Ok(spec) = serde_json::from_str::<AutomationSpecV1>(&revision.canonical_config_json) else {
+        return false;
+    };
+    let res = if matches!(stop_reason.as_str(), "end_turn" | "EndTurn") {
+        Ok(())
+    } else {
+        Err((
+            "turn_aborted",
+            format!("Recovered turn ended with stop_reason `{stop_reason}`"),
+        ))
+    };
+    finalize_observed_turn(state, store, &revision, &spec, run, session_id, policy, res).await;
+    true
 }
 
 /// F15/F16: Due scheduled automation evaluation with full CAS snapshot fencing.
@@ -443,11 +878,17 @@ async fn process_due_automations(
                         now_ms: now,
                     })
                     .await?;
-                if matches!(
-                    outcome,
-                    AdmitRunOutcome::Admitted { .. } | AdmitRunOutcome::QueuedFollowup { .. }
-                ) {
-                    state.automations.wake();
+                match outcome {
+                    AdmitRunOutcome::QueuedFollowup {
+                        stopping_previous_run_id: Some(_),
+                        ..
+                    } => {
+                        state.automations.notify_stop();
+                    }
+                    AdmitRunOutcome::Admitted { .. } | AdmitRunOutcome::QueuedFollowup { .. } => {
+                        state.automations.wake();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -632,6 +1073,7 @@ pub(super) async fn settle_failed(
     error_code: &str,
     error_detail: &str,
     disposition: StateDisposition,
+    committed_state: Option<(i64, String)>,
     now: i64,
 ) -> anyhow::Result<()> {
     let bounded_detail: String = error_detail.chars().take(1024).collect();
@@ -642,6 +1084,10 @@ pub(super) async fn settle_failed(
         None
     };
     let notify_failed = spec.is_none_or(|s| s.outcome.notify_on.iter().any(|k| k == "failed"));
+    let (committed_state_version, state_digest) = match committed_state {
+        Some((ver, dig)) => (Some(ver), Some(dig)),
+        None => (None, None),
+    };
     let _ = store
         .settle_automation_run_terminal(&SettleRunInput {
             run_id: run.id.clone(),
@@ -655,8 +1101,8 @@ pub(super) async fn settle_failed(
             usage_json: None,
             error_code: Some(error_code.to_owned()),
             error_detail: Some(bounded_detail),
-            committed_state_version: None,
-            state_digest: None,
+            committed_state_version,
+            state_digest,
             state_disposition: Some(disposition),
             notify_category: notify_failed.then(|| "failed".to_owned()),
             notify_expires_at_ms: notify_failed.then(|| now.saturating_add(NOTIFY_EXPIRY_MS)),
@@ -678,6 +1124,7 @@ pub(super) async fn settle_cancelled(
     max_consecutive_failures: i64,
     error_code: &str,
     disposition: StateDisposition,
+    committed_state: Option<(i64, String)>,
     now: i64,
 ) -> anyhow::Result<()> {
     let is_scheduled = run.trigger_source != TriggerSource::Manual;
@@ -685,6 +1132,10 @@ pub(super) async fn settle_cancelled(
         spec.and_then(|s| next_slot_after_completion(&run.automation_id, s, now))
     } else {
         None
+    };
+    let (committed_state_version, state_digest) = match committed_state {
+        Some((ver, dig)) => (Some(ver), Some(dig)),
+        None => (None, None),
     };
     let _ = store
         .settle_automation_run_terminal(&SettleRunInput {
@@ -699,8 +1150,8 @@ pub(super) async fn settle_cancelled(
             usage_json: None,
             error_code: Some(error_code.to_owned()),
             error_detail: None,
-            committed_state_version: None,
-            state_digest: None,
+            committed_state_version,
+            state_digest,
             state_disposition: Some(disposition),
             notify_category: None,
             notify_expires_at_ms: None,

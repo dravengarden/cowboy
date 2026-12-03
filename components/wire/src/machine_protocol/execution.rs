@@ -102,6 +102,12 @@ pub enum Action {
         run_id: String,
         session_id: Option<String>,
     },
+    /// Capture an Automation context bundle beneath a validated enrolled workspace
+    /// or worktree root on the execution Machine (Machine 59+).
+    CaptureAutomationBundle {
+        base_cwd: String,
+        relative_dir: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +177,7 @@ impl Action {
                 | Self::StopAutomationRun { .. }
                 | Self::CommitAutomationCheckpoint { .. }
                 | Self::ReconcileAutomationRun { .. }
+                | Self::CaptureAutomationBundle { .. }
         )
     }
 }
@@ -195,6 +202,7 @@ impl std::fmt::Debug for Request {
             Action::StopAutomationRun { .. } => "AutomationRunStop",
             Action::CommitAutomationCheckpoint { .. } => "AutomationCheckpointCommit",
             Action::ReconcileAutomationRun { .. } => "AutomationRunReconcile",
+            Action::CaptureAutomationBundle { .. } => "AutomationBundleCapture",
         })
     }
 }
@@ -247,6 +255,9 @@ pub enum Response {
         state_version: i64,
         state_digest: String,
     },
+    AutomationBundle {
+        files: std::collections::BTreeMap<String, String>,
+    },
     Refused {
         reason: Refusal,
     },
@@ -269,6 +280,7 @@ impl std::fmt::Debug for Response {
             Self::AutomationStopped { .. } => "AutomationRunStopped",
             Self::AutomationCheckpoint { .. } => "AutomationCheckpoint",
             Self::AutomationReconciled { .. } => "AutomationRunReconciled",
+            Self::AutomationBundle { .. } => "AutomationBundleCaptured",
             Self::Refused { .. } => "ExecutionRefused",
         })
     }

@@ -31,16 +31,84 @@ use crate::config::schema::{
 };
 use crate::store::automations::AdmissionLimits;
 
-/// Process-local wake handle and active run tracker for the Automations scheduler loop.
+#[derive(Debug, Clone)]
+struct RetryBackoffEntry {
+    machine_id: String,
+    next_retry_ms: i64,
+    attempts: u32,
+}
+
+/// Process-local wake handle, stop broadcaster, active run tracker, and bounded
+/// reconcile backoff state for the Automations scheduler loop.
 #[derive(Clone, Default)]
 pub struct Coordinator {
     pub wake: Arc<Notify>,
+    pub stop_wake: Arc<Notify>,
     pub in_flight_runs: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    retry_backoff: Arc<parking_lot::Mutex<std::collections::HashMap<String, RetryBackoffEntry>>>,
 }
 
 impl Coordinator {
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// Wake both the scheduler loop and every active turn observer so stop /
+    /// pause / archive requests interrupt busy runs immediately.
+    pub fn notify_stop(&self) {
+        self.stop_wake.notify_waiters();
+        self.wake.notify_one();
+    }
+
+    /// Clear any offline/retry backoff entries waiting on `machine_id` and wake
+    /// the scheduler so pending stop fences and settling runs reconcile immediately.
+    pub fn on_machine_connected(&self, machine_id: &str) {
+        let mut map = self.retry_backoff.lock();
+        map.retain(|_, entry| entry.machine_id != machine_id);
+        drop(map);
+        self.wake.notify_one();
+    }
+
+    #[must_use]
+    pub fn is_backed_off(&self, key: &str, now_ms: i64) -> bool {
+        self.retry_backoff
+            .lock()
+            .get(key)
+            .is_some_and(|entry| entry.next_retry_ms > now_ms)
+    }
+
+    pub fn record_backoff(&self, key: &str, machine_id: &str, now_ms: i64) -> i64 {
+        let mut map = self.retry_backoff.lock();
+        let attempts = map.get(key).map_or(0, |entry| entry.attempts) + 1;
+        let delay_ms = match attempts {
+            1 => 2_000,
+            2 => 5_000,
+            3 => 15_000,
+            _ => 30_000,
+        };
+        let next_retry_ms = now_ms.saturating_add(delay_ms);
+        map.insert(
+            key.to_owned(),
+            RetryBackoffEntry {
+                machine_id: machine_id.to_owned(),
+                next_retry_ms,
+                attempts,
+            },
+        );
+        next_retry_ms
+    }
+
+    pub fn clear_backoff(&self, key: &str) {
+        self.retry_backoff.lock().remove(key);
+    }
+
+    #[must_use]
+    pub fn earliest_retry_ms(&self) -> Option<i64> {
+        self.retry_backoff
+            .lock()
+            .values()
+            .map(|entry| entry.next_retry_ms)
+            .min()
     }
 
     pub fn try_claim_observer(&self, run_id: &str) -> bool {

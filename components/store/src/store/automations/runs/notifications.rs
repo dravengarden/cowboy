@@ -310,9 +310,9 @@ macro_rules! automation_notifications_impl {
                 endpoint_sha256: &str,
                 owner_user_id: &str,
                 advertised_max_payload_version: Option<i64>,
-                completed: bool,
-                needs_attention: bool,
-                failed: bool,
+                completed: Option<bool>,
+                needs_attention: Option<bool>,
+                failed: Option<bool>,
                 now_ms: i64,
             ) -> Result<i64> {
                 let mut tx = self.pool.begin_with($begin).await?;
@@ -354,12 +354,12 @@ macro_rules! automation_notifications_impl {
                     "INSERT INTO automation_notification_prefs ( \
                         endpoint_sha256, owner_user_id, completed, needs_attention, \
                         failed, updated_at_ms \
-                     ) VALUES ($1, $2, $3, $4, $5, $6) \
+                     ) VALUES ($1, $2, COALESCE($3, FALSE), COALESCE($4, TRUE), COALESCE($5, TRUE), $6) \
                      ON CONFLICT (endpoint_sha256) DO UPDATE SET \
                         owner_user_id = EXCLUDED.owner_user_id, \
-                        completed = EXCLUDED.completed, \
-                        needs_attention = EXCLUDED.needs_attention, \
-                        failed = EXCLUDED.failed, \
+                        completed = COALESCE($3, automation_notification_prefs.completed), \
+                        needs_attention = COALESCE($4, automation_notification_prefs.needs_attention), \
+                        failed = COALESCE($5, automation_notification_prefs.failed), \
                         updated_at_ms = EXCLUDED.updated_at_ms",
                 )
                 .bind(endpoint_sha256)

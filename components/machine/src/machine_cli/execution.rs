@@ -64,6 +64,7 @@ pub struct Manager {
     gates: parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>,
     calls: Option<Arc<crate::managed_calls::host::CallHost>>,
     device_config: Option<crate::config::Handle>,
+    broker_state: Option<crate::machine_broker::DurableStateView>,
     manager_id: String,
     user_mcp_policy_state: parking_lot::Mutex<(u64, bool, Vec<String>)>,
 }
@@ -181,6 +182,7 @@ impl Manager {
             gates: parking_lot::Mutex::new(HashMap::new()),
             calls: None,
             device_config: None,
+            broker_state: None,
             manager_id: random_id(),
             user_mcp_policy_state: parking_lot::Mutex::new((1, true, Vec::new())),
         })
@@ -189,6 +191,16 @@ impl Manager {
     /// Host managed-call gateways and managed child rounds on this Machine.
     pub fn with_calls(mut self, calls: Arc<crate::managed_calls::host::CallHost>) -> Self {
         self.calls = Some(calls);
+        self
+    }
+
+    /// Attach live Broker view so Automation stop/reconcile queries inspect and
+    /// terminate real workers instead of trusting launch markers.
+    pub fn with_broker_state(
+        mut self,
+        broker_state: crate::machine_broker::DurableStateView,
+    ) -> Self {
+        self.broker_state = Some(broker_state);
         self
     }
 
@@ -549,28 +561,33 @@ impl Manager {
                 Err(reason) => Response::Refused { reason },
             },
             Action::CloseManagedChild { child_session_id } => {
-                if !crate::managed_calls::valid_id(&child_session_id) {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                // Stop a remote child's environment before removing the
-                // snapshot it executes in.
-                if let Err(reason) = self.close_managed_environment(&child_session_id).await {
-                    return Response::Refused { reason };
-                }
-                match crate::managed_calls::snapshot::close(&self.managed_root(), &child_session_id)
-                {
-                    Ok(()) => Response::Closed,
-                    Err(_) => Response::Refused {
-                        reason: Refusal::EnvironmentLost,
-                    },
-                }
+                self.close_managed_child(&child_session_id).await
             }
             action @ (Action::PrepareAutomationRun { .. }
             | Action::StopAutomationRun { .. }
             | Action::CommitAutomationCheckpoint { .. }
-            | Action::ReconcileAutomationRun { .. }) => self.handle_automation_action(action).await,
+            | Action::ReconcileAutomationRun { .. }
+            | Action::CaptureAutomationBundle { .. }) => {
+                self.handle_automation_action(action, workspaces).await
+            }
+        }
+    }
+
+    async fn close_managed_child(&self, child_session_id: &str) -> Response {
+        if !crate::managed_calls::valid_id(child_session_id) {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        // Stop a remote child's environment before removing the snapshot it executes in.
+        if let Err(reason) = self.close_managed_environment(child_session_id).await {
+            return Response::Refused { reason };
+        }
+        match crate::managed_calls::snapshot::close(&self.managed_root(), child_session_id) {
+            Ok(()) => Response::Closed,
+            Err(_) => Response::Refused {
+                reason: Refusal::EnvironmentLost,
+            },
         }
     }
 

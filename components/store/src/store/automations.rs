@@ -131,8 +131,8 @@ impl Store {
         dispatch!(self, due_automations(now_ms, limit))
     }
 
-    pub async fn earliest_automation_wake_ms(&self) -> Result<Option<i64>> {
-        dispatch!(self, earliest_automation_wake_ms())
+    pub async fn earliest_automation_wake_ms(&self, dispatch_enabled: bool) -> Result<Option<i64>> {
+        dispatch!(self, earliest_automation_wake_ms(dispatch_enabled))
     }
 
     pub async fn claim_scheduled_automation_slot(
@@ -428,9 +428,9 @@ impl Store {
         endpoint_sha256: &str,
         owner_user_id: &str,
         advertised_max_payload_version: Option<i64>,
-        completed: bool,
-        needs_attention: bool,
-        failed: bool,
+        completed: Option<bool>,
+        needs_attention: Option<bool>,
+        failed: Option<bool>,
         now_ms: i64,
     ) -> Result<i64> {
         dispatch!(

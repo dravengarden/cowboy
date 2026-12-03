@@ -43,6 +43,7 @@ fn check_manual_runnable_block(
         || matches!(
             automation.state,
             AutomationState::PendingApproval
+                | AutomationState::Paused
                 | AutomationState::CircuitOpen
                 | AutomationState::Archived
         )
@@ -923,12 +924,7 @@ macro_rules! automation_admission_impl {
 
                 if automation.circuit_open_latched
                     || automation.pause_epoch != run.pause_epoch
-                    || matches!(
-                        automation.state,
-                        AutomationState::Archived | AutomationState::CircuitOpen
-                    )
-                    || (run.trigger_source != TriggerSource::Manual
-                        && automation.state != AutomationState::Active)
+                    || automation.state != AutomationState::Active
                 {
                     sqlx::query(&format!(
                         "UPDATE automation_runs \
@@ -945,10 +941,21 @@ macro_rules! automation_admission_impl {
                     return Ok(None);
                 }
 
-                if let Some(reason) =
+                let pending_fences: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM automation_machine_fences f \
+                     JOIN automation_runs r ON r.id = f.run_id \
+                     WHERE r.automation_id = $1 AND f.state = 'pending'",
+                )
+                .bind(&automation_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                let defer_reason = if pending_fences > 0 {
+                    Some("pending_stop_fence")
+                } else {
                     Self::check_capacity_tx(&mut tx, &run.provider_account_id, Some(run_id), limits)
                         .await?
-                {
+                };
+                if let Some(reason) = defer_reason {
                     let defer_until = now_ms.saturating_add(CAPACITY_DEFER_INITIAL_BACKOFF_MS);
                     let default_exp = now_ms.saturating_add(CAPACITY_DEFER_WINDOW_MS);
                     sqlx::query(&format!(

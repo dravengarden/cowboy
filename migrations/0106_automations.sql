@@ -30,9 +30,12 @@ CREATE TABLE automations (
     state_digest TEXT NOT NULL DEFAULT '',
     created_at_ms BIGINT NOT NULL,
     updated_at_ms BIGINT NOT NULL,
-    archived_at_ms BIGINT,
-    UNIQUE (owner_user_id, slug)
+    archived_at_ms BIGINT
 );
+
+CREATE UNIQUE INDEX idx_automations_owner_slug_active
+    ON automations (owner_user_id, slug)
+    WHERE state <> 'archived';
 
 CREATE INDEX idx_automations_owner_state
     ON automations (owner_user_id, state, updated_at_ms DESC);

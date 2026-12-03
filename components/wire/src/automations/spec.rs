@@ -766,7 +766,12 @@ impl AutomationSpecV1 {
         }
     }
 
-    fn validate_read_only_offline_profile(&self, mode: WorkspaceMode, diags: &mut Vec<Diagnostic>) {
+    fn validate_read_only_offline_profile(
+        &self,
+        policy: ValidationPolicy,
+        mode: WorkspaceMode,
+        diags: &mut Vec<Diagnostic>,
+    ) {
         if !matches!(
             mode,
             WorkspaceMode::ContextOnly | WorkspaceMode::ReadOnlySnapshot
@@ -775,7 +780,14 @@ impl AutomationSpecV1 {
                 "incompatible_workspace_mode",
                 "target.workspace.mode",
                 "`read_only_offline` allows only `context_only` or `read_only_snapshot`",
-                "Switch `target.workspace.mode` to `read_only_snapshot` or `context_only`.",
+                "Switch `target.workspace.mode` to `context_only` (or `read_only_snapshot` once enabled).",
+            ));
+        } else if !policy.allow_future_profiles && mode == WorkspaceMode::ReadOnlySnapshot {
+            diags.push(Diagnostic::new(
+                "workspace_mode_unavailable_in_phase_1a",
+                "target.workspace.mode",
+                "`read_only_snapshot` requires Machine raw-object snapshot materialization (deferred past Phase 1A)",
+                "Use `context_only` in Phase 1A.",
             ));
         }
         if !self.agent.skills.is_empty() {
@@ -824,9 +836,22 @@ impl AutomationSpecV1 {
         let mode = self.target.workspace.mode;
         match self.agent.execution_profile {
             ExecutionProfile::ReadOnlyOffline => {
-                self.validate_read_only_offline_profile(mode, diags);
+                self.validate_read_only_offline_profile(policy, mode, diags);
             }
             ExecutionProfile::TrustedUnattended => {
+                if !policy.allow_future_profiles
+                    && matches!(
+                        mode,
+                        WorkspaceMode::ReadOnlySnapshot | WorkspaceMode::IsolatedWorktree
+                    )
+                {
+                    diags.push(Diagnostic::new(
+                        "workspace_mode_unavailable_in_phase_1a",
+                        "target.workspace.mode",
+                        "`read_only_snapshot` and `isolated_worktree` require Machine snapshot/worktree materialization (deferred past Phase 1A)",
+                        "Use `context_only` or `project_checkout` in Phase 1A.",
+                    ));
+                }
                 if self.agent.read_confinement != ReadConfinement::HostWideAcknowledged {
                     diags.push(Diagnostic::new(
                         "unenforceable_read_confinement",
@@ -1315,7 +1340,7 @@ pub fn starter_template(
   }},
   "target": {{
     "machine": "{machine}",
-    "workspace": {{ "mode": "isolated_worktree", "project": "books", "branch": "main" }}
+    "workspace": {{ "mode": "project_checkout", "project": "books", "branch": "main" }}
   }},
   "agent": {{
     "provider": "auto",
@@ -1361,7 +1386,7 @@ pub fn starter_template(
   }},
   "target": {{
     "machine": "{machine}",
-    "workspace": {{ "mode": "read_only_snapshot", "project": "cowboy", "branch": "main" }}
+    "workspace": {{ "mode": "context_only" }}
   }},
   "agent": {{
     "provider": "codex",
@@ -1497,5 +1522,55 @@ mod tests {
         assert!(codes.contains("below_min_interval"));
         assert!(codes.contains("profile_unavailable_in_phase_1a"));
         assert!(codes.contains("session_mode_unavailable_in_phase_1a"));
+    }
+
+    #[test]
+    fn phase_1a_rejects_unimplemented_workspace_modes() {
+        let ro_snap = r#"{
+            "schema": "cowboy.automation/v1",
+            "slug": "ro-snap",
+            "title": "RO Snap",
+            "trigger": { "kind": "manual" },
+            "target": { "machine": "hawk", "workspace": { "mode": "read_only_snapshot", "project": "cowboy" } },
+            "agent": { "provider": "codex", "execution_profile": "read_only_offline", "read_confinement": "strict_inputs" },
+            "prompt": { "file": "PROMPT.md" }
+        }"#;
+        let codes_ro: BTreeSet<String> = parse_jsonc(ro_snap)
+            .unwrap()
+            .validate(ValidationPolicy::default())
+            .into_iter()
+            .map(|d| d.code)
+            .collect();
+        assert!(codes_ro.contains("workspace_mode_unavailable_in_phase_1a"));
+
+        let wt_unattended = r#"{
+            "schema": "cowboy.automation/v1",
+            "slug": "wt-auto",
+            "title": "WT Auto",
+            "trigger": { "kind": "manual" },
+            "target": { "machine": "hawk", "workspace": { "mode": "isolated_worktree", "project": "cowboy" } },
+            "agent": { "provider": "codex", "execution_profile": "trusted_unattended", "read_confinement": "host_wide_acknowledged" },
+            "prompt": { "file": "PROMPT.md" }
+        }"#;
+        let codes_wt: BTreeSet<String> = parse_jsonc(wt_unattended)
+            .unwrap()
+            .validate(ValidationPolicy::default())
+            .into_iter()
+            .map(|d| d.code)
+            .collect();
+        assert!(codes_wt.contains("workspace_mode_unavailable_in_phase_1a"));
+
+        // Future-profile policy still accepts both modes cleanly.
+        let future = ValidationPolicy {
+            allow_future_profiles: true,
+            ..ValidationPolicy::default()
+        };
+        assert!(parse_jsonc(ro_snap).unwrap().validate(future).is_empty());
+        assert!(
+            parse_jsonc(wt_unattended)
+                .unwrap()
+                .validate(future)
+                .is_empty()
+        );
     }
 }

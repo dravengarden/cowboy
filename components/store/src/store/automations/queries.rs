@@ -345,7 +345,10 @@ macro_rules! automation_queries_impl {
             ) -> Result<Option<AutomationRecord>> {
                 let sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations \
-                     WHERE owner_user_id = $1 AND (id = $2 OR slug = $2) LIMIT 1"
+                     WHERE owner_user_id = $1 \
+                       AND (id = $2 OR (slug = $2 AND state <> 'archived')) \
+                     ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END \
+                     LIMIT 1"
                 );
                 let row = sqlx::query_as::<_, AutomationRow>(&sql)
                     .bind(owner_user_id)
@@ -561,7 +564,7 @@ macro_rules! automation_queries_impl {
                     ),
                     None => format!(
                         "SELECT {AUTOMATION_COLS} FROM automations \
-                         WHERE owner_user_id = $1 AND slug = $2{}",
+                         WHERE owner_user_id = $1 AND slug = $2 AND state <> 'archived'{}",
                         $for_update
                     ),
                 };
@@ -953,9 +956,11 @@ macro_rules! automation_queries_impl {
                     }
                     ChallengeAction::ResumeCircuit => {
                         ensure!(
-                            automation.state == AutomationState::CircuitOpen
-                                || automation.circuit_open_latched,
-                            "circuit_not_open"
+                            matches!(
+                                automation.state,
+                                AutomationState::Paused | AutomationState::CircuitOpen
+                            ) || automation.circuit_open_latched,
+                            "automation_not_resumable"
                         );
                         ensure!(
                             automation.active_revision_id.is_some(),
@@ -1382,7 +1387,21 @@ macro_rules! automation_queries_impl {
                 rows.into_iter().map(AutomationRow::decode).collect()
             }
 
-            pub(super) async fn earliest_automation_wake_ms(&self) -> Result<Option<i64>> {
+            pub(super) async fn earliest_automation_wake_ms(
+                &self,
+                dispatch_enabled: bool,
+            ) -> Result<Option<i64>> {
+                if !dispatch_enabled {
+                    return Ok(None);
+                }
+                let has_admitted: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM automation_runs WHERE state = 'admitted'",
+                )
+                .fetch_one(&self.pool)
+                .await?;
+                if has_admitted > 0 {
+                    return Ok(Some(0));
+                }
                 let next_auto: Option<i64> = sqlx::query_scalar(
                     "SELECT MIN(next_due_at_ms) FROM automations \
                      WHERE state = 'active' AND circuit_open_latched = FALSE \
@@ -1397,15 +1416,6 @@ macro_rules! automation_queries_impl {
                 )
                 .fetch_one(&self.pool)
                 .await?;
-                let has_admitted: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM automation_runs \
-                     WHERE state IN ('admitted', 'stopping', 'settling')",
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                if has_admitted > 0 {
-                    return Ok(Some(0));
-                }
                 Ok(match (next_auto, next_defer) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (Some(a), None) => Some(a),
