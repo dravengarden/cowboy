@@ -2915,9 +2915,16 @@ async fn retired_or_failed_config_never_blocks_later_prompts() {
             } else {
                 json!({"configOptions":fixture_options("old-model", "high")})
             };
-            send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":result})).await;
+            send_json(
+                &mut write,
+                json!({"jsonrpc":"2.0", "id":request["id"], "result":result}),
+            )
+            .await;
         }
-        phase.wait_for(|phase| *phase == StartupPhase::Ready).await.unwrap();
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
         let prompt = |text: &str, done| {
             AgentCommand::Prompt(
                 vec![serde_json::from_value(json!({"type":"text", "text":text})).unwrap()],
@@ -2928,41 +2935,69 @@ async fn retired_or_failed_config_never_blocks_later_prompts() {
         // Replay: the model switch retires the reasoning option.
         for (id, value) in [("model", "saved-model"), ("reasoning_effort", "high")] {
             command_tx
-                .send(AgentCommand::SetConfigOption { config_id: id.to_owned(), value: json!(value) })
+                .send(AgentCommand::SetConfigOption {
+                    config_id: id.to_owned(),
+                    value: json!(value),
+                })
                 .unwrap();
         }
         let (done, first) = oneshot::channel();
         command_tx.send(prompt("first", done)).unwrap();
         let request = next().await;
         assert_eq!(request["params"]["configId"], "model");
-        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{
-            "configOptions":model_only
-        }})).await;
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{
+                "configOptions":model_only
+            }}),
+        )
+        .await;
         // No set_config_option for the retired option: the prompt goes next.
         let request = next().await;
         assert_eq!(request["method"], "session/prompt", "{request}");
-        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}})).await;
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}}),
+        )
+        .await;
         assert!(first.await.unwrap().is_ok());
 
         // A rejected mutation fails the prompt that waited for it ...
         command_tx
-            .send(AgentCommand::SetConfigOption { config_id: "model".into(), value: json!("old-model") })
+            .send(AgentCommand::SetConfigOption {
+                config_id: "model".into(),
+                value: json!("old-model"),
+            })
             .unwrap();
         let (done, second) = oneshot::channel();
         command_tx.send(prompt("second", done)).unwrap();
         let request = next().await;
         assert_eq!(request["params"]["configId"], "model");
-        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "error":{
-            "code":-32602, "message":"fixture refuses the model"
-        }})).await;
-        assert!(second.await.unwrap().unwrap_err().contains("fixture refuses"));
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "error":{
+                "code":-32602, "message":"fixture refuses the model"
+            }}),
+        )
+        .await;
+        assert!(
+            second
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("fixture refuses")
+        );
 
         // ... and never the prompts submitted after it was reported.
         let (done, third) = oneshot::channel();
         command_tx.send(prompt("third", done)).unwrap();
         let request = next().await;
         assert_eq!(request["method"], "session/prompt", "{request}");
-        send_json(&mut write, json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}})).await;
+        send_json(
+            &mut write,
+            json!({"jsonrpc":"2.0", "id":request["id"], "result":{"stopReason":"end_turn"}}),
+        )
+        .await;
         assert!(third.await.unwrap().is_ok());
         drop(command_tx);
         assert!(lines.next_line().await.unwrap().is_none());

@@ -738,7 +738,9 @@ async fn run_config_queue(
                             *offered.lock() = options.as_array().map(|options| {
                                 options
                                     .iter()
-                                    .filter_map(|option| option.get("id")?.as_str().map(str::to_owned))
+                                    .filter_map(|option| {
+                                        option.get("id")?.as_str().map(str::to_owned)
+                                    })
                                     .collect()
                             });
                             let confirmed = options.as_array().is_some_and(|options| {
