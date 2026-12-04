@@ -1,13 +1,8 @@
-// `agy-proxy`: the ACP entry of an Antigravity account unit (design "Phase 4:
-// split execution"). The account-sandbox daemon starts it with a closed
-// environment (HOME, PATH, LANG, TZ, TMPDIR, the `agy` variables and
-// CREDENTIALS_DIRECTORY holding the execution descriptor), the runtime store
-// bound read-only, and the policy files bound read-only over the home.
-//
-// Before it answers `initialize` it proves readiness: one execution
-// connection with a finished handshake, the facade's exact tool set, the
-// policy files in place and read-only, and a built projection. Anything else
-// is refused; there is no local fallback.
+// agy-proxy is the Antigravity ACP entry point. The signed Provider profile
+// selects the execution mode, and the worker-private descriptor binds the
+// session to its Cowboy execution target. The proxy validates both before
+// starting agy. Before answering initialize it also checks the target profile,
+// facade tools, hooks and workspace projection.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
@@ -1033,11 +1028,27 @@ export function agyEnvironment(
   return closed;
 }
 
-/**
- * Answer the worker without `agy`: every request is refused with `error`
- * (the proxy's unavailable runtime) until its input ends. Exits 1.
- */
-async function refuseAll({ input, output, error }) {
+// The signed ACP launch profile supplies this flag. A descriptor or an
+// ambient setting alone cannot opt a session into a different execution mode.
+function executionMode(args) {
+  const flags = args.filter((arg) => arg.startsWith("--cowboy-execution-mode"));
+  if (flags.length !== 1) {
+    throw new Error("Antigravity ACP requires exactly one --cowboy-execution-mode flag");
+  }
+  switch (flags[0]) {
+    case "--cowboy-execution-mode=split-execution":
+      return "split-execution";
+    case "--cowboy-execution-mode=managed-read-only":
+      return "managed-read-only";
+    case "--cowboy-execution-mode=direct-native":
+      throw new Error("Antigravity direct-native execution is unavailable");
+    default:
+      throw new Error("Unsupported Antigravity execution mode");
+  }
+}
+
+/** Report a startup refusal over ACP without starting agy. */
+async function refuseAll({ input, output, error, status = 1 }) {
   process.stderr.write(`cowboy: Antigravity unavailable: ${error.message}\n`);
   const runtime = Promise.reject(error);
   runtime.catch(() => {});
@@ -1049,7 +1060,7 @@ async function refuseAll({ input, output, error }) {
   });
   await new Promise((done) => frames(input, (message) => proxy.fromClient(message), done));
   await proxy.queue;
-  return 1;
+  return status;
 }
 
 /** Run the proxy on this process's stdio. */
@@ -1070,14 +1081,21 @@ export async function runProxy({
   let launchManaged;
   let hookManaged;
   try {
+    const mode = executionMode(args);
     launchManaged = managedArguments(args).managed;
+    if (paths.direct && !environment.COWBOY_EXECUTION_DESCRIPTOR) {
+      throw new Error("Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR");
+    }
     descriptor = await readDescriptor(
       environment.CREDENTIALS_DIRECTORY,
       environment.COWBOY_EXECUTION_DESCRIPTOR,
     );
     hookManaged = launchManagedMode(descriptor.binding, launchManaged);
+    if ((mode === "managed-read-only") !== hookManaged || launchManaged !== hookManaged) {
+      throw new Error("Antigravity execution mode disagrees with its managed profile or binding");
+    }
   } catch (error) {
-    return await refuseAll({ input, output, error });
+    return await refuseAll({ input, output, error, status: 64 });
   }
   if (paths.direct) {
     try {

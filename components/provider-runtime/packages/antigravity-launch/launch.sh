@@ -34,33 +34,24 @@ if [ -f "$cowboy_root/cowboy-runtime.json" ]; then
 else
   agy="$cowboy_root/../../provider_cli-antigravity/content/antigravity"
 fi
-# In direct (non-sandboxed) split-execution mode, ACP runtime sessions must
-# run through the sibling `agy-proxy` component with `COWBOY_EXECUTION_DESCRIPTOR`.
-# Never fall through to bare `agy` or overwrite `$HOME/.gemini/config/hooks.json`
-# when an execution descriptor is absent, because concurrent leased generations
-# share that account home and rely on the wildcard `cowboy-facade-gate` hook.
-if [ "$sandboxed" = false ] && [ "${1-}" = "acp" ]; then
-  if [ -n "${COWBOY_EXECUTION_DESCRIPTOR-}" ]; then
+# All ACP sessions go through the proxy for mode and binding validation.
+if [ "${1-}" = "acp" ]; then
+  if [ "$sandboxed" = true ]; then
+    proxy="$cowboy_root/bin/agy-proxy"
+  else
+    if [ -z "${COWBOY_EXECUTION_DESCRIPTOR-}" ]; then
+      echo "cowboy: Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR; refusing unbound launch" >&2
+      exit 64
+    fi
     proxy="$cowboy_root/../../provider_adapter-antigravity-proxy/content/bin/agy-proxy"
-    [ -x "$proxy" ] || { echo "cowboy: Antigravity proxy component is missing" >&2; exit 127; }
-    exec "$proxy" "$@"
   fi
-  for argument in "$@"; do
-    case "$argument" in
-      --cowboy-managed-profile*)
-        echo "cowboy: a managed Antigravity call requires agy-proxy with COWBOY_EXECUTION_DESCRIPTOR" >&2
-        exit 64
-        ;;
-    esac
-  done
-  echo "cowboy: Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR; refusing unbound launch" >&2
-  exit 64
+  [ -x "$proxy" ] || { echo "cowboy: Antigravity proxy component is missing" >&2; exit 127; }
+  exec "$proxy" "$@"
 fi
-# In legacy sandboxed archives, managed profiles still run only via `agy-proxy`.
 for argument in "$@"; do
   case "$argument" in
-    --cowboy-managed-profile*)
-      echo "cowboy: a managed Antigravity call requires agy-proxy with an execution binding" >&2
+    --cowboy-managed-profile*|--cowboy-execution-mode*)
+      echo "cowboy: an Antigravity execution mode or managed profile requires an ACP launch" >&2
       exit 64
       ;;
   esac
@@ -96,6 +87,5 @@ esac
 if [ "$sandboxed" = true ] && [ "$*" = "-p /usage --output-format json --log-file /tmp/agy-usage.log" ]; then
   exec "$cowboy_root/bin/agy-proxy" --cowboy-usage
 fi
-# Non-ACP probes (e.g. `--version`) and legacy sandboxed invocations run
-# `agy` directly without touching `$HOME/.gemini/config`.
+# Non-ACP probes (e.g. `--version`) run `agy` without changing its config.
 exec "$agy" "$@"
