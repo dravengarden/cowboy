@@ -23,6 +23,8 @@ mod recovery;
 mod registry;
 
 pub use recovery::recover;
+use recovery::{SavedReminder, Terminal};
+use tokio::time::Instant as DeadlineClock;
 
 pub(super) use registry::Registry;
 use registry::{Attention, Observation, WatchState};
@@ -254,15 +256,18 @@ pub async fn replayed(
     } else {
         false
     };
-    let next = if recovering {
-        "Cowboy restarted; a catch-up notice will follow".to_owned()
-    } else if let (Some(target), Some(prompt)) = (target, prompt) {
+    let tracking = if recovering {
+        "restart tracking remains"
+    } else {
+        "no restart tracking remains"
+    };
+    let next = if let (Some(target), Some(prompt)) = (target, prompt) {
         format!(
-            "Cowboy restarted, so no notice will come. Check with: {}",
+            "Cowboy restarted; {tracking}. Check with: {}",
             wait_command(target, prompt)
         )
     } else {
-        "Cowboy restarted, so no notice will come. Read the session.".to_owned()
+        format!("Cowboy restarted; {tracking}. Read the session.")
     };
     receipt["notify"] = json!(if recovering { "recovering" } else { "lost" });
     receipt["next"] = json!(next);
@@ -314,6 +319,8 @@ impl Watch {
                 kind: if create { "create" } else { "submit" }.into(),
                 started_at_ms: chrono::Utc::now().timestamp_millis(),
                 generation: GENERATION.clone(),
+                terminal: None,
+                reminders: "[]".into(),
             },
             grace: create.then(|| Instant::now() + CREATED_PROMPT_GRACE),
         }
@@ -334,32 +341,26 @@ enum Outcome {
 }
 
 async fn start_new_watch(state: &Arc<AppState>, slot: Slot, watch: Watch) {
-    let started = Instant::now();
+    let deadline = DeadlineClock::now() + MAX_WATCH;
     let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
     if let Some(store) = &state.store {
         recovery::persist(store, &watch.record).await;
     }
-    spawn_watch(
-        state,
-        registration,
-        watch,
-        MAX_WATCH.saturating_sub(started.elapsed()),
-        false,
-    );
+    spawn_watch(state, registration, watch, deadline, false);
 }
 
 fn spawn_watch(
     state: &Arc<AppState>,
     registration: registry::Registration,
     watch: Watch,
-    remaining: Duration,
+    deadline: DeadlineClock,
     ran: bool,
 ) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        let notice_submitted = watch_prompt(&state, &registration, &watch, remaining, ran).await;
-        drop(registration);
-        recovery::retire(&state, &watch.record, notice_submitted).await;
+        let terminal = watch_prompt(&state, &registration, &watch, deadline, ran).await;
+        registration.hide();
+        recovery::finish_live(&state, &watch.record, &terminal).await;
     });
 }
 
@@ -367,19 +368,19 @@ async fn watch_prompt(
     state: &AppState,
     registration: &registry::Registration,
     watch: &Watch,
-    remaining: Duration,
+    deadline: DeadlineClock,
     mut ran: bool,
-) -> bool {
-    let started = Instant::now();
+) -> Terminal {
     // Whether the prompt was ever observed (queued, running or echoed). Only
     // a never-observed first prompt of a created session gets the grace.
     let mut seen = false;
     let mut crashed_since: Option<Instant> = None;
-    let mut reminders = Reminders::default();
-    while started.elapsed() < remaining {
-        tokio::time::sleep(POLL).await;
+    let mut saved: Vec<SavedReminder> =
+        serde_json::from_str(&watch.record.reminders).unwrap_or_default();
+    let mut reminders = Reminders::from_saved(&saved);
+    while poll_before(deadline).await {
         if state.hub.status(&watch.record.sender).is_none() {
-            return false;
+            return Terminal::Discard;
         }
         let now = Instant::now();
         let progress = state
@@ -410,7 +411,7 @@ async fn watch_prompt(
         match outcome {
             Ok(outcome) => {
                 reminders.withdraw_all(&state.hub, &watch.record.sender);
-                return notify(state, watch, &outcome);
+                return completion_notice(state, watch, &outcome);
             }
             Err(now_ran) => ran = now_ran,
         }
@@ -430,13 +431,12 @@ async fn watch_prompt(
             })
             .unwrap_or_default();
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
-        let mut last_reminder = None;
-        if let Some((reminder, ids)) = reminders.next(&observed, now)
-            && let Some((cmid, admitted)) = remind(state, watch, reminders.sent, reminder)
-        {
-            last_reminder = admitted.then_some(reminder);
-            reminders.track(reminder, ids, Some(cmid));
-        }
+        let last_reminder = match reminders.next(&observed, now) {
+            Some((kind, ids)) => {
+                send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await
+            }
+            None => None,
+        };
         let attention = if !observed.approvals.is_empty() {
             Some(Attention::Approval)
         } else if !observed.questions.is_empty() {
@@ -457,7 +457,43 @@ async fn watch_prompt(
         );
     }
     reminders.withdraw_all(&state.hub, &watch.record.sender);
-    false
+    Terminal::Discard
+}
+
+async fn send_advisory(
+    state: &AppState,
+    watch: &Watch,
+    reminders: &mut Reminders,
+    saved: &mut Vec<SavedReminder>,
+    kind: Reminder,
+    ids: Vec<String>,
+) -> Option<Reminder> {
+    let title = deliverable_title(&state.hub, &watch.record)?;
+    let key = format!(
+        "{}:{}:r{}",
+        watch.record.target, watch.record.prompt, reminders.sent
+    );
+    let text = reminder_text(&watch.record.target, &title, &watch.record.prompt, kind);
+    let entry = SavedReminder::new(&key, kind, ids);
+    let cmid = entry.cmid.clone();
+    let ids = entry.ids.clone();
+    saved.push(entry);
+    if !recovery::save_reminders(state, &watch.record, saved).await {
+        return None;
+    }
+    // Ownership may have changed while the durable write was pending.
+    deliverable_title(&state.hub, &watch.record)?;
+    let admitted = state
+        .hub
+        .submit_peer_notice(&watch.record.sender, &key, text);
+    reminders.track(kind, ids, Some(cmid));
+    admitted.then_some(kind)
+}
+
+async fn poll_before(deadline: DeadlineClock) -> bool {
+    let wake = (DeadlineClock::now() + POLL).min(deadline);
+    tokio::time::sleep_until(wake).await;
+    DeadlineClock::now() < deadline
 }
 
 /// What one observation of a running watched turn shows. Not running is the
@@ -492,7 +528,7 @@ impl Observed {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reminder {
     Approval,
@@ -518,6 +554,22 @@ struct Reminders {
 }
 
 impl Reminders {
+    fn from_saved(saved: &[SavedReminder]) -> Self {
+        Self {
+            sent: saved
+                .iter()
+                .filter_map(SavedReminder::index)
+                .max()
+                .unwrap_or(0),
+            reminded: saved
+                .iter()
+                .flat_map(|entry| entry.ids.iter().cloned())
+                .collect(),
+            idle_sent: saved.iter().any(|entry| entry.kind == Reminder::Idle),
+            ..Self::default()
+        }
+    }
+
     fn next(&mut self, seen: &Observed, now: Instant) -> Option<(Reminder, Vec<String>)> {
         let pending: std::collections::HashSet<&String> =
             seen.approvals.iter().chain(&seen.questions).collect();
@@ -592,27 +644,6 @@ impl Reminders {
     }
 }
 
-/// Queue one advisory reminder into the sender, with the same ownership
-/// rechecks as the final notice. Its id is distinct from the final notice's.
-/// Returns the reminder prompt id and whether the Hub newly admitted it.
-fn remind(
-    state: &AppState,
-    watch: &Watch,
-    index: usize,
-    reminder: Reminder,
-) -> Option<(String, bool)> {
-    let title = deliverable_title(&state.hub, &watch.record)?;
-    let text = reminder_text(&watch.record.target, &title, &watch.record.prompt, reminder);
-    let key = format!("{}:{}:r{index}", watch.record.target, watch.record.prompt);
-    let admitted = state
-        .hub
-        .submit_peer_notice(&watch.record.sender, &key, text);
-    Some((
-        format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX),
-        admitted,
-    ))
-}
-
 fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {
     let what = match reminder {
         Reminder::Approval => {
@@ -664,11 +695,10 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
     }
 }
 
-/// Deliver once, rechecking that the sender still exists under the owner
-/// that asked and that the target still belongs to that owner.
-fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) -> bool {
+/// Capture the outcome before retrying notice delivery.
+fn completion_notice(state: &AppState, watch: &Watch, outcome: &Outcome) -> Terminal {
     let Some(title) = deliverable_title(&state.hub, &watch.record) else {
-        return false;
+        return Terminal::Discard;
     };
     let reply = match outcome {
         Outcome::Finished { echo_seq, .. } => state
@@ -685,10 +715,7 @@ fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) -> bool {
         reply.as_deref(),
     );
     let key = format!("{}:{}", watch.record.target, watch.record.prompt);
-    state
-        .hub
-        .submit_peer_notice(&watch.record.sender, &key, text);
-    true
+    Terminal::Notice { key, text }
 }
 
 /// The target's title for a notice, or `None` when the notice must not be
@@ -952,6 +979,25 @@ mod tests {
         list.iter().map(|id| (*id).to_owned()).collect()
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn peer_watch_does_not_poll_at_or_after_its_deadline() {
+        assert!(poll_before(DeadlineClock::now() + POLL * 2).await);
+        assert!(!poll_before(DeadlineClock::now() + POLL / 2).await);
+    }
+
+    #[test]
+    fn peer_watch_resume_preserves_spent_reminders_but_drops_stale_queue_tracking() {
+        let saved = vec![
+            SavedReminder::new("peer:brief:r1", Reminder::Idle, vec![]),
+            SavedReminder::new("peer:brief:r2", Reminder::Approval, ids(&["p1"])),
+        ];
+        let reminders = Reminders::from_saved(&saved);
+        assert_eq!(reminders.sent, 2);
+        assert!(reminders.idle_sent);
+        assert!(reminders.reminded.contains("p1"));
+        assert!(reminders.outstanding.is_empty());
+    }
+
     #[test]
     fn each_request_is_reminded_once_from_when_it_appeared() {
         let start = Instant::now();
@@ -1119,7 +1165,10 @@ mod tests {
         assert_eq!(recovering["notify"], "recovering");
         assert_eq!(
             recovering["next"],
-            "Cowboy restarted; a catch-up notice will follow"
+            format!(
+                "Cowboy restarted; restart tracking remains. Check with: {}",
+                wait_command(&record.target, &record.prompt)
+            )
         );
         let other = replayed(Some(&store), "other", Some(receipt.clone()), "op")
             .await

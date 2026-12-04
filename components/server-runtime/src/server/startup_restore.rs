@@ -45,6 +45,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         })
         .collect();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
+    withdraw_restored_peer_reminders(store, &mut restored).await;
     let restored_count = restored.len();
     // Load required lineage edges with retry before admitting requests or event
     // writes (fail-closed on persistent failure).
@@ -132,6 +133,31 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     hub.set_artifacts(store.artifacts());
     tracing::info!(restored = restored_count, "persistence wired",);
     Ok(())
+}
+
+/// A reminder's waiting condition was observed by the previous Controller.
+/// Withdraw saved queue copies before the Hub can dispatch them. Their watch
+/// records retain the reminder history for the resumed observer.
+async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [RestoredSession]) {
+    for session in restored {
+        let before = session.queue.len();
+        session.queue.retain(|row| !is_peer_reminder(row));
+        if before != session.queue.len()
+            && let Err(error) = store
+                .update_pending(&session.meta.id, &session.queue, &session.drafts)
+                .await
+        {
+            tracing::warn!(session = %session.meta.id, %error, "could not persist withdrawn peer reminders during restore");
+        }
+    }
+}
+
+fn is_peer_reminder(row: &crate::core::QueuedMessage) -> bool {
+    matches!(&row.origin, Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source }) if source == "session_notice")
+        && row
+            .cmid
+            .as_deref()
+            .is_some_and(crate::agent_model::is_peer_reminder_cmid)
 }
 
 async fn hydrate_session_experiment_overrides(store: &Store, hub: &Hub) -> anyhow::Result<()> {
@@ -765,4 +791,33 @@ mod admission_report_tests {
         store.migrate().await.unwrap();
         assert_restore_hub_hydrates_experiment_overrides(&store).await;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn peer_watch_restore_prunes_only_advisory_queue_rows() {
+    use crate::core::QueuedMessage;
+    use crate::prompt_origin::DeliveryOrigin;
+    let notice = |cmid: &str, source: &str| QueuedMessage {
+        id: "q1".into(),
+        text: "notice".into(),
+        content: vec![],
+        cmid: Some(cmid.into()),
+        schedule: None,
+        origin: Some(DeliveryOrigin::cowboy(source)),
+        initiator: None,
+        explicit: None,
+    };
+    assert!(is_peer_reminder(&notice(
+        "session-notice:target:brief:r1",
+        "session_notice"
+    )));
+    assert!(!is_peer_reminder(&notice(
+        "session-notice:target:brief:restart",
+        "session_notice"
+    )));
+    assert!(!is_peer_reminder(&notice(
+        "session-notice:target:brief:r1",
+        "unknown"
+    )));
 }

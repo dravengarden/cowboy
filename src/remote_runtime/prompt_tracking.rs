@@ -591,10 +591,12 @@ pub(super) async fn settle_undelivered_prompt(
             )
         });
     if let Some(tracked) = tracked {
-        if tracked.cmid.as_deref().is_some_and(|id| {
-            shared.hub.is_cmid_already_echoed(&pending.session_id, id)
-                || shared.hub.is_cmid_parked_or_fenced(&pending.session_id, id)
-        }) {
+        if stale_peer_reminder(&shared.hub, &tracked)
+            || tracked.cmid.as_deref().is_some_and(|id| {
+                shared.hub.is_cmid_already_echoed(&pending.session_id, id)
+                    || shared.hub.is_cmid_parked_or_fenced(&pending.session_id, id)
+            })
+        {
             tracing::warn!(
                 session = %pending.session_id,
                 command_id = %pending.command_id,
@@ -636,6 +638,9 @@ async fn settle_untracked_undelivered_prompt(
         );
         return Ok(());
     };
+    if crate::agent_model::is_peer_reminder_cmid(&id) {
+        return Ok(());
+    }
     if !shared
         .hub
         .has_pending_echo_for_undelivered(&pending.session_id, &id)
@@ -743,10 +748,12 @@ pub(super) fn handle_undelivered_from_hub_or_unverified(
                 command_id: command_id.to_owned(),
             },
         );
-        if tracked.cmid.as_deref().is_some_and(|id| {
-            hub.is_cmid_already_echoed(session_id, id)
-                || hub.is_cmid_parked_or_fenced(session_id, id)
-        }) {
+        if stale_peer_reminder(hub, &tracked)
+            || tracked.cmid.as_deref().is_some_and(|id| {
+                hub.is_cmid_already_echoed(session_id, id)
+                    || hub.is_cmid_parked_or_fenced(session_id, id)
+            })
+        {
             return;
         }
         let text = join_content_text(&tracked.content);
@@ -766,6 +773,14 @@ pub(super) fn handle_undelivered_from_hub_or_unverified(
     handle_unverified_undelivered_prompt(hub, session_id, cmid, content, error);
 }
 
+fn stale_peer_reminder(hub: &crate::core::Hub, prompt: &InFlightPrompt) -> bool {
+    prompt
+        .cmid
+        .as_deref()
+        .is_some_and(crate::agent_model::is_peer_reminder_cmid)
+        && prompt.matching_dispatch_epoch(hub.boot_id()).is_none()
+}
+
 /// Fail-closed fallback for an `UndeliveredPrompt` without a matching
 /// Controller-held in-flight command (direct `apply_event`).
 pub(super) fn handle_unverified_undelivered_prompt(
@@ -782,6 +797,9 @@ pub(super) fn handle_unverified_undelivered_prompt(
         );
         return;
     };
+    if crate::agent_model::is_peer_reminder_cmid(id) {
+        return;
+    }
     if hub
         .take_pending_echo_for_undelivered(session_id, id)
         .is_none()

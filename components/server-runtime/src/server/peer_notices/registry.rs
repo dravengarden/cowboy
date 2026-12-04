@@ -185,11 +185,17 @@ impl Registration {
     }
 }
 
-impl Drop for Registration {
-    fn drop(&mut self) {
+impl Registration {
+    pub(super) fn hide(&self) {
         if self.state.peer_watches.remove(&self.key, self.token) {
             self.state.hub.broadcast_peer_watches_updated(&self.sender);
         }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.hide();
     }
 }
 

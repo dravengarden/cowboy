@@ -11,6 +11,8 @@ pub struct PeerWatch {
     pub kind: String,
     pub started_at_ms: i64,
     pub generation: String,
+    pub terminal: Option<String>,
+    pub reminders: String,
 }
 
 impl Store {
@@ -85,8 +87,52 @@ impl Store {
         .is_some())
     }
 
+    pub async fn save_peer_watch_terminal(&self, watch: &PeerWatch, terminal: &str) -> Result<()> {
+        self.update_peer_watch(watch, "UPDATE peer_watches SET terminal=$5 WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4", terminal).await
+    }
+
+    pub async fn save_peer_watch_reminders(
+        &self,
+        watch: &PeerWatch,
+        reminders: &str,
+    ) -> Result<()> {
+        self.update_peer_watch(watch, "UPDATE peer_watches SET reminders=$5 WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4", reminders).await
+    }
+
+    async fn update_peer_watch(&self, watch: &PeerWatch, sql: &str, value: &str) -> Result<()> {
+        macro_rules! update {
+            ($db:expr) => {{
+                sqlx::query(sql)
+                    .bind(&watch.sender)
+                    .bind(&watch.target)
+                    .bind(&watch.prompt)
+                    .bind(&watch.generation)
+                    .bind(value)
+                    .execute(&$db.pool)
+                    .await?;
+            }};
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => update!(db),
+            StorageBackend::Sqlite(db) => update!(db),
+        }
+        Ok(())
+    }
+
+    /// Proven recipient handoff. Dispatch provenance alone is insufficient.
+    pub async fn has_peer_notice_echo(&self, sender: &str, cmid: &str) -> Result<bool> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk')",
+            ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
+            StorageBackend::Sqlite(db) => Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk')",
+            ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
+        }
+    }
+
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
-        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
+        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
         macro_rules! list {
             ($db:expr) => {
                 sqlx::query_as(sql)
@@ -131,6 +177,8 @@ mod tests {
             kind: "create".into(),
             started_at_ms: 1_000,
             generation: "old".into(),
+            terminal: None,
+            reminders: "[]".into(),
         };
         let current = PeerWatch {
             generation: "current".into(),
@@ -158,6 +206,24 @@ mod tests {
                 .await
                 .unwrap()
         );
+        store
+            .save_peer_watch_terminal(&old, r#"{"kind":"discard"}"#)
+            .await
+            .unwrap();
+        store
+            .save_peer_watch_reminders(&old, r#"["session-notice:executor:initial:executor:r1"]"#)
+            .await
+            .unwrap();
+        let saved = store
+            .peer_watches_before_generation("current")
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(saved.terminal.as_deref(), Some(r#"{"kind":"discard"}"#));
+        assert!(saved.reminders.contains(":r1"));
+
+        check_echo_evidence(&store).await;
         store.delete_peer_watch(&old).await.unwrap();
         assert!(
             store
@@ -172,5 +238,37 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    async fn check_echo_evidence(store: &Store) {
+        let cmid = "session-notice:executor:initial:executor";
+        store
+            .insert_session(&crate::store::fixtures::session("planner"))
+            .await
+            .unwrap();
+        let echo = |seq, kind: &str| crate::model::Envelope {
+            session_id: "planner".into(),
+            seq,
+            event: crate::agent_model::Event::Update {
+                update: serde_json::json!({"sessionUpdate": kind}),
+            },
+            cmid: Some(cmid.into()),
+        };
+        store
+            .upsert_event_batch(
+                &[echo(1, "agent_message_chunk")],
+                &std::collections::HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!store.has_peer_notice_echo("planner", cmid).await.unwrap());
+        store
+            .upsert_event_batch(
+                &[echo(2, "user_message_chunk")],
+                &std::collections::HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert!(store.has_peer_notice_echo("planner", cmid).await.unwrap());
     }
 }

@@ -1,9 +1,64 @@
 //! On startup, recover the peer watch's remaining time or submit a catch-up
 //! based on the prompt evidence the Hub restored.
 use super::*;
+use crate::server::startup_tasks::{
+    RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT, runtime_machine_settled,
+};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
-const STORE_BARRIER_TIMEOUT: Duration = Duration::from_secs(5);
+const NOTICE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Terminal {
+    Discard,
+    Notice { key: String, text: String },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedReminder {
+    pub cmid: String,
+    pub kind: Reminder,
+    pub ids: Vec<String>,
+}
+
+impl SavedReminder {
+    pub(super) fn new(key: &str, kind: Reminder, ids: Vec<String>) -> Self {
+        Self {
+            cmid: format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX),
+            kind,
+            ids,
+        }
+    }
+
+    pub(super) fn index(&self) -> Option<usize> {
+        self.cmid
+            .rsplit_once(':')?
+            .1
+            .strip_prefix('r')?
+            .parse()
+            .ok()
+    }
+}
+
+pub(super) async fn save_reminders(
+    state: &AppState,
+    record: &PeerWatch,
+    reminders: &[SavedReminder],
+) -> bool {
+    let Some(store) = &state.store else {
+        return true;
+    };
+    let encoded = serde_json::to_string(reminders).expect("reminder metadata serializes");
+    match store.save_peer_watch_reminders(record, &encoded).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(sender = %record.sender, %error, "peer reminder was not saved");
+            false
+        }
+    }
+}
 
 async fn retry<T, F>(mut operation: impl FnMut() -> F) -> anyhow::Result<T>
 where
@@ -24,27 +79,117 @@ pub(super) async fn persist(store: &Store, record: &PeerWatch) {
     }
 }
 
-pub(super) async fn retire(state: &AppState, record: &PeerWatch, notice_submitted: bool) {
-    let Some(store) = state.store.as_ref() else {
-        return;
-    };
-    if notice_submitted {
-        // A busy sender's notice enters the write-behind queue. Retire only
-        // once earlier writes have flushed, so a crash can replay the same id.
-        let durable = match state.hub.store_barrier() {
-            Some(ack) => matches!(
-                tokio::time::timeout(STORE_BARRIER_TIMEOUT, ack).await,
-                Ok(Ok(Ok(true)))
-            ),
-            None => false,
-        };
-        if !durable {
-            tracing::warn!(sender = %record.sender, target = %record.target, "retaining peer watch after unconfirmed notice flush");
-            return;
+async fn backoff(shutdown: &tokio::sync::watch::Receiver<bool>, delay: &mut Duration) -> bool {
+    let mut shutdown = shutdown.clone();
+    if *shutdown.borrow() {
+        return false;
+    }
+    tokio::select! {
+        () = tokio::time::sleep(*delay) => {
+            *delay = (*delay * 2).min(MAX_RETRY_DELAY);
+            true
+        }
+        _ = shutdown.wait_for(|stopping| *stopping) => false,
+    }
+}
+
+async fn enqueue_confirmed(
+    state: &AppState,
+    store: &Store,
+    record: &PeerWatch,
+    key: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    let commit = state.hub.pending_commit_lock(&record.sender).await;
+    if deliverable_title(&state.hub, record).is_none() {
+        return Ok(());
+    }
+    if state
+        .hub
+        .session_runtime_reconciliation_pending(&record.sender)
+    {
+        anyhow::bail!("peer notice sender is still reconciling");
+    }
+    let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
+    if store.has_peer_notice_echo(&record.sender, &cmid).await? {
+        return Ok(());
+    }
+    let write = state
+        .hub
+        .queue_durable_peer_notice(&record.sender, record.owner.as_deref(), &cmid, text)
+        .ok_or_else(|| anyhow::anyhow!("peer notice queue write not yet admitted"))?;
+    match tokio::time::timeout(NOTICE_ACK_TIMEOUT, write.ack).await {
+        Ok(Ok(Ok(true))) => {
+            drop(commit);
+            state.hub.drain_peer_notice(&record.sender, &write.row_id);
+            Ok(())
+        }
+        _ => anyhow::bail!("peer notice queue row was not acknowledged"),
+    }
+}
+
+struct RecoveryJob {
+    record: PeerWatch,
+    confirmed: bool,
+}
+
+impl RecoveryJob {
+    fn new(record: PeerWatch) -> Self {
+        Self {
+            record,
+            confirmed: false,
         }
     }
-    if let Err(error) = retry(|| store.delete_peer_watch(record)).await {
-        tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch retirement unavailable");
+
+    fn prepare_terminal(&mut self, terminal: &Terminal) {
+        self.record.terminal =
+            Some(serde_json::to_string(terminal).expect("terminal notice serializes"));
+    }
+
+    async fn settle(&mut self, state: &AppState, store: &Store) -> anyhow::Result<()> {
+        if !self.confirmed {
+            let encoded = self
+                .record
+                .terminal
+                .as_deref()
+                .expect("terminal outcome captured");
+            let terminal = serde_json::from_str::<Terminal>(encoded)?;
+            store
+                .save_peer_watch_terminal(&self.record, encoded)
+                .await?;
+            if let Terminal::Notice { key, text } = terminal {
+                enqueue_confirmed(state, store, &self.record, &key, &text).await?;
+            }
+            self.confirmed = true;
+        }
+        store.delete_peer_watch(&self.record).await
+    }
+}
+
+pub(super) async fn finish_live(state: &AppState, record: &PeerWatch, terminal: &Terminal) {
+    let Some(store) = &state.store else {
+        if let Terminal::Notice { key, text } = terminal
+            && deliverable_title(&state.hub, record).is_some()
+        {
+            state
+                .hub
+                .submit_peer_notice(&record.sender, key, text.clone());
+        }
+        return;
+    };
+    let mut job = RecoveryJob::new(record.clone());
+    job.prepare_terminal(terminal);
+    let mut delay = POLL;
+    while !*state.shutdown.borrow() {
+        match job.settle(state, store).await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch settlement will retry")
+            }
+        }
+        if !backoff(&state.shutdown, &mut delay).await {
+            return;
+        }
     }
 }
 
@@ -52,29 +197,36 @@ pub async fn recover(state: Arc<AppState>) {
     let Some(store) = state.store.as_ref() else {
         return;
     };
-    // As in managed-call notice recovery, let restored state and Machine
-    // connections converge before examining the Hub's prompt evidence.
+    let started = DeadlineClock::now();
     tokio::time::sleep(STARTUP_DELAY).await;
-    let mut pending = match retry(|| store.peer_watches_before_generation(&GENERATION)).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(%error, "peer watch recovery unavailable");
+    let mut delay = POLL;
+    let rows = loop {
+        if *state.shutdown.borrow() {
+            return;
+        }
+        match store.peer_watches_before_generation(&GENERATION).await {
+            Ok(rows) => break rows,
+            Err(error) => tracing::warn!(%error, "peer watch recovery scan will retry"),
+        }
+        if !backoff(&state.shutdown, &mut delay).await {
             return;
         }
     };
+    let mut pending: Vec<_> = rows.into_iter().map(RecoveryJob::new).collect();
+    delay = POLL;
     while !pending.is_empty() && !*state.shutdown.borrow() {
         let mut deferred = Vec::new();
-        for record in pending {
+        for job in pending {
             if *state.shutdown.borrow() {
                 return;
             }
-            if let Some(record) = recover_one(&state, record).await {
-                deferred.push(record);
+            if let Some(job) = recover_one(&state, store, job, started.elapsed()).await {
+                deferred.push(job);
             }
         }
         pending = deferred;
-        if !pending.is_empty() {
-            tokio::time::sleep(POLL).await;
+        if !pending.is_empty() && !backoff(&state.shutdown, &mut delay).await {
+            return;
         }
     }
 }
@@ -107,44 +259,91 @@ fn restart_action(progress: PromptProgress, elapsed: Duration) -> RestartAction 
     }
 }
 
-/// Only lack of an in-memory slot defers examination to another pass.
-async fn recover_one(state: &Arc<AppState>, record: PeerWatch) -> Option<PeerWatch> {
-    let Some(title) = deliverable_title(&state.hub, &record) else {
-        retire(state, &record, false).await;
-        return None;
+/// Resolve each recovered watch once or defer it. Re-armed rows are owned
+/// exclusively by their new watch task after leaving this recovery pass.
+async fn recover_one(
+    state: &Arc<AppState>,
+    store: &Store,
+    mut job: RecoveryJob,
+    reconcile_age: Duration,
+) -> Option<RecoveryJob> {
+    if job.record.terminal.is_none() {
+        let terminal = match recover_active(state, &job.record, reconcile_age) {
+            ActiveRecovery::Deferred => return Some(job),
+            ActiveRecovery::Rearmed => return None,
+            ActiveRecovery::Terminal(terminal) => terminal,
+        };
+        job.prepare_terminal(&terminal);
+    }
+    match job.settle(state, store).await {
+        Ok(()) => None,
+        Err(error) => {
+            tracing::warn!(sender = %job.record.sender, target = %job.record.target, %error, "recovered peer watch settlement will retry");
+            Some(job)
+        }
+    }
+}
+
+enum ActiveRecovery {
+    Deferred,
+    Rearmed,
+    Terminal(Terminal),
+}
+
+fn recover_active(
+    state: &Arc<AppState>,
+    record: &PeerWatch,
+    reconcile_age: Duration,
+) -> ActiveRecovery {
+    let Some(title) = deliverable_title(&state.hub, record) else {
+        return ActiveRecovery::Terminal(Terminal::Discard);
     };
-    let progress = state.hub.prompt_progress(&record.target, &record.prompt);
+    let checked_at = DeadlineClock::now();
     let elapsed = chrono::Utc::now()
         .timestamp_millis()
         .saturating_sub(record.started_at_ms);
     let elapsed = Duration::from_millis(u64::try_from(elapsed).unwrap_or_default());
+    // A snapshot can settle the Hub's Busy marker before the Machine has
+    // completed its replay. Give that connection its usual settlement window.
+    let reconciling = state
+        .hub
+        .session_runtime_reconciliation_pending(&record.target)
+        || state.hub.session_info(&record.target).is_some_and(|info| {
+            !runtime_machine_settled(
+                &state.machine_control,
+                &info.meta.machine_id,
+                reconcile_age >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,
+            )
+        });
+    let progress = state.hub.prompt_progress(&record.target, &record.prompt);
+    if waits_for_runtime(&progress, elapsed, reconciling) {
+        return ActiveRecovery::Deferred;
+    }
     let watch = Watch {
-        record,
+        record: record.clone(),
         grace: None,
     };
-    let submitted = match restart_action(progress, elapsed) {
+    match restart_action(progress, elapsed) {
         RestartAction::Watch { remaining, ran } => {
             let Ok(Some(slot)) = reserve() else {
-                return Some(watch.record);
+                return ActiveRecovery::Deferred;
             };
             let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
-            spawn_watch(state, registration, watch, remaining, ran);
-            return None;
+            spawn_watch(state, registration, watch, checked_at + remaining, ran);
+            ActiveRecovery::Rearmed
         }
-        RestartAction::Finished(outcome) => notify(state, &watch, &outcome),
-        RestartAction::Unknown(progress) => {
-            let record = &watch.record;
-            let key = format!("{}:{}:restart", record.target, record.prompt);
-            state.hub.submit_peer_notice(
-                &record.sender,
-                &key,
-                catch_up_text(record, &title, progress),
-            );
-            true
+        RestartAction::Finished(outcome) => {
+            ActiveRecovery::Terminal(completion_notice(state, &watch, &outcome))
         }
-    };
-    retire(state, &watch.record, submitted).await;
-    None
+        RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::Notice {
+            key: format!("{}:{}:restart", record.target, record.prompt),
+            text: catch_up_text(record, &title, progress),
+        }),
+    }
+}
+
+fn waits_for_runtime(progress: &PromptProgress, elapsed: Duration, reconciling: bool) -> bool {
+    reconciling && elapsed < MAX_WATCH && !matches!(progress, PromptProgress::Finished { .. })
 }
 
 fn catch_up_text(record: &PeerWatch, title: &str, state: &str) -> String {
@@ -203,6 +402,46 @@ mod tests {
             restart_action(P::Unknown, age),
             RestartAction::Unknown("unknown")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_watch_recovery_retry_is_bounded_and_stops_on_shutdown() {
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let mut delay = POLL;
+        assert!(backoff(&shutdown, &mut delay).await);
+        assert_eq!(delay, POLL * 2);
+        delay = MAX_RETRY_DELAY;
+        assert!(backoff(&shutdown, &mut delay).await);
+        assert_eq!(delay, MAX_RETRY_DELAY);
+        stop.send(true).unwrap();
+        assert!(!backoff(&shutdown, &mut delay).await);
+    }
+
+    #[test]
+    fn peer_watch_waits_for_a_reconciling_runtime_only_before_expiry() {
+        assert!(waits_for_runtime(
+            &PromptProgress::Unknown,
+            Duration::from_secs(11),
+            true
+        ));
+        assert!(!waits_for_runtime(
+            &PromptProgress::Unknown,
+            Duration::from_secs(11),
+            false
+        ));
+        assert!(!waits_for_runtime(
+            &PromptProgress::Unknown,
+            MAX_WATCH,
+            true
+        ));
+        assert!(!waits_for_runtime(
+            &PromptProgress::Finished {
+                stop_reason: "end_turn".into(),
+                echo_seq: 7
+            },
+            Duration::ZERO,
+            true
+        ));
     }
 
     #[test]

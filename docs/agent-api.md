@@ -292,7 +292,12 @@ reached 24 h, Cowboy submits a catch-up with the prompt's current state.
 If saving the record fails, the watch still runs for the lifetime of the
 Controller process. On replay or receipt read (`cowboy_receipt`,
 `operations.receipt`), an older receipt reports `notify:"recovering"` while its
-restart record exists and `notify:"lost"` with a wait command once it is absent.
+restart record exists and `notify:"lost"` once it is absent. Both receipt states
+offer a wait command. Cowboy waits for runtime reconciliation when prompt
+evidence is missing and retries terminal delivery until the sender's queue
+write is acknowledged or a worker echo is durable. On restart, restored
+advisory reminders are withdrawn before their queues can drain, and their saved
+history still counts against the watch's reminder limit.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
 `queued`, `running`, `finished` (with `stop_reason` and `reply_tail`),
 `stopped`, or `unknown` (removed, moved to drafts, or evidence that left the
