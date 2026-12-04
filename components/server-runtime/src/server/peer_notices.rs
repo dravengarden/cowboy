@@ -19,9 +19,11 @@ use super::*;
 use crate::core::PromptProgress;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
 
+mod inline;
 mod recovery;
 mod registry;
 
+pub use inline::{Wait, reply_handed_off};
 pub use recovery::recover;
 use recovery::{SavedReminder, Terminal};
 use tokio::time::Instant as DeadlineClock;
@@ -77,6 +79,16 @@ pub fn admit(
     let target = input["session_id"].as_str().unwrap_or_default().to_owned();
     if name != "queue.submit" && name != "sessions.create" {
         return Ok(None);
+    }
+    if let Some(wait) = input
+        .as_object_mut()
+        .and_then(|map| map.remove("wait_ms_before_async"))
+        && (wait.as_u64().is_none() || input["notify"] != true)
+    {
+        return Err(rejected(
+            "invalid_argument",
+            "wait_ms_before_async requires a non-negative integer and notify:true.",
+        ));
     }
     let Some(notify) = input.as_object_mut().and_then(|map| map.remove("notify")) else {
         return Ok(None);
@@ -140,6 +152,7 @@ pub async fn after_command(
     (sender, name, input): (&str, &str, &Value),
     prompt: &str,
     mut receipt: Value,
+    wait: &mut Wait,
 ) -> Value {
     let Some(target) = input["session_id"].as_str() else {
         return receipt;
@@ -168,7 +181,7 @@ pub async fn after_command(
             prompt.to_owned(),
             false,
         );
-        start_new_watch(state, slot, watch).await;
+        return start_new_watch(state, slot, watch, wait, receipt).await;
     }
     receipt
 }
@@ -183,6 +196,7 @@ pub async fn after_create(
     slot: Option<Slot>,
     sender: &str,
     mut receipt: Value,
+    wait: &mut Wait,
 ) -> Value {
     let Some(slot) = slot else {
         return receipt;
@@ -212,8 +226,7 @@ pub async fn after_create(
         .session_info(sender)
         .and_then(|info| info.meta.owner_user_id);
     let watch = Watch::new(sender.to_owned(), owner, target, prompt, true);
-    start_new_watch(state, slot, watch).await;
-    receipt
+    start_new_watch(state, slot, watch, wait, receipt).await
 }
 
 /// The id the creation path gave the session's first prompt: the execution
@@ -342,13 +355,21 @@ enum Outcome {
     Gone,
 }
 
-async fn start_new_watch(state: &Arc<AppState>, slot: Slot, watch: Watch) {
+async fn start_new_watch(
+    state: &Arc<AppState>,
+    slot: Slot,
+    watch: Watch,
+    wait: &mut Wait,
+    mut receipt: Value,
+) -> Value {
     let deadline = DeadlineClock::now() + MAX_WATCH;
     let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
     if let Some(store) = &state.store {
         recovery::persist(store, &watch.record).await;
     }
-    spawn_watch(state, registration, watch, deadline, false);
+    let inline = wait.start(&state.hub, &mut receipt);
+    spawn_watch(state, registration, watch, deadline, false, inline);
+    receipt
 }
 
 fn spawn_watch(
@@ -357,10 +378,12 @@ fn spawn_watch(
     watch: Watch,
     deadline: DeadlineClock,
     ran: bool,
+    mut inline: Option<inline::Window>,
 ) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        let terminal = watch_prompt(&state, &registration, &watch, deadline, ran).await;
+        let terminal =
+            watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
         registration.hide();
         recovery::finish_live(&state, &watch.record, &terminal).await;
     });
@@ -372,6 +395,7 @@ async fn watch_prompt(
     watch: &Watch,
     deadline: DeadlineClock,
     mut ran: bool,
+    inline: &mut Option<inline::Window>,
 ) -> Terminal {
     // Whether the prompt was ever observed (queued, running or echoed). Only
     // a never-observed first prompt of a created session gets the grace.
@@ -380,7 +404,7 @@ async fn watch_prompt(
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
     let mut reminders = Reminders::from_saved(&saved);
-    while poll_before(deadline).await {
+    while inline::poll(deadline, inline).await {
         if state.hub.status(&watch.record.sender).is_none() {
             return Terminal::Discard;
         }
@@ -413,7 +437,25 @@ async fn watch_prompt(
         match outcome {
             Ok(outcome) => {
                 reminders.withdraw_all(&state.hub, &watch.record.sender);
-                return completion_notice(state, watch, &outcome);
+                let (terminal, result) = completion(state, watch, &outcome);
+                return match (inline.take(), result) {
+                    (Some(window), Some(result)) => {
+                        window
+                            .finish(
+                                inline::Delivery {
+                                    hub: &state.hub,
+                                    store: state.store.as_ref(),
+                                    registry: &state.peer_watches,
+                                    shutdown: &state.shutdown,
+                                },
+                                watch,
+                                terminal,
+                                result,
+                            )
+                            .await
+                    }
+                    _ => terminal,
+                };
             }
             Err(now_ran) => ran = now_ran,
         }
@@ -435,6 +477,17 @@ async fn watch_prompt(
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind, ids)) => {
+                if let Some(window) = inline.as_mut() {
+                    if let Some(title) = deliverable_title(&state.hub, &watch.record) {
+                        window.remind(reminder_text(
+                            &watch.record.target,
+                            &title,
+                            &watch.record.prompt,
+                            kind,
+                        ));
+                    }
+                    continue;
+                }
                 match send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await {
                     Ok(reminder) => reminder,
                     Err(()) => return Terminal::Discard,
@@ -715,9 +768,9 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
 }
 
 /// Capture the outcome before retrying notice delivery.
-fn completion_notice(state: &AppState, watch: &Watch, outcome: &Outcome) -> Terminal {
+fn completion(state: &AppState, watch: &Watch, outcome: &Outcome) -> (Terminal, Option<Value>) {
     let Some(title) = deliverable_title(&state.hub, &watch.record) else {
-        return Terminal::Discard;
+        return (Terminal::Discard, None);
     };
     let reply = match outcome {
         Outcome::Finished { echo_seq, .. } => state
@@ -734,7 +787,20 @@ fn completion_notice(state: &AppState, watch: &Watch, outcome: &Outcome) -> Term
         reply.as_deref(),
     );
     let key = format!("{}:{}", watch.record.target, watch.record.prompt);
-    Terminal::Notice { key, text }
+    let (code, reason) = match outcome {
+        Outcome::Finished { stop_reason, .. } => ("finished", Some(stop_reason.as_str())),
+        Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
+        Outcome::Ended => ("ended", None),
+        Outcome::Withdrawn => ("withdrawn", None),
+        Outcome::Gone => ("gone", None),
+    };
+    let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&watch.record.target));
+    (
+        Terminal::Notice { key, text },
+        Some(json!({
+            "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read,
+        })),
+    )
 }
 
 /// The target's title for a notice, or `None` when the notice must not be
@@ -759,6 +825,12 @@ fn deliverable_title(hub: &Hub, record: &PeerWatch) -> Option<String> {
     )
 }
 
+fn read_hint(target: &str) -> String {
+    format!(
+        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
+}
+
 fn notice_text(
     target: &str,
     title: &str,
@@ -766,9 +838,7 @@ fn notice_text(
     outcome: &Outcome,
     reply: Option<&str>,
 ) -> String {
-    let read = format!(
-        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
-    );
+    let read = read_hint(target);
     match outcome {
         Outcome::Finished { stop_reason, .. } => {
             let excerpt = reply
@@ -874,7 +944,7 @@ async fn progress(
 mod tests {
     use super::*;
 
-    fn hub() -> crate::core::Hub {
+    pub(super) fn hub() -> crate::core::Hub {
         let hub = crate::core::Hub::new();
         for (id, provider) in [("me", "codex"), ("peer", "codex"), ("agy", "antigravity")] {
             hub.create_local_session(
@@ -887,6 +957,24 @@ mod tests {
             );
         }
         hub
+    }
+
+    #[test]
+    fn peer_watch_wait_requires_notify_and_an_integer() {
+        let hub = hub();
+        for name in ["queue.submit", "sessions.create"] {
+            for mut input in [
+                json!({"wait_ms_before_async":20}),
+                json!({"notify":false,"wait_ms_before_async":20}),
+                json!({"notify":true,"wait_ms_before_async":-1}),
+                json!({"notify":true,"wait_ms_before_async":"20"}),
+            ] {
+                assert_eq!(
+                    admit(&hub, name, &mut input, "me").err().unwrap()["error"],
+                    "invalid_argument"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1126,3 +1126,17 @@ async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_an
             .unwrap()
     );
 }
+
+#[test]
+fn peer_wait_replay_keeps_legacy_operation_identity() {
+    let legacy =
+        json!({"name":"queue.submit","input":{"session_id":"peer","text":"task","notify":true}});
+    let mut opted_in = legacy.clone();
+    opted_in["input"]["wait_ms_before_async"] = json!(10_000);
+    assert_eq!(
+        operation_digest(legacy.clone()),
+        operation_digest(opted_in.clone())
+    );
+    opted_in["input"]["text"] = json!("different task");
+    assert_ne!(operation_digest(legacy), operation_digest(opted_in));
+}

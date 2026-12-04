@@ -64,6 +64,7 @@ struct Row {
 pub(in crate::server) struct Registry {
     entries: parking_lot::Mutex<HashMap<Key, Row>>,
     sequence: AtomicU64,
+    pub(super) inline_handoffs: parking_lot::Mutex<HashMap<Key, tokio::sync::oneshot::Sender<u64>>>,
 }
 
 fn now_ms() -> u64 {

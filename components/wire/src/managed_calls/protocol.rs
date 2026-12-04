@@ -6,6 +6,30 @@ use serde::{Deserialize, Serialize};
 use super::{InputError, Request, valid_id};
 
 pub const MAX_WAIT_MS: u64 = 60_000;
+pub const PEER_WAIT_MARGIN_MS: u64 = 15_000;
+pub const PEER_WAIT_PROTOCOL_VERSION: u16 = 63;
+
+// Claude Code's actual MCP tool timeout still needs measurement.
+pub fn peer_wait_provider_limit(provider: &str) -> u64 {
+    match provider {
+        "codex" | "claude-code" | "antigravity" => MAX_WAIT_MS,
+        _ => 0,
+    }
+}
+
+pub fn peer_wait_requested(action: &str, arguments: &serde_json::Value) -> Option<u64> {
+    if action != "control.apply"
+        || !matches!(
+            arguments["name"].as_str(),
+            Some("queue.submit" | "sessions.create")
+        )
+        || arguments["input"]["notify"] != true
+    {
+        return None;
+    }
+    arguments["input"]["wait_ms_before_async"].as_u64()
+}
+
 pub const MAX_FRAME_BYTES: usize = super::MAX_REQUEST_BYTES + 4096;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +74,8 @@ pub enum Action {
         arguments: serde_json::Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_wait_ms: Option<u64>,
     },
     /// Agent API: one read-only program run beside the Controller's state.
     AgentRead {
@@ -132,11 +158,17 @@ impl Action {
                 action,
                 arguments,
                 operation,
+                peer_wait_ms,
             } => {
                 // The Controller owns live operation discovery. Transport
                 // validates the bounded envelope, never a frozen SDK allowlist.
                 // Unknown operations still fail closed in its dispatcher.
-                if !valid_id(action)
+                if peer_wait_ms.is_some_and(|wait| {
+                    wait == 0
+                        || wait > MAX_WAIT_MS
+                        || peer_wait_requested(action, arguments)
+                            .is_none_or(|requested| wait > requested)
+                }) || !valid_id(action)
                     || !arguments.is_object()
                     || operation.as_ref().is_some_and(|id| !valid_id(id))
                     || (action == "receipts.get") != operation.is_none()
@@ -168,6 +200,16 @@ impl Action {
                 }
                 Ok(())
             }
+        }
+    }
+
+    pub fn peer_reply_budget_ms(&self) -> Option<u64> {
+        match self {
+            Self::AgentInvoke {
+                peer_wait_ms: Some(wait),
+                ..
+            } => Some((*wait).min(MAX_WAIT_MS) + PEER_WAIT_MARGIN_MS),
+            _ => None,
         }
     }
 
@@ -440,5 +482,20 @@ mod preset_tests {
         // An absent preset stays off the wire for older gateways.
         let wire = serde_json::to_value(start("codex", None)).unwrap();
         assert!(wire.get("preset").is_none());
+    }
+}
+
+#[cfg(test)]
+mod peer_wait_tests {
+    use super::*;
+
+    #[test]
+    fn peer_wait_provider_limits_use_the_callers_provider() {
+        for provider in ["codex", "claude-code", "antigravity"] {
+            assert_eq!(peer_wait_provider_limit(provider), 60_000);
+        }
+        for provider in ["codex-deepseek", "claude-deepseek", "other", ""] {
+            assert_eq!(peer_wait_provider_limit(provider), 0);
+        }
     }
 }

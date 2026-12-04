@@ -78,7 +78,8 @@ pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
 /// (`docs/antigravity-stage4-run-workflow-design.md`).
 pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
 pub use crate::experiment_wire::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
-pub const MACHINE_PROTOCOL_VERSION: u16 = EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
+pub const MACHINE_PROTOCOL_VERSION: u16 =
+    crate::managed_calls::protocol::PEER_WAIT_PROTOCOL_VERSION;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {

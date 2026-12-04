@@ -271,6 +271,33 @@ which keeps the prompt for manual recovery) produces the "stopped before
 finishing" notice instead of holding the watch. This is how a planner hands a
 brief to another Provider's session and is woken when it answers.
 
+For short delegations, set the top-level `wait_ms_before_async` on either action
+alongside `notify:true`. It accepts a non-negative integer in milliseconds.
+Creation still requires `body.initial_prompt`. The receipt reports the
+effective window as `waited_ms` and the caller's cap as `wait_limit_ms`.
+Codex, Claude Code and Antigravity can wait up to 60,000 ms on a negotiated
+Machine protocol 63 connection with an updated `cowboy mcp`. Other Providers
+and older paths use an asynchronous watch (both values are zero). Claude
+Code's own MCP timeout has yet to be measured. The opt-in tool request
+carries a bounded deadline budget of the effective wait plus 15 seconds,
+with a 75-second end-to-end cap. Other gateway actions retain their existing
+deadlines.
+
+If the prompt settles inside the window, the receipt has
+`notify:"delivered_inline"` and `result:{outcome,stop_reason,reply_tail,read}`.
+An inline creation receipt keeps the original creation response in `created`.
+If the window expires first, the ordinary accepted receipt returns and the
+watch continues. Advisory reminders raised during the window appear in
+`reminders` on the receipt. The operation receipt is stored after the inline
+decision and returns the same result on replay. Changing the wait window
+does not resubmit an otherwise identical operation.
+
+Cowboy retains a durable completion notice until the caller shows activity
+in the same turn after the MCP reply was handed to its transport. If that
+handoff is unconfirmed by turn end, cancellation, disconnect or Controller
+restart, the notice can still arrive. It names the original operation so the
+caller can ignore a result it already saw.
+
 While a watched turn runs, the watch queues at most three advisory
 `[Cowboy] Reminder` prompts into the sender (ids
 `session-notice:<target>:<prompt>:r<n>`): once for each tool approval or

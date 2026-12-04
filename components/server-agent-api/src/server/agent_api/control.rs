@@ -878,7 +878,7 @@ async fn dispatch(
     parent: &SessionMeta,
     name: &str,
     mut input: Value,
-    operation: Option<&str>,
+    (operation, wait): (Option<&str>, &mut web::peer_notices::Wait),
     auth: &web::AuthenticatedProductRequest,
 ) -> Result<Value, String> {
     let spec = catalog::find(name).ok_or("unknown_operation")?;
@@ -1158,7 +1158,7 @@ async fn dispatch(
         let op = operation.ok_or("read_only")?;
         let receipt = run_command(state, auth, name, &input, op).await?;
         let call = (parent.id.as_str(), name, &input);
-        return Ok(web::peer_notices::after_command(state, notify, call, op, receipt).await);
+        return Ok(web::peer_notices::after_command(state, notify, call, op, receipt, wait).await);
     }
     let spawn = spawn::Spawn::prepare_for(name, &mut input)?;
     if name == "projects.placements" {
@@ -1196,7 +1196,7 @@ async fn dispatch(
     if let Some(spawn) = spawn {
         let actor = web::folder_actor(state, &auth.principal);
         spawn.finish(state, &parent.id, &actor, &result).await;
-        return Ok(web::peer_notices::after_create(state, notify, &parent.id, result).await);
+        return Ok(web::peer_notices::after_create(state, notify, &parent.id, result, wait).await);
     }
     Ok(result)
 }
@@ -1298,7 +1298,7 @@ pub(super) async fn read(
                 parent,
                 name,
                 args.get("input").cloned().unwrap_or(json!({})),
-                None,
+                (None, &mut Default::default()),
                 &auth,
             )
             .await?;
@@ -1324,6 +1324,7 @@ pub(super) async fn apply(
     parent: &SessionMeta,
     args: Value,
     operation: &str,
+    peer_wait_ms: u64,
 ) -> Result<Value, &'static str> {
     if !control_supported(state, parent) {
         return Err("unsupported_capability");
@@ -1350,7 +1351,7 @@ pub(super) async fn apply(
                 .expect("strings serialize")
         )
     );
-    let hash = crate::managed_calls::canonical_digest(&args);
+    let hash = operation_digest(args);
     match store
         .admit_agent_operation(&owner, &parent.id, operation, &hash)
         .await
@@ -1366,6 +1367,15 @@ pub(super) async fn apply(
         Admission::Conflict => return Err("operation_conflict"),
         Admission::New => {}
     }
+    let limit = if peer_wait_ms > 0 {
+        crate::managed_calls::protocol::peer_wait_provider_limit(&parent.provider)
+    } else {
+        0
+    };
+    let mut wait =
+        web::peer_notices::Wait::new(&input.name, &input.input, (peer_wait_ms, limit), operation);
+    let inline = wait.active();
+    wait.observe_parent(&state.hub);
     let state = Arc::clone(state);
     let parent = parent.clone();
     let operation = operation.to_owned();
@@ -1380,7 +1390,7 @@ pub(super) async fn apply(
             &parent,
             &input.name,
             input.input,
-            Some(&domain_operation),
+            (Some(&domain_operation), &mut wait),
             &auth,
         )
         .await
@@ -1389,6 +1399,7 @@ pub(super) async fn apply(
             Err(code) => json!({"status":"unknown","error":code}),
         };
         spawn::commit_turn_grant(&state, grant, &result).await;
+        wait.finish(&mut result).await;
         result["domain_operation"] = json!(domain_operation);
         store
             .finish_agent_operation(&owner, &parent.id, &operation, &result)
@@ -1397,7 +1408,26 @@ pub(super) async fn apply(
         current_identity(&state, &parent, &auth).await?;
         Ok(receipt_view(result))
     });
-    submission_reply(task, pending, Duration::from_millis(500)).await
+    let reply_budget = if inline {
+        // Reserve the rest of the negotiated 15 s transport margin for
+        // admission, forwarding and the final reply.
+        Duration::from_millis(peer_wait_ms + 5_000)
+    } else {
+        Duration::from_millis(500)
+    };
+    submission_reply(task, pending, reply_budget).await
+}
+
+fn operation_digest(mut args: Value) -> String {
+    // This reply preference changes no dispatched effect. The digest must
+    // also match a legacy Controller that received the same operation with
+    // the optional wait removed by the MCP shim.
+    if crate::managed_calls::protocol::peer_wait_requested("control.apply", &args).is_some()
+        && let Some(input) = args["input"].as_object_mut()
+    {
+        input.remove("wait_ms_before_async");
+    }
+    crate::managed_calls::canonical_digest(&args)
 }
 
 async fn submission_reply(
@@ -1422,7 +1452,9 @@ pub(super) async fn receipt(
 }
 
 fn receipt_view(value: Value) -> Value {
-    if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024) {
+    if value["notify"] == "delivered_inline"
+        || serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024)
+    {
         return value;
     }
     json!({"status":value["status"],"http_status":value["http_status"],"domain_operation":value["domain_operation"],"partial":true,

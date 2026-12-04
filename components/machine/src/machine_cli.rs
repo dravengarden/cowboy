@@ -1392,7 +1392,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let _call_uplink = (protocol >= crate::machine_protocol::MANAGED_CALL_PROTOCOL_VERSION)
         .then(|| config.execution.calls())
         .flatten()
-        .map(|calls| calls.attach(event_tx.clone()));
+        .map(|calls| calls.attach_with_protocol(event_tx.clone(), protocol));
     let _memory_uplink = (protocol >= crate::machine_protocol::MEMORY_RELAY_PROTOCOL_VERSION)
         .then_some(config.memory_relay.as_ref())
         .flatten()

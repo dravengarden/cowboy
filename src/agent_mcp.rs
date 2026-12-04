@@ -303,6 +303,7 @@ fn action(name: &str, arguments: &Value) -> Result<Action, String> {
             action: "receipts.get".into(),
             arguments: tagged,
             operation: None,
+            peer_wait_ms: None,
         });
     }
     tagged["kind"] = json!(match name {
@@ -521,8 +522,7 @@ async fn handle(
                     json!({"state":"error","error":{"code":"context_unavailable"}}),
                 ));
             };
-            let timeout = action.wait_ms();
-            let mut reply = exchange(context, action, timeout).await;
+            let mut reply = exchange_agent_action(context, action).await;
             if name == "cowboy_status" && reply["state"] == "ok" {
                 reply["client"] = json!({"action_catalog":true,"receipt_domains":"dynamic"});
             }
@@ -530,6 +530,124 @@ async fn handle(
         }
         _ => Err((-32601, "method not found".into())),
     }
+}
+
+async fn exchange_agent_action(
+    context: crate::managed_calls::cli::Wiring,
+    mut action: Action,
+) -> Value {
+    let requested = match &action {
+        Action::AgentInvoke {
+            action, arguments, ..
+        } => crate::managed_calls::protocol::peer_wait_requested(action, arguments),
+        _ => None,
+    };
+    let Some(requested) = requested else {
+        let timeout = action.wait_ms();
+        return exchange(context, action, timeout).await;
+    };
+    let started = tokio::time::Instant::now();
+    let hard_limit = std::time::Duration::from_millis(
+        crate::managed_calls::protocol::MAX_WAIT_MS
+            + crate::managed_calls::protocol::PEER_WAIT_MARGIN_MS,
+    );
+    match tokio::time::timeout_at(
+        started + hard_limit,
+        exchange_peer_wait(context, &mut action, requested, started),
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(_) => {
+            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+        }
+    }
+}
+
+async fn exchange_peer_wait(
+    context: crate::managed_calls::cli::Wiring,
+    action: &mut Action,
+    requested: u64,
+    started: tokio::time::Instant,
+) -> Value {
+    let mut legacy_wait = false;
+    if let Action::AgentInvoke {
+        arguments,
+        peer_wait_ms,
+        ..
+    } = &mut *action
+    {
+        let status = exchange(context.clone(), Action::AgentStatus {}, 0).await;
+        let limit = status["peer_wait_limit_ms"].as_u64();
+        if status["state"] == "ok" && limit.is_none() {
+            if let Some(input) = arguments["input"].as_object_mut() {
+                input.remove("wait_ms_before_async");
+            }
+            legacy_wait = true;
+        }
+        let wait = requested
+            .min(limit.unwrap_or_default())
+            .min(crate::managed_calls::protocol::MAX_WAIT_MS);
+        *peer_wait_ms = (wait > 0).then_some(wait);
+    }
+    let deadline = action
+        .peer_reply_budget_ms()
+        .map(|budget| started + std::time::Duration::from_millis(budget));
+    let timeout = action.wait_ms();
+    let call = exchange(context.clone(), action.clone(), timeout);
+    let mut reply = if let Some(deadline) = deadline {
+        if tokio::time::Instant::now() >= deadline {
+            return json!({"schema":1,"state":"error","error":{"code":"timeout","admission":"not_submitted"}});
+        }
+        match tokio::time::timeout_at(deadline, call).await {
+            Ok(reply) => reply,
+            Err(_) => {
+                return json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}});
+            }
+        }
+    } else {
+        call.await
+    };
+    if deadline.is_some()
+        && matches!(
+            reply.pointer("/error/code").and_then(Value::as_str),
+            Some("unsupported_capability" | "invalid_contract")
+        )
+        && reply.pointer("/error/admission").and_then(Value::as_str) == Some("not_submitted")
+        && let Action::AgentInvoke {
+            mut arguments,
+            action,
+            operation,
+            ..
+        } = action.clone()
+    {
+        // A downgrade between preflight and dispatch was rejected
+        // before any effect. Retry through the legacy envelope.
+        let status = exchange(context.clone(), Action::AgentStatus {}, 0).await;
+        if status["state"] == "ok"
+            && status.get("peer_wait_limit_ms").is_none()
+            && let Some(input) = arguments["input"].as_object_mut()
+        {
+            input.remove("wait_ms_before_async");
+            legacy_wait = true;
+        }
+        reply = exchange(
+            context,
+            Action::AgentInvoke {
+                action,
+                operation,
+                arguments,
+                peer_wait_ms: None,
+            },
+            0,
+        )
+        .await;
+    }
+    if legacy_wait && reply["value"]["notify"] == true {
+        reply["value"]["waited_ms"] = json!(0);
+        reply["value"]["wait_limit_ms"] = json!(0);
+    }
+    reply
 }
 
 async fn discover(arguments: &Value) -> Value {
@@ -575,6 +693,54 @@ async fn write_reply(
     output.flush().await
 }
 
+async fn confirm_inline_handoff(params: &Value, reply: &Value) {
+    if params["name"] != "cowboy_execute" || params["arguments"]["action"] != "control.apply" {
+        return;
+    }
+    let Some(operation) = params
+        .pointer("/arguments/operation")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let Some(receipt) = reply
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
+        return;
+    };
+    if receipt["notify"] == "delivered_inline"
+        && let Ok(context) = wiring()
+    {
+        let _ = exchange(
+            context,
+            Action::AgentInvoke {
+                action: "control.peer_inline_handoff".into(),
+                operation: Some(operation.to_owned()),
+                arguments: json!({}),
+                peer_wait_ms: None,
+            },
+            0,
+        )
+        .await;
+    }
+}
+
+fn peer_wait_call(method: &str, params: &Value) -> bool {
+    method == "tools/call"
+        && params["name"] == "cowboy_execute"
+        && params["arguments"]["action"]
+            .as_str()
+            .is_some_and(|action| {
+                crate::managed_calls::protocol::peer_wait_requested(
+                    action,
+                    &params["arguments"]["arguments"],
+                )
+                .is_some_and(|wait| wait > 0)
+            })
+}
+
 async fn serve_io(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
@@ -583,6 +749,7 @@ async fn serve_io(
     let output = std::sync::Arc::new(Mutex::new(output));
     let mut lines = BufReader::new(input);
     let mut tasks = tokio::task::JoinSet::new();
+    let mut inline_calls = std::collections::HashMap::<String, tokio::task::AbortHandle>::new();
     loop {
         let mut line = Vec::new();
         let read = (&mut lines)
@@ -631,6 +798,11 @@ async fn serve_io(
         // Notifications never have replies. Cancellation does not roll back
         // domain writes; their original operation/receipt remains authoritative.
         let Some(id) = message.get("id").cloned() else {
+            if message["method"] == "notifications/cancelled"
+                && let Some(task) = inline_calls.remove(&message["params"]["requestId"].to_string())
+            {
+                task.abort();
+            }
             continue;
         };
         if message
@@ -649,29 +821,48 @@ async fn serve_io(
         // Backpressure bounds both running requests and completed replies
         // waiting for stdout; idle servers still hold no gateway connection.
         while let Some(result) = tasks.try_join_next() {
-            result??;
+            check_reply_task(result)?;
         }
         if tasks.len() >= MAX_IN_FLIGHT
             && let Some(result) = tasks.join_next().await
         {
-            result??;
+            check_reply_task(result)?;
         }
+        inline_calls.retain(|_, task| !task.is_finished());
+        let inline_id = peer_wait_call(&method, &params).then(|| id.to_string());
         let output = std::sync::Arc::clone(&output);
         let surface = surface.clone();
-        tasks.spawn(async move {
+        let task = tasks.spawn(async move {
             let reply = match handle(&method, &params, surface).await {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err((code, message)) => {
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
                 }
             };
-            write_reply(&output, &reply).await
+            write_reply(&output, &reply).await?;
+            confirm_inline_handoff(&params, &reply).await;
+            Ok::<(), std::io::Error>(())
         });
+        if let Some(id) = inline_id {
+            inline_calls.insert(id, task);
+        }
+    }
+    for task in inline_calls.into_values() {
+        task.abort();
     }
     while let Some(result) = tasks.join_next().await {
-        result??;
+        check_reply_task(result)?;
     }
     Ok(())
+}
+
+fn check_reply_task(
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> anyhow::Result<()> {
+    match result {
+        Err(error) if error.is_cancelled() => Ok(()),
+        result => Ok(result??),
+    }
 }
 
 #[cfg(test)]

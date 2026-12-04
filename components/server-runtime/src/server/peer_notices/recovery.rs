@@ -377,11 +377,18 @@ fn recover_active(
                 return ActiveRecovery::Deferred;
             };
             let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
-            spawn_watch(state, registration, watch, checked_at + remaining, ran);
+            spawn_watch(
+                state,
+                registration,
+                watch,
+                checked_at + remaining,
+                ran,
+                None,
+            );
             ActiveRecovery::Rearmed
         }
         RestartAction::Finished(outcome) => {
-            ActiveRecovery::Terminal(completion_notice(state, &watch, &outcome))
+            ActiveRecovery::Terminal(completion(state, &watch, &outcome).0)
         }
         RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::Notice {
             key: format!("{}:{}:restart", record.target, record.prompt),
