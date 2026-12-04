@@ -1,6 +1,6 @@
 # Hiding machine-registered projects from human pickers
 
-Status: implemented. Revision 2 (2026-12-04).
+Status: implemented. Revision 3 (2026-12-04).
 
 ## Problem
 
@@ -56,8 +56,8 @@ pub picker_hidden_workspaces: Vec<String>,
 filled in `machine_connection.rs` where the summary is built, as the IDs of
 that Machine's `workspaces` matching the rule. Old Web builds ignore the field.
 The config handle signals effective live changes. The Machine presence task
-compares the picker rule and publishes the machines snapshot when it changes,
-so connected browsers can update immediately. Cached snapshots that omit the
+publishes the machines snapshot when the picker rule changes and retries on
+its sweep tick if it cannot read inventory. Cached snapshots that omit the
 optional field show every project by default.
 
 Controller admission, Code reads, MCP bindings and execution keep reading the
@@ -85,11 +85,14 @@ visible rows.
 - `newSessionProject.ts` `defaultNewSessionProject()`: the automatic fallback
   skips hidden entries. With no visible candidates it leaves the project
   unselected. An explicit per-device preference, a folder default, or a folder
-  hint may still select one.
+  hint may still select one. An open form uses the visibility it first saw for
+  each project when computing its automatic choice. Its picker rows follow live
+  visibility, and reopening the form uses the new rule for the default.
 - `review/reviewContextModel.ts` `buildReviewContextProjects` (mobile Code
   context): omit a hidden registered workspace unless it has sessions or is the
-  current project. Use the registered ID and preserve a project selection
-  already open in the context picker during a live update.
+  current project. Preparing sessions count toward visibility while their
+  worktrees are still unavailable. Use the registered ID and preserve a project
+  selection already open in the context picker during a live update.
 - Management screens keep listing everything: `MachineProjects.tsx` and
   `settings/SettingsMachinesPanel.tsx` show a "Hidden from pickers" caption on
   matching rows.

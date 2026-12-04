@@ -152,77 +152,48 @@ fn annotate_components(
     }
 }
 
+type MachineSessionLoad = (u32, u32, HashMap<String, u64>);
+
 impl MachineSnapshots {
     pub async fn load(&self) -> anyhow::Result<Vec<crate::machine_protocol::MachineSummary>> {
+        self.load_with_picker_hidden(&self.service_config.get(&PROJECTS_PICKER_HIDDEN))
+            .await
+    }
+
+    async fn load_with_picker_hidden(
+        &self,
+        picker_hidden: &[String],
+    ) -> anyhow::Result<Vec<crate::machine_protocol::MachineSummary>> {
         let Some(store) = self.store.as_ref() else {
             return Ok(Vec::new());
         };
         let machines = store.list_machines().await?;
-        // (open sessions, sessions holding a worker slot, open sessions per
-        // Provider). Component occupancy keeps counting every open session;
-        // capacity counts only live Agent processes.
-        let mut session_loads: HashMap<String, (u32, u32, HashMap<String, u64>)> = HashMap::new();
-        for session in self
-            .hub
-            .session_list()
-            .into_iter()
-            .filter(|session| session.status != crate::agent_model::Status::Exited)
-        {
-            let live = holds_worker_slot(&self.runtime_router, &session);
-            let (open_sessions, live_sessions, providers) = session_loads
-                .entry(session.machine_id)
-                .or_insert_with(|| (0, 0, HashMap::new()));
-            *open_sessions = open_sessions.saturating_add(1);
-            if live {
-                *live_sessions = live_sessions.saturating_add(1);
-            }
-            let provider_sessions = providers.entry(session.provider).or_default();
-            *provider_sessions = provider_sessions.saturating_add(1);
-        }
+        let session_loads = self.session_loads();
         let checked_at_ms = now_ms();
         let desired = self.desired_components.current();
         let frozen = self.convergence_freeze.is_frozen();
         let desired_plugins = self.desired_plugins.current();
-        let picker_hidden = self.service_config.get(&PROJECTS_PICKER_HIDDEN);
         Ok(machines
             .into_iter()
             .filter(|machine| product_machine_is_visible(machine, self.product_auth_enabled))
             .map(|machine| {
-                let workspaces = inventory_workspaces(&machine.inventory);
-                let workspace_revision = machine
-                    .inventory
+                let inventory = &machine.inventory;
+                let workspaces: Vec<_> =
+                    inventory_field(inventory, "workspaces").unwrap_or_default();
+                let workspace_revision = inventory
                     .get("workspace_revision")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
-                let mut components: Vec<crate::machine_protocol::ComponentInventory> = machine
-                    .inventory
-                    .get("components")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let plugins: Vec<crate::machine_protocol::PluginInventory> = machine
-                    .inventory
-                    .get("plugins")
-                    .or_else(|| machine.inventory.get("providers"))
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let capacity: crate::machine_protocol::MachineCapacity = machine
-                    .inventory
-                    .get("capacity")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let provider_contracts = machine
-                    .inventory
-                    .get("provider_contracts")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok());
-                let plugin_contracts = machine
-                    .inventory
-                    .get("plugin_contracts")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok());
+                let mut components: Vec<_> =
+                    inventory_field(inventory, "components").unwrap_or_default();
+                let plugins: Vec<_> = if inventory.get("plugins").is_some() {
+                    inventory_field(inventory, "plugins")
+                } else {
+                    inventory_field(inventory, "providers")
+                }
+                .unwrap_or_default();
+                let capacity: crate::machine_protocol::MachineCapacity =
+                    inventory_field(inventory, "capacity").unwrap_or_default();
                 let (open_sessions, active_sessions, provider_sessions) = session_loads
                     .get(&machine.id)
                     .map_or((0, 0, None), |(open, live, providers)| {
@@ -297,19 +268,15 @@ impl MachineSnapshots {
                     fingerprint: machine.fingerprint,
                     picker_hidden_workspaces: picker_hidden::matching_ids(
                         &workspaces,
-                        &picker_hidden,
+                        picker_hidden,
                     ),
                     workspaces,
                     workspace_revision,
-                    workspace_owner: machine
-                        .inventory
-                        .get("workspace_owner")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok()),
+                    workspace_owner: inventory_field(inventory, "workspace_owner"),
                     components,
                     plugins,
-                    provider_contracts,
-                    plugin_contracts,
+                    provider_contracts: inventory_field(inventory, "provider_contracts"),
+                    plugin_contracts: inventory_field(inventory, "plugin_contracts"),
                     capacity,
                     active_sessions,
                     resources: self.machine_control.host_resources(&machine_id),
@@ -333,6 +300,31 @@ impl MachineSnapshots {
                 summary
             })
             .collect())
+    }
+
+    fn session_loads(&self) -> HashMap<String, MachineSessionLoad> {
+        // (open sessions, sessions holding a worker slot, open sessions per
+        // Provider). Component occupancy keeps counting every open session;
+        // capacity counts only live Agent processes.
+        let mut session_loads: HashMap<String, MachineSessionLoad> = HashMap::new();
+        for session in self
+            .hub
+            .session_list()
+            .into_iter()
+            .filter(|session| session.status != crate::agent_model::Status::Exited)
+        {
+            let live = holds_worker_slot(&self.runtime_router, &session);
+            let (open_sessions, live_sessions, providers) = session_loads
+                .entry(session.machine_id)
+                .or_insert_with(|| (0, 0, HashMap::new()));
+            *open_sessions = open_sessions.saturating_add(1);
+            if live {
+                *live_sessions = live_sessions.saturating_add(1);
+            }
+            let provider_sessions = providers.entry(session.provider).or_default();
+            *provider_sessions = provider_sessions.saturating_add(1);
+        }
+        session_loads
     }
 
     fn machine_capabilities(
@@ -365,22 +357,34 @@ impl MachineSnapshots {
     }
 
     pub async fn publish(&self) {
+        let _ = self.try_publish().await;
+    }
+
+    /// Return the rule that actually reached the broadcast.
+    async fn try_publish(&self) -> Option<Vec<String>> {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        match self.load().await {
-            Ok(machines) => self.hub.broadcast_machines(revision, machines),
-            Err(error) => tracing::warn!(%error, revision, "publishing Machine snapshot"),
+        let picker_hidden = self.service_config.get(&PROJECTS_PICKER_HIDDEN);
+        match self.load_with_picker_hidden(&picker_hidden).await {
+            Ok(machines) => {
+                self.hub.broadcast_machines(revision, machines);
+                Some(picker_hidden)
+            }
+            Err(error) => {
+                tracing::warn!(%error, revision, "publishing Machine snapshot");
+                None
+            }
         }
     }
 }
 
-fn inventory_workspaces(
+fn inventory_field<T: serde::de::DeserializeOwned>(
     inventory: &serde_json::Value,
-) -> Vec<crate::machine_protocol::MachineWorkspace> {
+    key: &str,
+) -> Option<T> {
     inventory
-        .get("workspaces")
+        .get(key)
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
 }
 
 /// Keep browser Machine snapshots current with reconnect grace and Service
@@ -399,27 +403,32 @@ pub fn spawn_machine_presence_sweeper(
         let mut sweep = tokio::time::interval(MACHINE_RECONNECT_SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
+            let presence_changed = tokio::select! {
                 _ = sweep.tick() => match store.expire_machine_reconnects().await {
-                    Ok(expired) if expired > 0 => {
-                        tracing::warn!(expired, "Machine reconnect grace expired");
-                        snapshots.publish().await;
+                    Ok(expired) => {
+                        if expired > 0 {
+                            tracing::warn!(expired, "Machine reconnect grace expired");
+                        }
+                        expired > 0
                     }
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(%error, "expiring Machine reconnect grace"),
+                    Err(error) => {
+                        tracing::warn!(%error, "expiring Machine reconnect grace");
+                        false
+                    }
                 },
-                Ok(()) = config_changes.changed() => {
-                    let next = snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN);
-                    if next != picker_hidden {
-                        picker_hidden = next;
-                        snapshots.publish().await;
-                    }
-                }
+                Ok(()) = config_changes.changed() => false,
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
                         break;
                     }
+                    continue;
                 }
+            };
+            if (presence_changed
+                || snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN) != picker_hidden)
+                && let Some(published) = snapshots.try_publish().await
+            {
+                picker_hidden = published;
             }
         }
     }))

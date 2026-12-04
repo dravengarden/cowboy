@@ -32,6 +32,7 @@ import {
   type DirectoryProjectRow,
   directoryProjectRows,
   directoryProjects,
+  findDirectoryProject,
 } from "./directoryProjects";
 import { hiddenProjectsToggleLabel } from "./hiddenProjectsToggleLabel";
 import { ReviewDirectoryPicker } from "./ReviewDirectoryPicker";
@@ -181,9 +182,7 @@ export function FolderDefaultsEditor({
   const effective = resolveFolderDefaults(tree, id);
   const projects = directoryProjects(machines, effective.values.machine);
   const projectValue = effective.values.project;
-  const selectedProject =
-    projects.find((p) => p.value === projectValue) ??
-    projects.find((p) => projectValue && p.detail.startsWith(`${projectValue} ·`));
+  const selectedProject = findDirectoryProject(projects, projectValue);
   const provider = effective.values.provider ?? "claude-code";
   const choices: Record<FolderDefaultKey, { value: string; label: string; detail?: string }[]> = {
     review_directory: [],
@@ -219,7 +218,10 @@ export function FolderDefaultsEditor({
     key === "review_directory"
       ? reviewDirectoryLabel(value, machines, sessions)
       : value
-        ? (choices[key].find((option) => option.value === value)?.label ?? value)
+        ? ((key === "project"
+            ? findDirectoryProject(projects, value)
+            : choices[key].find((option) => option.value === value)
+          )?.label ?? value)
         : automatic[key];
   const source = (key: FolderDefaultKey) => defaultSource(tree, id, folder, effective, key);
   const openField = (key: FolderDefaultKey) => {

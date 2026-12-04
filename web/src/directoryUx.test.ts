@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import { directoryProjectRows, directoryProjects } from "./directoryProjects";
+import { directoryProjectRows, directoryProjects, findDirectoryProject } from "./directoryProjects";
 import { deleteSelectedSessions, directorySessions } from "./directorySessions";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import type { SessionFoldersValue } from "./sessionFolders";
@@ -105,6 +105,26 @@ test("hidden rows remain searchable and selected, and visible descendants stay r
     ["child", 2, true],
     ["leaf", 3, false],
   ]);
+});
+
+test("legacy folder defaults resolve IDs and exact raw names containing the detail separator", () => {
+  const machine = {
+    id: "hawk",
+    display_name: "Hawk",
+    local: true,
+    connected: true,
+    picker_hidden_workspaces: ["private"],
+    workspaces: [
+      { id: "home", display_name: "Top", canonical_path: "/work" },
+      { id: "private", display_name: "Client · Private", canonical_path: "/work/private" },
+      { id: "other", display_name: "private", canonical_path: "/other" },
+    ],
+  } as MachineSummary;
+  const projects = directoryProjects([machine]);
+  assertEquals(findDirectoryProject(projects, "Client"), undefined);
+  assertEquals(findDirectoryProject(projects, "Client · Private")?.value, "private");
+  assertEquals(findDirectoryProject(projects, "private")?.value, "private");
+  assertEquals(findDirectoryProject(projects, "Client · Private")?.hidden, true);
 });
 
 test("batch selection respects explicit Global placement, project filing and subtree boundaries", () => {

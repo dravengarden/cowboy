@@ -138,17 +138,18 @@ export async function runProjectPlacementBrowserConformance(): Promise<
   let current: ReturnType<typeof useProjectPlacement> | undefined;
   let directoryDefaults: FolderDefaults = {};
   let harnessKey = 0;
-  function Harness({ inventory }: { inventory: MachineSummary[] }) {
+  function Harness({ inventory, open }: { inventory: MachineSummary[]; open: boolean }) {
     // Preserve authoritative worker occupancy even when session metadata has
     // not arrived. A full Machine must still allow creating dormant sessions.
     const placement = useProjectPlacement(
-      true,
+      open,
       projectMachineOccupancy(inventory, []),
       directoryDefaults,
     );
     useLayoutEffect(() => {
       current = placement;
     });
+    if (!open) return null;
     return (
       <>
         <WorkspacePicker
@@ -169,13 +170,13 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       </>
     );
   }
-  const render = (inventory = machines): void =>
+  const render = (inventory = machines, open = true): void =>
     flushSync(() =>
       root.render(
         <StrictMode>
           <BrowserProductTheme>
             <CssBaseline />
-            <Harness key={harnessKey} inventory={inventory} />
+            <Harness key={harnessKey} inventory={inventory} open={open} />
           </BrowserProductTheme>
         </StrictMode>,
       )
@@ -206,6 +207,26 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       "runtime needs no mirror project",
     );
     check(current?.project?.projectId === "stable-id", "automatic project skips the hidden first entry");
+    const reloaded = machines.map((machine) => machine.id === "hawk"
+      ? { ...machine, picker_hidden_workspaces: ["stable-id"] }
+      : machine);
+    render(reloaded);
+    check(
+      current?.project?.projectId === "stable-id" && current.project.hidden &&
+        current.defaultProjectValue === JSON.stringify(["hawk", "stable-id"]) &&
+        !current.chosen && current.ready,
+      "live visibility updates the picker row and preserves the displayed automatic project",
+    );
+    check(
+      container.querySelector<HTMLInputElement>('input[role="combobox"]')?.value === "hawk/columbus/cowboy",
+      "the open form still displays the original project",
+    );
+    render(reloaded, false);
+    render(reloaded);
+    await wait(() => current?.ready && current.project?.projectId === "od-1", "a reopened form uses the new visibility");
+    render(machines, false);
+    render();
+    await wait(() => current?.ready && current.project?.projectId === "stable-id", "restore original picker rule for placement checks");
     check(
       current?.installation?.machine?.active_sessions === 8 &&
         !current.installation.full && current.ready,
@@ -547,6 +568,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       "unavailable OVH requires explicit alternative selection",
       "remote session badge identifies target and isolates touch activation",
       "hidden projects support automatic exclusion, search, reveal and explicit placement at phone and desktop widths",
+      "live visibility preserves the open form's automatic project and takes effect for a new form",
     ];
   } finally {
     flushSync(() => root.unmount());

@@ -35,7 +35,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "sheet-keyboard": ["runCoverKeyboardBrowserConformance", 4],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
   "workspace-picker": ["runWorkspacePickerBrowserConformance", 11],
-  "project-placement": ["runProjectPlacementBrowserConformance", 14],
+  "project-placement": ["runProjectPlacementBrowserConformance", 15],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
   "dormant-session": ["runDormantSessionBrowserConformance", 32],
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 9],

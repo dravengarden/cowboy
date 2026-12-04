@@ -27,6 +27,8 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
   const hiddenEntries = [
     ...entries,
     { value: "od-1", label: "integration/open-design", help: "/work/design", hidden: true },
+    { value: "hidden-parent", label: "hawk/Parent", help: "Registered parent", hidden: true },
+    { value: "visible-child", label: "hawk/Parent/Area/Child", help: "Visible descendant" },
   ];
   function Harness({ label = "Working directory", hidden = false }: { label?: string; hidden?: boolean }) {
     const [value, setValue] = useState("other-id");
@@ -326,10 +328,18 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       await openProjectRoot();
       const menu = document.querySelector('[role="menu"]')!;
       check(
-        !menu.textContent?.includes("integration") && item("Show 1 hidden project"),
+        !menu.textContent?.includes("integration") && item("Show 2 hidden projects"),
         "default project tree prunes hidden-only groups",
       );
-      const toggle = item("Show 1 hidden project");
+      click('[role="menuitem"]', "hawk");
+      check(
+        !menu.textContent?.includes("Parent") && item("Area"),
+        "concealed registered ancestor is skipped and ordinary groups remain",
+      );
+      click('[role="menuitem"]', "Area");
+      check(item("Child"), "a visible grandchild remains reachable");
+      click(".MuiBreadcrumbs-root button");
+      const toggle = item("Show 2 hidden projects");
       check(toggle.getBoundingClientRect().height >= 44, "toggle has a touch-sized target");
       flushSync(() => {
         if (width === 320) toggle.click();
@@ -338,6 +348,9 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
           toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         }
       });
+      click('[role="menuitem"]', "hawk");
+      check(item("Parent").textContent?.includes("Hidden"), "reveal restores the registered ancestor");
+      click(".MuiBreadcrumbs-root button");
       click('[role="menuitem"]', "integration");
       check(item("open-design").textContent?.includes("Hidden"), "reveal labels hidden rows");
       click('[role="menuitem"]', "Hide hidden projects");

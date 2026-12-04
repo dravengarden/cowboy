@@ -15,6 +15,7 @@ import {
 import {
   projectChoices,
   projectJson,
+  type ProjectChoice,
   type ProjectPolicies,
 } from "./projectPlacement";
 
@@ -61,6 +62,26 @@ async function readPlacements(
   return value;
 }
 
+/** Capture visibility for automatic selection as projects arrive in an open form. */
+function useDefaultProjectVisibility(open: boolean, projects: readonly ProjectChoice[]) {
+  const [snapshot, setSnapshot] = useState<{
+    open: boolean;
+    hidden: ReadonlyMap<string, boolean>;
+  }>({ open: false, hidden: new Map() });
+  const hidden = open && snapshot.open ? snapshot.hidden : undefined;
+  if (open !== snapshot.open || (open && projects.some((project) => !hidden?.has(project.value)))) {
+    const next = new Map(hidden);
+    if (open) {
+      for (const project of projects) {
+        if (!next.has(project.value)) next.set(project.value, project.hidden);
+      }
+    }
+    setSnapshot({ open, hidden: next });
+    return next;
+  }
+  return hidden;
+}
+
 export function useProjectPlacement(
   open: boolean,
   machines: readonly MachineSummary[],
@@ -79,7 +100,9 @@ export function useProjectPlacement(
   );
   const preferredProject = usePreference(newSessionProjectPreference);
   const hintedProject = hintedNewSessionProject(projects, defaults, hints);
-  const defaultProject = hintedProject ?? defaultNewSessionProject(projects, machines, preferredProject, defaults);
+  const hiddenOnOpen = useDefaultProjectVisibility(open, projects);
+  const defaultProject = hintedProject ??
+    defaultNewSessionProject(projects, machines, preferredProject, defaults, hiddenOnOpen);
   const project = projectKey
     ? projects.find((p) => p.value === projectKey)
     : defaultProject;

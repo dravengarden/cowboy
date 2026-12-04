@@ -53,11 +53,19 @@ export function registeredReviewWorkspace(
   if (execution.state !== "ready" && execution.state !== "local") {
     return undefined;
   }
+  return findRegisteredReviewWorkspace(session, workspaces, execution.cwd);
+}
+
+function findRegisteredReviewWorkspace(
+  session: SessionMeta,
+  workspaces: readonly ReviewRegisteredWorkspace[],
+  cwd?: string,
+): ReviewRegisteredWorkspace | undefined {
   const byId = session.workspace_id
     ? workspaces.find((workspace) => workspace.id === session.workspace_id)
     : undefined;
   if (byId) return byId;
-  const path = session.workspace_source_path || execution.cwd;
+  const path = session.workspace_source_path || cwd;
   return path
     ? workspaces.find((workspace) =>
       normalizePath(workspace.canonicalPath) === normalizePath(path)
@@ -149,6 +157,7 @@ export function buildReviewContextProjects(
       }>;
     }
   >();
+  const preparingProjects = new Set<string>();
 
   for (const workspace of registeredWorkspaces) {
     if (workspace.id === "home") continue;
@@ -163,9 +172,14 @@ export function buildReviewContextProjects(
 
   for (const session of sessions) {
     const execution = sessionExecution(session);
-    if (execution.state !== "ready" && execution.state !== "local") continue;
     const sessionMachineId = execution.machineId ?? localMachineId;
     if (sessionMachineId !== selectedMachineId) continue;
+    if (execution.state === "preparing") {
+      const workspace = findRegisteredReviewWorkspace(session, registeredWorkspaces);
+      if (workspace) preparingProjects.add(projectKey(sessionMachineId, workspace.id));
+      continue;
+    }
+    if (execution.state !== "ready" && execution.state !== "local") continue;
     const registered = registeredReviewWorkspace(session, registeredWorkspaces);
     const label = registered?.displayName ?? reviewSessionProject(session);
     const key = projectKey(
@@ -206,7 +220,8 @@ export function buildReviewContextProjects(
   return [...projects.entries()].filter(([key, project]) => {
     const workspaceId = project.registeredWorkspace?.id;
     return !workspaceId || !hiddenIds.includes(workspaceId) ||
-      project.sessions.length > 0 || workspaceId === currentWorkspaceId || key === selectedProjectKey;
+      project.sessions.length > 0 || preparingProjects.has(key) ||
+      workspaceId === currentWorkspaceId || key === selectedProjectKey;
   }).map(([key, project]) => ({
     key,
     label: project.label,

@@ -25,6 +25,7 @@ export function defaultNewSessionProject(
   machines: readonly MachineSummary[],
   preferred: string,
   defaults: FolderDefaults = {},
+  hiddenOnOpen?: ReadonlyMap<string, boolean>,
 ): ProjectChoice | undefined {
   if (defaults.project === null) return undefined;
   if (preferred && !defaults.project && !defaults.machine) {
@@ -35,7 +36,7 @@ export function defaultNewSessionProject(
       (!defaults.machine || project.machineId === defaults.machine) &&
       (defaults.project
         ? project.projectId === defaults.project || project.name === defaults.project
-        : !project.hidden),
+        : !(hiddenOnOpen?.get(project.value) ?? project.hidden)),
   );
   const local = eligible.filter((project) =>
     machines.some(

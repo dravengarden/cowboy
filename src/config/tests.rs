@@ -220,6 +220,40 @@ fn pattern_lists_replace_defaults_and_reject_bad_entries() {
 }
 
 #[test]
+fn legacy_glob_pattern_limits_are_preserved_for_each_key() {
+    for (scope, table, key, items) in [
+        (Scope::Device, "file_buffers", "excluded", 256),
+        (
+            Scope::Service,
+            "accounts",
+            "antigravity_orchestrator_grants",
+            64,
+        ),
+    ] {
+        for (patterns, expected) in [
+            (vec!["é".repeat(256)], vec![]),
+            (vec!["é".repeat(257)], vec!["invalid-value"]),
+            (
+                vec!["prefix\u{0001}suffix".to_owned()],
+                vec!["invalid-value"],
+            ),
+            (vec!["**/".repeat(8)], vec![]),
+            (vec!["**/".repeat(9)], vec!["invalid-value"]),
+            (vec!["*.txt".to_owned(); items], vec![]),
+            (vec!["*.txt".to_owned(); items + 1], vec!["out-of-range"]),
+        ] {
+            let encoded = serde_json::to_string(&patterns).unwrap();
+            let text = format!("schema = 1\n[{table}]\n{key} = {encoded}\n");
+            assert_eq!(
+                codes(&check_text(scope, &text, None)),
+                expected,
+                "{table}.{key} = {encoded}"
+            );
+        }
+    }
+}
+
+#[test]
 fn browser_memory_reserve_is_bounded_by_high_and_high_by_max() {
     let device = |body: &str| {
         check_text(

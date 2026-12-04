@@ -27,6 +27,7 @@ import {
   Search,
 } from "@mui/icons-material";
 import {
+  visibleWorkspaceEntries,
   workspaceBranch,
   type WorkspaceEntry,
   workspaceTree,
@@ -75,12 +76,12 @@ export function WorkspacePicker(
     }
   });
   const visibleEntries = useMemo(
-    () => showHidden ? entries : entries.filter((entry) => !entry.hidden || entry.value === value),
+    () => visibleWorkspaceEntries(entries, value, showHidden),
     [entries, showHidden, value],
   );
   const root = useMemo(() => workspaceTree(visibleEntries), [visibleEntries]);
   const branch = workspaceBranch(root, path);
-  const selected = entries.find((entry) => entry.value === value);
+  const selected = visibleEntries.find((entry) => entry.value === value);
   const hiddenCount = entries.filter((entry) => entry.hidden && entry.value !== value).length;
   const hasGroups = visibleEntries.some((entry) =>
     (entry.hierarchyPath?.length ?? entry.label.split("/").length) > 1
@@ -89,7 +90,7 @@ export function WorkspacePicker(
   const grouped = hierarchical && hasGroups && !query;
   const matches = query
     ? entries.filter((entry) =>
-      (entry === selected && entry.hidden) ||
+      (entry.value === value && entry.hidden) ||
       `${entry.label}\n${entry.help}`.toLocaleLowerCase().includes(query)
     )
     : visibleEntries;

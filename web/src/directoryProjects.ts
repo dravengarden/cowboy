@@ -3,6 +3,7 @@ import type { MachineSummary } from "./protocol";
 export interface DirectoryProject {
   value: string;
   label: string;
+  name: string;
   detail: string;
   parent: string | null;
   hidden: boolean;
@@ -39,6 +40,7 @@ export function directoryProjects(
           detail: `${workspace.display_name} · ${machine.display_name}${
             machine.connected ? "" : " · Offline"
           }`,
+          name: workspace.display_name,
           parent: parent?.id ?? null,
           hidden: machine.picker_hidden_workspaces?.includes(workspace.id) ?? false,
         });
@@ -60,6 +62,15 @@ export function directoryProjects(
     }
   }
   return [...result.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Resolve canonical IDs before legacy raw display names. */
+export function findDirectoryProject(
+  projects: readonly DirectoryProject[],
+  value: string | null | undefined,
+): DirectoryProject | undefined {
+  return projects.find((project) => project.value === value) ??
+    projects.find((project) => project.name === value);
 }
 
 /** Skip concealed rows while keeping their visible descendants reachable. */
