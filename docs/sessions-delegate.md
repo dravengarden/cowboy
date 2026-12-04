@@ -154,3 +154,34 @@ settled, no wake); rate-limit stop; crash before start with brief queued
 planner not woken); Machine offline then back; stall; deletion; 24 h expiry;
 two and three executors settling within one dispatch window (one combined
 turn); notice cap reached; Controller restart at each step.
+
+## Planner shows as working while delegations are open
+
+Owner requirement: while any delegation a planner started has not reached its
+terminal event, the planner session must look like it is still working, even
+though its own turn has ended.
+
+- **State.** `SessionMeta` gains a derived, read-only `awaiting` summary:
+  `{delegations: n, oldest_started_at_ms, needs_owner: bool}`, computed from
+  the planner's open delegation watches (and recovered watches after a
+  restart). It is not a session status: the planner stays `running` (idle),
+  so the owner can still type to it, and nothing about dispatch changes.
+  It clears exactly when the last open delegation emits its terminal event
+  (completion, decision, failure, expiry, deletion), including when that
+  notice is still queued for the planner.
+- **Sessions list (Desktop and Mobile).** A planner with `awaiting.delegations
+  > 0` shows the same loading icon as a busy session (no "Working" badge),
+  with a compact count (e.g. `2 delegated`). `needs_owner` (an executor waits
+  for the owner's approval or answer, or its Machine is offline) uses the
+  existing attention treatment so the owner sees where to act.
+- **Planner transcript.** Below the last message, a compact live line:
+  `Waiting for 2 delegated tasks · t3 running 14m · t4 waiting for your
+  approval`, each item opening the executor session; it disappears when the
+  last delegation settles. It does not occupy the composer.
+- **Push and accuracy.** Updates ride the existing peer-watch update
+  broadcast (no polling). If the Controller cannot establish the state (watch
+  registry unavailable), show nothing rather than a stale spinner.
+- **Tests.** Spinner appears on delegate, persists across the planner's idle
+  period and a Controller restart (recovered watches), shows attention for
+  owner-only conditions, clears on each terminal kind, never blocks sending
+  to the planner; Desktop and Mobile browser conformance in light and dark.
