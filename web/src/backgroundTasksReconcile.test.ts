@@ -26,6 +26,8 @@ import { callApprovalDecisionBody, type CallApproval } from "./callApproval";
 import { mergeCanonicalTimeline } from "./canonicalTimeline";
 import { derive, type RenderItem } from "./derive";
 import type { ManagedCallSummary } from "./managedCalls";
+import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
+import { providerUiManifestFixture } from "./providerUiContract.fixture";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { subagentOf, subagentStatus } from "./subagents";
 import { taskTimeLabel } from "./tasks/taskTree";
@@ -545,4 +547,67 @@ test("watch summaries show the watched prompt, executor, state and elapsed time"
     ["Implement export", "Message · Sol Max · Question", "needs_you", "Needs you", "codex", "executor", 0, false, "3s"],
   ]);
   assertEquals(new Set(tasks.map((task) => task.key)).size, 4);
+});
+
+test("watch attention is suppressed when the executor runtime Machine disconnects", () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy", machine_id: "runtime" } as const;
+  const input = {
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [target],
+    watches: [{
+      sender: "planner", target: target.id, prompt: "brief", kind: "create", state: "running",
+      attention: "approval", started_at_ms: 1, last_reminder: null, preset: "Sol Max",
+    }],
+  } as const;
+  const [offline] = buildTaskSummaries({ ...input, unreachableMachines: new Set(["runtime"]) });
+  assertEquals(offline?.health, "Reconnecting");
+  assertEquals(offline?.group, "not_reporting");
+  assertEquals(offline?.attention, "none");
+  const [online] = buildTaskSummaries(input);
+  assertEquals(online?.group, "needs_you");
+  assertEquals(online?.health, null);
+});
+
+test("watch preset follows live configuration while REST watch state stays the same", async () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const manifest = providerUiManifestFixture();
+  manifest.id = target.provider;
+  manifest.configuration.presets = [
+    { id: "quick", name: "Quick", detail: "", is_default: true, values: { model: "quick" } },
+    { id: "deep", name: "Deep", detail: "", is_default: false, values: { model: "deep" } },
+  ];
+  const digest = `sha256:${"a".repeat(64)}`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    providers: [{
+      provider_id: manifest.id, provider_version: manifest.version,
+      package_digest: digest, artifact_digest: digest, release_state: "ready",
+      authentication_scope: "none-v1", release_detail: "published", publisher: manifest.publisher,
+      contract_fingerprint: digest, supported_platforms: [{ os: "linux", architecture: "x86_64" }],
+      manifest,
+    }],
+    authentications: [], authentication_executors: [], platform: { hosts: [] },
+  });
+  const input = {
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [{ ...target, provider_version: manifest.version, provider_generation_digest: digest }],
+    watches: [{
+      sender: "planner", target: target.id, prompt: "brief", kind: "create", state: "queued",
+      attention: null, started_at_ms: 1, last_reminder: null, preset: "Quick",
+    }],
+  } as const;
+  const configs = (model: string) => new Map([[target.id, [{
+    id: "model", name: "Model", currentValue: model,
+    options: ["quick", "deep", "custom"].map((value) => ({ value, name: value })),
+  }]]]);
+  try {
+    resetProviderCatalog();
+    await loadProviderCatalog(true);
+    assertEquals(buildTaskSummaries(input)[0]?.subtitle, "Brief · Quick · Queued");
+    assertEquals(buildTaskSummaries({ ...input, watchTargetConfigs: configs("deep") })[0]?.subtitle, "Brief · Deep · Queued");
+    assertEquals(buildTaskSummaries({ ...input, watchTargetConfigs: configs("custom") })[0]?.subtitle, "Brief · Queued");
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetProviderCatalog();
+  }
 });

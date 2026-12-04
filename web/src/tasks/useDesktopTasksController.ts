@@ -172,10 +172,10 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
   }, [sessionId, summary]);
   useEffect(() => () => clearSessionTasksAvailability(sessionId), [sessionId]);
   useEffect(() => {
-    if (!active || (summary.activeCount === 0 && summary.needsYouCount === 0)) return undefined;
+    if (!active || (summary.activeCount === 0 && summary.needsYouCount === 0 && summary.notReportingCount === 0)) return undefined;
     const timer = globalThis.setInterval(() => setNow(Date.now()), 5_000);
     return () => globalThis.clearInterval(timer);
-  }, [active, summary.activeCount, summary.needsYouCount]);
+  }, [active, summary.activeCount, summary.needsYouCount, summary.notReportingCount]);
 
   const forest = useMemo(() => buildTaskForest(background.tasks), [background.tasks]);
   const visibleTasks = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }).map((row) => row.task), [forest, collapsedKeys, hideEnded]);

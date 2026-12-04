@@ -98,14 +98,14 @@ impl Hub {
         front: bool,
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
-    ) {
+    ) -> bool {
         // One controller owns a managed child conversation: its parent call.
         if !managed && self.is_managed_child(session_id) {
             self.broadcast_error(
                 Some(session_id.to_owned()),
                 "This child conversation is controlled by its parent's managed call".to_owned(),
             );
-            return;
+            return false;
         }
         // One controller owns an Automation run session until explicit human handoff.
         if !managed && self.is_automation_run(session_id) {
@@ -113,7 +113,7 @@ impl Hub {
                 Some(session_id.to_owned()),
                 "This session is controlled by a Cowboy Automation run".to_owned(),
             );
-            return;
+            return false;
         }
 
         let dispatch_origin = crate::prompt_origin::compute_dispatch_origin(
@@ -136,7 +136,7 @@ impl Hub {
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
-                return;
+                return false;
             };
             // Idempotent on cmid: a retry whose original landed in the queue, was
             // handed to a worker, or already echoed into the transcript must not
@@ -213,7 +213,7 @@ impl Hub {
         );
         if let Some(cmid) = duplicate {
             self.confirm_delivered(session_id, &cmid);
-            return;
+            return false;
         }
         match dispatch {
             // Dispatched straight through — never touched a list, so no flicker
@@ -221,6 +221,7 @@ impl Hub {
             Some(req) => self.send_dispatch(req),
             None => self.emit_pending(session_id),
         }
+        true
     }
 
     /// Wake a cleanly dormant (`Exited`) parent whose queue head is a

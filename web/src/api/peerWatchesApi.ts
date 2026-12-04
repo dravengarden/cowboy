@@ -19,7 +19,8 @@ export async function readPeerWatches(
   const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/watches`, {
     signal,
   });
-  if (!response.ok) return [];
+  if ([401, 403, 404, 410].includes(response.status)) return [];
+  if (!response.ok) throw new Error(`Watch snapshot failed (${response.status})`);
   const body = (await response.json()) as { watches: PeerWatch[] };
   return body.watches;
 }

@@ -369,20 +369,11 @@ async fn watch_prompt(state: Arc<AppState>, registration: registry::Registration
             .unwrap_or_default();
         reminders.withdraw_resolved(&state.hub, &watch.sender, &observed);
         let mut last_reminder = None;
-        if let Some((reminder, ids)) = reminders.next(&observed, now) {
-            let cmid = remind(&state, &watch, reminders.sent, reminder);
-            last_reminder = cmid
-                .as_deref()
-                .filter(|cmid| {
-                    matches!(
-                        state.hub.prompt_progress(&watch.sender, cmid),
-                        PromptProgress::Queued
-                            | PromptProgress::Running
-                            | PromptProgress::Finished { .. }
-                    )
-                })
-                .map(|_| reminder);
-            reminders.track(reminder, ids, cmid);
+        if let Some((reminder, ids)) = reminders.next(&observed, now)
+            && let Some((cmid, admitted)) = remind(&state, &watch, reminders.sent, reminder)
+        {
+            last_reminder = admitted.then_some(reminder);
+            reminders.track(reminder, ids, Some(cmid));
         }
         let attention = if !observed.approvals.is_empty() {
             Some(Attention::Approval)
@@ -540,13 +531,21 @@ impl Reminders {
 
 /// Queue one advisory reminder into the sender, with the same ownership
 /// rechecks as the final notice. Its id is distinct from the final notice's.
-/// Returns the queued prompt's id, or `None` when it was not delivered.
-fn remind(state: &AppState, watch: &Watch, index: usize, reminder: Reminder) -> Option<String> {
+/// Returns the reminder prompt id and whether the Hub newly admitted it.
+fn remind(
+    state: &AppState,
+    watch: &Watch,
+    index: usize,
+    reminder: Reminder,
+) -> Option<(String, bool)> {
     let title = deliverable_title(state, watch)?;
     let text = reminder_text(&watch.target, &title, &watch.prompt, reminder);
     let key = format!("{}:{}:r{index}", watch.target, watch.prompt);
-    state.hub.submit_peer_notice(&watch.sender, &key, text);
-    Some(format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX))
+    let admitted = state.hub.submit_peer_notice(&watch.sender, &key, text);
+    Some((
+        format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX),
+        admitted,
+    ))
 }
 
 fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {

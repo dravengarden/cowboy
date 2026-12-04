@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { type PeerWatch, readPeerWatches } from "./api/peerWatchesApi";
+import { peerWatchReads } from "./peerWatchReads";
 import { useConnected } from "./store";
 
 const EMPTY: readonly PeerWatch[] = [];
@@ -13,34 +14,26 @@ interface Subscription {
 const active = new Map<string, Subscription>();
 
 function start(sessionId: string): Subscription {
-  let request: AbortController | undefined;
   const subscription: Subscription = {
     watches: EMPTY,
     listeners: new Set(),
     dispose: () => {
       window.removeEventListener("cowboy:peer-watches-updated", onUpdate);
-      request?.abort();
+      reads.dispose();
     },
   };
-  const refresh = (): void => {
-    request?.abort();
-    const controller = new AbortController();
-    request = controller;
-    void readPeerWatches(sessionId, controller.signal)
-      .then((watches) => {
-        if (controller.signal.aborted) return;
-        subscription.watches = watches;
-        for (const listener of subscription.listeners) listener();
-      })
-      .catch(() => {
-        // The next push or reconnect retries the read.
-      });
-  };
+  const reads = peerWatchReads(
+    (signal) => readPeerWatches(sessionId, signal),
+    (watches) => {
+      subscription.watches = watches;
+      for (const listener of subscription.listeners) listener();
+    },
+  );
   function onUpdate(event: Event): void {
-    if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId === sessionId) refresh();
+    if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId === sessionId) reads.invalidate();
   }
   window.addEventListener("cowboy:peer-watches-updated", onUpdate);
-  refresh();
+  reads.invalidate();
   return subscription;
 }
 

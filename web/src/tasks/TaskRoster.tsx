@@ -231,7 +231,9 @@ export function TaskRoster({
   onReviewRequest?: ((task: TaskSummary) => void) | undefined;
   now?: number;
 }): React.JSX.Element {
-  const watchClock = useSecondClock(now === undefined && tasks.some((task) => task.watch));
+  const tickWatches = now === undefined && tasks.some((task) => task.watch);
+  const watchClock = useSecondClock(tickWatches);
+  const renderTime = now ?? (tickWatches ? watchClock : Date.now());
   const forest = useMemo(() => buildTaskForest(tasks), [tasks]);
   const flatRows = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }), [forest, collapsedKeys, hideEnded]);
   const groupedRows = useMemo(() => {
@@ -274,7 +276,7 @@ export function TaskRoster({
                 </Typography>
                 <Stack spacing={desktop ? 0.25 : 0.75} role="listbox" aria-label={TASK_SECTION_LABEL[section]}>
                   {rows.map((row) => (
-                    <RosterRow key={row.task.key} row={row} selected={row.task.key === selectedKey} cursor={row.task.key === (cursorKey ?? null)} desktop={desktop} now={now ?? watchClock} onSelect={onSelect} onToggleFold={onToggleFold} onReviewRequest={onReviewRequest} />
+                    <RosterRow key={row.task.key} row={row} selected={row.task.key === selectedKey} cursor={row.task.key === (cursorKey ?? null)} desktop={desktop} now={renderTime} onSelect={onSelect} onToggleFold={onToggleFold} onReviewRequest={onReviewRequest} />
                   ))}
                 </Stack>
               </Box>

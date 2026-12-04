@@ -68,6 +68,11 @@ impl Hub {
 
     /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
     pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
+        self.admit_automatic(session_id, text, cmid, source);
+    }
+
+    /// Whether this automatic prompt was newly admitted to the Hub.
+    fn admit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) -> bool {
         let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
         self.submit_inner(
             session_id,
@@ -78,7 +83,7 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
-        );
+        )
     }
 
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
@@ -138,9 +143,9 @@ impl Hub {
 
     /// Queue the sender's notice that the turn of a prompt it sent ended.
     /// The id makes a repeat a no-op.
-    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) {
+    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) -> bool {
         let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
-        self.submit_automatic(session_id, text, cmid, "session_notice");
+        self.admit_automatic(session_id, text, cmid, "session_notice")
     }
 }
 
@@ -292,8 +297,9 @@ mod tests {
         for provider in ["codex", "antigravity"] {
             let hub = hub_with("sender", provider);
             hub.set_status("sender", Status::Busy, None);
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
+            assert!(hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("missing", "peer:op-1", "done".into()));
             let (queue, drafts) = hub.queue_and_drafts("sender", |_| true).unwrap();
             assert_eq!(queue.len(), 1, "{provider}");
             assert!(drafts.is_empty(), "{provider}");

@@ -4,7 +4,7 @@
 import { persisted, useStore } from "@cowboy/state-store";
 import { useMemo, useSyncExternalStore } from "react";
 import type { PeerWatch } from "./api/peerWatchesApi";
-import type { SessionMeta } from "./protocol";
+import type { ConfigOption, SessionMeta } from "./protocol";
 import type { CallApproval } from "./callApproval";
 import { callApprovalTitle } from "./callApproval";
 import type { PendingPermission, RenderItem } from "./derive";
@@ -24,6 +24,7 @@ import {
   subagentStatus,
   terminalGroup,
 } from "./subagents";
+import { activeRunConfigPreset, runConfigPresets } from "./runConfigPresets";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
 
 export type TaskSource = "subagent" | "call" | "approval" | "watch";
@@ -334,9 +335,17 @@ export function groupTasks(
     .filter((entry) => entry.tasks.length > 0);
 }
 
-function watchSummary(watch: PeerWatch, target: SessionMeta): TaskSummary {
+function watchSummary(
+  watch: PeerWatch,
+  target: SessionMeta,
+  options: readonly ConfigOption[] | undefined,
+  unreachable: boolean,
+): TaskSummary {
+  const preset = options
+    ? activeRunConfigPreset(runConfigPresets(target.provider, options, target.provider_version, target.provider_generation_digest), options)?.name
+    : watch.preset;
   const key = `watch:${JSON.stringify([watch.target, watch.prompt])}`;
-  const attention = watch.state === "running" ? watch.attention : null;
+  const attention = !unreachable && watch.state === "running" ? watch.attention : null;
   const stage = attention === "approval" ? "Approval"
     : attention === "question" ? "Question"
     : watch.state === "queued" ? "Queued" : "Running";
@@ -344,17 +353,17 @@ function watchSummary(watch: PeerWatch, target: SessionMeta): TaskSummary {
     key,
     source: "watch",
     title: target.title || providerLabel(target.provider),
-    subtitle: [watch.kind === "create" ? "Brief" : "Message", watch.preset, stage]
+    subtitle: [watch.kind === "create" ? "Brief" : "Message", preset, stage]
       .filter(Boolean).join(" · "),
-    group: attention ? "needs_you" : "active",
-    chip: attention ? "Needs you" : stage,
+    group: unreachable ? "not_reporting" : attention ? "needs_you" : "active",
+    chip: unreachable ? "Not reporting" : attention ? "Needs you" : stage,
     attention: attention ? "needs_you" : "none",
     parentKey: null,
     childAttention: 0,
     childCount: 0,
     canStop: false,
     anchorSeq: null,
-    health: null,
+    health: unreachable ? "Reconnecting" : null,
     pendingRequests: 0,
     sortAt: watch.started_at_ms,
     diag: {
@@ -382,6 +391,7 @@ export interface TaskInputs {
   calls: readonly ManagedCallSummary[];
   watches?: readonly PeerWatch[];
   watchTargets?: readonly SessionMeta[];
+  watchTargetConfigs?: ReadonlyMap<string, readonly ConfigOption[]>;
   callAnchors?: ReadonlyMap<string, number>;
   approval: CallApproval | null;
   pending: readonly PendingPermission[];
@@ -429,7 +439,10 @@ export function buildTaskSummaries(inputs: TaskInputs): TaskSummary[] {
     const targets = new Map(inputs.watchTargets?.map((target) => [target.id, target]));
     for (const watch of inputs.watches) {
       const target = targets.get(watch.target);
-      if (target) tasks.push(watchSummary(watch, target));
+      if (!target) continue;
+      // Session metadata's Machine runs the agent even when tools run elsewhere.
+      const unreachable = target.machine_id !== undefined && inputs.unreachableMachines?.has(target.machine_id);
+      tasks.push(watchSummary(watch, target, inputs.watchTargetConfigs?.get(target.id), Boolean(unreachable)));
     }
   }
   return rollUpChildren(tasks);

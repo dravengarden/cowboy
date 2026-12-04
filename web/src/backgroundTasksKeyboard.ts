@@ -14,10 +14,11 @@ export interface BackgroundTasksKeyContext {
     readonly anchorSeq: number | null;
     readonly canStop: boolean;
   } | null;
+  readonly rosterTask?: (key: string) => BackgroundTasksKeyContext["selected"];
   readonly step: (delta: number) => void;
-  readonly openConversation: () => void;
+  readonly openConversation: (key: string) => void;
   readonly locate: (key: string) => void;
-  readonly answerApproval: () => void;
+  readonly answerApproval: (key: string) => void;
   readonly close: () => void;
 }
 
@@ -54,6 +55,10 @@ export function handleBackgroundTasksKeyDown(
   ) return;
   const key = shortcutKey(guardEvent);
   if (!key) return;
+  const rosterKey = targetInsideDialog && event.target instanceof Element
+    ? event.target.closest("[data-task-option]")?.getAttribute("data-task-option")
+    : null;
+  const task = rosterKey && ctx.rosterTask ? ctx.rosterTask(rosterKey) : ctx.selected;
   switch (key) {
     case "j":
     case "ArrowDown":
@@ -71,26 +76,26 @@ export function handleBackgroundTasksKeyDown(
       return;
     case "o":
     case "O":
-      if (ctx.selected?.source === "call") {
+      if (task?.source === "call" || task?.source === "watch") {
         event.preventDefault();
         event.stopPropagation();
-        ctx.openConversation();
+        ctx.openConversation(task.key);
       }
       return;
     case "L":
-      if (ctx.selected && ctx.selected.anchorSeq !== null) {
+      if (task && task.anchorSeq !== null) {
         event.preventDefault();
         event.stopPropagation();
-        ctx.locate(ctx.selected.key);
+        ctx.locate(task.key);
       }
       return;
     case "x":
     case "X":
-      if (ctx.selected?.canStop) {
+      if (task?.canStop) {
         event.preventDefault();
         event.stopPropagation();
         const detail = document.querySelector<HTMLElement>(
-          `[data-task-reader="${CSS.escape(ctx.selected.key)}"], [data-task-detail="${CSS.escape(ctx.selected.key)}"]`,
+          `[data-task-reader="${CSS.escape(task.key)}"], [data-task-detail="${CSS.escape(task.key)}"]`,
         );
         (detail?.querySelector<HTMLButtonElement>("[data-task-detail-stop]") ??
           [...(detail?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
@@ -98,11 +103,10 @@ export function handleBackgroundTasksKeyDown(
       }
       return;
     case "Enter":
-      if (targetInsideDialog && event.target instanceof Element && event.target.closest("[data-task-option^='watch:']")) return;
-      if (ctx.selected?.source === "approval") {
+      if (task?.source === "approval") {
         event.preventDefault();
         event.stopPropagation();
-        ctx.answerApproval();
+        ctx.answerApproval(task.key);
       }
       return;
     case "h":

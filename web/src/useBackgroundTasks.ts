@@ -257,6 +257,7 @@ export function useBackgroundTasks(
   );
   const watches = usePeerWatches(sessionId);
   const watchTargets = useStoreSelector((snapshot) => watches.length ? snapshot.sessions : undefined);
+  const watchTargetConfigs = useStoreSelector((snapshot) => watches.length ? snapshot.configOptions : undefined);
   const lastError = useStoreSelector((snapshot) => snapshot.lastError);
   const authority = useSessionAuthority(sessionId);
   // Without the transcript's own items (the Composer bar), derive only the
@@ -321,6 +322,7 @@ export function useBackgroundTasks(
       calls,
       watches,
       ...(watchTargets ? { watchTargets } : {}),
+      ...(watchTargetConfigs ? { watchTargetConfigs } : {}),
       callAnchors: new Map([...anchors].map(([id, anchor]) => [id, anchor.seq])),
       approval,
       pending,
@@ -329,7 +331,7 @@ export function useBackgroundTasks(
       callsStale: error !== null && observedAt !== null,
       acknowledged,
     });
-  }, [items, authority, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets]);
+  }, [items, authority, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
   // A rejected subagent Stop surfaces as a session error while it waits.
   useEffect(() => {
     if (!lastError || lastError.sessionId !== sessionId) return;
