@@ -623,7 +623,17 @@ async fn the_loopback_descriptor_names_the_endpoint() {
         serde_json::from_value::<BindingV1>(fixture.descriptor["binding"].clone()).unwrap(),
         binding()
     );
-    assert!(fixture.descriptor.get("file_buffers").is_none());
+    // The descriptor mirrors the Machine's file-buffer policy from the process
+    // environment. Cowboy Machines export it to their workers, so a gate run
+    // inside a Cowboy session inherits it; assert against the actual
+    // environment instead of assuming it is unset.
+    match std::env::var(crate::config::file_buffers::POLICY_ENV)
+        .ok()
+        .filter(|path| Path::new(path).is_absolute())
+    {
+        None => assert!(fixture.descriptor.get("file_buffers").is_none()),
+        Some(policy) => assert_eq!(fixture.descriptor["file_buffers"], json!(policy)),
+    }
 }
 
 #[tokio::test]
