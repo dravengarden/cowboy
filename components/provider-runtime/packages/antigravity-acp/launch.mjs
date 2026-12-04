@@ -21,6 +21,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   symlink,
   unlink,
   writeFile,
@@ -398,10 +399,33 @@ export async function sweepOldLogs(
 }
 
 const RUNTIME_DIR_RE = /^cowboy-agy-[A-Za-z0-9]{6}$/;
+const DARWIN_RUNTIME_DIR_RE = /^cb-agy-[A-Za-z0-9]{6}$/;
 const LEGACY_BIN_DIR_RE = /^cowboy-agy-bin-[A-Za-z0-9]{6}$/;
 const LEGACY_FACADE_DIR_RE = /^cowboy-facade-[A-Za-z0-9]{6}$/;
 const OWNER_SOCKET_NAME = "owner.sock";
-const MAX_UNIX_SOCKET_BYTES = 107;
+
+export function unixSocketPathFits(path, platform = process.platform) {
+  const capacity = platform === "darwin" ? 104 : 108;
+  return Buffer.byteLength(path) + 1 <= capacity;
+}
+
+export async function createRuntimeDirectory(tmpRoot, platform = process.platform) {
+  // Keep both sockets and their crash-cleanup evidence under the same short
+  // private directory on Darwin, even when the vendor's TMPDIR is long.
+  const prefix = platform === "darwin" ? "/tmp/cb-agy-" : join(tmpRoot, "cowboy-agy-");
+  const directory = await mkdtemp(prefix);
+  try {
+    await chmod(directory, 0o700);
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700) {
+      throw new Error("Antigravity runtime directory must be private and owned by the proxy");
+    }
+    return directory;
+  } catch (error) {
+    await rmdir(directory).catch(() => {});
+    throw error;
+  }
+}
 
 /**
  * Bind an unref'd per-instance owner socket inside `temporary`. While this
@@ -411,9 +435,7 @@ const MAX_UNIX_SOCKET_BYTES = 107;
  */
 export async function openOwnerSocket(temporary) {
   const socketPath = join(temporary, OWNER_SOCKET_NAME);
-  if (Buffer.byteLength(socketPath) > MAX_UNIX_SOCKET_BYTES) {
-    return { socketPath: undefined, close: async () => {} };
-  }
+  if (!unixSocketPathFits(socketPath)) throw new Error("owner socket path is too long");
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.end();
@@ -434,7 +456,8 @@ export async function openOwnerSocket(temporary) {
   };
 }
 
-function probeSocketState(socketPath) {
+function probeSocketState(socketPath, platform) {
+  if (!unixSocketPathFits(socketPath, platform)) return Promise.resolve("unknown");
   return new Promise((resolveState) => {
     const connection = createConnection(socketPath);
     const settle = (state) => {
@@ -465,7 +488,7 @@ async function runtimeDirSockets(directory) {
 }
 
 /**
- * Best-effort cleanup of orphaned `cowboy-agy-*` temporary runtime directories
+ * Best-effort cleanup of orphaned temporary runtime directories
  * owned by this UID. Removes a runtime directory ONLY when at least one owner
  * or legacy facade socket inside it proves `ECONNREFUSED` (dead owner) and none
  * is live or unknown. Also reaps legacy `cowboy-agy-bin-*` shim-only dirs from
@@ -479,24 +502,30 @@ export async function sweepStaleRuntimeDirs(
     legacyBinOlderThanMs = 24 * 60 * 60 * 1000,
     now = Date.now(),
     uid = process.getuid?.(),
+    platform = process.platform,
   } = {},
 ) {
   const names = await readdir(tmpRoot).catch(() => []);
+  const isDarwin = platform === "darwin";
+  const runtimeDirPattern = isDarwin ? DARWIN_RUNTIME_DIR_RE : RUNTIME_DIR_RE;
   let removed = 0;
   for (const name of names) {
-    const isRuntime = RUNTIME_DIR_RE.test(name);
-    const isLegacyBin = !isRuntime && LEGACY_BIN_DIR_RE.test(name);
+    const isRuntime = runtimeDirPattern.test(name);
+    const isLegacyBin = !isDarwin && !isRuntime && LEGACY_BIN_DIR_RE.test(name);
     if (!isRuntime && !isLegacyBin) continue;
     const directory = join(tmpRoot, name);
     if (currentDir && directory === currentDir) continue;
     try {
       const info = await lstat(directory);
       if (!info.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
+      if (isDarwin && (info.mode & 0o777) !== 0o700) continue;
       if (isRuntime) {
         if (now - info.mtimeMs < olderThanMs) continue;
         const sockets = await runtimeDirSockets(directory);
         if (sockets.length === 0) continue;
-        const states = await Promise.all(sockets.map(probeSocketState));
+        const states = await Promise.all(
+          sockets.map((socket) => probeSocketState(socket, platform)),
+        );
         if (!states.every((state) => state === "dead")) continue;
       } else {
         if (now - info.mtimeMs < legacyBinOlderThanMs) continue;
@@ -598,11 +627,11 @@ export function resolveDirectAgentCwd(cwd, { emptyDir, avoidRoots = [] } = {}) {
   }
 }
 
-/** Serve the facade to relays over a unit-private socket under $TMPDIR. */
+/** Serve the facade to relays over a socket in the private runtime directory. */
 async function listen(facade, temporary) {
   const directory = await mkdtemp(join(temporary, "cowboy-facade-"));
   const socketPath = join(directory, "facade.sock");
-  if (Buffer.byteLength(socketPath) > 107) throw new Error("facade socket path is too long");
+  if (!unixSocketPathFits(socketPath)) throw new Error("facade socket path is too long");
   const channels = new Map();
   const channelSockets = new Map();
   const server = createServer((socket) => {
@@ -1063,9 +1092,7 @@ export async function runProxy({
   let temporary;
   let owner;
   try {
-    const tmpDir = environment.TMPDIR ?? "/tmp";
-    temporary = await mkdtemp(join(tmpDir, "cowboy-agy-"));
-    await chmod(temporary, 0o700);
+    temporary = await createRuntimeDirectory(environment.TMPDIR ?? "/tmp");
     owner = await openOwnerSocket(temporary);
     let hookBin;
     if (paths.direct) {
@@ -1098,7 +1125,7 @@ export async function runProxy({
     });
     if (paths.direct) {
       sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
-      sweepStaleRuntimeDirs(env.TMPDIR, { currentDir: temporary }).catch(() => {});
+      sweepStaleRuntimeDirs(dirname(temporary), { currentDir: temporary }).catch(() => {});
     }
     let canaryTraceFile;
     let rawCanaryNonce;

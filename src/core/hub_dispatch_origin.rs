@@ -12,6 +12,17 @@ use crate::prompt_origin::{
     is_owner_chunk_with_dispatches, newest_owner_turn_with_dispatches,
 };
 
+/// Up to `max_runs` newest authoritative owner prompt runs in a session's
+/// retained log (returned by [`Hub::recent_owner_prompts_in_retained_log`]).
+#[derive(Clone, Debug)]
+pub struct RetainedOwnerPrompts {
+    /// Newest first: `(start_seq, chunks_in_order, cut_at_log_start)`.
+    pub runs: Vec<(u64, Vec<Envelope>, bool)>,
+    pub first_seq: Option<u64>,
+    /// Nothing older exists: the retained log is the session's whole history.
+    pub whole: bool,
+}
+
 const MAX_SESSION_DISPATCH_ORIGINS: usize = 512;
 const MAX_PENDING_ECHOES: usize = 64;
 /// Upper bound on continuation blocks for a single prompt that was already in
@@ -432,6 +443,40 @@ impl Hub {
                 in_log.max(s.owner_turn_seq)
             },
             first_seq,
+            whole: s.reached_start,
+        })
+    }
+
+    /// Up to `max_runs` newest contiguous authoritative owner prompt runs in
+    /// the retained log (newest first), using Controller-recorded
+    /// `prompt_dispatches`. Each entry is `(start_seq, chunks_in_order, cut_at_start)`.
+    #[must_use]
+    pub fn recent_owner_prompts_in_retained_log(
+        &self,
+        session_id: &str,
+        max_runs: usize,
+    ) -> Option<RetainedOwnerPrompts> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        let mut runs = Vec::new();
+        let mut idx = s.log.len();
+        while idx > 0 && runs.len() < max_runs {
+            idx -= 1;
+            if !Self::is_owner_envelope_for_session(s, &s.log[idx]) {
+                continue;
+            }
+            let end = idx + 1;
+            let mut start = idx;
+            while start > 0 && Self::is_owner_envelope_for_session(s, &s.log[start - 1]) {
+                start -= 1;
+            }
+            let cut = !s.reached_start && start == 0;
+            runs.push((s.log[start].seq, s.log[start..end].to_vec(), cut));
+            idx = start;
+        }
+        Some(RetainedOwnerPrompts {
+            runs,
+            first_seq: s.log.first().map(|e| e.seq),
             whole: s.reached_start,
         })
     }

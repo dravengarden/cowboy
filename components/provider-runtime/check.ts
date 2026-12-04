@@ -59,6 +59,7 @@ interface NodeNpmRecipe extends OwnedNodeRecipe {
   script: string;
   launcher?: string;
   include_optional?: boolean;
+  exclude_source_maps?: true;
   bundle_node?: boolean;
 }
 
@@ -438,6 +439,10 @@ async function validateNpmRecipe(
   assert(
     recipe.bundle_node === undefined || typeof recipe.bundle_node === "boolean",
     `${providerId}: ${dependency.id} bundle_node must be boolean or absent`,
+  );
+  assert(
+    recipe.exclude_source_maps === undefined || recipe.exclude_source_maps === true,
+    `${providerId}: ${dependency.id} exclude_source_maps must be true or absent`,
   );
   if (recipe.launcher !== undefined) {
     assert(

@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.65",
+  "version": "0.2.66",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -308,23 +308,23 @@
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.49",
+        "version": "1.0.50",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:4578c526ae5229df596444369dcfbc4ecef437662dc8fcc20cf30139c1bab157",
+        "integrity": "sha256:fdc64c0963857d7698259d27d4147f76d5598cc1f67a947b764bc681ced13d14",
         "private": true
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.20",
-        "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/",
-        "integrity": "sha256:7030ccd8490e7e404d5c80a745ef4d3a189dc3856eea4fef30f72ed7f6a45ff5",
+        "version": "1.5.22",
+        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/",
+        "integrity": "sha256:a96634a35b1d2d58aca5e35f5d1ef74d582e864f531ecd0b734b5bb5233b6dff",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.21.0",
-        "source": "https://nodejs.org/dist/v24.21.0/",
-        "integrity": "sha256:d9b4b85b5f62c81463503e58ec20e314509293caa5938fecefd7d0b5a4274c2b",
+        "version": "24.23.0",
+        "source": "https://nodejs.org/dist/v24.23.0/",
+        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
         "private": true
       }
     ],

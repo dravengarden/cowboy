@@ -122,9 +122,10 @@ pub enum Kind {
         max: u64,
     },
     Choice(&'static [&'static str]),
-    /// A TOML array of glob strings such as `["*.png", "*.pem"]`.
+    /// A TOML array of patterns with the field's matching syntax.
     Patterns {
         max_items: usize,
+        syntax: PatternSyntax,
     },
     /// Exact lowercase slug identifiers; no wildcard expansion.
     Identifiers {
@@ -134,6 +135,53 @@ pub enum Kind {
     McpServerNames {
         max_items: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PatternSyntax {
+    Glob,
+    ProjectId,
+}
+
+impl PatternSyntax {
+    fn describe(self) -> String {
+        match self {
+            Self::Glob => {
+                format!("glob strings (`*`, `**`, `?`), each up to {MAX_PATTERN_LEN} characters")
+            }
+            Self::ProjectId => {
+                "exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -)"
+                    .to_owned()
+            }
+        }
+    }
+
+    fn accepts(self, pattern: &str) -> bool {
+        match self {
+            Self::Glob => {
+                !pattern.is_empty()
+                    && pattern.chars().count() <= MAX_PATTERN_LEN
+                    && !pattern.chars().any(char::is_control)
+                    && pattern.matches("**").count() <= MAX_PATTERN_SPANS
+            }
+            Self::ProjectId => {
+                let id = pattern.strip_suffix('*').unwrap_or(pattern);
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            }
+        }
+    }
+
+    fn invalid_pattern(self, pattern: &str) -> String {
+        match self {
+            Self::Glob => format!(
+                "{pattern:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`"
+            ),
+            Self::ProjectId => format!("invalid pattern {pattern:?}; expected {}", self.describe()),
+        }
+    }
 }
 
 /// The longest accepted glob pattern.
@@ -157,9 +205,9 @@ impl Kind {
                 format_bytes(*max)
             ),
             Self::Choice(options) => format!("one of {}", quoted_list(options)),
-            Self::Patterns { max_items } => format!(
-                "array of at most {max_items} glob strings (`*`, `**`, `?`), each up to {MAX_PATTERN_LEN} characters"
-            ),
+            Self::Patterns { max_items, syntax } => {
+                format!("array of at most {max_items} {}", syntax.describe())
+            }
             Self::Identifiers { max_items } => {
                 format!("array of at most {max_items} distinct lowercase slug identifiers")
             }
@@ -974,25 +1022,17 @@ fn parse_value(kind: &Kind, value: &toml::de::DeValue<'_>) -> Result<Value, Prob
             valid_mcp_server_name,
             "expected distinct MCP server names (1-64 chars of A-Z, a-z, 0-9, ., _, -)",
         ),
-        (Kind::Patterns { max_items }, DeValue::Array(items)) => {
+        (Kind::Patterns { max_items, syntax }, DeValue::Array(items)) => {
             if items.len() > *max_items {
                 return Err(Problem::Range);
             }
             items
                 .iter()
                 .map(|item| match item.get_ref() {
-                    DeValue::String(text)
-                        if !text.is_empty()
-                            && text.chars().count() <= MAX_PATTERN_LEN
-                            && !text.chars().any(char::is_control)
-                            && text.matches("**").count() <= MAX_PATTERN_SPANS =>
-                    {
+                    DeValue::String(text) if syntax.accepts(text) => {
                         Ok(std::borrow::Cow::Owned(text.to_string()))
                     }
-                    DeValue::String(text) => Err(Problem::Syntax(format!(
-                        "{:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`",
-                        text.as_ref()
-                    ))),
+                    DeValue::String(text) => Err(Problem::Syntax(syntax.invalid_pattern(text))),
                     _ => Err(Problem::Type),
                 })
                 .collect::<Result<Vec<_>, _>>()

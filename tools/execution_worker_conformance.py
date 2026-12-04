@@ -146,10 +146,24 @@ def main():
         ])
     api.steps[8:8] = child_steps
     parent_step = 0
+    allow_title_request = False
+    title_requests = 0
 
     def dispatch(requests):
-        nonlocal parent_step
+        nonlocal parent_step, title_requests
         request = requests[-1]
+        # ACP can generate a title in an ephemeral thread while the first
+        # prompt runs. Its request must not advance the parent or child turn.
+        output_format = (request.get("text") or {}).get("format") or {}
+        output_schema = output_format.get("schema") or {}
+        if (output_format.get("type") == "json_schema"
+                and output_schema.get("properties") == {"title": {"type": "string"}}
+                and output_schema.get("required") == ["title"]):
+            require(allow_title_request and title_requests == 0, "unexpected session title request")
+            title_requests += 1
+            reply = final("packaged_acp_title")
+            reply["content"][0]["text"] = json.dumps({"title": "Remote worker fixture"})
+            return reply
         recipient = next((item.get("recipient") for item in reversed(request.get("input", []))
                           if item.get("type") == "agent_message" and item.get("recipient") in
                           ["/root/remote_" + mode for mode in child_counts]), None)
@@ -315,7 +329,7 @@ def main():
             client = None
             child_counts["acp"] = 0
             child_requests["acp"] = []
-            api.extra_requests += 2
+            api.extra_requests += 3  # Two child requests and at most one session title.
             parent_result_id = "packaged_parent_after_child"
             parent_polls = 0
 
@@ -377,7 +391,10 @@ def main():
             client.request("session/set_config_option", {"sessionId": acp_session,
                 "configId": "mode", "value": "agent-full-access"})
             prompt = {"sessionId": acp_session, "prompt": [{"type": "text", "text": "Run the fixture."}]}
+            allow_title_request = True
             result = client.request("session/prompt", prompt)
+            allow_title_request = False
+            require(api.failure is None, api.failure or "packaged ACP fixture failed")
             require(result["stopReason"] == "end_turn", "packaged ACP turn failed")
             require((args.target / "acp-once.txt").read_text() == "acp_once", "packaged ACP missed target")
             require(not (args.runtime / "acp-once.txt").exists(), "packaged ACP used runtime filesystem")
@@ -388,6 +405,8 @@ def main():
             require(not (args.runtime / "native-child-acp.txt").exists() and
                     not (args.runtime / "parent-after-child.txt").exists(), "packaged ACP child or continuation used runtime files")
             checks.append("packaged_acp_child_completion_does_not_finish_parent_prompt")
+            if title_requests:
+                checks.append("packaged_acp_title_does_not_consume_parent_or_child_steps")
             client.close()
             # Waking a hibernated session is exactly this: a new packaged ACP
             # process, session/load and the configuration replay, with no prompt.
@@ -399,6 +418,7 @@ def main():
             require(len(api.requests) == before_wake, "packaged ACP wake called the model")
             checks.append("packaged_acp_wake_makes_zero_model_requests")
             result = client.request("session/prompt", prompt)
+            require(api.failure is None, api.failure or "resumed ACP fixture failed")
             require(result["stopReason"] == "end_turn", "packaged ACP resume failed")
             require((args.target / "acp-once.txt").read_text() == "acp_once", "packaged ACP resume replayed an effect")
             require("TARGET_GUIDANCE_MUST_REACH_MODEL" in json.dumps(api.requests[-2]), "packaged ACP lost target instructions")

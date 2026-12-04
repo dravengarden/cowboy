@@ -61,6 +61,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_RECLAIM_ON_CAPACITY);
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
+    assert_key(&schema::PROJECTS_PICKER_HIDDEN);
     assert_key(&schema::EXPERIMENTS_ENABLED);
     assert_key(&schema::EXPERIMENTS_MAX_ACTIVE);
     assert_key(&schema::EXPERIMENTS_AI_CONTROL_POLICY);
@@ -120,6 +121,64 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
 }
 
 #[test]
+fn picker_hidden_project_patterns_have_a_live_service_schema() {
+    let schema = json_schema(Scope::Service);
+    let field = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "projects.picker_hidden")
+        .unwrap();
+    assert_eq!(field["type"], "array");
+    assert_eq!(field["default"], serde_json::json!([]));
+    assert_eq!(field["reload"], "live");
+    assert!(field["accepts"].as_str().unwrap().contains("single `*`"));
+    assert!(
+        Scope::Device
+            .fields()
+            .iter()
+            .all(|field| field.key != "projects.picker_hidden")
+    );
+}
+
+#[test]
+fn picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixes() {
+    let check = |value: &str| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[projects]\npicker_hidden = {value}\n"),
+            None,
+        )
+    };
+    let report = check(r#"["od-*", "Example_1.2", ".group*"]"#);
+    assert_eq!(
+        report.config.unwrap().get(&schema::PROJECTS_PICKER_HIDDEN),
+        ["od-*", "Example_1.2", ".group*"],
+    );
+    for invalid in [
+        "",
+        "*",
+        "**",
+        "od-**",
+        "od-*-test",
+        "*od",
+        "od-?",
+        "od/1",
+        " od-1",
+        "å",
+    ] {
+        assert_eq!(codes(&check(&format!("[{invalid:?}]"))), ["invalid-value"]);
+    }
+    assert_eq!(codes(&check("[1]")), ["wrong-type"]);
+    let patterns: Vec<_> = (0..65).map(|index| format!("id-{index}")).collect();
+    assert!(check(&serde_json::to_string(&patterns[..64]).unwrap()).is_valid());
+    assert_eq!(
+        codes(&check(&serde_json::to_string(&patterns).unwrap())),
+        ["out-of-range"]
+    );
+}
+
+#[test]
 fn pattern_lists_replace_defaults_and_reject_bad_entries() {
     let defaults = Config::defaults(Scope::Device).get(&schema::DEVICE_FILE_BUFFERS_EXCLUDED);
     assert!(defaults.iter().any(|pattern| pattern == "*.pem"));
@@ -157,6 +216,40 @@ fn pattern_lists_replace_defaults_and_reject_bad_entries() {
     ] {
         let text = format!("schema = 1\n[file_buffers]\nexcluded = {bad}\n");
         assert!(!check_text(Scope::Device, &text, None).is_valid(), "{bad}");
+    }
+}
+
+#[test]
+fn legacy_glob_pattern_limits_are_preserved_for_each_key() {
+    for (scope, table, key, items) in [
+        (Scope::Device, "file_buffers", "excluded", 256),
+        (
+            Scope::Service,
+            "accounts",
+            "antigravity_orchestrator_grants",
+            64,
+        ),
+    ] {
+        for (patterns, expected) in [
+            (vec!["é".repeat(256)], vec![]),
+            (vec!["é".repeat(257)], vec!["invalid-value"]),
+            (
+                vec!["prefix\u{0001}suffix".to_owned()],
+                vec!["invalid-value"],
+            ),
+            (vec!["**/".repeat(8)], vec![]),
+            (vec!["**/".repeat(9)], vec!["invalid-value"]),
+            (vec!["*.txt".to_owned(); items], vec![]),
+            (vec!["*.txt".to_owned(); items + 1], vec!["out-of-range"]),
+        ] {
+            let encoded = serde_json::to_string(&patterns).unwrap();
+            let text = format!("schema = 1\n[{table}]\n{key} = {encoded}\n");
+            assert_eq!(
+                codes(&check_text(scope, &text, None)),
+                expected,
+                "{table}.{key} = {encoded}"
+            );
+        }
     }
 }
 

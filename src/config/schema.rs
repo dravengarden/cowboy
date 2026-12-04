@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use super::{Field, Key, Kind, Reload, Scope, Value};
+use super::{Field, Key, Kind, PatternSyntax, Reload, Scope, Value};
 
 // ---- Service (Controller) -------------------------------------------------
 
@@ -82,6 +82,8 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
     Key::new(Scope::Service, "sessions.memory_reclaim_min_idle");
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
+pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
+    Key::new(Scope::Service, "projects.picker_hidden");
 
 pub const AUTOMATIONS_ENABLED: Key<bool> = Key::new(Scope::Service, "automations.enabled");
 pub const AUTOMATIONS_MIN_INTERVAL: Key<Duration> =
@@ -140,6 +142,16 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "The Machine that hosts the memory backend. Sessions on every other Machine\nreach it over their Machine connection, with no network path or credential\nof their own. Empty: those sessions run without memory.",
+    },
+    Field {
+        key: "projects.picker_hidden",
+        kind: Kind::Patterns {
+            max_items: 64,
+            syntax: PatternSyntax::ProjectId,
+        },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Keep matching project IDs out of default project picker lists. Use exact IDs\nor prefixes ending in a single *, for example [\"od-*\"]. Matching is case-sensitive.\nSearch and the picker toggle reveal hidden projects. Sessions and admission are unaffected.",
     },
     Field {
         key: "telemetry.frontend_performance_pilot",
@@ -217,7 +229,10 @@ Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines
     },
     Field {
         key: "accounts.antigravity_orchestrator_grants",
-        kind: Kind::Patterns { max_items: 64 },
+        kind: Kind::Patterns {
+            max_items: 64,
+            syntax: PatternSyntax::Glob,
+        },
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.54. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
@@ -763,7 +778,10 @@ pub static DEVICE_FIELDS: &[Field] = &[
     },
     Field {
         key: "file_buffers.excluded",
-        kind: Kind::Patterns { max_items: 256 },
+        kind: Kind::Patterns {
+            max_items: 256,
+            syntax: PatternSyntax::Glob,
+        },
         default: Value::Patterns(std::borrow::Cow::Borrowed(FILE_BUFFERS_EXCLUDED)),
         reload: Reload::Live,
         doc: "Files matching any glob are read and written whole and never copied to\nthis Device. A pattern without `/` matches the file name; one with `/`\nmatches the absolute target path, where `**` spans directories. Matching\nignores ASCII case. Replacing the list drops the defaults.",

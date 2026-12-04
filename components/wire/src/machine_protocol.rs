@@ -510,6 +510,9 @@ pub struct MachineSummary {
     pub fingerprint: Option<String>,
     #[serde(default)]
     pub workspaces: Vec<MachineWorkspace>,
+    /// Registered IDs concealed by default in the browser's project pickers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picker_hidden_workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

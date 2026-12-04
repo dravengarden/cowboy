@@ -28,7 +28,7 @@ test("projects use Machine and stable project IDs, independent of slash labels a
     },
   };
   const choices = projectChoices([
-    machine("hawk", "Hawk"),
+    { ...machine("hawk", "Hawk"), picker_hidden_workspaces: ["same-id", "unknown"] },
     machine("falcon", "Falcon/Remote"),
     machine("ovh", "OVH"),
   ], policies);
@@ -40,6 +40,7 @@ test("projects use Machine and stable project IDs, independent of slash labels a
   assertEquals(choices[0].label, "Hawk/columbus/cowboy");
   assertEquals(choices[0].help, "/unrelated real path");
   assertEquals(choices[0].hierarchyPath, ["Hawk", "columbus", "cowboy"]);
+  assertEquals(choices.map((p) => p.hidden), [true, false]);
   const tree = workspaceTree(choices);
   assertEquals([...tree.children.keys()], ["Hawk", "Falcon/Remote"]);
   assertEquals(

@@ -44,6 +44,7 @@ struct GrantEntry {
 }
 
 mod context_only;
+mod fable_gate;
 mod observation;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
@@ -1072,23 +1073,19 @@ async fn start(
     }) {
         return error("preset_unavailable", "not_submitted");
     }
-    if request.purpose.is_review() {
-        if let Err(refused) = review_routing::route_review(
-            state,
-            meta,
-            ledger,
-            &request,
-            &runnable,
-            &mut target,
-            (&policy.review, &account, owner_turn),
-            preset,
-        )
-        .await
-        {
-            return replay::or_refuse(state, ledger, retry, refused).await;
-        }
-    } else {
-        super::selection::admit_analysis(&request, &runnable, &mut target, preset);
+    if let Err(refused) = review_routing::route_call(
+        state,
+        meta,
+        ledger,
+        &request,
+        &runnable,
+        &mut target,
+        (&policy.review, &account, owner_turn),
+        preset,
+    )
+    .await
+    {
+        return replay::or_refuse(state, ledger, retry, refused).await;
     }
     let call_id = random_id("call");
     let child_id = state.supervisor.reserve_session_id();

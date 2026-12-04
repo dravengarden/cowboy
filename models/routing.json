@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "evidence": "2026-11-23",
-  "note": "Review and design review tiers (docs/review-routing.md). `auto` rows choose the automatic preset in order; when a tier defines `quota_ample` and the target account has fresh quota headroom relative to reset time, `quota_ample.auto` takes priority. `allow` rows bound the explicit presets a routine review may name (a high-risk review may name any reviewer preset, including Astra Max / Fable, with a concrete reason). Rows match runnable presets by family, optional exact model and optional efforts. Costs: top-level fields are paired-pilot medians on identical inputs (null when not measured); `field` holds ledger medians on mixed inputs.",
+  "note": "Review and design review tiers (docs/review-routing.md). `auto` rows choose the automatic preset in order; when a tier defines `quota_ample` and the target account has fresh quota headroom relative to reset time, `quota_ample.auto` takes priority. `allow` rows bound the explicit presets a routine review may name (a high-risk review uses Opus Max on Claude and Astra Max/Sol Max on Codex; Fable presets are strictly restricted to explicit human user requests). Rows match runnable presets by family, optional exact model and optional efforts. Costs: top-level fields are paired-pilot medians on identical inputs (null when not measured); `field` holds ledger medians on mixed inputs.",
   "providers": {
     "codex": {
       "high": {
@@ -119,6 +119,12 @@
           {
             "family": "opus",
             "efforts": [
+              "max"
+            ]
+          },
+          {
+            "family": "opus",
+            "efforts": [
               "high"
             ]
           }
@@ -135,7 +141,13 @@
         ],
         "allow": [
           {
-            "family": "opus"
+            "family": "opus",
+            "efforts": [
+              "high",
+              "medium",
+              "low",
+              "default"
+            ]
           }
         ]
       },

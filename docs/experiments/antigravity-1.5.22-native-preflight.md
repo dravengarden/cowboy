@@ -6,6 +6,8 @@ The official Linux x86-64 CLI ran with a fresh fixture home and a loopback-only 
 | --- | --- |
 | [1.5.19](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.19), Linux x86-64 | `971a4aa707fb0886d4e1df5f1f50bad7b01aa492d0b1f13df4ea7402e96dae90` |
 | [1.5.22](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22), Linux x86-64 | `20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b` |
+| [1.5.22](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22), Linux arm64 | `e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1` |
+| [1.5.22](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.22), Darwin arm64 | `41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef` |
 
 ## P1 hook failure handling
 
@@ -47,5 +49,6 @@ The paired traces are referenced by `phase2-agy-autonomous-p3-1.5.19.jsonl` and 
 ## P4 credential path and refresh
 
 - With hooks disabled, a native read observed a dummy file in the same fixture home as the Agent Provider. This establishes same-home access to the dummy file.
-- In an signed-out Linux fixture with an absent D-Bus socket, raw `agy 1.5.22 usage --json` attempted to open `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` and reported that login was required. Changing `HOME` moved the lookup. Changing `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR` together left the lookup under `HOME`. The three file-access traces are referenced by `phase2-agy-credential-path-p4.jsonl`. This is the observed signed-out file lookup. Google also documents Linux Secret Service for keyring-backed credentials. [Google CLI troubleshooting](https://antigravity.google/docs/cli/troubleshooting/#authorize-keyring-permissions)
-- **Stage 1 remains open.** The owner confirmed that a disposable account is unavailable. A signed-in canary, credential placement with a live login, and two sessions plus a usage probe through actual OAuth refresh still need evidence.
+- In a signed-out Linux fixture with an absent D-Bus socket, raw `agy 1.5.22 usage --json` attempted to open `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` and reported that login was required. Changing `HOME` moved the lookup. Changing `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_RUNTIME_DIR` together left the lookup under `HOME`. The three file-access traces are referenced by `phase2-agy-credential-path-p4.jsonl`. This is the observed signed-out file lookup. Google also documents Linux Secret Service for keyring-backed credentials. [Google CLI troubleshooting](https://antigravity.google/docs/cli/troubleshooting/#authorize-keyring-permissions)
+- The OVH Antigravity Provider `0.2.63` returned a fresh authenticated usage observation at 12:42:30 UTC on 2026-12-04 via Cowboy's normal `usage.refresh` action. This establishes that the installed Provider's signed-in usage path works. Actual token rotation was unobserved.
+- **Stage 1 remains open.** A signed-in `agy 1.5.22` canary, credential placement with a live login, and two sessions plus a usage probe through actual OAuth refresh still need evidence from a dedicated test account.

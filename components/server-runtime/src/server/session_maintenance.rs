@@ -61,26 +61,27 @@ pub fn policy(hub: &Hub, config: &crate::config::Handle, machine: &str) -> Polic
     }
 }
 
-/// A new session's first prompt waits durably for its workspace.
+/// A new session's first prompt waits durably for its workspace. Returns the
+/// id it was queued under, or `None` when there is no (non-blank) prompt.
 pub fn queue_initial_prompt(
     hub: &Hub,
     session: &str,
     prompt: Option<String>,
     cmid: String,
     caller: &crate::prompt_origin::RequestCaller,
-) {
-    if let Some(prompt) = prompt.filter(|text| !text.trim().is_empty()) {
-        let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        hub.requeue_prompt(
-            session,
-            prompt,
-            vec![],
-            Some(cmid),
-            Some(origin.clone()),
-            Some(origin),
-        );
-        wait(hub, session, "preparing the workspace");
-    }
+) -> Option<String> {
+    let prompt = prompt.filter(|text| !text.trim().is_empty())?;
+    let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+    hub.requeue_prompt(
+        session,
+        prompt,
+        vec![],
+        Some(cmid.clone()),
+        Some(origin.clone()),
+        Some(origin),
+    );
+    wait(hub, session, "preparing the workspace");
+    Some(cmid)
 }
 
 /// The reason shown while a held explicit send has lost its wait record (a

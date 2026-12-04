@@ -25,6 +25,7 @@ import {
   agyEnvironment,
   checkMirror,
   checkPolicy,
+  createRuntimeDirectory,
   directSettingsBytes,
   dropPreloadedAllocator,
   NODE_FLAGS,
@@ -35,6 +36,7 @@ import {
   runProxy,
   sweepOldLogs,
   sweepStaleRuntimeDirs,
+  unixSocketPathFits,
 } from "./launch.mjs";
 import { routingText } from "./projection.mjs";
 import { Connection } from "../../execution-connection.mjs";
@@ -968,7 +970,7 @@ test("dropPreloadedAllocator strips host jemalloc vars and agyEnvironment never 
 });
 
 test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and old legacy shims", async (t) => {
-  const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "agy-sweep-dirs-")));
+  const tmpRoot = mkdtempSync("/tmp/agy-sweep-dirs-");
   t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
   const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
   const veryOld = new Date(Date.now() - 48 * 60 * 60 * 1000);
@@ -1022,7 +1024,7 @@ test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and 
   mkdirSync(freshBin);
   writeFileSync(join(freshBin, "agy-hook"), "#!/bin/sh\n");
 
-  const removed = await sweepStaleRuntimeDirs(tmpRoot, { currentDir });
+  const removed = await sweepStaleRuntimeDirs(tmpRoot, { currentDir, platform: "linux" });
   assert.equal(removed, 2);
   assert.equal(existsSync(liveDir), true);
   assert.equal(existsSync(deadDir), false);
@@ -1031,6 +1033,79 @@ test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and 
   assert.equal(existsSync(oldBin), false);
   assert.equal(existsSync(dirtyBin), true);
   assert.equal(existsSync(freshBin), true);
+});
+
+test("Unix socket limits count UTF-8 path bytes and the terminating NUL", () => {
+  for (const name of ["owner.sock", "facade.sock"]) {
+    const tail = `/${name}`;
+    const path = `/é${"a".repeat(100 - Buffer.byteLength(tail))}${tail}`;
+    assert.equal(Buffer.byteLength(path), 103);
+    assert.equal(unixSocketPathFits(path, "darwin"), true);
+    assert.equal(unixSocketPathFits(`/a${path.slice(1)}`, "darwin"), false);
+    assert.equal(unixSocketPathFits(`/aaaa${path.slice(1)}`, "linux"), true);
+    assert.equal(unixSocketPathFits(`/aaaaa${path.slice(1)}`, "linux"), false);
+  }
+});
+
+test("Darwin places the owner and facade sockets in a short private directory", async (t) => {
+  const setup = layout(t);
+  const longTmp = join(setup.tmp, "long-tmp-".repeat(12));
+  mkdirSync(longTmp);
+  const temporary = await createRuntimeDirectory(longTmp, "darwin");
+  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  assert.match(temporary, /^\/tmp\/cb-agy-[A-Za-z0-9]{6}$/);
+  const info = lstatSync(temporary);
+  assert.equal(info.uid, process.getuid());
+  assert.equal(info.mode & 0o777, 0o700);
+
+  const owner = await openOwnerSocket(temporary);
+  t.after(() => owner.close());
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  const runtime = await prepareRuntime({
+    paths: setup.paths,
+    home: setup.home,
+    temporary,
+    credentials: setup.credentials,
+    connect: (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" }),
+    agyPid: process.pid,
+    node: process.execPath,
+  });
+  t.after(() => {
+    runtime.server.close();
+    runtime.connection.close();
+  });
+  const facadeSocket = runtime.server.address();
+  assert.equal(owner.socketPath, join(temporary, "owner.sock"));
+  assert.equal(dirname(dirname(facadeSocket)), temporary);
+  assert.equal(facadeSocket, join(dirname(facadeSocket), "facade.sock"));
+  assert.equal(unixSocketPathFits(owner.socketPath, "darwin"), true);
+  assert.equal(unixSocketPathFits(facadeSocket, "darwin"), true);
+  assert.deepEqual(readdirSync(longTmp), []);
+});
+
+test("Darwin crash cleanup removes only private directories with a dead owner", async (t) => {
+  const tmpRoot = mkdtempSync("/tmp/agy-darwin-sweep-");
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const candidates = [
+    { name: "cb-agy-DEAD01", mode: 0o700, removed: true },
+    { name: "cb-agy-OPEN02", mode: 0o755, removed: false },
+    { name: "cowboy-agy-OLD003", mode: 0o700, removed: false },
+  ];
+  for (const { name, mode } of candidates) {
+    const directory = join(tmpRoot, name);
+    mkdirSync(directory, { mode });
+    chmodSync(directory, mode);
+    const child = spawnSync(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${JSON.stringify(join(directory, "owner.sock"))}, () => process.kill(process.pid, "SIGKILL"))`,
+    ]);
+    assert.equal(child.signal, "SIGKILL");
+  }
+  assert.equal(await sweepStaleRuntimeDirs(tmpRoot, { olderThanMs: 0, platform: "darwin" }), 1);
+  for (const { name, removed } of candidates) {
+    assert.equal(existsSync(join(tmpRoot, name)), !removed);
+  }
 });
 
 test("prepareRuntime selects native cowboy-agy-relay when executable and NODE_FLAGS fallback otherwise", async (t) => {

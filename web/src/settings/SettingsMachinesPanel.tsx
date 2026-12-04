@@ -517,7 +517,26 @@ function MachineCardHeader({
             Projects
           </Typography>
           <HintTooltip
-            title={projectWorkspaces.map((workspace) => workspace.display_name).join(", ")}
+            title={
+              projectWorkspaces.length > 0 && (
+                <Stack
+                  component="span"
+                  spacing={0.5}
+                  sx={{ maxHeight: "50dvh", overflowY: "auto", overflowWrap: "anywhere" }}
+                >
+                  {projectWorkspaces.map((workspace) => (
+                    <Box component="span" key={workspace.id}>
+                      {workspace.display_name}
+                      {machine.picker_hidden_workspaces?.includes(workspace.id) && (
+                        <Typography variant="caption" component="span" display="block">
+                          Hidden from pickers
+                        </Typography>
+                      )}
+                    </Box>
+                  ))}
+                </Stack>
+              )
+            }
           >
             <Chip
               size="small"

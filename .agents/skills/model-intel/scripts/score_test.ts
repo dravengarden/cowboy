@@ -353,6 +353,10 @@ test("summary includes compact effective routing section when routing table is p
           ],
         },
       },
+      "claude-code": {
+        high: { auto: [{ family: "opus", efforts: ["max"] }] },
+        routine: { auto: [{ family: "opus", efforts: ["high"] }] },
+      },
     },
     costs: {
       "gemini-4-hydrogen:high": { field: { purpose: "analysis", median_tokens: 59522, n: 43 } },
@@ -361,6 +365,7 @@ test("summary includes compact effective routing section when routing table is p
   const text = summary(c, routing);
   assertEquals(text.includes("## Effective routing (models/routing.json 2026-11-23)"), true);
   assertEquals(text.includes("- antigravity: analysis gemini-4-hydrogen:high (~60k tok)"), true);
+  assertEquals(text.includes("- claude-code: high opus:max · review opus:high"), true);
 });
 
 test("auditRouting flags stale historical snapshots when models/field keeps more than one", () => {

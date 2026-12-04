@@ -27,11 +27,13 @@ import {
   Search,
 } from "@mui/icons-material";
 import {
+  visibleWorkspaceEntries,
   workspaceBranch,
   type WorkspaceEntry,
   workspaceTree,
 } from "./workspaceHierarchy";
 import { HintTooltip } from "./HintTooltip";
+import { hiddenProjectsToggleLabel } from "./hiddenProjectsToggleLabel";
 
 export function WorkspacePicker(
   {
@@ -65,6 +67,7 @@ export function WorkspacePicker(
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
   const [hierarchical, setHierarchical] = useState(() => {
     try {
       return localStorage.getItem(preferenceKey) !== "false";
@@ -72,17 +75,32 @@ export function WorkspacePicker(
       return true;
     }
   });
-  const root = useMemo(() => workspaceTree(entries), [entries]);
+  const visibleEntries = useMemo(
+    () => visibleWorkspaceEntries(entries, value, showHidden),
+    [entries, showHidden, value],
+  );
+  const root = useMemo(() => workspaceTree(visibleEntries), [visibleEntries]);
   const branch = workspaceBranch(root, path);
-  const selected = entries.find((entry) => entry.value === value);
-  const hasGroups = entries.some((entry) =>
+  const selected = visibleEntries.find((entry) => entry.value === value);
+  const hiddenCount = entries.filter((entry) => entry.hidden && entry.value !== value).length;
+  const hasGroups = visibleEntries.some((entry) =>
     (entry.hierarchyPath?.length ?? entry.label.split("/").length) > 1
   );
   const query = search.trim().toLocaleLowerCase();
   const grouped = hierarchical && hasGroups && !query;
-  const matches = entries.filter((entry) =>
-    `${entry.label}\n${entry.help}`.toLocaleLowerCase().includes(query)
-  );
+  const matches = query
+    ? entries.filter((entry) =>
+      (entry.value === value && entry.hidden) ||
+      `${entry.label}\n${entry.help}`.toLocaleLowerCase().includes(query)
+    )
+    : visibleEntries;
+  const pinnedSelection = grouped && selected?.hidden &&
+      !branch.entries.includes(selected) &&
+      ![...branch.children.values()].some((child) =>
+        child.entries.length === 1 && child.entries[0] === selected
+      )
+    ? selected
+    : undefined;
   const navigate = (next: string[]): void => {
     setPath(next);
     requestAnimationFrame(() => {
@@ -152,6 +170,11 @@ export function WorkspacePicker(
         >
           {rowLabel}
         </Typography>
+        {entry.hidden && (
+          <Typography variant="caption" display="block" color="text.secondary">
+            Hidden
+          </Typography>
+        )}
         {currentParent && (
           <Typography variant="caption" display="block" color="text.secondary">
             {entry.value === ""
@@ -173,7 +196,7 @@ export function WorkspacePicker(
       <TextField
         label={label}
         value={selected?.label ?? ""}
-        helperText={selected?.help ?? ""}
+        helperText={selected?.hidden ? `${selected.help} · Hidden` : selected?.help ?? ""}
         slotProps={{
           input: {
             readOnly: true,
@@ -342,60 +365,7 @@ export function WorkspacePicker(
             />
           )}
           {grouped && branch.path.length > 0 && (
-            <Breadcrumbs
-              aria-label={label === "Project"
-                ? "Project path"
-                : "Directory path"}
-              separator={
-                <ChevronRight sx={{ fontSize: glyphSize(16), color: "text.secondary" }} />
-              }
-              sx={{
-                px: 0.5,
-                bgcolor: "action.hover",
-                borderRadius: 1.5,
-                "& .MuiBreadcrumbs-separator": { mx: 0.25 },
-                "& .MuiBreadcrumbs-li": { minWidth: 0, maxWidth: "100%" },
-                "& .MuiButton-root": {
-                  minWidth: 0,
-                  minHeight: 44,
-                  px: 1,
-                  textTransform: "none",
-                  fontSize: "0.875rem",
-                  overflowWrap: "anywhere",
-                },
-              }}
-            >
-              <Button size="small" onClick={() => navigate([])}>
-                {label === "Project" ? "All projects" : "All directories"}
-              </Button>
-              {branch.path.map((part, index) =>
-                index === branch.path.length - 1
-                  ? (
-                    <Typography
-                      key={index}
-                      aria-current="location"
-                      sx={{
-                        px: 1,
-                        py: 1.25,
-                        fontSize: "0.875rem",
-                        fontWeight: 600,
-                        overflowWrap: "anywhere",
-                      }}
-                    >
-                      {part}
-                    </Typography>
-                  )
-                  : (
-                    <Button
-                      key={index}
-                      size="small"
-                      onClick={() => navigate(branch.path.slice(0, index + 1))}
-                    >
-                      {part}
-                    </Button>
-                  )
-              )}
-            </Breadcrumbs>
+            <WorkspacePickerBreadcrumbs label={label} path={branch.path} navigate={navigate} />
           )}
         </Stack>
         <MenuList
@@ -421,6 +391,7 @@ export function WorkspacePicker(
         >
           {grouped
             ? [
+              ...(pinnedSelection ? [entryRow(pinnedSelection)] : []),
               ...branch.entries.map((entry) =>
                 entryRow(entry, branch.label || entry.label, undefined, true)
               ),
@@ -474,7 +445,20 @@ export function WorkspacePicker(
               }),
             ]
             : matches.map((entry) => entryRow(entry))}
-        <ScrollEdges /></MenuList>
+          {!query && hiddenCount > 0 && (
+            <MenuItem
+              aria-expanded={showHidden}
+              onClick={() => {
+                setPath([]);
+                setShowHidden(!showHidden);
+              }}
+              sx={{ gridColumn: "1 / -1", minHeight: 44, borderRadius: 1.5 }}
+            >
+              {hiddenProjectsToggleLabel(hiddenCount, showHidden)}
+            </MenuItem>
+          )}
+          <ScrollEdges />
+        </MenuList>
         {clearable && entries.length === 0 && !query && (
           <Typography sx={{ p: 2 }} color="text.secondary">
             No directories available
@@ -490,5 +474,72 @@ export function WorkspacePicker(
           )}
       </Popover>
     </>
+  );
+}
+
+function WorkspacePickerBreadcrumbs({
+  label,
+  path,
+  navigate,
+}: {
+  label: string;
+  path: string[];
+  navigate: (path: string[]) => void;
+}): React.JSX.Element {
+  return (
+    <Breadcrumbs
+      aria-label={label === "Project"
+        ? "Project path"
+        : "Directory path"}
+      separator={
+        <ChevronRight sx={{ fontSize: glyphSize(16), color: "text.secondary" }} />
+      }
+      sx={{
+        px: 0.5,
+        bgcolor: "action.hover",
+        borderRadius: 1.5,
+        "& .MuiBreadcrumbs-separator": { mx: 0.25 },
+        "& .MuiBreadcrumbs-li": { minWidth: 0, maxWidth: "100%" },
+        "& .MuiButton-root": {
+          minWidth: 0,
+          minHeight: 44,
+          px: 1,
+          textTransform: "none",
+          fontSize: "0.875rem",
+          overflowWrap: "anywhere",
+        },
+      }}
+    >
+      <Button size="small" onClick={() => navigate([])}>
+        {label === "Project" ? "All projects" : "All directories"}
+      </Button>
+      {path.map((part, index) =>
+        index === path.length - 1
+          ? (
+            <Typography
+              key={index}
+              aria-current="location"
+              sx={{
+                px: 1,
+                py: 1.25,
+                fontSize: "0.875rem",
+                fontWeight: 600,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {part}
+            </Typography>
+          )
+          : (
+            <Button
+              key={index}
+              size="small"
+              onClick={() => navigate(path.slice(0, index + 1))}
+            >
+              {part}
+            </Button>
+          )
+      )}
+    </Breadcrumbs>
   );
 }

@@ -41,6 +41,7 @@ mod hub_config;
 pub use hub_config::config_option_accepts;
 use hub_config::reconcile_config_preferences;
 mod hub_dispatch_origin;
+pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
 pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredPromptSalvage};
 mod hub_subagents;

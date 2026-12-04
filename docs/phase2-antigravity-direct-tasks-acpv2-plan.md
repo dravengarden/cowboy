@@ -384,6 +384,7 @@ In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if a
 
 - Move BOTH `facade.sock` (`launch.mjs:583`) AND `owner.sock` + crash-cleanup discovery (`launch.mjs:390-425`) into a short private socket root (`/tmp/cb-agy-XXXXXX/`, `0700` owner check, mirroring `plugins/claude-code/runtime/launch.mjs:428`).
 - Enforce `Buffer.byteLength(socketPath) + 1 <= (process.platform === "darwin" ? 104 : 108)` with exact boundary unit tests (`103` path bytes passes, `104` path bytes fails on Darwin) and long `/var/folders/.../T/` `TMPDIR` coverage.
+- The Gate 3 socket tests ran on MacBook Air (Darwin arm64) with a long `TMPDIR`. Both socket paths stayed within the private runtime root. The boundary tests passed, and crash cleanup removed only the private directory with a confirmed dead owner.
 
 ### 4.4 Gate 4: Darwin Machine MCP Transport Parity (R1 #11)
 

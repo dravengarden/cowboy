@@ -32,6 +32,7 @@ export interface MachineSummary {
     display_name: string;
     canonical_path: string;
   }[];
+  picker_hidden_workspaces?: readonly string[];
   workspace_revision?: string | null;
   workspace_owner?: "host" | "cowboy" | null;
   components: readonly {

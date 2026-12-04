@@ -1,53 +1,53 @@
 {
   "schema_version": 1,
   "node": {
-    "version": "24.21.0",
+    "version": "24.23.0",
     "targets": {
       "linux-x86_64": {
-        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.gz",
-        "sha256": "6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff",
-        "entrypoint": "node-v24.21.0-linux-x64/bin/node"
+        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-x64.tar.gz",
+        "sha256": "87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a",
+        "entrypoint": "node-v24.23.0-linux-x64/bin/node"
       },
       "linux-aarch64": {
-        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.gz",
-        "sha256": "724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5",
-        "entrypoint": "node-v24.21.0-linux-arm64/bin/node"
+        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.gz",
+        "sha256": "bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd",
+        "entrypoint": "node-v24.23.0-linux-arm64/bin/node"
       },
       "macos-aarch64": {
-        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-darwin-arm64.tar.gz",
-        "sha256": "bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057",
-        "entrypoint": "node-v24.21.0-darwin-arm64/bin/node"
+        "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-darwin-arm64.tar.gz",
+        "sha256": "fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6",
+        "entrypoint": "node-v24.23.0-darwin-arm64/bin/node"
       }
     }
   },
   "components": {
     "nodejs": {
       "kind": "node_runtime",
-      "version": "24.21.0",
+      "version": "24.23.0",
       "probe": [
         "--version"
       ]
     },
     "anthropic-claude-code": {
       "kind": "npm_archive",
-      "version": "2.1.330",
+      "version": "2.1.333",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.330.tgz",
-          "integrity": "sha512-9Gn+V7DtJ8M1nztP9CeDVl9g3RtrepI7rOFTyPRRnZe8D6zebIHKmC7OvBauucuAP0X0k85SDN/LPVZyjsGezQ==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.333.tgz",
+          "integrity": "sha512-DX5OhLe/2KSF8RhNE+qHfgksGAT4Cn8r9dpq1PNxNcQIg/6XPoOivqOTm3qjHOp0DDJPA01S9xeqSqvD5rV7ig==",
           "entrypoint": "package/claude"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.330.tgz",
-          "integrity": "sha512-V4yanAY5EA5UpwwRPtjSfqDbNqAlUJeVn3NYZw2AgmRHjdpSsLtHAzbxRXfkAnbjwTXzE0uedjQxUY02ARPcsA==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.333.tgz",
+          "integrity": "sha512-6ybiw7R7AhNUhPQfP43Y6Q2Mk4FDSY4paqppqr7gt29C4g8N1OQVHlJXtDna55KugMOn0WDlBZ9cmtcx/oMYmw==",
           "entrypoint": "package/claude"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.330.tgz",
-          "integrity": "sha512-rgzAjrRJJsIdZXGF9CCFFbURxKuJNobRr+krV3dNmqNJWIws74rLD0CABe4+nXlx/9WwRECTrveprWB96mubqw==",
+          "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.333.tgz",
+          "integrity": "sha512-sMGTBVBBJXhUzyKtuIH5kOoUafns3PgJN8vZ++JEWqd9IGX4RnfD3yKocUMrS4un/YjeXikIZzfr5t2JruAl+Q==",
           "entrypoint": "package/claude"
         }
       }
@@ -78,24 +78,24 @@
     },
     "xai-grok": {
       "kind": "npm_brotli",
-      "version": "1.0.92",
+      "version": "1.0.100",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.92.tgz",
-          "integrity": "sha512-qwls1sZya5yZorl7QcSvICMfANANRUSnCHMLJozAGZrmwwXeuBScJEHijNF5sjrDb3o+ivO0u65vtQNeLPesCA==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.100.tgz",
+          "integrity": "sha512-ClTd5WhtpmPVEaLebxKGWZ+ChvEWYtrxerZcS0BoD2KYiZl2MWv6guseUMP4dd/KeJD8yuZZZc8hbjxrJp++bw==",
           "entrypoint": "package/bin/grok.br"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.92.tgz",
-          "integrity": "sha512-46QIUxdE7OP98cVzxEcMOZ8+aFUudQaOi/Wt7btE83xjpnHt2NbOGCNRLteAn5cAvIOJ+xF2hBpYdw8kVzB+Ug==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.100.tgz",
+          "integrity": "sha512-6kGp+1NSaoOgSW/589fhFF5CZ9cy3HlNrKNqLVpS+V67Rgiby5iMGn+9LbGnulMCX6GbzIcwmlOA+hLL2CSR5A==",
           "entrypoint": "package/bin/grok.br"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.92.tgz",
-          "integrity": "sha512-sWqlpZz9xHMOfRa66iHBDkSG6BjRrEBSqALpVaCvuQZ/s3ZeME3+1YUXi1JLfq9DY5j0po6Yi34cf9791yqygg==",
+          "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.100.tgz",
+          "integrity": "sha512-alZBh2O6f1GyOlb3zSDJWAI/QvnBEShy2x/ronMlXUOvHMctw/U94vX1DSwtq5gk6bOoCY44ob9jhQ5vJHs1tg==",
           "entrypoint": "package/bin/grok.br"
         }
       }
@@ -123,11 +123,12 @@
     },
     "deepseek-harness": {
       "kind": "node_npm",
-      "version": "0.2.2-rc.1",
+      "version": "0.2.2-rc.5",
       "package_dir": "packages/deepseek-harness",
       "script": "node_modules/@deepseek-ai/dsh/lib/bin.js",
       "launcher": "packages/deepseek-harness/launch.mjs",
       "include_optional": true,
+      "exclude_source_maps": true,
       "probe": [
         "--version"
       ],
@@ -162,16 +163,28 @@
     },
     "google-antigravity-cli": {
       "kind": "vendor_archive",
-      "version": "1.5.20",
-      "release": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/",
+      "version": "1.5.22",
+      "release": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/",
       "probe": [
         "--version"
       ],
       "targets": {
+        "linux-aarch64": {
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_linux_arm64.tar.gz",
+          "sha512": "c42f8dbf045f4041634155bcc42ad8297cbe34bf6c3e08da87cb31d9b857556496dc6bb06c57ada81e6010457c750008bacd7a4d6d599b3c951870681a857f2b",
+          "sha256": "e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1",
+          "entrypoint": "antigravity"
+        },
         "linux-x86_64": {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz",
-          "sha512": "18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c",
-          "sha256": "7a29d559fed896471a846e067023eee84e4bed60654f1dd0c9e00f70671565eb",
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_linux_x64.tar.gz",
+          "sha512": "eeaee801572073a8fa8c1b9faaac62fd2d7e9b76e8b9bd27d5f14707cfa5c64ee8661e08e57ebba8a25efe0714c5fe9d029a29e0412c352eb6714c9699d1fb35",
+          "sha256": "20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b",
+          "entrypoint": "antigravity"
+        },
+        "macos-aarch64": {
+          "url": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/agy_cli_mac_arm64.tar.gz",
+          "sha512": "0c48778d90b3e30b90d037e5049b359f4b74c90b63bf080d68f3362808a948aaf09e5476ad114b962c0135a5a6c91a1490228266bf406d5b5d3d0aee423e2f80",
+          "sha256": "41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef",
           "entrypoint": "antigravity"
         }
       }
@@ -190,7 +203,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.49",
+      "version": "1.0.50",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -231,7 +244,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:8530ec6923e9331a75d2b5bc5e86df27d5b76d728edf577814ae38a7adf7129d",
+      "integrity": "sha256:fdc64c0963857d7698259d27d4147f76d5598cc1f67a947b764bc681ced13d14",
       "bundle_node": false
     }
   }

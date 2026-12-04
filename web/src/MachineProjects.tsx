@@ -250,41 +250,18 @@ export function MachineProjects(
         place. Names can contain / for grouping.
       </Typography>
       {(registry?.projects ?? machine.workspaces).map((project) => (
-        <Stack
+        <MachineProjectRow
           key={project.id}
-          direction="row"
-          alignItems="center"
-          spacing={0.5}
-        >
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="body2">{project.display_name}</Typography>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ overflowWrap: "anywhere" }}
-            >
-              {project.canonical_path}
-            </Typography>
-          </Box>
-          <Button
-            size="small"
-            disabled={busy || !registry}
-            onClick={() => {
-              setEditing(project.id);
-              setName(project.display_name);
-              setPath(project.canonical_path);
-            }}
-          >
-            Rename
-          </Button>
-          <Button
-            size="small"
-            disabled={busy || !registry}
-            onClick={() => setRemoving(project)}
-          >
-            Remove
-          </Button>
-        </Stack>
+          project={project}
+          hidden={machine.picker_hidden_workspaces?.includes(project.id) ?? false}
+          disabled={busy || !registry}
+          onRename={() => {
+            setEditing(project.id);
+            setName(project.display_name);
+            setPath(project.canonical_path);
+          }}
+          onRemove={() => setRemoving(project)}
+        />
       ))}
       {registry && (
         <>
@@ -411,6 +388,50 @@ export function MachineProjects(
           kept.
         </Typography>
       </ConfirmSheet>
+    </Stack>
+  );
+}
+
+function MachineProjectRow({
+  project,
+  hidden,
+  disabled,
+  onRename,
+  onRemove,
+}: {
+  project: Project;
+  hidden: boolean;
+  disabled: boolean;
+  onRename: () => void;
+  onRemove: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={0.5}
+    >
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography variant="body2">{project.display_name}</Typography>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ overflowWrap: "anywhere" }}
+        >
+          {project.canonical_path}
+        </Typography>
+        {hidden && (
+          <Typography variant="caption" display="block" color="text.secondary">
+            Hidden from pickers
+          </Typography>
+        )}
+      </Box>
+      <Button size="small" disabled={disabled} onClick={onRename}>
+        Rename
+      </Button>
+      <Button size="small" disabled={disabled} onClick={onRemove}>
+        Remove
+      </Button>
     </Stack>
   );
 }

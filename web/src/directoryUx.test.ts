@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import { directoryProjectRows, directoryProjects } from "./directoryProjects";
+import { directoryProjectRows, directoryProjects, findDirectoryProject } from "./directoryProjects";
 import { deleteSelectedSessions, directorySessions } from "./directorySessions";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import type { SessionFoldersValue } from "./sessionFolders";
@@ -57,6 +57,74 @@ test("project ancestry follows registered paths, not slash labels or path-prefix
     ["child"],
   );
   assertEquals(directoryProjects([machine], "missing"), []);
+});
+
+test("hidden rows remain searchable and selected, and visible descendants stay reachable", () => {
+  const machine = {
+    id: "hawk",
+    display_name: "Hawk",
+    local: true,
+    connected: true,
+    picker_hidden_workspaces: ["parent", "leaf", "unknown"],
+    workspaces: [
+      { id: "root", display_name: "Root", canonical_path: "/work" },
+      { id: "parent", display_name: "Root/Hidden parent", canonical_path: "/work/parent" },
+      {
+        id: "child",
+        display_name: "Root/Hidden parent/Child",
+        canonical_path: "/work/parent/child",
+      },
+      {
+        id: "leaf",
+        display_name: "Root/Hidden parent/Child/Integration",
+        canonical_path: "/work/parent/child/leaf",
+      },
+    ],
+  } as MachineSummary;
+  const projects = directoryProjects([machine]);
+  const rowShape = (rows: ReturnType<typeof directoryProjectRows>) =>
+    rows.map(({ project, depth, branch }) => [project.value, depth, branch]);
+  const expanded = new Set(["root", "parent", "child"]);
+  assertEquals(projects.length, 4);
+  assertEquals(projects.find((p) => p.value === "child")?.parent, "parent");
+  assertEquals(rowShape(directoryProjectRows(projects, expanded, "")), [
+    ["root", 0, true],
+    ["child", 1, false],
+  ]);
+  const search = directoryProjectRows(projects, expanded, "integration");
+  assertEquals(rowShape(search), [["leaf", 0, false]]);
+  assertEquals(search[0]?.project.hidden, true);
+  const selected = directoryProjectRows(projects, new Set(), "", "leaf");
+  assertEquals(rowShape(selected), [
+    ["leaf", 0, false],
+    ["root", 0, true],
+  ]);
+  assertEquals(rowShape(directoryProjectRows(projects, expanded, "", undefined, true)), [
+    ["root", 0, true],
+    ["parent", 1, true],
+    ["child", 2, true],
+    ["leaf", 3, false],
+  ]);
+});
+
+test("legacy folder defaults resolve IDs and exact raw names containing the detail separator", () => {
+  const machine = {
+    id: "hawk",
+    display_name: "Hawk",
+    local: true,
+    connected: true,
+    picker_hidden_workspaces: ["private"],
+    workspaces: [
+      { id: "home", display_name: "Top", canonical_path: "/work" },
+      { id: "private", display_name: "Client · Private", canonical_path: "/work/private" },
+      { id: "other", display_name: "private", canonical_path: "/other" },
+    ],
+  } as MachineSummary;
+  const projects = directoryProjects([machine]);
+  assertEquals(findDirectoryProject(projects, "Client"), undefined);
+  assertEquals(findDirectoryProject(projects, "Client · Private")?.value, "private");
+  assertEquals(findDirectoryProject(projects, "private")?.value, "private");
+  assertEquals(findDirectoryProject(projects, "Client · Private")?.hidden, true);
 });
 
 test("batch selection respects explicit Global placement, project filing and subtree boundaries", () => {

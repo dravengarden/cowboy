@@ -253,8 +253,39 @@ prompt that left the queue without reaching the worker, and a deleted peer each
 produce their own notice. Before delivery the Controller rechecks that the
 sender exists, is not closing and still has the owner that asked.
 
+Blocks steered into a running turn (`current_turn` delivery, echoed with
+`_meta.cowboyDelivery = "current_turn"`) belong to that turn and never end a
+watch; only a later prompt's echo before any `TurnEnd` marks the watched turn
+interrupted, matching the durable notice turn-boundary predicate.
+
+`sessions.create` accepts the same option for the session's first prompt:
+`{body:{…, initial_prompt}, notify:true}` (an `initial_prompt` is required,
+otherwise `notify_requires_initial_prompt`). The receipt adds `notify`,
+`target` (the created session) and `prompt`: the exact id the creation
+handler gave the first prompt, which `POST /api/sessions` now returns as
+`initial_prompt_id` (`execution-initial:<id>` on the execution path,
+`initial:<id>` on the same-Machine and local paths). The same notice follows
+when that first turn ends. A session that stays crashed for a minute with the
+watched prompt still queued (for example after a failed workspace preparation,
+which keeps the prompt for manual recovery) produces the "stopped before
+finishing" notice instead of holding the watch. This is how a planner hands a
+brief to another Provider's session and is woken when it answers.
+
+While a watched turn runs, the watch queues at most three advisory
+`[Cowboy] Reminder` prompts into the sender (ids
+`session-notice:<target>:<prompt>:r<n>`): once for each tool approval or
+in-session question for the human that has been pending for 2 minutes since the
+watch first saw its request id (only the human can answer either, in that
+session), and once when the busy turn has shown no activity for 30 minutes of
+unheld time (a pause, a resource wait or a pending approval or question stops
+that clock). A reminder still queued in the sender when its requests are
+answered, the turn shows activity again, or the watch ends is withdrawn, so a
+stale reminder never starts a turn. A reminder never ends the watch; the
+completion notice still follows.
+
 The watch polls Hub state every 2 s for at most 24 h and is Controller-process
-state. A restart loses it; replaying the same operation afterwards reports
+state. A restart loses it; replaying the same operation, or reading its
+receipt (`cowboy_receipt`, `operations.receipt`), afterwards reports
 `notify:"lost"` with a wait command instead of promising a notice.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
 `queued`, `running`, `finished` (with `stop_reason` and `reply_tail`),

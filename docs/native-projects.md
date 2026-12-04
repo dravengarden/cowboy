@@ -63,6 +63,20 @@ Git projects retain fetched-default-branch worktrees; unavailable configured
 remotes fail closed. Non-Git directories retain the existing shared-in-place
 behavior, explicitly described in the picker and registration UI.
 
+### Projects in pickers
+
+Use the Service's [project picker visibility setting](configuration.md#project-picker-visibility)
+to hide matching project IDs from the default Web picker lists. Search for the
+project or choose **Show N hidden projects** at the bottom of the picker.
+Revealed projects carry a **Hidden** label. A selected hidden project stays
+visible, and explicit device defaults and folder settings can still use it.
+
+Settings → Machines still lists hidden projects and marks them **Hidden from
+pickers**. Existing sessions keep their project and worktree bindings.
+Registration, programmatic session creation, admission, and execution all
+use the full inventory. Mobile Code context lists hidden projects when they
+have sessions or are the current project.
+
 ## Runtime policy
 
 Cowboy Service persists `<data-dir>/project-placement.json`. Each enrolled

@@ -198,6 +198,58 @@ test("same-name projects retain distinct identities and exact session ownership"
   assertEquals(new Set(projects.map((project) => project.key)).size, 2);
 });
 
+test("mobile Code context preserves hidden projects with sessions or an explicit current identity", () => {
+  const hiddenIds = ["one", "two"];
+  const ids = (projects: ReturnType<typeof buildReviewContextProjects>) =>
+    projects.map((project) => project.registeredWorkspace?.id);
+  assertEquals(ids(buildReviewContextProjects([], "hawk", registered, "hawk", { hiddenIds })), []);
+  assertEquals(
+    ids(
+      buildReviewContextProjects([], "hawk", registered, "hawk", {
+        hiddenIds,
+        currentWorkspaceId: "two",
+      }),
+    ),
+    ["two"],
+  );
+  assertEquals(
+    ids(
+      buildReviewContextProjects([], "hawk", registered, "hawk", {
+        hiddenIds,
+        selectedProjectKey: "hawk\u0000one",
+      }),
+    ),
+    ["one"],
+  );
+  const existing = { ...session("existing", "/tasks/existing", "App"), workspace_id: "one" };
+  const projects = buildReviewContextProjects([existing], "hawk", registered, "hawk", {
+    hiddenIds,
+  });
+  assertEquals(ids(projects), ["one"]);
+  assertEquals(projects[0]!.sessions, [existing]);
+  assertEquals(registeredReviewWorkspace(existing, registered)?.id, "one");
+});
+
+test("a preparing session keeps its hidden project on the files Machine without opening a worktree", () => {
+  const preparing = {
+    ...session("preparing", "/runtime/session", "App", "ovh"),
+    workspace_id: "one",
+    execution_binding: {
+      schema: 1,
+      phase: "preparing",
+      runtime: { machine_id: "ovh", cwd: "/runtime/session" },
+      machine_id: "hawk",
+    },
+  } satisfies SessionMeta;
+  const options = { hiddenIds: ["one", "two"] };
+  const projects = buildReviewContextProjects([preparing], "hawk", registered, "hawk", options);
+  assertEquals(projects.map((project) => project.registeredWorkspace?.id), ["one"]);
+  assertEquals(projects[0]?.sessions, []);
+  assertEquals(projects[0]?.worktrees, []);
+  assertEquals(registeredReviewWorkspace(preparing, registered), undefined);
+  assertEquals(buildReviewContextProjects([preparing], "ovh", registered, "hawk", options), []);
+});
+
 test("a display name or nearby path cannot silently redirect review", () => {
   const current = {
     ...session("unknown", "/caller/checkout", "App"),

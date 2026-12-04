@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 mod rounds;
 mod routing;
 
-pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and live quota and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode. You may explicitly name preset:'astra-max' with risk:'high' + reason when warranted (Fable is explicit-only with risk:'high' + reason). Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
+pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and live quota and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus High; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode, or explicitly name preset:'astra-max' with risk:'high' + reason when warranted. On Claude risk:'high', automatic routing uses Opus Max (opus-max; fallback opus-high). NEVER call Fable (fable-max / fable-high) unless the human user explicitly requested Fable — Cowboy refuses unrequested Fable calls with fable_explicit_user_request_required across review, design_review, and analysis; use opus-max (or omit preset) for high-risk Claude reviews instead. Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
 
 pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
     !(provider == "antigravity"
@@ -714,6 +714,27 @@ mod tests {
         assert_eq!(
             review_preset(&high, &all, Some("sonnet-high")),
             Err("review_model_not_allowed")
+        );
+        // When opus-max is present, high risk routes automatically to opus-max
+        // while routine stays on opus-high and refuses opus-max.
+        let claude_with_max = json!([
+            {"id":"fable-max","values":{"model":"claude-fable-5-2[1m]","effort":"max"}},
+            {"id":"opus-max","values":{"model":"opus","effort":"max"}},
+            {"id":"opus-high","values":{"model":"opus","effort":"high"}},
+            {"id":"opus-default","values":{"model":"opus","effort":"default"}}
+        ]);
+        let routine_with_max = candidates(&claude_with_max, "claude-code", &preference, false);
+        let all_with_max = reviewers(&claude_with_max, "claude-code", &preference);
+        assert_eq!(ids(routine_with_max.clone()), ["opus-high", "opus-default"]);
+        assert_eq!(
+            review_preset(&routine_with_max, &all_with_max, Some("opus-max")),
+            Err("preset_outside_tier")
+        );
+        let high_with_max = candidates(&claude_with_max, "claude-code", &preference, true);
+        assert_eq!(ids(high_with_max.clone())[0], "opus-max");
+        assert_eq!(
+            review_preset(&high_with_max, &all_with_max, None).unwrap(),
+            "opus-max"
         );
         assert_eq!(review_preset(&[], &[], None), Err("preset_unavailable"));
         // Family lists still filter: Fable only, or Opus only.
