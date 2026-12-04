@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.105",
+  "version": "3.20.106",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -69,6 +69,16 @@
       "values": {
         "model": "sonnet",
         "effort": "medium"
+      }
+    },
+    {
+      "id": "opus-max",
+      "name": "Opus \u00b7 Max",
+      "detail": "Opus 5.5 (1M context) \u00b7 Max effort",
+      "is_default": false,
+      "values": {
+        "model": "opus",
+        "effort": "max"
       }
     },
     {

@@ -111,8 +111,8 @@ export function ReviewPreferenceRows(
         return (
           <Row key={key} label={`${name} review cost`}
             description={family === "gpt"
-              ? "Balanced: routine and high-risk reviews use Sol Max; Astra Max only when named. Economy: routine reviews start at Medium."
-              : "Balanced: reviews use Opus; Fable only when a high-risk review names it. Economy: routine reviews use Opus default."}>
+              ? "Balanced: routine uses Sol Max; high-risk uses Astra Max when quota is ample (else Sol Max). Economy: routine reviews start at Medium."
+              : "Balanced: routine uses Opus High; high-risk uses Opus Max. Fable only when explicitly requested by the user. Economy: routine uses Opus default."}>
             <Select size="small" value={review[key] ?? "max"} disabled={disabled}
               inputProps={{ "aria-label": `${name} review cost` }}
               onChange={(event) => onChange({ ...review, [key]: event.target.value as ReviewEffort })}>

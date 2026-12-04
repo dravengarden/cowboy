@@ -557,11 +557,17 @@ behavior until a person opts a kind into `standard`.
 
 Since 2026-11-21 the routing table in [`review-routing.md`](review-routing.md)
 supersedes the effort ordering above for Providers and generations it covers:
-`high` gets the strongest reviewer, routine gets the routine tier and refuses a
-stronger explicit preset (`preset_outside_tier`), `high` needs a caller-written
-reason (`risk_reason_required`), and `standard` selects the economy tier. The
-family lists still filter eligibility. Capabilities add `review_routing` with
-each tier's automatic preset and measured cost.
+`high` gets the high-risk reviewer (`opus-max` on Claude, falling back to
+`opus-high` on older plugin generations; `astra-max`/`sol-6-2-max` by quota
+pace on Codex), routine gets the routine tier (`opus-high` / `sol-6-2-max`) and
+refuses a stronger explicit preset (`preset_outside_tier`), `high` needs a
+caller-written reason (`risk_reason_required`), and `standard` selects the
+economy tier. Since 2026-12-04, Fable presets (`fable-max` / `fable-high`) are
+strictly restricted to explicit human user requests (or owner-configured
+Fable-first Tools preferences) and are otherwise refused with
+`fable_explicit_user_request_required` across reviews, design reviews, and
+analyses. The family lists still filter eligibility. Capabilities add
+`review_routing` with each tier's automatic preset and measured cost.
 
 Capabilities exposes effective `review_preferences` and each Provider's ordered
 signed preset IDs in `review_candidates` in routine order (metadata stays in

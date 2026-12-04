@@ -97,8 +97,49 @@ pub(super) fn review_fields(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // The admission inputs of one managed call.
+pub(super) async fn route_call(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    request: &Request,
+    runnable: &Value,
+    target: &mut agent_tools::CallTarget,
+    (preference, account, owner_turn): (&agent_tools::ReviewPreferences, &ProviderAccountId, i64),
+    preset: Option<&str>,
+) -> Result<(), Value> {
+    if request.purpose.is_review() {
+        return route_review(
+            state,
+            meta,
+            ledger,
+            request,
+            runnable,
+            target,
+            (preference, account, owner_turn),
+            preset,
+        )
+        .await;
+    }
+    if let Some(explicit) = preset {
+        super::fable_gate::admit_analysis_fable(
+            state,
+            meta,
+            preference,
+            owner_turn,
+            request,
+            runnable,
+            &target.agent,
+            explicit,
+        )
+        .await?;
+    }
+    selection::admit_analysis(request, runnable, target, preset);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)] // The admission inputs of one review.
-pub(super) async fn route_review(
+async fn route_review(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     ledger: &Ledger,
@@ -140,6 +181,21 @@ pub(super) async fn route_review(
         else {
             return Err(error("capacity", "not_submitted"));
         };
+        if let Some(child_preset) = previous.preset.as_deref() {
+            super::fable_gate::admit_review_fable(
+                state,
+                meta,
+                preference,
+                owner_turn,
+                request,
+                runnable,
+                &target.agent,
+                caller.0,
+                child_preset,
+                true,
+            )
+            .await?;
+        }
         return selection::admit_continuation(
             request,
             runnable,
@@ -160,9 +216,24 @@ pub(super) async fn route_review(
         return Err(error("capacity", "not_submitted"));
     };
     selection::check_fresh_rounds(request, &target.agent, caller.0, preset, counts)?;
+    if let Some(explicit) = preset {
+        super::fable_gate::admit_review_fable(
+            state,
+            meta,
+            preference,
+            owner_turn,
+            request,
+            runnable,
+            &target.agent,
+            caller.0,
+            explicit,
+            false,
+        )
+        .await?;
+    }
     let q_snap = account_quota(state, meta, account).await;
     let q_ref = q_snap.as_ref().map(|(q, now)| (q, *now));
-    target.preset = Some(selection::admit(
+    let chosen = selection::admit(
         request,
         runnable,
         &target.agent,
@@ -170,7 +241,23 @@ pub(super) async fn route_review(
         preset,
         caller,
         q_ref,
-    )?);
+    )?;
+    if preset.is_none() {
+        super::fable_gate::admit_review_fable(
+            state,
+            meta,
+            preference,
+            owner_turn,
+            request,
+            runnable,
+            &target.agent,
+            caller.0,
+            &chosen,
+            false,
+        )
+        .await?;
+    }
+    target.preset = Some(chosen);
     target.options = None;
     Ok(())
 }

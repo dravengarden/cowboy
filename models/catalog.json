@@ -14,7 +14,7 @@
     "normalized_capability_rows": 118,
     "excluded_after_snapshot": 0,
     "methodology": "sha256:1a7de7d9cd0a1c404047d76b6a593960df7c2a8ec2cb733b81766a0613f3d9a3",
-    "targets": "sha256:e9ffcbed4cde117ea1b5e094d103b5b81a071214f343b9db6703ea5f74df2dc8"
+    "targets": "sha256:f3d65554186bd3536bec4e6447301419b7bd8b457b16f30178b03e24851dc232"
   },
   "bindings": [
     {
@@ -78,6 +78,15 @@
       "values": {
         "effort": "high",
         "model": "claude-fable-5-2[1m]"
+      }
+    },
+    {
+      "id": "claude-opus-5-5:max",
+      "provider": "claude-code",
+      "preset": "opus-max",
+      "values": {
+        "effort": "max",
+        "model": "opus"
       }
     },
     {
@@ -582,6 +591,59 @@
         }
       },
       "cost_groups": {
+        "usd_per_task": 2
+      }
+    },
+    {
+      "id": "claude-opus-5-5:max",
+      "vendor": "anthropic",
+      "model": "claude-opus-5-5",
+      "effort": "max",
+      "released": "2026-09-22",
+      "provider": "claude-code",
+      "preset": "opus-max",
+      "values": {
+        "model": "opus",
+        "effort": "max"
+      },
+      "executable": true,
+      "provisional": false,
+      "tasks": {
+        "agentic_coding": {
+          "status": "scored",
+          "mean": 0.633,
+          "uncertainty": 0.053,
+          "lineages": 3,
+          "max_age_days": 5,
+          "confidence": "high"
+        },
+        "code_review": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "reasoning": {
+          "status": "scored",
+          "mean": 0.777,
+          "uncertainty": 0.077,
+          "lineages": 3,
+          "max_age_days": 5,
+          "confidence": "high"
+        },
+        "long_context": {
+          "status": "insufficient",
+          "lineages": 1
+        },
+        "tool_use": {
+          "status": "insufficient",
+          "lineages": 0
+        },
+        "writing": {
+          "status": "insufficient",
+          "lineages": 0
+        }
+      },
+      "cost_groups": {
+        "tokens_per_task": 1,
         "usd_per_task": 2
       }
     },
@@ -1182,53 +1244,6 @@
         }
       },
       "cost_groups": {}
-    },
-    {
-      "id": "claude-opus-5-5:max",
-      "vendor": "anthropic",
-      "model": "claude-opus-5-5",
-      "effort": "max",
-      "released": "2026-09-22",
-      "executable": false,
-      "provisional": false,
-      "tasks": {
-        "agentic_coding": {
-          "status": "scored",
-          "mean": 0.633,
-          "uncertainty": 0.053,
-          "lineages": 3,
-          "max_age_days": 5,
-          "confidence": "high"
-        },
-        "code_review": {
-          "status": "insufficient",
-          "lineages": 0
-        },
-        "reasoning": {
-          "status": "scored",
-          "mean": 0.777,
-          "uncertainty": 0.077,
-          "lineages": 3,
-          "max_age_days": 5,
-          "confidence": "high"
-        },
-        "long_context": {
-          "status": "insufficient",
-          "lineages": 1
-        },
-        "tool_use": {
-          "status": "insufficient",
-          "lineages": 0
-        },
-        "writing": {
-          "status": "insufficient",
-          "lineages": 0
-        }
-      },
-      "cost_groups": {
-        "tokens_per_task": 1,
-        "usd_per_task": 2
-      }
     },
     {
       "id": "claude-opus-5-5:xhigh",
@@ -1881,8 +1896,12 @@
           "reasoning"
         ],
         "notes": [
-          "only fable-max is rankable; tiers need two candidates"
-        ]
+          "insufficient task coverage, not ranked: fable-high, opus-default, opus-high, sonnet-medium, sonnet-xhigh"
+        ],
+        "flagship": "fable-max",
+        "strong": "opus-max",
+        "workhorse": "opus-max",
+        "value": "opus-max"
       }
     },
     "claude-deepseek": {

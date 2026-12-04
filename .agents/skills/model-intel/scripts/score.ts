@@ -632,10 +632,19 @@ export function summary(c: Catalog, routing?: RoutingTable): string {
           `high (ample quota) ${formatRoutingChoice(tiersByLevel.high.quota_ample.auto[0], routing.costs, "review")}`,
         );
       }
-      if (tiersByLevel.routine?.auto[0]) {
-        parts.push(
-          `review ${formatRoutingChoice(tiersByLevel.routine.auto[0], routing.costs, "review")}`,
-        );
+      const highAuto = tiersByLevel.high?.auto[0];
+      const routineAuto = tiersByLevel.routine?.auto[0];
+      if (
+        highAuto &&
+        (!routineAuto ||
+          highAuto.family !== routineAuto.family ||
+          highAuto.model !== routineAuto.model ||
+          (highAuto.efforts ?? []).join("/") !== (routineAuto.efforts ?? []).join("/"))
+      ) {
+        parts.push(`high ${formatRoutingChoice(highAuto, routing.costs, "review")}`);
+      }
+      if (routineAuto) {
+        parts.push(`review ${formatRoutingChoice(routineAuto, routing.costs, "review")}`);
       }
       if (tiersByLevel.economy?.auto[0]) {
         parts.push(

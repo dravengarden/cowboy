@@ -176,11 +176,20 @@ today's family/effort order. For a fresh review:
   and `sol-max` when conserving (`quota_mode` in `providers[].review_routing`).
   Routine reviews never use quota to escalate: they stay on Sol Max and refuse
   `astra-max` (`preset_outside_tier`).
-- Agents may also self-assess and explicitly name `astra-max` with
-  `risk: "high"` and a concrete `reason` when an important change warrants the
-  strongest reviewer (for example areas listed in the review root's `AGENTS.md`
-  Review risk section). `fable-max` remains explicit-only with `risk: "high"`
-  and a concrete `reason` due to its higher cost.
+- On `risk: "high"` for Claude (since 2026-12-04), automatic routing selects
+  **`opus-max`** (Opus 5.5 max effort, falling back to `opus-high` on older
+  plugin generations); routine Claude reviews stay on `opus-high` and refuse
+  `opus-max` (`preset_outside_tier`).
+- Agents may self-assess and explicitly name `astra-max` with `risk: "high"`
+  and a concrete `reason` when an important change warrants the strongest Codex
+  reviewer (for example areas listed in the review root's `AGENTS.md` Review
+  risk section). **Fable presets (`fable-max` / `fable-high`) are strictly
+  restricted to explicit human user requests** (or owner-configured Fable-first
+  Tools preferences): the Controller checks the parent session's authoritative
+  human prompts (`DeliveryOrigin::Owner`, stripping `<system-reminder>` and
+  `<cowboy_memory_context>` wrappers and honoring local negations) and refuses
+  unrequested Fable calls with `fable_explicit_user_request_required` across
+  `review`, `design_review`, and `analysis` (fresh and continuation).
 
 The chosen preset is already recorded on the call; generation binding, claim,
 recovery and reuse (`review-generation-binding.md`) are unchanged.

@@ -81,6 +81,16 @@ preset = "fable-high"
 values = { model = "claude-fable-5-2[1m]", effort = "high" }
 
 [[targets]]
+id = "claude-opus-5-5:max"
+vendor = "anthropic"
+model = "claude-opus-5-5"
+effort = "max"
+released = "2026-09-22"
+provider = "claude-code"
+preset = "opus-max"
+values = { model = "opus", effort = "max" }
+
+[[targets]]
 id = "claude-opus-5-5:high"
 vendor = "anthropic"
 model = "claude-opus-5-5"
@@ -218,13 +228,6 @@ values = { reasoning_effort = "high", permission_mode = "always-approve" }
 
 # ---- Market-research-only targets (never recommended) ----
 
-
-[[targets]]
-id = "claude-opus-5-5:max"
-vendor = "anthropic"
-model = "claude-opus-5-5"
-effort = "max"
-released = "2026-09-22"
 
 [[targets]]
 id = "claude-opus-5-5:xhigh"
