@@ -432,6 +432,7 @@ async fn watch_prompt(
                 Observed::of(&info.meta, approvals, questions, idle)
             })
             .unwrap_or_default();
+        cache_metrics_api::heartbeat::peer_progress(state, &watch.record, &progress);
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind, ids)) => {
@@ -502,6 +503,7 @@ async fn send_advisory(
     if deliverable_title(&state.hub, &watch.record).is_none() {
         return Ok(None);
     }
+    cache_metrics_api::heartbeat::reminder(state, &watch.record, &cmid);
     let admitted = state
         .hub
         .submit_peer_notice(&watch.record.sender, &key, text);

@@ -403,3 +403,53 @@ heartbeat until every gate below holds for a Provider and account.
 - Classification requires positive read coverage of the expected shared
   prefix, uses correlated attempt records, and stops paid sends on missing or
   ambiguous evidence.
+
+### Phase A implementation evidence
+
+The Controller retains `request_observed`, `wake_classified`, `shadow_chain`
+and `ttl_observation` for 30 days on both stores. The turn and notice hooks
+queue telemetry only. Completion and reminder handoffs preserve the
+delegation evidence available before the watch retires. Claude attempt events
+reuse the worker's existing OTLP projection. Aggregate-only turns and gaps in
+the attempt feed remain unknown for first-request classification and retention.
+
+Wake classification uses the prior request's cacheable prefix and the first
+correlated request's read and write counts. Partial coverage is ambiguous.
+Shadow estimates run after the real wake and use observed progress near each
+scheduled time, with a two-minute activity threshold for running targets and
+30-second sampling. Missing due-time progress leaves the chain estimate
+unknown. The accounting uses section 2a's base-input token equivalents for
+the cache read and avoided cache rewrite. It excludes new input and output
+overhead and is an estimate of the measured wait episode. Reported retention
+bounds exclude pairs with a known invalidation. The launch signature and
+worker-local date are partial signals for rendered-prefix changes.
+
+#### Spike result
+
+**No verified equivalent-prefix single-attempt refresh.** The disposable
+Claude Code 2.1.333 CLI fixture used a scripted loopback Messages API and
+tested a resumed print with session persistence off, built-in tools disabled,
+all hooks disabled, auto-compaction disabled and maximum retries set to zero.
+The successful resume made one Messages attempt, retained the original user
+message, left transcript hashes unchanged and skipped the planted prompt
+hook. The overload test made one attempt and exited with an error.
+
+The two rendered system arrays matched in this fixture. The baseline had 25
+tool definitions and the restricted candidate had zero, so the requests had
+different cache prefixes. A second resume preserved both arrays and enforced
+a one-turn limit. Its first response executed the fixture Bash tool before
+Claude stopped, even though only one Messages attempt occurred. The fixture
+compared actual Messages bodies. The
+runtime's structural launch signature cannot substitute for that comparison.
+Phase B requires a native, content-preserving preflight or Provider-supported
+refresh primitive with access to the complete rendered cache prefix and a
+hard single-attempt transport with tool, hook, compaction and transcript side
+effects disabled.
+
+The stdio MCP tool completed after 76.03 seconds on the default path. With
+`MCP_TOOL_TIMEOUT=2000`, the same tool timed out after 2.02 seconds. This
+establishes a default lower bound of 76 seconds for the pinned native CLI.
+The exact default ceiling was unmeasured.
+
+Reproduce with `nix develop -c python3 tools/planner_heartbeat_probe.py
+--claude /absolute/path/to/the/pinned/claude`.

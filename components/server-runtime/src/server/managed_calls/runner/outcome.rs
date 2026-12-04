@@ -116,6 +116,7 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
         }
         return;
     }
+    crate::server::cache_metrics_api::heartbeat::call_notice(hub, parent, &cmid);
     hub.submit_call_notice(parent, &record.call_id, super::call_notice(record));
 }
 

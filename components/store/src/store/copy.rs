@@ -105,6 +105,7 @@ const TABLES: &[&str] = &[
     "session_turn_completions",
     "session_duplicate_receipts",
     "turn_cache_facts",
+    "session_cache_events",
     "turn_cache_backfill_state",
     "transcript_anchors",
     "subagent_events",
