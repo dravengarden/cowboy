@@ -71,6 +71,17 @@ other account and to the rest of the host.
    file access (different owner, mode 0700).
 3. Even if an Antigravity hook fails, the model cannot read its own account's
    OAuth token through `agy`'s tools (two independent denial layers).
+   On 2026-12-03 the owner approved an exception for interactive
+   `direct-native` sessions on Hawk, Falcon, and MacBook Air. These sessions
+   may run native tools inside their own account's credential boundary, as
+   native Codex and Claude do on personal development Machines. This
+   exception applies only to the session's own credential
+   access. Enforce cross-account isolation for all roles. OVH
+   `split-execution`, every `managed-read-only` session, and every read-only
+   subagent require own-token isolation even with hooks disabled, with full
+   [R3-3 confinement](#revision-4-amendments) on Linux and verified OS
+   confinement on Darwin. See [Phase 2.2A](phase2-antigravity-direct-tasks-acpv2-plan.md#30-required-pre-implementation-owner-trust-boundary-decision-r3-2)
+   for the admission and canary gates.
 4. Every Antigravity network connection, including login and logout, is IPv4.
 5. No credential leaves OVH; Cowboy never reads it.
 

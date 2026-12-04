@@ -11,9 +11,9 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 
 # Phase 2 Plan: Antigravity Direct Native Mode, Unified Tasks UI, Capability-Gated MCP Demotion, and Negotiated ACP v2
 
-> **Status**: Proposed design and phased implementation plan (**Revision 4**, incorporating all 22 Round 1 findings from `call-e63d8aa892ddfa97623d524e`, all 15 Round 2 findings + 5 disposition refinements from `call-490e9af4c91683ef070ba11a`, and all 16 Round 3 findings from `call-4262ce2c690ad0c8a7fdfc7a`). Not yet implemented.
+> **Status**: Proposed design and phased implementation plan (**Revision 4**, incorporating all 22 Round 1 findings from `call-e63d8aa892ddfa97623d524e`, all 15 Round 2 findings + 5 disposition refinements from `call-490e9af4c91683ef070ba11a`, and all 16 Round 3 findings from `call-4262ce2c690ad0c8a7fdfc7a`).
 >
-> **One Open Owner Decision Before Milestone 2.2A (Section 3.0)**: Confirm Option **2A** (Codex/Claude-parity trust boundary for interactive `direct-native` dev sessions on Hawk/Falcon/MacBook Air) vs Option **2B** (strict OAuth-token separation via colocated mediated execution). **Milestones 2.1 and 2.3 (Codex D1 & Claude D2) have zero open decisions and are ready for immediate implementation.**
+> **Owner decision for Milestone 2.2A** (2026-12-03). The owner selected Option **2A** for interactive `direct-native` sessions on Hawk, Falcon, and MacBook Air. The Stage 1 vendor probes and Stage 2 admission gates still apply.
 
 ---
 
@@ -247,7 +247,7 @@ All 22 Round 1 findings (`call-e63d8aa892ddfa97623d524e`) and 15 Round 2 finding
 
 ### 3.0 Required Pre-Implementation Owner Trust-Boundary Decision (R3 #2)
 
-In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if an Antigravity hook fails, model-driven tools cannot read the account's own OAuth token. Because official `agy` is a closed-source binary that spawns native `run_command` shells inside its own process/credential boundary, enabling writable native `run_command` in the same credential-bearing `agy` process is physically incompatible with Goal 3 unless the vendor separates credentials from tool execution. Before implementing Milestone 2.2A, the owner must select one option explicitly:
+In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if an Antigravity hook fails, model-driven tools cannot read the account's own OAuth token. Because official `agy` is a closed-source binary that spawns native `run_command` shells inside its own process/credential boundary, enabling writable native `run_command` in the same credential-bearing `agy` process is physically incompatible with Goal 3 unless the vendor separates credentials from tool execution. The owner selected Option 2A on 2026-12-03. The decision is recorded in [Goal 3](antigravity-real-accounts-design.md#trust-model-owner-decision-2026-11-18). The decision considered the following options.
 
 - **Option 2A (Recommended for True Direct Native UX — Codex/Claude Parity on Dev Hosts)**:
   - Explicitly amend `docs/antigravity-real-accounts-design.md` Goal 3 **strictly for interactive `direct-native` dev sessions** on trusted personal development hosts (`hawk`, `falcon`, `macbook-air`), aligning interactive Antigravity with the owner-accepted `[R3-1]` trust model already in force for native Codex and Claude Code on Hawk (where model-driven local shell commands run inside the dev workspace).
@@ -259,7 +259,7 @@ In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if a
 ### 3.1 `google-antigravity-cli 1.5.22` Packaging & Two-Stage Probes vs Canary Acceptance
 
 1. Upgrade `components/provider-runtime/lock.json` `google-antigravity-cli` to `1.5.22` (`linux_x64`, `linux_arm64`, plus `mac_arm64` metadata for Phase 2.2B while keeping `provider.json` Linux-only until Phase 2.2B passes).
-2. **Stage 1 — Pre-Code Vendor Probes (raw `agy 1.5.22`, recorded under `docs/experiments/`)**:
+2. **Stage 1 — Pre-Code Vendor Probes (raw `agy 1.5.22`)**. See the [preflight evidence](experiments/antigravity-1.5.22-native-preflight.md).
    - **P1 (Hook Failure Modes)**: Test missing binary, unparseable `hooks.json`, timeout, non-zero exit, and disconnected socket on both Rust (`hook.rs`) and JS (`hook.mjs`) hooks. Record explicitly whether any failure mode fails open.
    - **P2 (`PreToolUse` vs Permission Ordering & Arg Mutation)**: Trace `edit_file` (multi-hunk), `write_file`, `run_command`, `manage_task`.
    - **P3 (`Stop.fullyIdle` Start Correlation & `update_steps` Wire Shapes — R3 #9)**: Trace exact hook fields available at execution start vs `Stop` callback across normal turns, live background commands/daemons, `1.5.19` quiet auto-resume (starting outside Cowboy prompt dispatch!), same-process children, cancel, and disconnect. Establish whether `Stop` carries a reliable Cowboy-correlatable start/turn identifier; also trace `update_steps` live & replay with `skipped`/`failed`.
@@ -461,7 +461,7 @@ Execute milestones strictly in dependency order (**Milestone 2.3 D1 depends only
 2. **Milestone 2.3 (Negotiated ACP v2: D1 Codex -> D2 Claude)** *(D1 can start immediately after Milestone 2.1)*
    - **D1 (Codex)**: `LowerVersion` & `-32022` fresh-v1 downgrade + canonical event normalization + outward v1 `acp_bridge.rs` + decoupled open run + orthogonal axes + `idempotencyKey` + `RequiresAction -> Idle` & disconnect-before-idle tests + managed v2 profile tests + foreground `nix develop -c just check-compact` exit `0`.
    - **D2 (Claude)**: Source-built `claude-agent-acp` v2 delta via `tools/third-party.ts` (`_session/steering` + extensions, `claude-deepseek` pinned) + keeper-backed 3-ID Bash Stop + 0-turn-cancel / 1-turn-natural / >6-bridge-error waiter tests + assembled-release traces + foreground `nix develop -c just check-compact` exit `0`.
-3. **Milestone 2.2A (Antigravity Direct Native on Linux: Hawk -> Falcon)** *(Requires Owner Decision 2A vs 2B in Section 3.0)*
+3. **Milestone 2.2A (Antigravity Direct Native on Linux: Hawk -> Falcon)** *(Option 2A selected in Section 3.0. Stage 1 probes precede implementation.)*
    - Stage 1 (Pre-code): Record raw `agy 1.5.22` Vendor Probes P1–P4 under `docs/experiments/`.
    - Stage 2 (Code + Post-impl Canary): Implement `[R3-3]` OS confinement, single-UUID-safe per-session storage + layout-aware purge rollback fence, bound approvals + plan-mode RO process switch, `ColocatedPendingV1 -> ColocatedBindingV1` CAS, uniform 4-combo Tier A/B confinement + child-launch deadlock guard, start-correlated worker pin, and capability-gated MCP demotion -> pass foreground `nix develop -c just check-compact` exit `0` + Canary Acceptance A1–A5 on isolated Hawk canary + verify generated Columbus repeated `--provider-runtime-machine` flags before expanding `ovh` -> `ovh + hawk` -> `ovh + hawk + falcon`.
 4. **Milestone 2.2B (MacBook Air / Darwin Support — Independent 5-Gate Track)**
