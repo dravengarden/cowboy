@@ -599,7 +599,16 @@ async function handleStorybookApi(
   }
 
   // Safe JSON fallback for any other `/api/*` request so static Storybook
-  // servers never leak raw 404/501 HTML into Cowboy alert banners.
+  // servers never leak raw 404/501 HTML into Cowboy alert banners. A shape
+  // the app does not expect can still crash a component, so every unmocked
+  // route is reported (console + `__COWBOY_STORYBOOK_UNMOCKED__`) for the
+  // Storybook Canvas sweep and for whoever adds the missing mock.
+  const unmocked = ((globalThis as Record<string, unknown>).__COWBOY_STORYBOOK_UNMOCKED__ ??= []) as string[];
+  const routeKey = `${method} ${pathname}`;
+  if (!unmocked.includes(routeKey)) {
+    unmocked.push(routeKey);
+    console.warn(`[cowboy storybook] unmocked API ${routeKey}`);
+  }
   return jsonResponse({ ok: true });
 }
 

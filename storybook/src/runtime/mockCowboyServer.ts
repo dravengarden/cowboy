@@ -7,6 +7,7 @@ import type {
   SessionMeta,
   WireQueued,
 } from "@cowboy/web/protocol";
+import type { AgentTools, AgentToolsList, SessionToolsView, ToolsCatalog } from "@cowboy/web/agentTools";
 import { PRODUCT_SYNC_SUBPROTOCOL } from "@cowboy/web/productSyncDatabase";
 import {
   buildCodeChanges,
@@ -23,6 +24,29 @@ import {
   type MockQueueWire,
 } from "./mockCowboyFixtures";
 import { MockStreamClock, type StreamHandle, type StreamSpeed } from "./mockStreamClock";
+
+/** Tools settings as a Controller with calls and memory enabled reports them. */
+const MOCK_AGENT_TOOLS: AgentTools = {
+  schema: 1,
+  memory: { tools: true, recall: true },
+  calls: {
+    enabled: true,
+    targets: [],
+    default: "auto",
+    max_concurrent: 4,
+    max_per_turn: 32,
+    review: { claude: ["opus"], gpt: ["sol"], claude_effort: "max", gpt_effort: "max" },
+    images: true,
+    self_images: false,
+  },
+};
+
+const MOCK_TOOLS_CATALOG: ToolsCatalog = {
+  call_targets: [
+    { agent: "codex", presets: [] },
+    { agent: "claude-code", presets: [] },
+  ],
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -1331,8 +1355,21 @@ export class MockCowboyServer {
     if (/^\/api\/sessions\/[^/]+\/calls$/u.test(pathname)) {
       return jsonResponse({ calls: [] });
     }
-    if (/^\/api\/sessions\/[^/]+\/tools$/u.test(pathname)) {
-      return jsonResponse({ tools: [] });
+    const toolsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tools$/u);
+    if (toolsMatch) {
+      const sessionId = decodeURIComponent(toolsMatch[1]!);
+      const agent = this.state.sessions.find((x) => x.id === sessionId)?.provider ?? "codex";
+      // Typed against the web client so shape drift fails typecheck.
+      const view: SessionToolsView = {
+        session_id: sessionId,
+        agent,
+        defaults: MOCK_AGENT_TOOLS,
+        defaults_customized: false,
+        override: { schema: 1 },
+        effective: MOCK_AGENT_TOOLS,
+        catalog: MOCK_TOOLS_CATALOG,
+      };
+      return jsonResponse(view);
     }
 
     // 4. Code Review APIs (/api/code/sessions/:id/*)
@@ -1416,7 +1453,7 @@ export class MockCowboyServer {
     // 5. Preferences, Maintenance, Metrics, Provider Accounts, Usage, Logs
     if (pathname === "/api/preferences/trash") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
           values: { retention_days: this.trashRetentionDays },
@@ -1425,7 +1462,7 @@ export class MockCowboyServer {
     }
     if (pathname === "/api/preferences/superagent") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
           values: { enabled: this.superagentEnabled, mode: "assist" },
@@ -1434,26 +1471,30 @@ export class MockCowboyServer {
     }
     if (pathname === "/api/preferences/about") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
+        // Shape of web/src/aboutPreferences.ts AboutPreferences.
         choices: {
-          usage_providers: [
-            { id: "claude-code", label: "Claude Code" },
-            { id: "codex", label: "Codex" },
+          usage_order: [
+            { id: "claude-code", name: "Claude Code" },
+            { id: "codex", name: "Codex" },
           ],
-          machines: this.state.machines.map((m) => ({ id: m.id, label: m.display_name })),
+          machine_order: this.state.machines.map((m) => ({ id: m.id, name: m.display_name })),
         },
         preferences: {
+          scope: "about",
           revision: 1,
           values: {
             usage_order: ["claude-code", "codex"],
             machine_order: this.state.machines.map((m) => m.id),
+            usage_top_bar_hidden: [],
           },
         },
       });
     }
-    if (pathname === "/api/preferences/context-rollover") {
+    // The client uses `context_rollover`; the hyphenated path is kept for older callers.
+    if (pathname === "/api/preferences/context_rollover" || pathname === "/api/preferences/context-rollover") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         providers: ["claude-code", "codex", "antigravity"],
         preferences: {
           revision: 1,
@@ -1487,7 +1528,7 @@ export class MockCowboyServer {
         });
       }
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
           values: {
@@ -1508,13 +1549,52 @@ export class MockCowboyServer {
       });
     }
     if (pathname === "/api/session-maintenance") {
-      return jsonResponse({
-        machines: this.state.machines.map((m) => ({
-          machine_id: m.id,
-          display_name: m.display_name,
-          ...(this.machineMaintenance.get(m.id) ?? { auto_hibernate: true, prune_idle: false }),
-        })),
-      });
+      // One MaintenanceMachine row per Machine (web/src/SessionMaintenancePanel).
+      const now = Date.now();
+      return jsonResponse(
+        this.state.machines.map((m, i) => {
+          const sessions = this.state.sessions.filter((x) => x.machine_id === m.id && !x.trashed_at_ms).length;
+          return {
+            can_configure: true,
+            machine: {
+              id: m.id,
+              display_name: m.display_name,
+              capacity: { max_sessions: 8, draining: false },
+              active_sessions: Math.min(sessions, 8),
+              local: i === 0,
+              connected: m.connected,
+              resources: {
+                memory_total_bytes: 64 * 2 ** 30,
+                memory_available_bytes: 41 * 2 ** 30,
+                memory_headroom_bytes: 24 * 2 ** 30,
+                agent_memory_bytes: 6 * 2 ** 30,
+                swap_total_bytes: 16 * 2 ** 30,
+                swap_free_bytes: 16 * 2 ** 30,
+                load_1m_milli: 1400 + i * 300,
+                cpu_count: 16,
+                disk_total_bytes: 2 * 2 ** 40,
+                disk_available_bytes: 1.2 * 2 ** 40,
+                uptime_seconds: 86_420,
+                observed_at_ms: now,
+              },
+            },
+            policy: {
+              memory_reclaim: true,
+              reclaim_on_capacity: true,
+              auto_update_idle_sessions: true,
+              ...(this.machineMaintenance.get(m.id) ?? {}),
+            },
+            sessions,
+            working: Math.min(1, sessions),
+            warm: Math.max(0, sessions - 1),
+            sleeping: 0,
+            starting: 0,
+            updating: 0,
+            waiting: [],
+            crashed_workers: [],
+          };
+        }),
+      );
     }
     const maintMatch = pathname.match(/^\/api\/machines\/([^/]+)\/maintenance$/u);
     if (maintMatch && method === "PUT") {
@@ -1566,10 +1646,148 @@ export class MockCowboyServer {
       return jsonResponse(this.state.usage);
     }
     if (pathname === "/api/agent-tools" && method === "GET") {
-      return jsonResponse({ tools: [] });
+      const list: AgentToolsList = {
+        agents: ["codex", "claude-code"].map((agent) => ({ agent, settings: MOCK_AGENT_TOOLS, customized: false })),
+        catalog: MOCK_TOOLS_CATALOG,
+      };
+      return jsonResponse(list);
     }
     if (pathname === "/api/logs" && method === "GET") {
       return jsonResponse({ entries: [], has_more: false });
+    }
+
+    // Routes the live app calls on every load (found by Storybook Canvas'
+    // unmocked-API report). Shapes follow the web client's types.
+    if (pathname === "/api/usage/executors" && method === "GET") {
+      return jsonResponse({
+        providers: {},
+        machines: this.state.machines.map((m) => ({
+          id: m.id,
+          name: m.display_name,
+          status: m.connected ? "online" : "offline",
+        })),
+      });
+    }
+    if (pathname === "/api/provider-accounts/usage" && method === "GET") {
+      return jsonResponse({ accounts: [] });
+    }
+    if (pathname === "/api/drafts" && method === "GET") {
+      return jsonResponse({ entries: [] });
+    }
+    if (pathname === "/api/notifications/presence" && method === "PUT") {
+      return new Response(null, { status: 204 });
+    }
+    if (/^\/api\/code\/sessions\/[^/]+\/extensions$/u.test(pathname) && method === "GET") {
+      return jsonResponse({ type: "inventory", remotes: [], extensions: [] });
+    }
+    if (/^\/api\/sessions\/[^/]+\/delivery-options$/u.test(pathname) && method === "GET") {
+      return jsonResponse({
+        target: null,
+        steer: false,
+        controls: { version: 1, next_checkpoint: false },
+        status: "idle",
+        paused: false,
+        hold: null,
+        policy: { mode: "next_turn", revision: 1 },
+      });
+    }
+    const cacheMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/cache-metrics$/u);
+    if (cacheMatch && method === "GET") {
+      const sessionId = decodeURIComponent(cacheMatch[1]!);
+      const session = this.state.sessions.find((x) => x.id === sessionId);
+      const now = Date.now();
+      const totals = {
+        total_turns: 4,
+        eligible_turns: 4,
+        observed_usage_turns: 4,
+        observed_cache_turns: 3,
+        observed_cache_write_turns: 1,
+        renewed_turns: 0,
+        compacted_turns: 0,
+        inclusive_input_tokens: 182_400,
+        observed_cache_input_tokens: 182_400,
+        cached_read_tokens: 151_200,
+        cache_write_tokens: 18_600,
+        uncached_input_tokens: 12_600,
+        other_uncached_input_tokens: 0,
+        output_tokens: 9_800,
+        reasoning_tokens: 3_200,
+        cached_input_share: 0.829,
+        uncached_input_share: 0.069,
+      };
+      return jsonResponse({
+        session_id: sessionId,
+        provider: session?.provider ?? "claude-code",
+        provider_account_id: "acct-storybook",
+        totals,
+        by_model: [{ model: "claude-opus-4-6", totals }],
+        recent_turns: [],
+        coverage: {
+          accounting_source: "provider",
+          granularity: "turn",
+          backfill_complete: true,
+          oldest_fact_ms: now - 3_600_000,
+          newest_fact_ms: now - 60_000,
+          usage_coverage_ratio: 1,
+          cache_coverage_ratio: 1,
+        },
+        capabilities: {
+          telemetry_level: "exact",
+          observed_cache_read: true,
+          observed_cache_write: true,
+          supports_idle_rollover: true,
+          supports_gateway_keepalive: null,
+          keepalive_capability_status: "unsupported",
+        },
+        strategy: {
+          effective_mode: "auto",
+          rollover: {
+            availability: "available",
+            supported: true,
+            enabled: null,
+            inherited: true,
+            session_override: null,
+            idle_minutes: 60,
+            min_context_tokens: 40_000,
+            due: false,
+          },
+          gateway_keepalive: { supported: null, enabled: null },
+        },
+        idle_ms: 60_000,
+        context_used: 182_400,
+        context_stale: false,
+        active_turn: false,
+        pending_work: false,
+      });
+    }
+
+    // New-session placement: every fixture Machine hosts projects and runs
+    // its providers locally (the shape web/src/projectPlacement.ts expects).
+    if (pathname === "/api/project-policies" && method === "GET") {
+      return jsonResponse({
+        schema: 1,
+        revision: `story-${this.machineRevision}`,
+        default_runtime_machine_id: this.state.machines[0]?.id ?? null,
+        machines: Object.fromEntries(
+          this.state.machines.map((m) => [
+            m.id,
+            { agent_mode: "either", hosts_projects: true, remote_targets: null },
+          ]),
+        ),
+      });
+    }
+    if (pathname === "/api/project-placements" && method === "GET") {
+      const machineId = url.searchParams.get("machine_id") ?? this.state.machines[0]?.id ?? "";
+      const machine = this.state.machines.find((m) => m.id === machineId);
+      const providers = (machine?.plugins ?? [])
+        .map((p) => (p as { id?: { kind?: string; slot?: string } }).id)
+        .filter((id): id is { kind: string; slot: string } => id?.kind === "provider" && typeof id.slot === "string")
+        .map((id) => id.slot);
+      return jsonResponse({
+        machine_id: machineId,
+        default_runtime_machine_id: machineId || null,
+        placements: providers.map((provider) => ({ runtime_machine_id: machineId, provider, mode: "local" })),
+      });
     }
 
     return null;
