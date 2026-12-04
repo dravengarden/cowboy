@@ -204,6 +204,7 @@ export async function probePlatformArtifacts(
 export async function deterministicTarGz(
   stage: string,
   output: string,
+  excludeSourceMaps = false,
 ): Promise<void> {
   const names = [];
   for (const entry of await readdir(stage, { withFileTypes: true })) {
@@ -218,6 +219,11 @@ export async function deterministicTarGz(
     "--group=0",
     "--numeric-owner",
     "--format=gnu",
+    ...(excludeSourceMaps
+      ? ["*.js.map", "*.mjs.map", "*.cjs.map", "*.css.map", "*.d.ts.map"].map(
+        (pattern) => `--exclude=${pattern}`,
+      )
+      : []),
     "-cf",
     tarPath,
     "-C",

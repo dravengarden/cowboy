@@ -2,12 +2,12 @@
   "schema_version": 1,
   "name": "codex-acp",
   "repository": "https://github.com/agentclientprotocol/codex-acp",
-  "version": "2.9.0",
-  "tag": "v2.9.0",
-  "commit": "e3a679f193458f8d4825803a4744063e7d4a5e80",
-  "archive_sha256": "a16c8c771ca7e17c2ceb4bec58e07bf42ea34848ecce71e1267d0dea525887c3",
+  "version": "2.13.0",
+  "tag": "v2.13.0",
+  "commit": "71ac83e8f1cef0ebf2d9d4187c534c8005ac2dd2",
+  "archive_sha256": "c1dea4c95b7d280c53f70101e206a94145fffb68702601c520dbe6d9361a299d",
   "pinned_files": {
-    "package-lock.json": "35bc23181ef075291763538b47dfafe0b505d6c6479dfbf485b42df46991dad5"
+    "package-lock.json": "e97461efd98c3dfecb041b754092965c431690f3cdcc68ceeb6a03b27484d379"
   },
   "release_tag_pattern": "^v\\d+\\.\\d+\\.\\d+$",
   "consumers": [

@@ -15,10 +15,10 @@ Drop-When: Cowboy image calls stop launching codex-acp with the image-v1 profile
 Tests: src/__tests__/CowboyImageProfile.test.ts
 
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
-index eaa11cb93a813820e048c2db7f91e0dd73059e23..35089bea3599f6c0ad8292689eef6ee7dd123bb9 100644
+index 2d707aa3c711ea3df13d3fd08af0f3e42755a170..586d4c3dc4ed70de27087b487e5af66532624cca 100644
 --- a/src/CodexAcpClient.ts
 +++ b/src/CodexAcpClient.ts
-@@ -27,7 +27,7 @@ import type {ServiceTier} from "./app-server/ServiceTier";
+@@ -28,7 +28,7 @@ import type {ServiceTier} from "./app-server/ServiceTier";
  import type {JsonValue} from "./app-server/serde_json/JsonValue";
  import {ModelId} from "./ModelId";
  import {AgentMode} from "./AgentMode";
@@ -27,7 +27,7 @@ index eaa11cb93a813820e048c2db7f91e0dd73059e23..35089bea3599f6c0ad8292689eef6ee7
  import path from "node:path";
  import {isDeepStrictEqual} from "node:util";
  import {logger} from "./Logger";
-@@ -919,6 +919,7 @@ export class CodexAcpClient {
+@@ -1031,6 +1031,7 @@ export class CodexAcpClient {
              modelProvider: this.getModelProvider(),
              cwd: request.cwd,
              ...(developerInstructions !== undefined && {developerInstructions}),
@@ -35,7 +35,7 @@ index eaa11cb93a813820e048c2db7f91e0dd73059e23..35089bea3599f6c0ad8292689eef6ee7
          });
  
          const codexModels = await this.fetchAvailableModels();
-@@ -1483,7 +1484,11 @@ export class CodexAcpClient {
+@@ -1609,7 +1610,11 @@ export class CodexAcpClient {
          // Resolve before any effect: a managed turn without its metadata, or
          // an ordinary turn carrying it, is refused instead of downgraded.
          const managed = managedTurn(request._meta);
@@ -45,14 +45,14 @@ index eaa11cb93a813820e048c2db7f91e0dd73059e23..35089bea3599f6c0ad8292689eef6ee7
 +        } else {
 +            await this.refreshSkills(cwd, additionalDirectories);
 +        }
-         if (shouldCancel?.()) {
+         if (shouldCancel?.() || stopSignal?.aborted) {
              return null;
          }
 diff --git a/src/CodexAppServerClient.ts b/src/CodexAppServerClient.ts
-index 8db679f23c50e397c3b661f48aa324c9214ec939..916c43948712d27c2ece895e9398424514433aa6 100644
+index 87e498bb32631ea3adaf965e47f78e5fce431df8..3faaf537c6bca8b77bd98066645423a56094b5ee 100644
 --- a/src/CodexAppServerClient.ts
 +++ b/src/CodexAppServerClient.ts
-@@ -330,6 +330,19 @@ export class CodexAppServerClient {
+@@ -334,6 +334,19 @@ export class CodexAppServerClient {
          return await this.sendRequest({ method: "turn/start", params: params });
      }
  

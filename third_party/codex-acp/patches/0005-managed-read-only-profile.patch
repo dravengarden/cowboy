@@ -17,10 +17,10 @@ Drop-When: Cowboy managed calls stop launching codex-acp with a managed profile
 Tests: src/__tests__/CowboyManagedProfile.test.ts src/__tests__/CowboyManagedPermissionProfiles.test.ts
 
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
-index bd4e99d3f8313e8360a055173b3f23942d747a60..eaa11cb93a813820e048c2db7f91e0dd73059e23 100644
+index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e42755a170 100644
 --- a/src/CodexAcpClient.ts
 +++ b/src/CodexAcpClient.ts
-@@ -27,6 +27,7 @@ import type {ServiceTier} from "./app-server/ServiceTier";
+@@ -28,6 +28,7 @@ import type {ServiceTier} from "./app-server/ServiceTier";
  import type {JsonValue} from "./app-server/serde_json/JsonValue";
  import {ModelId} from "./ModelId";
  import {AgentMode} from "./AgentMode";
@@ -28,7 +28,7 @@ index bd4e99d3f8313e8360a055173b3f23942d747a60..eaa11cb93a813820e048c2db7f91e0dd
  import path from "node:path";
  import {isDeepStrictEqual} from "node:util";
  import {logger} from "./Logger";
-@@ -1205,12 +1206,28 @@ export class CodexAcpClient {
+@@ -1319,12 +1320,28 @@ export class CodexAcpClient {
              baseUrl: activeProvider.baseUrl,
          });
          const overrides = mcpServers.length ? expandConfigTables(this.config, "mcp_servers", "features") : this.config;
@@ -58,9 +58,9 @@ index bd4e99d3f8313e8360a055173b3f23942d747a60..eaa11cb93a813820e048c2db7f91e0dd
 +            };
 +        }
          const configWithWorkspaceRoots = mergeSandboxWorkspaceWriteRoots(mergedConfig, additionalDirectories);
-         const permissionProfiles = await this.fetchPermissionProfiles(projectPath);
-         const effectiveConfig = await this.codexClient.configRead({includeLayers: true, cwd: projectPath});
-@@ -1463,6 +1480,9 @@ export class CodexAcpClient {
+         const {effectiveConfig, permissionProfileMetadata} = await this.readWorkspaceConfig(projectPath, additionalDirectories);
+         if (mcpServers.length === 0) {
+@@ -1589,6 +1606,9 @@ export class CodexAcpClient {
      ): Promise<TurnCompletedNotification | null> {
          const input = buildPromptItems(request.prompt);
          const effort = modelId.effort as ReasoningEffort | null; //TODO remove unsafe conversion
@@ -68,10 +68,10 @@ index bd4e99d3f8313e8360a055173b3f23942d747a60..eaa11cb93a813820e048c2db7f91e0dd
 +        // an ordinary turn carrying it, is refused instead of downgraded.
 +        const managed = managedTurn(request._meta);
          await this.refreshSkills(cwd, additionalDirectories);
-         if (shouldCancel?.()) {
+         if (shouldCancel?.() || stopSignal?.aborted) {
              return null;
-@@ -1471,19 +1491,22 @@ export class CodexAcpClient {
-         return await this.codexClient.runTurn({
+@@ -1597,19 +1617,22 @@ export class CodexAcpClient {
+         return await this.runPromptTurn({
              threadId: request.sessionId,
              input: input,
 -            approvalPolicy: agentMode.approvalPolicy,
@@ -98,14 +98,14 @@ index bd4e99d3f8313e8360a055173b3f23942d747a60..eaa11cb93a813820e048c2db7f91e0dd
              serviceTier: serviceTier,
              ...(clientUserMessageId !== undefined ? {clientUserMessageId} : {}),
 +            ...(managed ? {outputSchema: managed.outputSchema} : {}),
-         }, onTurnStarted);
+         }, onTurnStarted, shouldCancel, stopSignal);
      }
  
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index b8559b1abb1d914f410d282066d9cad5e315cda7..866964e3294c54214bd68afea297f4cb0f74b45b 100644
+index 052f069d7739ddbfee70fb62c4aa368a4aa81363..b9e4b880407db3a43b11a36e1650573dd561640e 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -92,6 +92,7 @@ import type {RateLimitsMap} from "./RateLimitsMap";
+@@ -100,6 +100,7 @@ import type {RateLimitsMap} from "./RateLimitsMap";
  import {ModelId} from "./ModelId";
  import {normalizeSessionTitle} from "./SessionTitle";
  import {AgentMode, MODE_CONFIG_ID} from "./AgentMode";
@@ -113,7 +113,7 @@ index b8559b1abb1d914f410d282066d9cad5e315cda7..866964e3294c54214bd68afea297f4cb
  import {
      COLLABORATION_MODE_CONFIG_ID,
      createCollaborationModeConfigOption,
-@@ -2980,6 +2981,7 @@ export class CodexAcpServer {
+@@ -3418,6 +3419,7 @@ export class CodexAcpServer {
              modeId: _params.modeId
          });
          const sessionState = this.getSessionState(_params.sessionId);
@@ -121,7 +121,7 @@ index b8559b1abb1d914f410d282066d9cad5e315cda7..866964e3294c54214bd68afea297f4cb
  
          await this.applySessionConfigOption(sessionState, {
              sessionId: _params.sessionId,
-@@ -2996,6 +2998,9 @@ export class CodexAcpServer {
+@@ -3434,6 +3436,9 @@ export class CodexAcpServer {
              configId: params.configId,
          });
          const sessionState = this.getSessionState(params.sessionId);
@@ -131,19 +131,8 @@ index b8559b1abb1d914f410d282066d9cad5e315cda7..866964e3294c54214bd68afea297f4cb
  
          await this.applySessionConfigOption(sessionState, params);
  
-@@ -5623,7 +5628,9 @@ export class CodexAcpServer {
-                 .map(b => b.text)
-                 .join(" ")
-                 .trim();
--            sessionState.titleGen?.onTurnCompleted(promptText);
-+            if (!managedProfileActive()) {
-+                sessionState.titleGen?.onTurnCompleted(promptText);
-+            }
- 
-             // Same fire-and-forget rule: a predicted follow-up comes after the answer, never before it. No prediction in plan mode or after a turn that did not complete.
-             if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
 diff --git a/src/CodexCommands.ts b/src/CodexCommands.ts
-index a83566cee597d028786f4da5b60f18d496a7c361..81aed25ca552f7e766c23cb337556f11d552f6ae 100644
+index e69d26d18e809b00093b034034fa2cd389c38138..9b7320291b79d4da8a47dda5435a918480895a8a 100644
 --- a/src/CodexCommands.ts
 +++ b/src/CodexCommands.ts
 @@ -1,4 +1,5 @@
