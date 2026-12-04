@@ -10,6 +10,13 @@ schema = 1
 # array of at most 1 distinct lowercase slug identifiers; applies live.
 # home_machines = []
 
+[projects]
+# Keep matching project IDs out of default project picker lists. Use exact IDs
+# or prefixes ending in a single *, for example ["od-*"]. Matching is case-sensitive.
+# Search and the picker toggle reveal hidden projects. Sessions and admission are unaffected.
+# array of at most 64 exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -); applies live.
+# picker_hidden = []
+
 [telemetry]
 # Allow the opted-in browser frontend performance pilot.
 # The Controller stores these histograms locally and never exports them.

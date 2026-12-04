@@ -13,14 +13,9 @@ import {
 } from "@mui/material";
 import { Check, ChevronRight, ExpandMore, Search } from "@mui/icons-material";
 import type { MachineSummary, SessionMeta } from "./protocol";
-import { directoryProjects } from "./directoryProjects";
+import { hiddenProjectsToggleLabel } from "./hiddenProjectsToggleLabel";
 import { reviewDirectoryLabel } from "./reviewDirectoryDefault";
-import {
-  registeredReviewWorkspace,
-  sessionReviewLocation,
-  workspaceCodeContextId,
-} from "./review/reviewContextModel";
-import { sessionExecution } from "./sessionExecution";
+import { reviewDirectoryRows } from "./reviewDirectoryRows";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 
 /** One picker for directory creation, directory defaults and session overrides. */
@@ -36,7 +31,12 @@ export function ReviewDirectoryPicker(
   const desktop = useSurfaceProfile().kind === "desktop";
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const search = query.trim().toLocaleLowerCase();
+  const [showHidden, setShowHidden] = useState(false);
+  const groups = machines.map((machine) => ({
+    machine,
+    ...reviewDirectoryRows(machine, sessions, collapsed, query, value, showHidden),
+  }));
+  const hiddenCount = groups.reduce((total, group) => total + group.hiddenCount, 0);
   const mode = (
     id: string,
     title: string,
@@ -67,9 +67,6 @@ export function ReviewDirectoryPicker(
       {selected && <Check color="primary" fontSize="small" />}
     </ListItemButton>
   );
-  const matches = (...texts: string[]) =>
-    !search || texts.join(" ").toLocaleLowerCase().includes(search);
-  let count = 0;
   const choice = (
     id: string,
     name: string,
@@ -77,7 +74,6 @@ export function ReviewDirectoryPicker(
     depth = 0,
     branch = false,
   ) => {
-    count++;
     const expanded = !collapsed.has(id);
     return (
       <Box
@@ -194,117 +190,41 @@ export function ReviewDirectoryPicker(
           overscrollBehavior: "contain",
         }}
       >
-        {machines.map((machine) => {
-          const projects = directoryProjects([machine]);
-          const nodes: React.ReactNode[] = [];
-          const used = new Set<string>();
-          const appendSession = (session: SessionMeta, depth: number) => {
-            const execution = sessionExecution(session);
-            const registered = registeredReviewWorkspace(
-              session,
-              machine.workspaces.map((w) => ({
-                id: w.id,
-                displayName: w.display_name,
-                canonicalPath: w.canonical_path,
-              })),
-            );
-            if (matches(session.title, execution.cwd, machine.display_name)) {
-              nodes.push(
+        {groups.filter(({ rows }) => rows.length > 0).map(({ machine, rows }) => (
+          <Box key={machine.id}>
+            <Typography variant="overline" color="text.secondary" sx={{ px: 1 }}>
+              {machine.display_name}
+              {machine.connected ? "" : " · Offline"}
+            </Typography>
+            <List disablePadding aria-label={`${machine.display_name} code directories`}>
+              {rows.map(({ entry, depth, branch }) =>
                 choice(
-                  `session::${session.id}`,
-                  session.title,
-                  `${
-                    sessionReviewLocation(session, registered).kind
-                  } · ${execution.cwd}`,
-                  search ? 0 : depth,
-                ),
-              );
-            }
-          };
-          const eligible = sessions.filter((session) => {
-            const e = sessionExecution(session);
-            return (e.state === "ready" || e.state === "local") && e.cwd &&
-              (e.machineId ? e.machineId === machine.id : machine.local);
-          });
-          const append = (parent: string | null, depth: number) => {
-            for (const project of projects.filter((p) => p.parent === parent)) {
-              const identity = workspaceCodeContextId(
-                machine.id,
-                project.value,
-              );
-              const children = eligible.filter((session) =>
-                registeredReviewWorkspace(
-                  session,
-                  machine.workspaces.map((w) => ({
-                    id: w.id,
-                    displayName: w.display_name,
-                    canonicalPath: w.canonical_path,
-                  })),
-                )?.id === project.value
-              );
-              children.forEach((s) => used.add(s.id));
-              const branch = children.length > 0 ||
-                projects.some((p) => p.parent === project.value);
-              const path = machine.workspaces.find((w) =>
-                w.id === project.value
-              )!.canonical_path;
-              if (matches(project.label, path, machine.display_name)) {
-                nodes.push(
-                  choice(
-                    identity,
-                    project.label,
-                    path,
-                    search ? 0 : depth,
-                    branch && !search,
-                  ),
-                );
-              }
-              if (search || !collapsed.has(identity)) {
-                children.forEach((s) => appendSession(s, depth + 1));
-                append(project.value, depth + 1);
-              }
-            }
-          };
-          append(null, 0);
-          // Worktrees without a registered source are still valid session scopes.
-          eligible.filter((s) =>
-            !used.has(s.id) &&
-            !registeredReviewWorkspace(
-              s,
-              machine.workspaces.map((w) => ({
-                id: w.id,
-                displayName: w.display_name,
-                canonicalPath: w.canonical_path,
-              })),
-            )
-          ).forEach((s) => appendSession(s, 0));
-          return nodes.length
-            ? (
-              <Box key={machine.id}>
-                <Typography
-                  variant="overline"
-                  color="text.secondary"
-                  sx={{ px: 1 }}
-                >
-                  {machine.display_name}
-                  {machine.connected ? "" : " · Offline"}
-                </Typography>
-                <List
-                  disablePadding
-                  aria-label={`${machine.display_name} code directories`}
-                >
-                  {nodes}
-                </List>
-              </Box>
-            )
-            : null;
-        })}
-        {!count && (
+                  entry.id,
+                  entry.name,
+                  [entry.kind, entry.path, entry.hidden ? "Hidden" : ""].filter(Boolean).join(" · "),
+                  depth,
+                  branch,
+                )
+              )}
+            </List>
+          </Box>
+        ))}
+        {groups.every(({ rows }) => rows.length === 0) && (query.trim() || hiddenCount === 0) && (
           <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>
             No matching directories.
           </Typography>
         )}
-      <ScrollEdges /></Box>
+        {!query.trim() && hiddenCount > 0 && (
+          <ListItemButton
+            aria-expanded={showHidden}
+            onClick={() => setShowHidden(!showHidden)}
+            sx={{ minHeight: desktop ? 44 : 48, borderRadius: 1 }}
+          >
+            <ListItemText primary={hiddenProjectsToggleLabel(hiddenCount, showHidden)} />
+          </ListItemButton>
+        )}
+        <ScrollEdges />
+      </Box>
     </Stack>
   );
 }

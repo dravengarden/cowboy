@@ -24,14 +24,18 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
     { value: "child-id", label: "hawk/columbus/cowboy", help: "Project root" },
     { value: "other-id", label: "falcon/suger", help: "Other root" },
   ];
-  function Harness({ label = "Working directory" }: { label?: string }) {
+  const hiddenEntries = [
+    ...entries,
+    { value: "od-1", label: "integration/open-design", help: "/work/design", hidden: true },
+  ];
+  function Harness({ label = "Working directory", hidden = false }: { label?: string; hidden?: boolean }) {
     const [value, setValue] = useState("other-id");
     const { theme } = useThemeMode();
     return (
       <ThemeProvider theme={theme}>
         <WorkspacePicker
           label={label}
-          entries={entries}
+          entries={hidden ? hiddenEntries : entries}
           value={value}
           onChange={(id) => {
             selections.push(id);
@@ -105,6 +109,23 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
   function check(value: unknown, message: string): asserts value {
     if (!value) throw new Error(message);
   }
+  function searchFor(query: string) {
+    const search = document.querySelector<HTMLInputElement>(
+      'input:not([type="checkbox"]):not([role="combobox"])',
+    )!;
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(search, query);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const openProjectRoot = async () => {
+    click('[role="combobox"]');
+    await settle();
+    if (document.querySelector(".MuiBreadcrumbs-root button")) {
+      click(".MuiBreadcrumbs-root button");
+    }
+  };
   try {
     flushSync(() =>
       root.render(
@@ -286,14 +307,7 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
         item("hawk") && item("falcon"),
       "Project root shows Machines instead of all projects",
     );
-    const search = document.querySelector<HTMLInputElement>(
-      'input:not([type="checkbox"]):not([role="combobox"])',
-    )!;
-    flushSync(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
-        .set!.call(search, "Project root");
-      search.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    searchFor("Project root");
     await settle();
     check(
       document.querySelectorAll('[role="menuitem"]').length === 1 &&
@@ -306,6 +320,46 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       selections.at(-1) === "child-id",
       "Search preserves project identity",
     );
+    for (const width of [320, 720]) {
+      container.style.width = `${width}px`;
+      flushSync(() => root.render(<Harness key={width} label="Project" hidden />));
+      await openProjectRoot();
+      const menu = document.querySelector('[role="menu"]')!;
+      check(
+        !menu.textContent?.includes("integration") && item("Show 1 hidden project"),
+        "default project tree prunes hidden-only groups",
+      );
+      const toggle = item("Show 1 hidden project");
+      check(toggle.getBoundingClientRect().height >= 44, "toggle has a touch-sized target");
+      flushSync(() => {
+        if (width === 320) toggle.click();
+        else {
+          toggle.focus();
+          toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        }
+      });
+      click('[role="menuitem"]', "integration");
+      check(item("open-design").textContent?.includes("Hidden"), "reveal labels hidden rows");
+      click('[role="menuitem"]', "Hide hidden projects");
+      check(!menu.textContent?.includes("integration"), "toggle conceals hidden projects again");
+      searchFor("/work/design");
+      check(item("integration/open-design").textContent?.includes("Hidden"), "search finds hidden projects");
+      flushSync(() => item("integration/open-design").click());
+      await closed();
+      check(selections.at(-1) === "od-1", "hidden project is selectable by stable identity");
+      click('[role="combobox"]');
+      await settle();
+      check(
+        item("open-design").classList.contains("Mui-selected"),
+        "reopening shows a selected hidden project",
+      );
+      searchFor("unrelated");
+      check(
+        item("integration/open-design").classList.contains("Mui-selected"),
+        "a selected hidden row remains visible during search",
+      );
+    }
+    container.style.width = "360px";
     flushSync(() => root.render(<DirectoryHarness />));
     click('[role="combobox"]');
     await settle();
@@ -368,6 +422,7 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       "saved preference",
       "project hierarchy independent of old directory preference",
       "cross-Machine project search by source path",
+      "hidden project tree, search, selection and reveal at phone and desktop widths",
       "optional Sessions directory: blank, real directories only, parent/child reveal and clear in field/popup",
     ];
   } finally {

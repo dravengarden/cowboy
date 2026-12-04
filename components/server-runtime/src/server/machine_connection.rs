@@ -2,10 +2,12 @@
 //! tasks, per-frame handling, provider authentication sync and presence.
 
 pub use super::*;
+use crate::config::schema::PROJECTS_PICKER_HIDDEN;
 use tokio::net::UnixStream;
 
 mod frames;
 mod liveness;
+mod picker_hidden;
 use frames::*;
 pub use liveness::MachineLivenessHandle;
 
@@ -21,7 +23,6 @@ pub struct MachineSnapshots {
     pub desired_plugins: Arc<crate::machine_convergence::PluginDesiredSource>,
     pub product_auth_enabled: bool,
     pub revision: Arc<AtomicU64>,
-    /// Whether a full Machine can still free a slot (`sessions.reclaim_*`).
     pub service_config: crate::config::Handle,
 }
 
@@ -182,16 +183,12 @@ impl MachineSnapshots {
         let desired = self.desired_components.current();
         let frozen = self.convergence_freeze.is_frozen();
         let desired_plugins = self.desired_plugins.current();
+        let picker_hidden = self.service_config.get(&PROJECTS_PICKER_HIDDEN);
         Ok(machines
             .into_iter()
             .filter(|machine| product_machine_is_visible(machine, self.product_auth_enabled))
             .map(|machine| {
-                let workspaces: Vec<crate::machine_protocol::MachineWorkspace> = machine
-                    .inventory
-                    .get("workspaces")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
+                let workspaces = inventory_workspaces(&machine.inventory);
                 let workspace_revision = machine
                     .inventory
                     .get("workspace_revision")
@@ -298,6 +295,10 @@ impl MachineSnapshots {
                     architecture: machine.architecture,
                     status: machine.status,
                     fingerprint: machine.fingerprint,
+                    picker_hidden_workspaces: picker_hidden::matching_ids(
+                        &workspaces,
+                        &picker_hidden,
+                    ),
                     workspaces,
                     workspace_revision,
                     workspace_owner: machine
@@ -372,44 +373,56 @@ impl MachineSnapshots {
     }
 }
 
-pub async fn run_machine_presence_sweeper(
-    store: Store,
-    machine_snapshots: MachineSnapshots,
-    mut shutdown: watch::Receiver<bool>,
-) {
-    loop {
-        match store.expire_machine_reconnects().await {
-            Ok(expired) if expired > 0 => {
-                tracing::warn!(expired, "Machine reconnect grace expired");
-                machine_snapshots.publish().await;
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "expiring Machine reconnect grace"),
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL) => {}
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    break;
-                }
-            }
-        }
-    }
+fn inventory_workspaces(
+    inventory: &serde_json::Value,
+) -> Vec<crate::machine_protocol::MachineWorkspace> {
+    inventory
+        .get("workspaces")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
 }
 
-/// Runs the presence sweeper for as long as a durable store exists; without
-/// one there is no recorded reconnect grace to expire.
+/// Keep browser Machine snapshots current with reconnect grace and Service
+/// picker policy for as long as the durable registry is available.
 pub fn spawn_machine_presence_sweeper(
     store: Option<&Store>,
     machine_snapshots: &MachineSnapshots,
     shutdown: &watch::Receiver<bool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let store = store?.clone();
-    Some(tokio::spawn(run_machine_presence_sweeper(
-        store,
-        machine_snapshots.clone(),
-        shutdown.clone(),
-    )))
+    let snapshots = machine_snapshots.clone();
+    let mut shutdown = shutdown.clone();
+    let mut config_changes = snapshots.service_config.subscribe_live_changes();
+    let mut picker_hidden = snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN);
+    Some(tokio::spawn(async move {
+        let mut sweep = tokio::time::interval(MACHINE_RECONNECT_SWEEP_INTERVAL);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = sweep.tick() => match store.expire_machine_reconnects().await {
+                    Ok(expired) if expired > 0 => {
+                        tracing::warn!(expired, "Machine reconnect grace expired");
+                        snapshots.publish().await;
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "expiring Machine reconnect grace"),
+                },
+                Ok(()) = config_changes.changed() => {
+                    let next = snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN);
+                    if next != picker_hidden {
+                        picker_hidden = next;
+                        snapshots.publish().await;
+                    }
+                }
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    }))
 }
 
 pub fn is_transient_machine_disconnect(error: &str) -> bool {

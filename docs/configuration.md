@@ -211,6 +211,7 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `plugins.auto_update_idle_after` | `"1h"` | live |
 | Service | `plugins.auto_update_idle_limit` | `"12h"` | live |
 | Service | `notifications.delivery` | `true` | live |
+| Service | `projects.picker_hidden` | `[]` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
 | Service | `widgets.html_apps` | `false` | live |
@@ -248,6 +249,24 @@ convenience. The `browser.*` keys govern Machine browser instances
 ([`machine-browser.md`](machine-browser.md)); a changed value applies to the
 next open, and running units keep the properties they were started with
 (`browser.ipv4_only` is the exception below).
+
+## Project picker visibility
+
+`projects.picker_hidden` is a Service setting for hiding integration-managed
+projects from the default Web picker lists. It accepts up to 64 case-sensitive
+project IDs or ID prefixes ending in one `*`. The ID or prefix uses ASCII
+letters, digits, dots, underscores, and hyphens. A bare `*` is invalid.
+
+```toml
+[projects]
+picker_hidden = ["od-*"]
+```
+
+The running Service publishes the new visibility to connected browsers after
+a valid edit. Operators can use the Service TOML file or the Owner-scoped
+`configuration.service_set` action. Remove this key before rolling back to a
+Controller that predates it. See [Native projects](native-projects.md#projects-in-pickers)
+for how to find a hidden project.
 
 ## Machine browser network policy
 

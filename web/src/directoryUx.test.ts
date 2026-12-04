@@ -59,6 +59,54 @@ test("project ancestry follows registered paths, not slash labels or path-prefix
   assertEquals(directoryProjects([machine], "missing"), []);
 });
 
+test("hidden rows remain searchable and selected, and visible descendants stay reachable", () => {
+  const machine = {
+    id: "hawk",
+    display_name: "Hawk",
+    local: true,
+    connected: true,
+    picker_hidden_workspaces: ["parent", "leaf", "unknown"],
+    workspaces: [
+      { id: "root", display_name: "Root", canonical_path: "/work" },
+      { id: "parent", display_name: "Root/Hidden parent", canonical_path: "/work/parent" },
+      {
+        id: "child",
+        display_name: "Root/Hidden parent/Child",
+        canonical_path: "/work/parent/child",
+      },
+      {
+        id: "leaf",
+        display_name: "Root/Hidden parent/Child/Integration",
+        canonical_path: "/work/parent/child/leaf",
+      },
+    ],
+  } as MachineSummary;
+  const projects = directoryProjects([machine]);
+  const rowShape = (rows: ReturnType<typeof directoryProjectRows>) =>
+    rows.map(({ project, depth, branch }) => [project.value, depth, branch]);
+  const expanded = new Set(["root", "parent", "child"]);
+  assertEquals(projects.length, 4);
+  assertEquals(projects.find((p) => p.value === "child")?.parent, "parent");
+  assertEquals(rowShape(directoryProjectRows(projects, expanded, "")), [
+    ["root", 0, true],
+    ["child", 1, false],
+  ]);
+  const search = directoryProjectRows(projects, expanded, "integration");
+  assertEquals(rowShape(search), [["leaf", 0, false]]);
+  assertEquals(search[0]?.project.hidden, true);
+  const selected = directoryProjectRows(projects, new Set(), "", "leaf");
+  assertEquals(rowShape(selected), [
+    ["leaf", 0, false],
+    ["root", 0, true],
+  ]);
+  assertEquals(rowShape(directoryProjectRows(projects, expanded, "", undefined, true)), [
+    ["root", 0, true],
+    ["parent", 1, true],
+    ["child", 2, true],
+    ["leaf", 3, false],
+  ]);
+});
+
 test("batch selection respects explicit Global placement, project filing and subtree boundaries", () => {
   const tree: SessionFoldersValue = {
     folders: [

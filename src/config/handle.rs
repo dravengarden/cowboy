@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use super::{Change, Config, FromValue, Key, RELOAD_POLL, Reload, Report, Scope, check_file};
 
@@ -11,6 +12,7 @@ use super::{Change, Config, FromValue, Key, RELOAD_POLL, Reload, Report, Scope, 
 #[derive(Clone)]
 pub struct Handle {
     current: Arc<parking_lot::RwLock<Arc<Config>>>,
+    live_changes: watch::Sender<()>,
 }
 
 impl Handle {
@@ -18,6 +20,7 @@ impl Handle {
     pub fn new(config: Config) -> Self {
         Self {
             current: Arc::new(parking_lot::RwLock::new(Arc::new(config))),
+            live_changes: watch::channel(()).0,
         }
     }
 
@@ -29,6 +32,12 @@ impl Handle {
     #[must_use]
     pub fn get<T: FromValue>(&self, key: &Key<T>) -> T {
         self.current.read().get(key)
+    }
+
+    /// Wake subscribers after effective live values change. Subscribers can
+    /// read the latest snapshot, including when several edits arrive together.
+    pub fn subscribe_live_changes(&self) -> watch::Receiver<()> {
+        self.live_changes.subscribe()
     }
 
     /// Apply a newly read file's report. Returns the changes that were applied
@@ -49,6 +58,9 @@ impl Handle {
             .partition(|change| change.reload == Reload::Live);
         *guard = Arc::new(guard.with_live_fields_from(next));
         drop(guard);
+        if !live.is_empty() {
+            self.live_changes.send_replace(());
+        }
         for change in &live {
             tracing::info!(scope = report.scope.as_str(), key = change.key,
                 before = %change.before, after = %change.after, "configuration applied live");

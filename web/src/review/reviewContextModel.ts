@@ -1,6 +1,6 @@
 import type { SessionContext } from "../sessionContext";
 import { sessionLinks } from "../sessionLinks";
-import type { SessionMeta } from "../protocol";
+import type { MachineSummary, SessionMeta } from "../protocol";
 import { sessionProjectLabel } from "../sessionProject";
 import { sessionExecution } from "../sessionExecution";
 
@@ -24,6 +24,14 @@ export interface ReviewRegisteredWorkspace {
   readonly id: string;
   readonly displayName: string;
   readonly canonicalPath: string;
+}
+
+export function reviewRegisteredWorkspaces(workspaces: MachineSummary["workspaces"] | undefined): ReviewRegisteredWorkspace[] {
+  return (workspaces ?? []).map((workspace) => ({
+    id: workspace.id,
+    displayName: workspace.display_name,
+    canonicalPath: workspace.canonical_path,
+  }));
 }
 
 export function workspaceCodeContextId(
@@ -116,6 +124,15 @@ export function buildReviewContextProjects(
   machineId?: string,
   registeredWorkspaces: readonly ReviewRegisteredWorkspace[] = [],
   localMachineId = "local",
+  {
+    hiddenIds = [],
+    currentWorkspaceId,
+    selectedProjectKey,
+  }: {
+    hiddenIds?: readonly string[] | undefined;
+    currentWorkspaceId?: string | undefined;
+    selectedProjectKey?: string | undefined;
+  } = {},
 ): readonly ReviewContextProject[] {
   const selectedMachineId = machineId ?? "local";
   const projects = new Map<
@@ -186,7 +203,11 @@ export function buildReviewContextProjects(
     worktree.sessions.push(session);
   }
 
-  return [...projects.entries()].map(([key, project]) => ({
+  return [...projects.entries()].filter(([key, project]) => {
+    const workspaceId = project.registeredWorkspace?.id;
+    return !workspaceId || !hiddenIds.includes(workspaceId) ||
+      project.sessions.length > 0 || workspaceId === currentWorkspaceId || key === selectedProjectKey;
+  }).map(([key, project]) => ({
     key,
     label: project.label,
     machineId: project.machineId,

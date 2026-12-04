@@ -1,6 +1,6 @@
 # Hiding machine-registered projects from human pickers
 
-Status: design, revision 1 (2026-12-04). Implementation pending.
+Status: implemented. Revision 2 (2026-12-04).
 
 ## Problem
 
@@ -23,7 +23,8 @@ execution. Hiding is presentation only.
 ## Rule
 
 New Service configuration key `projects.picker_hidden`
-(`Kind::Patterns`, at most 64 items, live reload, default `[]`), for example:
+(`Kind::Patterns` with project-ID syntax, at most 64 items, live reload,
+default `[]`), for example:
 
 ```toml
 [projects]
@@ -35,8 +36,8 @@ trailing `*`. Items are validated with the project-ID alphabet
 `[A-Za-z0-9._-]` plus the optional trailing `*`; any other `*`, an empty
 item, or a lone `*` is rejected (a lone `*` would hide every project). Matching
 is against the project **ID only**, never the label. Implement the matcher as a
-small pure function with unit tests (exact, prefix, non-match, case
-sensitivity: byte-exact).
+small pure function with unit tests for exact, prefix, non-match, and
+case-sensitive matches.
 
 The key is operator-owned and needs no UI (see `docs/configuration.md`
 placement rules). Rollback: an older Controller refuses unknown keys, so
@@ -54,8 +55,10 @@ pub picker_hidden_workspaces: Vec<String>,
 
 filled in `machine_connection.rs` where the summary is built, as the IDs of
 that Machine's `workspaces` matching the rule. Old Web builds ignore the field.
-Publish the machines snapshot again when the config value changes, so a live
-edit takes effect without waiting for an unrelated inventory change.
+The config handle signals effective live changes. The Machine presence task
+compares the picker rule and publishes the machines snapshot when it changes,
+so connected browsers can update immediately. Cached snapshots that omit the
+optional field show every project by default.
 
 Controller admission, Code reads, MCP bindings and execution keep reading the
 unfiltered inventory; nothing there changes.
@@ -75,12 +78,18 @@ visible rows.
   - always render the currently selected entry, even when hidden;
   - footer row "Show N hidden projects" toggles component-local state for that
     picker instance only (not persisted). Desktop and mobile share it.
+  - build groups from visible entries. When a registered parent is hidden,
+    place visible child projects under the nearest visible ancestor. The
+    Review directory picker keeps its session worktree entries reachable
+    at the Machine root while their registered project is hidden.
 - `newSessionProject.ts` `defaultNewSessionProject()`: the automatic fallback
-  skips hidden entries; an explicit per-device preference or a folder hint may
-  still select one.
+  skips hidden entries. With no visible candidates it leaves the project
+  unselected. An explicit per-device preference, a folder default, or a folder
+  hint may still select one.
 - `review/reviewContextModel.ts` `buildReviewContextProjects` (mobile Code
   context): omit a hidden registered workspace unless it has sessions or is the
-  current project.
+  current project. Use the registered ID and preserve a project selection
+  already open in the context picker during a live update.
 - Management screens keep listing everything: `MachineProjects.tsx` and
   `settings/SettingsMachinesPanel.tsx` show a "Hidden from pickers" caption on
   matching rows.
@@ -97,13 +106,15 @@ sessions in hidden projects keep showing unchanged.
 
 - Rust: config key schema/validation (`src/config/tests.rs`), the regenerated
   `config/cowboy-service.example.toml`, matcher unit tests, summary
-  projection (field filled, empty when no rule, unknown IDs ignored).
+  projection (field filled, empty when no rule, unknown IDs ignored) and
+  publication after a live config reload.
 - Web unit: `projectPlacement.test.ts`, `directoryUx.test.ts`,
-  `newSessionProject.test.ts`, review context model.
+  `newSessionProject.test.ts`, review context model, and the machine replica.
 - Browser conformance fixtures: `workspacePickerBrowserConformance.tsx` and
   `projectPlacementBrowserConformance.tsx` gain hidden rows covering default
   hiding, search, selected-hidden, and the "Show N hidden" toggle on desktop
-  and mobile widths.
+  and mobile widths. The placement fixture also exercises the folder and Review
+  directory pickers with a hidden registered project.
 
 ## Docs
 
@@ -113,6 +124,7 @@ admission and the management screens are unchanged; how to reveal them).
 
 ## Columbus follow-up
 
-Set `projects.picker_hidden = ["od-*"]` in Hawk's Cowboy Service config. A
-daily Columbus timer already removes `od-*` registrations whose Open Design
-project directory was deleted.
+Once the Controller version has the new key, set
+`projects.picker_hidden = ["od-*"]` in Hawk's Cowboy Service config. A daily
+Columbus timer already removes `od-*` registrations whose Open Design project
+directory was deleted.

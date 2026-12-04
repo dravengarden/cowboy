@@ -19,6 +19,7 @@ import {
   pushReviewSessionHistory,
   type ReviewContextProject,
   reviewLinkedSessions,
+  reviewRegisteredWorkspaces,
   workspaceCodeContextId,
 } from "../../review/reviewContextModel";
 import { resolveReviewDirectory } from "../../reviewDirectoryDefault";
@@ -140,12 +141,13 @@ function useReviewContextDerived(ports: ReviewContextActionsPorts) {
         buildReviewContextProjects(
           sessions,
           currentMachineId,
-          (currentMachineInventory?.workspaces ?? []).map((registered) => ({
-            id: registered.id,
-            displayName: registered.display_name,
-            canonicalPath: registered.canonical_path,
-          })),
+          reviewRegisteredWorkspaces(currentMachineInventory?.workspaces),
           localMachineId,
+          {
+            hiddenIds: currentMachineInventory?.picker_hidden_workspaces,
+            currentWorkspaceId: currentRegisteredWorkspace?.id,
+            selectedProjectKey: contextProjectKey,
+          },
         ),
         currentProject,
         currentMachineId,
@@ -153,6 +155,9 @@ function useReviewContextDerived(ports: ReviewContextActionsPorts) {
     [
       currentMachineId,
       currentMachineInventory?.workspaces,
+      currentMachineInventory?.picker_hidden_workspaces,
+      currentRegisteredWorkspace?.id,
+      contextProjectKey,
       currentProject,
       sessions,
       localMachineId,

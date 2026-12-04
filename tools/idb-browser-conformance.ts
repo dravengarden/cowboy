@@ -311,9 +311,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                             : suite === "session-maintenance"
                               ? 8
                               : suite === "project-placement"
-                                ? 13
+                                ? 14
                                 : suite === "workspace-picker"
-                                  ? 10
+                                  ? 11
                                   : suite === "sheet-keyboard"
                                     ? 4
                                     : suite === "workspace-extensions"

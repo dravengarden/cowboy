@@ -18,6 +18,7 @@ import { FolderDefaultsSheet } from "./FolderDefaultsSheet";
 import { createSessionFolder, removeSessionFolder, setSessionFolderDefault } from "./store";
 import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
+import { productSyncDatabase } from "./productSyncDatabase";
 import { runDirectoryUxBrowserChecks } from "./directoryUxBrowserChecks";
 import { runNewSessionDefaultsBrowserChecks } from "./newSessionDefaultsBrowserChecks";
 export { renderDirectoryUxPreview } from "./directoryUxBrowserChecks";
@@ -46,7 +47,12 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     local: id === "hawk",
     connected: true,
     schedulable: id !== "ovh",
-    workspaces: id === "ovh" ? [] : [{
+    picker_hidden_workspaces: id === "hawk" ? ["od-1"] : undefined,
+    workspaces: id === "ovh" ? [] : [...(id === "hawk" ? [{
+      id: "od-1",
+      display_name: "open-design/fixture",
+      canonical_path: "/work/open-design",
+    }] : []), {
       id: "stable-id",
       display_name: "columbus/cowboy",
       canonical_path: "/unrelated directory ' 中文",
@@ -120,6 +126,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     }
     throw new Error(`Unexpected fixture request: ${url}`);
   }) as typeof fetch;
+  bindProductSyncPrincipal("defaults-fixture");
   resetProviderCatalog();
   const container = document.createElement("div");
   container.style.width = "360px";
@@ -195,9 +202,10 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       "AI and project Machines must be independent",
     );
     check(
-      current?.projects.length === 2 && current.installations.length === 3,
+      current?.projects.length === 3 && current.installations.length === 3,
       "runtime needs no mirror project",
     );
+    check(current?.project?.projectId === "stable-id", "automatic project skips the hidden first entry");
     check(
       current?.installation?.machine?.active_sessions === 8 &&
         !current.installation.full && current.ready,
@@ -286,6 +294,44 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       container.querySelector("label")?.textContent === "Project",
       "project presentation",
     );
+    for (const width of [320, 720]) {
+      container.style.width = `${width}px`;
+      const projectField = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+      const menu = () => document.getElementById("workspace-picker-menu");
+      const menuItem = (text: string) =>
+        [...(menu()?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+          .find((row) => row.textContent?.includes(text));
+      const click = (element: HTMLElement | undefined | null) => {
+        check(element, "expected a project picker control");
+        flushSync(() => element!.click());
+      };
+      click(projectField());
+      await wait(menu, "project menu opens");
+      check(!menuItem("open-design"), "hidden project stays out of default choices");
+      click(menuItem("Show 1 hidden project"));
+      click(menuItem("hawk"));
+      check(menuItem("open-design"), "reveal restores the hidden project group");
+      click(menuItem("Hide hidden projects"));
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Search projects"]') ??
+        [...document.querySelectorAll<HTMLInputElement>("input")].find((element) => element.labels?.[0]?.textContent === "Search projects")!;
+      flushSync(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+          .set!.call(input, "/work/open-design");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const hidden = menuItem("open-design/fixture");
+      check(hidden?.textContent?.includes("Hidden"), "hidden result has a visible label");
+      click(hidden);
+      await wait(() => !menu(), "project picker closes after choosing hidden project");
+      check(current?.ready && current.project?.projectId === "od-1", "hidden project keeps normal placement");
+      click(projectField());
+      await wait(() => menuItem("fixture")?.classList.contains("Mui-selected"), "selected hidden row is visible");
+      flushSync(() => current!.selectProject(JSON.stringify(["hawk", "stable-id"])));
+      // Close the popup through its backdrop so the next width starts from the selected project.
+      click(menu()?.closest(".MuiPopover-root")?.querySelector<HTMLElement>(".MuiBackdrop-root"));
+      await wait(() => !menu(), "project menu closes");
+    }
+    container.style.width = "360px";
     flushSync(() =>
       current!.selectProject(JSON.stringify(["falcon", "stable-id"]))
     );
@@ -360,6 +406,10 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     check(resetDefault, "Configured defaults have a reset action");
     flushSync(() => resetDefault!.click());
     check(current?.configuredDefaultProject === "", "Reset restores automatic default selection");
+    directoryDefaults = { machine: "hawk", project: "od-1", provider: "codex", runtime_machine: "hawk" };
+    harnessKey++;
+    render();
+    await wait(() => current?.ready && current.project?.projectId === "od-1", "explicit folder project can be hidden");
     directoryDefaults = { machine: "hawk", project: "stable-id", provider: "codex", runtime_machine: "hawk" };
     harnessKey++;
     render();
@@ -381,14 +431,12 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     await new Promise((resolve) => setTimeout(resolve, 100));
     check(!current?.project, "explicit project unbinding requires a selection");
     directoryDefaults = {};
-    bindProductSyncPrincipal("defaults-fixture");
-    const parentFolder = createSessionFolder("Defaults parent", null)!;
+    await productSyncDatabase.ready();
+    const parentFolder = createSessionFolder("Defaults parent", null, null, { provider: "claude-code" })!;
     const childFolder = createSessionFolder("Defaults child", parentFolder)!;
-    setSessionFolderDefault(parentFolder, "provider", "claude-code");
     flushSync(() => root.render(<SurfaceProvider><BrowserProductTheme><CssBaseline /><FolderDefaultsSheet id={childFolder} onClose={() => {}} /></BrowserProductTheme></SurfaceProvider>));
-    await new Promise((resolve) => setTimeout(resolve, 180));
     const providerField = () => document.querySelector<HTMLElement>('[data-default-field="provider"]')!;
-    check(providerField()?.textContent?.includes("Inherited"), "directory settings show inheritance as an explicit choice");
+    await wait(() => providerField()?.textContent?.includes("Inherited"), "directory settings show inheritance as an explicit choice");
     check(document.body.textContent?.includes("Inherited from Defaults parent"), "directory settings show the source of the effective value");
     const chooseDefault = async (value: string) => {
       flushSync(() => providerField().click());
@@ -498,6 +546,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       "selection survives inventory refresh",
       "unavailable OVH requires explicit alternative selection",
       "remote session badge identifies target and isolates touch activation",
+      "hidden projects support automatic exclusion, search, reveal and explicit placement at phone and desktop widths",
     ];
   } finally {
     flushSync(() => root.unmount());

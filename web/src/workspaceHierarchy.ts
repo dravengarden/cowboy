@@ -2,6 +2,7 @@ export interface WorkspaceEntry {
   value: string;
   label: string;
   help: string;
+  hidden?: boolean;
   /** Explicit display segments keep Machine names containing '/' intact. */
   hierarchyPath?: readonly string[];
 }

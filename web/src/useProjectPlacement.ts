@@ -1,5 +1,5 @@
 import { useStore as usePreference } from "@cowboy/state-store";
-import { defaultNewSessionProject } from "./newSessionProject";
+import { defaultNewSessionProject, hintedNewSessionProject } from "./newSessionProject";
 import { newSessionProjectPreference } from "./newSessionProjectPreference";
 import { useEffect, useMemo, useState } from "react";
 import { projectAgentPluginInventory } from "@cowboy/provider-ui";
@@ -78,27 +78,8 @@ export function useProjectPlacement(
     [machines, policies],
   );
   const preferredProject = usePreference(newSessionProjectPreference);
-  const folderProjects = projects.filter((project) =>
-    (!defaults.machine || project.machineId === defaults.machine) &&
-    (!defaults.project || project.projectId === defaults.project ||
-      project.name === defaults.project)
-  );
-  // A directory's latest session fills only fields it leaves unset; `null`
-  // still demands an explicit choice, and an unavailable hint falls back.
-  const hintedProject = hints?.project &&
-      !Object.hasOwn(defaults, "project") && !Object.hasOwn(defaults, "machine")
-    ? projects.find((p) =>
-      p.projectId === hints.project &&
-      (!hints.machine || p.machineId === hints.machine)
-    )
-    : undefined;
-  const defaultProject = defaults.project === null
-    ? undefined
-    : hintedProject ?? defaultNewSessionProject(
-      folderProjects,
-      machines,
-      defaults.project || defaults.machine ? "" : preferredProject,
-    );
+  const hintedProject = hintedNewSessionProject(projects, defaults, hints);
+  const defaultProject = hintedProject ?? defaultNewSessionProject(projects, machines, preferredProject, defaults);
   const project = projectKey
     ? projects.find((p) => p.value === projectKey)
     : defaultProject;
