@@ -93,6 +93,38 @@ async fn backoff(shutdown: &tokio::sync::watch::Receiver<bool>, delay: &mut Dura
     }
 }
 
+/// A missing target still gets the ordinary gone-session treatment. A live
+/// replacement must never inherit the previous session's notice.
+pub(super) async fn same_recovered_sessions(
+    store: &Store,
+    hub: &Hub,
+    record: &PeerWatch,
+) -> anyhow::Result<bool> {
+    if record.generation == GENERATION.as_str() {
+        return Ok(true);
+    }
+    let births = store.peer_watch_session_births(record).await?;
+    Ok(matches_session_births(
+        record,
+        births,
+        hub.session_info(&record.target).is_some(),
+    ))
+}
+
+fn matches_session_births(
+    record: &PeerWatch,
+    (sender, target): (Option<i64>, Option<i64>),
+    target_live: bool,
+) -> bool {
+    sender.is_some()
+        && sender == record.sender_created_at_ms
+        && if target.is_some() {
+            target == record.target_created_at_ms
+        } else {
+            !target_live
+        }
+}
+
 async fn enqueue_confirmed(
     state: &AppState,
     store: &Store,
@@ -111,7 +143,9 @@ async fn enqueue_confirmed(
         anyhow::bail!("peer notice sender is still reconciling");
     }
     let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
-    if store.has_peer_notice_echo(&record.sender, &cmid).await? {
+    if store.has_peer_notice_echo(&record.sender, &cmid).await?
+        || !same_recovered_sessions(store, &state.hub, record).await?
+    {
         return Ok(());
     }
     let write = state
@@ -267,6 +301,20 @@ async fn recover_one(
     mut job: RecoveryJob,
     reconcile_age: Duration,
 ) -> Option<RecoveryJob> {
+    match same_recovered_sessions(store, &state.hub, &job.record).await {
+        Ok(true) => {}
+        Ok(false) => match store.delete_peer_watch(&job.record).await {
+            Ok(()) => return None,
+            Err(error) => {
+                tracing::warn!(sender = %job.record.sender, %error, "recycled peer watch retirement will retry");
+                return Some(job);
+            }
+        },
+        Err(error) => {
+            tracing::warn!(sender = %job.record.sender, %error, "peer watch identity check will retry");
+            return Some(job);
+        }
+    }
     if job.record.terminal.is_none() {
         let terminal = match recover_active(state, &job.record, reconcile_age) {
             ActiveRecovery::Deferred => return Some(job),
@@ -442,6 +490,38 @@ mod tests {
             Duration::ZERO,
             true
         ));
+    }
+
+    #[test]
+    fn peer_watch_recovery_refuses_a_recycled_session_id() {
+        let mut record = Watch::new(
+            "planner".into(),
+            None,
+            "executor".into(),
+            "prompt".into(),
+            false,
+        )
+        .record;
+        record.sender_created_at_ms = Some(1_000);
+        record.target_created_at_ms = Some(2_000);
+        assert!(matches_session_births(
+            &record,
+            (Some(1_000), Some(2_000)),
+            true
+        ));
+        // The ids and owner are unchanged. Only the creation time differs.
+        assert!(!matches_session_births(
+            &record,
+            (Some(3_000), Some(2_000)),
+            true
+        ));
+        assert!(!matches_session_births(
+            &record,
+            (Some(1_000), Some(3_000)),
+            true
+        ));
+        assert!(!matches_session_births(&record, (Some(1_000), None), true));
+        assert!(matches_session_births(&record, (Some(1_000), None), false));
     }
 
     #[test]

@@ -6,5 +6,9 @@ CREATE TABLE peer_watches (
     kind TEXT NOT NULL CHECK (kind IN ('submit', 'create')),
     started_at_ms BIGINT NOT NULL,
     generation TEXT NOT NULL,
+    sender_created_at_ms BIGINT NOT NULL,
+    target_created_at_ms BIGINT NOT NULL,
+    terminal TEXT,
+    reminders TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (sender, target, prompt, generation)
 );

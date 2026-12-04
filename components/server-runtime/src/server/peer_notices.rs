@@ -319,6 +319,8 @@ impl Watch {
                 kind: if create { "create" } else { "submit" }.into(),
                 started_at_ms: chrono::Utc::now().timestamp_millis(),
                 generation: GENERATION.clone(),
+                sender_created_at_ms: None,
+                target_created_at_ms: None,
                 terminal: None,
                 reminders: "[]".into(),
             },
@@ -433,7 +435,10 @@ async fn watch_prompt(
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind, ids)) => {
-                send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await
+                match send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await {
+                    Ok(reminder) => reminder,
+                    Err(()) => return Terminal::Discard,
+                }
             }
             None => None,
         };
@@ -467,8 +472,10 @@ async fn send_advisory(
     saved: &mut Vec<SavedReminder>,
     kind: Reminder,
     ids: Vec<String>,
-) -> Option<Reminder> {
-    let title = deliverable_title(&state.hub, &watch.record)?;
+) -> Result<Option<Reminder>, ()> {
+    let Some(title) = deliverable_title(&state.hub, &watch.record) else {
+        return Ok(None);
+    };
     let key = format!(
         "{}:{}:r{}",
         watch.record.target, watch.record.prompt, reminders.sent
@@ -479,15 +486,27 @@ async fn send_advisory(
     let ids = entry.ids.clone();
     saved.push(entry);
     if !recovery::save_reminders(state, &watch.record, saved).await {
-        return None;
+        return Ok(None);
+    }
+    if let Some(store) = &state.store {
+        match recovery::same_recovered_sessions(store, &state.hub, &watch.record).await {
+            Ok(true) => {}
+            Ok(false) => return Err(()),
+            Err(error) => {
+                tracing::warn!(sender = %watch.record.sender, %error, "peer reminder identity check unavailable");
+                return Ok(None);
+            }
+        }
     }
     // Ownership may have changed while the durable write was pending.
-    deliverable_title(&state.hub, &watch.record)?;
+    if deliverable_title(&state.hub, &watch.record).is_none() {
+        return Ok(None);
+    }
     let admitted = state
         .hub
         .submit_peer_notice(&watch.record.sender, &key, text);
     reminders.track(kind, ids, Some(cmid));
-    admitted.then_some(kind)
+    Ok(admitted.then_some(kind))
 }
 
 async fn poll_before(deadline: DeadlineClock) -> bool {
@@ -1158,6 +1177,12 @@ mod tests {
         record.generation = "old".into();
         let receipt = json!({"status":"accepted","notify":true,"watch":"old",
             "target":record.target,"prompt":record.prompt,"result":{"session_id":"sess-9"}});
+        for id in [&record.sender, &record.target] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
         store.insert_peer_watch(&record).await.unwrap();
         let recovering = replayed(Some(&store), "me", Some(receipt.clone()), "op")
             .await

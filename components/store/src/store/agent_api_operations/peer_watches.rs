@@ -11,16 +11,24 @@ pub struct PeerWatch {
     pub kind: String,
     pub started_at_ms: i64,
     pub generation: String,
+    pub sender_created_at_ms: Option<i64>,
+    pub target_created_at_ms: Option<i64>,
     pub terminal: Option<String>,
     pub reminders: String,
 }
 
 impl Store {
     pub async fn insert_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
-        let sql = "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING";
+        // Bind both identities in the INSERT itself, before a retry or an
+        // independent read could sample a replacement session.
         macro_rules! insert {
-            ($db:expr) => {
-                sqlx::query(sql)
+            ($db:expr, $birth:literal, $deleted:literal) => {
+                sqlx::query(concat!(
+                    "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) ",
+                    "VALUES ($1,$2,$3,$4,$5,$6,$7, ",
+                    "(SELECT ", $birth, " FROM sessions WHERE id=$1 AND ", $deleted, " IS NULL), ",
+                    "(SELECT ", $birth, " FROM sessions WHERE id=$2 AND ", $deleted, " IS NULL)) ON CONFLICT DO NOTHING"
+                ))
                     .bind(&watch.sender)
                     .bind(&watch.target)
                     .bind(&watch.prompt)
@@ -34,10 +42,50 @@ impl Store {
             };
         }
         match &self.backend {
-            StorageBackend::Postgres(db) => insert!(db),
-            StorageBackend::Sqlite(db) => insert!(db),
+            StorageBackend::Postgres(db) => insert!(
+                db,
+                "round(extract(epoch FROM created_at) * 1000)::bigint",
+                "deleted_at"
+            ),
+            StorageBackend::Sqlite(db) => insert!(db, "created_at_ms", "deleted_at_ms"),
         };
         Ok(())
+    }
+
+    /// Read both live creation times in the same snapshot. Millisecond
+    /// precision matches the Controller's PostgreSQL-to-SQLite copy contract.
+    pub async fn peer_watch_session_births(
+        &self,
+        watch: &PeerWatch,
+    ) -> Result<(Option<i64>, Option<i64>)> {
+        macro_rules! read {
+            ($db:expr, $birth:literal, $deleted:literal) => {
+                sqlx::query_as(concat!(
+                    "SELECT (SELECT ",
+                    $birth,
+                    " FROM sessions WHERE id=$1 AND ",
+                    $deleted,
+                    " IS NULL), ",
+                    "(SELECT ",
+                    $birth,
+                    " FROM sessions WHERE id=$2 AND ",
+                    $deleted,
+                    " IS NULL)"
+                ))
+                .bind(&watch.sender)
+                .bind(&watch.target)
+                .fetch_one(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(
+                db,
+                "round(extract(epoch FROM created_at) * 1000)::bigint",
+                "deleted_at"
+            ),
+            StorageBackend::Sqlite(db) => read!(db, "created_at_ms", "deleted_at_ms"),
+        })
     }
 
     pub async fn delete_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
@@ -132,7 +180,7 @@ impl Store {
     }
 
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
-        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
+        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
         macro_rules! list {
             ($db:expr) => {
                 sqlx::query_as(sql)
@@ -169,7 +217,7 @@ mod tests {
             .await
             .unwrap();
         store.migrate().await.unwrap();
-        let old = PeerWatch {
+        let mut old = PeerWatch {
             sender: "planner".into(),
             target: "executor".into(),
             prompt: "initial:executor".into(),
@@ -177,9 +225,20 @@ mod tests {
             kind: "create".into(),
             started_at_ms: 1_000,
             generation: "old".into(),
+            sender_created_at_ms: None,
+            target_created_at_ms: None,
             terminal: None,
             reminders: "[]".into(),
         };
+        for id in ["planner", "executor"] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
+        (old.sender_created_at_ms, old.target_created_at_ms) =
+            store.peer_watch_session_births(&old).await.unwrap();
+        assert!(old.sender_created_at_ms.is_some() && old.target_created_at_ms.is_some());
         let current = PeerWatch {
             generation: "current".into(),
             ..old.clone()
@@ -223,6 +282,7 @@ mod tests {
         assert_eq!(saved.terminal.as_deref(), Some(r#"{"kind":"discard"}"#));
         assert!(saved.reminders.contains(":r1"));
 
+        check_replaced_birth(&store, &old).await;
         check_echo_evidence(&store).await;
         store.delete_peer_watch(&old).await.unwrap();
         assert!(
@@ -238,6 +298,39 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    async fn check_replaced_birth(store: &Store, old: &PeerWatch) {
+        // Change the creation time behind the same id on either backend.
+        match store.test_pool() {
+            crate::store::fixtures::TestPool::Postgres(pool) => {
+                sqlx::query(
+                    "UPDATE sessions SET created_at=created_at + interval '1 second' WHERE id=$1",
+                )
+                .bind(&old.target)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            crate::store::fixtures::TestPool::Sqlite(pool) => {
+                sqlx::query("UPDATE sessions SET created_at_ms=created_at_ms+1000 WHERE id=$1")
+                    .bind(&old.target)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        let (sender, target) = store.peer_watch_session_births(old).await.unwrap();
+        assert_eq!(sender, old.sender_created_at_ms);
+        assert_eq!(target, old.target_created_at_ms.map(|time| time + 1000));
+        store.insert_peer_watch(old).await.unwrap();
+        let retained = store
+            .peer_watches_before_generation("current")
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(retained.target_created_at_ms, old.target_created_at_ms);
     }
 
     async fn check_echo_evidence(store: &Store) {

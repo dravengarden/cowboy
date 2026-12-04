@@ -60,11 +60,7 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0110_peer_watches.sql",
-        "818b9118caeb7923af90193b9f8ab3f75407224d30242cd5da580256daa50725",
-    ),
-    (
-        "0111_peer_watch_delivery.sql",
-        "a10be3b019030ef260dc36f41396fcc2fe50238c62a6ff106d7c8e66531556d6",
+        "85d2df48e9d9c3e0a06dc526263d998766b1e9d9aeb17733223c7349ee3d9d38",
     ),
     (
         "0085_provider_account_controls.sql",
@@ -374,11 +370,7 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0085_peer_watches.sql",
-        "e639cf1356bed856a629521ce9b587124015bdfebbb83f286c5fa5841dc63674",
-    ),
-    (
-        "0086_peer_watch_delivery.sql",
-        "a10be3b019030ef260dc36f41396fcc2fe50238c62a6ff106d7c8e66531556d6",
+        "5e349a1ba63020865e0849d7708701ee60365bf553c28c7af84db4632086a16d",
     ),
     (
         "0059_provider_account_controls.sql",
