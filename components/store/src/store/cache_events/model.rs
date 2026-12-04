@@ -86,11 +86,17 @@ impl Attempt {
     }
 
     pub fn retention_ms(&self) -> Option<i64> {
+        (self.read == Some(0))
+            .then(|| self.write_retention_ms())
+            .flatten()
+    }
+
+    pub(super) fn write_retention_ms(&self) -> Option<i64> {
         if !self.success || self.role != "parent" {
             return None;
         }
         let (short, long) = (self.write_5m?, self.write_1h?);
-        if self.read == Some(0) && self.write == short.checked_add(long) {
+        if self.write == short.checked_add(long) {
             match (short, long) {
                 (0, 1..) => Some(3_600_000),
                 (1.., 0) => Some(300_000),

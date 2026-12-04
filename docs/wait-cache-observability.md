@@ -247,11 +247,12 @@ Turn-only records keep the reported aggregate and leave per-request evidence
 unknown.
 
 Only a complete, single-tier write of a cacheable prefix establishes nominal
-retention. A subsequent zero-write full prefix read can link back to that
-evidence. Model, worker epoch, generation, route, launch signature, known
-effort, compaction and worker-local date are invalidation signals. The launch
-signature does not include the rendered system prompt, effective tool schemas
-or per-turn injections. Phase A records the missing evidence as uncertainty.
+retention. A subsequent full prefix read can link back to that evidence when
+every incremental write has a complete split at the anchor's retention tier.
+Model, worker epoch, generation, route, launch signature, known effort,
+compaction and worker-local date are invalidation signals. The launch signature
+does not include the rendered system prompt, effective tool schemas or per-turn
+injections. Phase A records the missing evidence as uncertainty.
 
 The owner-scoped `cache.heartbeat_report` accepts `query.days` from 1 to 30,
 defaults to 7 and reports truncation when its input or group cap is reached.
