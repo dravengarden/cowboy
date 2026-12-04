@@ -122,6 +122,8 @@ pub(super) async fn session_report(
 #[derive(Default, Serialize)]
 struct Samples {
     requests: u32,
+    auxiliary_requests: u32,
+    other_requests: u32,
     aggregate_turns: u32,
     warm: u32,
     cold: u32,
@@ -144,7 +146,11 @@ impl Samples {
     fn observe(&mut self, event: &CacheEvent, data: &serde_json::Value) {
         match event.kind.as_str() {
             "request_observed" if event.event_id.starts_with("turn:") => self.aggregate_turns += 1,
-            "request_observed" => {
+            "request_observed" if event.event_id.starts_with("aux:") => {
+                self.auxiliary_requests += 1
+            }
+            "request_observed" if event.event_id.starts_with("other:") => self.other_requests += 1,
+            "request_observed" if event.event_id.starts_with("attempt:") => {
                 self.requests += 1;
                 self.written_5m_tokens = self
                     .written_5m_tokens
@@ -350,5 +356,48 @@ fn target_progress(hub: &Hub, target: &str, queued: bool) -> Delegation {
         Delegation::Progressing
     } else {
         Delegation::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heartbeat_report_separates_request_roles_and_parent_write_totals() {
+        let event = |id: &str, short: u64, long: u64| CacheEvent {
+            session_id: "sess-1".into(),
+            event_id: id.into(),
+            owner_user_id: "owner".into(),
+            provider: "claude-code".into(),
+            account_id: "account".into(),
+            native_session_id: Some("native".into()),
+            turn_id: Some("turn".into()),
+            at_ms: 1,
+            kind: "request_observed".into(),
+            payload: serde_json::json!({"route": "messages", "write_5m": short, "write_1h": long})
+                .to_string(),
+        };
+        let report = summarize(
+            vec![
+                event("attempt:one", 10, 20),
+                event("attempt:two", 30, 40),
+                event("aux:one", 100, 200),
+                event("other:one", 300, 400),
+                event("turn:one", 500, 600),
+                event("unrecognized:one", 700, 800),
+            ],
+            0,
+            2,
+        );
+
+        for samples in [&report["totals"], &report["accounts"][0]["samples"]] {
+            assert_eq!(samples["requests"], 2);
+            assert_eq!(samples["auxiliary_requests"], 1);
+            assert_eq!(samples["other_requests"], 1);
+            assert_eq!(samples["aggregate_turns"], 1);
+            assert_eq!(samples["written_5m_tokens"], 40);
+            assert_eq!(samples["written_1h_tokens"], 60);
+        }
     }
 }
