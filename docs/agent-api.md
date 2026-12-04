@@ -283,10 +283,16 @@ answered, the turn shows activity again, or the watch ends is withdrawn, so a
 stale reminder never starts a turn. A reminder never ends the watch; the
 completion notice still follows.
 
-The watch polls Hub state every 2 s for at most 24 h and is Controller-process
-state. A restart loses it; replaying the same operation, or reading its
-receipt (`cowboy_receipt`, `operations.receipt`), afterwards reports
-`notify:"lost"` with a wait command instead of promising a notice.
+The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
+record when the watch starts. After a Controller restart it rechecks ownership
+and resumes a still-queued or running prompt for the remaining time. If the
+completed turn is still visible, Cowboy submits the normal completion notice
+with its original id. If the outcome is unknown or the watch has already
+reached 24 h, Cowboy submits a catch-up with the prompt's current state.
+If saving the record fails, the watch still runs for the lifetime of the
+Controller process. On replay or receipt read (`cowboy_receipt`,
+`operations.receipt`), an older receipt reports `notify:"recovering"` while its
+restart record exists and `notify:"lost"` with a wait command once it is absent.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
 `queued`, `running`, `finished` (with `stop_reason` and `reply_tail`),
 `stopped`, or `unknown` (removed, moved to drafts, or evidence that left the
@@ -301,8 +307,8 @@ start time, queued or running state, pending human attention, and the most
 recent reminder Cowboy admitted, if any. A later withdrawal can remove that
 reminder from the sender's queue. The endpoint applies session visibility to
 the sender and target. The `peer_watches_updated` WebSocket event names the
-sender so clients can refresh the list. The list is empty after a Controller
-restart until new watches are registered.
+sender so clients can refresh the list. After a restart the pane repopulates
+as Cowboy re-arms watches for still-queued or running prompts.
 
 Antigravity sessions are paced like every other Provider's
 ([requirements](requirements.md), owner decision 2026-11-22): Agent API

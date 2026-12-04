@@ -77,6 +77,7 @@ const TABLES: &[&str] = &[
     "prompt_dispatches",
     "managed_agent_calls",
     "managed_call_notices",
+    "peer_watches",
     "background_commands",
     "background_command_notices",
     "subagent_definitions",

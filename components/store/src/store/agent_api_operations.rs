@@ -2,6 +2,7 @@
 use super::{StorageBackend, Store};
 use anyhow::Result;
 use serde_json::Value;
+pub mod peer_watches;
 
 #[derive(Debug, PartialEq)]
 pub enum Admission {

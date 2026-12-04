@@ -1158,9 +1158,7 @@ async fn dispatch(
         let op = operation.ok_or("read_only")?;
         let receipt = run_command(state, auth, name, &input, op).await?;
         let call = (parent.id.as_str(), name, &input);
-        return Ok(web::peer_notices::after_command(
-            state, notify, call, op, receipt,
-        ));
+        return Ok(web::peer_notices::after_command(state, notify, call, op, receipt).await);
     }
     let spawn = spawn::Spawn::prepare_for(name, &mut input)?;
     if name == "projects.placements" {
@@ -1198,9 +1196,7 @@ async fn dispatch(
     if let Some(spawn) = spawn {
         let actor = web::folder_actor(state, &auth.principal);
         spawn.finish(state, &parent.id, &actor, &result).await;
-        return Ok(web::peer_notices::after_create(
-            state, notify, &parent.id, result,
-        ));
+        return Ok(web::peer_notices::after_create(state, notify, &parent.id, result).await);
     }
     Ok(result)
 }
@@ -1362,7 +1358,9 @@ pub(super) async fn apply(
     {
         Admission::Existing(result) => {
             current_identity(state, parent, &auth).await?;
-            let receipt = web::peer_notices::replayed(result, &domain_operation);
+            let receipt =
+                web::peer_notices::replayed(Some(&store), &parent.id, result, &domain_operation)
+                    .await?;
             return Ok(receipt_view(receipt));
         }
         Admission::Conflict => return Err("operation_conflict"),
@@ -1448,8 +1446,10 @@ async fn receipt_full(
     Ok(match result {
         None => json!({"status":"unknown"}),
         Some(None) => json!({"status":"pending","outcome":"unknown"}),
-        // A notice promised by another Controller process is gone with it.
-        Some(Some(value)) => web::peer_notices::replayed(Some(value), operation),
+        Some(Some(value)) => {
+            web::peer_notices::replayed(state.store.as_ref(), &parent.id, Some(value), operation)
+                .await?
+        }
     })
 }
 

@@ -38,13 +38,6 @@ pub(super) struct Observation {
     pub attention: Option<Attention>,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Submit,
-    Create,
-}
-
 #[derive(Clone, Serialize)]
 struct WatchReminder {
     kind: Reminder,
@@ -60,7 +53,7 @@ struct Row {
     sender: String,
     target: String,
     prompt: String,
-    kind: Kind,
+    kind: String,
     started_at_ms: u64,
     #[serde(flatten)]
     observed: Observation,
@@ -86,21 +79,17 @@ fn now_ms() -> u64 {
 impl Registry {
     fn add(&self, watch: &Watch, progress: &PromptProgress) -> (Key, u64, Option<String>) {
         let token = self.sequence.fetch_add(1, Ordering::Relaxed);
-        let key = (watch.target.clone(), watch.prompt.clone());
+        let key = (watch.record.target.clone(), watch.record.prompt.clone());
         let prior = self.entries.lock().insert(
             key.clone(),
             Row {
                 token,
-                owner: watch.owner.clone(),
-                sender: watch.sender.clone(),
-                target: watch.target.clone(),
-                prompt: watch.prompt.clone(),
-                kind: if watch.grace.is_some() {
-                    Kind::Create
-                } else {
-                    Kind::Submit
-                },
-                started_at_ms: now_ms(),
+                owner: watch.record.owner.clone(),
+                sender: watch.record.sender.clone(),
+                target: watch.record.target.clone(),
+                prompt: watch.record.prompt.clone(),
+                kind: watch.record.kind.clone(),
+                started_at_ms: u64::try_from(watch.record.started_at_ms).unwrap_or_default(),
                 observed: Observation {
                     state: WatchState::from_progress(progress),
                     attention: None,
@@ -167,8 +156,10 @@ pub(super) struct Registration {
 
 impl Registration {
     pub(super) fn new(state: Arc<AppState>, slot: Slot, watch: &Watch) -> Self {
-        let progress = state.hub.prompt_progress(&watch.target, &watch.prompt);
-        let sender = watch.sender.clone();
+        let progress = state
+            .hub
+            .prompt_progress(&watch.record.target, &watch.record.prompt);
+        let sender = watch.record.sender.clone();
         let (key, token, previous_sender) = state.peer_watches.add(watch, &progress);
         state.hub.broadcast_peer_watches_updated(&sender);
         if let Some(previous) = previous_sender.filter(|previous| *previous != sender) {
@@ -292,13 +283,13 @@ mod tests {
     use crate::execution_environment::ExecutionBinding;
 
     fn watch(sender: &str, target: &str, owner: &str) -> Watch {
-        Watch {
-            sender: sender.into(),
-            owner: Some(owner.into()),
-            target: target.into(),
-            prompt: "prompt:1".into(),
-            grace: None,
-        }
+        Watch::new(
+            sender.into(),
+            Some(owner.into()),
+            target.into(),
+            "prompt:1".into(),
+            false,
+        )
     }
 
     #[test]
