@@ -1003,6 +1003,13 @@ mod tests {
         );
     }
 
+    fn write_artifacts<'a>(paths: impl IntoIterator<Item = &'a PathBuf>, contents: &[u8]) {
+        for path in paths {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+    }
+
     #[test]
     fn fenced_purge_reconciles_started_and_completed_operations_by_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -1010,20 +1017,34 @@ mod tests {
         let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let conv_id = uuid::Uuid::new_v4().to_string();
         let scoped = store.for_account(&account).unwrap();
-        let conv_dir = scoped
+        let agy_root = scoped
             .native_profile_root("antigravity")
-            .join("home/.gemini/antigravity-cli/conversations");
+            .join("home/.gemini/antigravity-cli");
+        let conv_dir = agy_root.join("conversations");
         fs::create_dir_all(&conv_dir).unwrap();
         let db = conv_dir.join(format!("{conv_id}.db"));
         let wal = conv_dir.join(format!("{conv_id}.db-wal"));
         fs::write(&db, b"db").unwrap();
         fs::write(&wal, b"wal").unwrap();
+        let old_annotation = agy_root.join(format!("annotations/{conv_id}.pbtxt"));
+        let old_brain = agy_root.join(format!("brain/{conv_id}/data"));
+        write_artifacts([&old_annotation, &old_brain], b"retired conversation");
+
+        let replacement = uuid::Uuid::new_v4();
+        let replacement_files = [
+            conv_dir.join(format!("{replacement}.db")),
+            conv_dir.join(format!("{replacement}.db-wal")),
+            conv_dir.join(format!("{replacement}.db-shm")),
+            agy_root.join(format!("annotations/{replacement}.pbtxt")),
+            agy_root.join(format!("brain/{replacement}/data")),
+        ];
+        write_artifacts(&replacement_files, b"replacement conversation");
 
         let req = NativeConversationPurgeRequest {
             operation_id: "op-reconcile-1".into(),
             provider_id: "antigravity".into(),
             account_id: account.clone(),
-            source_session_id: "sess-deleted".into(),
+            source_session_id: "sess-renewed".into(),
             native_conversation_id: conv_id.clone(),
             attempt: 1,
         };
@@ -1080,6 +1101,11 @@ mod tests {
             })
         ));
         assert!(!wal.exists());
+        assert!(!old_annotation.exists());
+        assert!(!old_brain.parent().unwrap().exists());
+        for path in replacement_files {
+            assert_eq!(fs::read(path).unwrap(), b"replacement conversation");
+        }
         assert_eq!(
             store.read_native_purge_op_state(&req).unwrap(),
             Some(NativePurgeOpState::Completed)
