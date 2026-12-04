@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { type PeerWatch, readPeerWatches } from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";
+import type { SessionAwaiting } from "./protocol";
 import { useConnected } from "./store";
 
 const EMPTY: readonly PeerWatch[] = [];
@@ -30,7 +31,8 @@ function start(sessionId: string): Subscription {
     },
   );
   function onUpdate(event: Event): void {
-    if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId === sessionId) reads.invalidate();
+    if ((event as CustomEvent<{ sessionId: string }>).detail.sessionId === sessionId)
+      reads.invalidate();
   }
   window.addEventListener("cowboy:peer-watches-updated", onUpdate);
   reads.invalidate();
@@ -53,12 +55,18 @@ function listen(sessionId: string, listener: () => void): () => void {
 export function usePeerWatches(sessionId: string): readonly PeerWatch[] {
   const connected = useConnected();
   const subscribe = useCallback(
-    (listener: () => void) => connected && sessionId ? listen(sessionId, listener) : () => {},
+    (listener: () => void) => (connected && sessionId ? listen(sessionId, listener) : () => {}),
     [connected, sessionId],
   );
   const snapshot = useCallback(
-    () => connected ? (active.get(sessionId)?.watches ?? EMPTY) : EMPTY,
+    () => (connected ? (active.get(sessionId)?.watches ?? EMPTY) : EMPTY),
     [connected, sessionId],
   );
   return useSyncExternalStore(subscribe, snapshot, () => EMPTY);
+}
+
+export function useLiveAwaiting(
+  awaiting: SessionAwaiting | undefined,
+): SessionAwaiting | undefined {
+  return useConnected() ? awaiting : undefined;
 }

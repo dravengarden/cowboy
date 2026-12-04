@@ -5,9 +5,10 @@ export interface PeerWatch {
   target: string;
   prompt: string;
   kind: "create" | "submit";
+  task_id?: string | null;
   started_at_ms: number;
   state: "queued" | "running";
-  attention: "approval" | "question" | null;
+  attention: "approval" | "question" | "offline" | null;
   last_reminder: { kind: "approval" | "question" | "idle"; at_ms: number } | null;
   preset: string | null;
 }

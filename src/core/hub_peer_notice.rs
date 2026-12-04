@@ -72,6 +72,36 @@ impl Hub {
         });
     }
 
+    /// Publish the current watch projection without persisting it as session state.
+    pub fn set_peer_awaiting(
+        &self,
+        session_id: &str,
+        awaiting: Option<crate::model::SessionAwaiting>,
+    ) {
+        let mut sessions = self.inner.sessions.lock();
+        if let Some(session) = sessions.get_mut(session_id)
+            && session.meta.awaiting != awaiting
+        {
+            session.meta.awaiting = awaiting;
+            self.broadcast_session_locked(&sessions, session_id);
+        }
+    }
+
+    #[must_use]
+    pub fn pending_scheduled_drafts(&self, session_id: &str) -> usize {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .map_or(0, |session| {
+                session
+                    .drafts
+                    .iter()
+                    .filter(|draft| draft.schedule.is_some())
+                    .count()
+            })
+    }
+
     /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
     pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
         self.admit_automatic(session_id, text, cmid, source);

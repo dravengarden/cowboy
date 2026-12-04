@@ -24,6 +24,7 @@ export function peerWatchReads(
       publish(watches);
     } catch {
       if (controller.signal.aborted) return;
+      publish([]);
       retry = setTimeout(() => {
         retry = undefined;
         void refresh();

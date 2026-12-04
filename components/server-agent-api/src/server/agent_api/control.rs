@@ -15,11 +15,16 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 mod account_routes;
+mod apply;
 mod browser_routes;
 mod config_routes;
 mod context_routes;
 mod experiments_control;
 mod spawn;
+pub(super) use apply::apply;
+#[cfg(test)]
+use apply::{operation_digest, submission_reply};
+mod delegate;
 mod substate_routes;
 
 static EFFECTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
@@ -609,7 +614,9 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/sessions/{session_id}/tools",
             put(web::agent_tools::configure_session),
         ),
-        "sessions.create" => ("POST", "/api/sessions", post(web::api_new_session)),
+        "sessions.create" | "sessions.delegate" => {
+            ("POST", "/api/sessions", post(web::api_new_session))
+        }
         "sessions.reload_plan" => (
             "GET",
             "/api/sessions/{session_id}/reload",
@@ -878,7 +885,7 @@ async fn dispatch(
     parent: &SessionMeta,
     name: &str,
     mut input: Value,
-    (operation, wait): (Option<&str>, &mut web::peer_notices::Wait),
+    (operation, wait, delegation): (Option<&str>, &mut web::peer_notices::Wait, Option<Value>),
     auth: &web::AuthenticatedProductRequest,
 ) -> Result<Value, String> {
     let spec = catalog::find(name).ok_or("unknown_operation")?;
@@ -1192,10 +1199,12 @@ async fn dispatch(
         .body(Body::from(body.to_string()))
         .map_err(|_| "invalid_argument")?;
     let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
-    let result = response_value(response, spec.write).await?;
+    let mut result = response_value(response, spec.write).await?;
     if let Some(spawn) = spawn {
         let actor = web::folder_actor(state, &auth.principal);
-        spawn.finish(state, &parent.id, &actor, &result).await;
+        spawn
+            .finish(state, &parent.id, &actor, &mut result, delegation)
+            .await;
         return Ok(web::peer_notices::after_create(state, notify, &parent.id, result, wait).await);
     }
     Ok(result)
@@ -1298,7 +1307,7 @@ pub(super) async fn read(
                 parent,
                 name,
                 args.get("input").cloned().unwrap_or(json!({})),
-                (None, &mut Default::default()),
+                (None, &mut Default::default(), None),
                 &auth,
             )
             .await?;
@@ -1309,137 +1318,6 @@ pub(super) async fn read(
             )
         }
         _ => Err("unknown_operation".into()),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Apply {
-    name: String,
-    input: Value,
-}
-
-pub(super) async fn apply(
-    state: &Arc<AppState>,
-    parent: &SessionMeta,
-    args: Value,
-    operation: &str,
-    peer_wait_ms: u64,
-) -> Result<Value, &'static str> {
-    if !control_supported(state, parent) {
-        return Err("unsupported_capability");
-    }
-    let input: Apply = serde_json::from_value(args.clone()).map_err(|_| "invalid_argument")?;
-    if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
-        return Err("read_only");
-    }
-    let auth = identity(state, parent, true).await?;
-    scoped_targets(&state.hub, parent, &input.name, &input.input)?;
-    write_gate(state, parent, &input.name, &input.input)?;
-    if input.name == "sessions.create" {
-        spawn::Spawn::check(&input.input)?;
-    }
-    let store = state.store.as_ref().ok_or("unavailable")?.clone();
-    let slot = Arc::clone(&EFFECTS)
-        .try_acquire_owned()
-        .map_err(|_| "capacity")?;
-    let owner = auth.principal.user_id.clone();
-    let domain_operation = format!(
-        "agent-{}",
-        crate::admin::hex_sha256(
-            &serde_json::to_vec(&(&state.service_id, &owner, &parent.id, operation))
-                .expect("strings serialize")
-        )
-    );
-    let hash = operation_digest(args);
-    match store
-        .admit_agent_operation(&owner, &parent.id, operation, &hash)
-        .await
-        .map_err(|_| "unavailable")?
-    {
-        Admission::Existing(result) => {
-            current_identity(state, parent, &auth).await?;
-            let receipt =
-                web::peer_notices::replayed(Some(&store), &parent.id, result, &domain_operation)
-                    .await?;
-            return Ok(receipt_view(receipt));
-        }
-        Admission::Conflict => return Err("operation_conflict"),
-        Admission::New => {}
-    }
-    let limit = if peer_wait_ms > 0 {
-        crate::managed_calls::protocol::peer_wait_provider_limit(&parent.provider)
-    } else {
-        0
-    };
-    let mut wait =
-        web::peer_notices::Wait::new(&input.name, &input.input, (peer_wait_ms, limit), operation);
-    let inline = wait.active();
-    wait.observe_parent(&state.hub);
-    let state = Arc::clone(state);
-    let parent = parent.clone();
-    let operation = operation.to_owned();
-    let pending =
-        json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation});
-    // A caller disconnect must not cancel an admitted effect or its receipt.
-    let task = tokio::spawn(async move {
-        let _slot = slot;
-        let grant = spawn::turn_grant(&state, &parent.id, &input.name, &input.input).await;
-        let mut result = match dispatch(
-            &state,
-            &parent,
-            &input.name,
-            input.input,
-            (Some(&domain_operation), &mut wait),
-            &auth,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(code) => json!({"status":"unknown","error":code}),
-        };
-        spawn::commit_turn_grant(&state, grant, &result).await;
-        wait.finish(&mut result).await;
-        result["domain_operation"] = json!(domain_operation);
-        store
-            .finish_agent_operation(&owner, &parent.id, &operation, &result)
-            .await
-            .map_err(|_| "outcome_unknown")?;
-        current_identity(&state, &parent, &auth).await?;
-        Ok(receipt_view(result))
-    });
-    let reply_budget = if inline {
-        // Reserve the rest of the negotiated 15 s transport margin for
-        // admission, forwarding and the final reply.
-        Duration::from_millis(peer_wait_ms + 5_000)
-    } else {
-        Duration::from_millis(500)
-    };
-    submission_reply(task, pending, reply_budget).await
-}
-
-fn operation_digest(mut args: Value) -> String {
-    // This reply preference changes no dispatched effect. The digest must
-    // also match a legacy Controller that received the same operation with
-    // the optional wait removed by the MCP shim.
-    if crate::managed_calls::protocol::peer_wait_requested("control.apply", &args).is_some()
-        && let Some(input) = args["input"].as_object_mut()
-    {
-        input.remove("wait_ms_before_async");
-    }
-    crate::managed_calls::canonical_digest(&args)
-}
-
-async fn submission_reply(
-    task: tokio::task::JoinHandle<Result<Value, &'static str>>,
-    pending: Value,
-    wait: Duration,
-) -> Result<Value, &'static str> {
-    // Return before the gateway's transport deadline. Dropping a JoinHandle
-    // detaches it; the admitted writer and durable result keep their owner.
-    match tokio::time::timeout(wait, task).await {
-        Ok(result) => result.map_err(|_| "outcome_unknown")?,
-        Err(_) => Ok(pending),
     }
 }
 

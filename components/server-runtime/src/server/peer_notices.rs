@@ -3,8 +3,8 @@
 //! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
 //! gets one Cowboy notice when that prompt's own turn ends, so it can end its
 //! turn instead of polling. While the turn runs, a watch also sends at most
-//! [`MAX_REMINDERS`] advisory reminders when the turn waits on the human or
-//! shows no activity; they never end the watch.
+//! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
+//! Machine outages alert the owner; they never end the watch.
 //!
 //! A restart recovers saved watches from the Store's small restart record.
 //! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority on a prompt.
@@ -19,7 +19,9 @@ use super::*;
 use crate::core::PromptProgress;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
 
+mod advisories;
 mod inline;
+mod pending;
 mod recovery;
 mod registry;
 
@@ -28,6 +30,7 @@ pub use recovery::recover;
 use recovery::{SavedReminder, Terminal};
 use tokio::time::Instant as DeadlineClock;
 
+pub(super) use advisories::machine_offline;
 pub(super) use registry::Registry;
 use registry::{Attention, Observation, WatchState};
 
@@ -404,6 +407,7 @@ async fn watch_prompt(
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
     let mut reminders = Reminders::from_saved(&saved);
+    let mut offline = advisories::Offline::default();
     while inline::poll(deadline, inline).await {
         if state.hub.status(&watch.record.sender).is_none() {
             return Terminal::Discard;
@@ -422,6 +426,7 @@ async fn watch_prompt(
         {
             continue;
         }
+        let machine_offline = offline.observe(state, &watch.record, now).await;
         let status = state.hub.status(&watch.record.target);
         // A session that crashed (for example a failed workspace preparation)
         // keeps its prompt queued for manual recovery: report it once the
@@ -437,7 +442,8 @@ async fn watch_prompt(
         match outcome {
             Ok(outcome) => {
                 reminders.withdraw_all(&state.hub, &watch.record.sender);
-                let (terminal, result) = completion(state, watch, &outcome);
+                let (terminal, result) = completion(state, watch, &outcome).await;
+                registration.hide();
                 return match (inline.take(), result) {
                     (Some(window), Some(result)) => {
                         window
@@ -459,24 +465,21 @@ async fn watch_prompt(
             }
             Err(now_ran) => ran = now_ran,
         }
-        let observed = (progress == PromptProgress::Running)
-            .then(|| state.hub.session_info(&watch.record.target))
-            .flatten()
-            .map(|info| {
-                let (approvals, questions) = state
-                    .hub
-                    .pending_attention_ids(&watch.record.target)
-                    .unwrap_or_default();
-                let idle = state
-                    .hub
-                    .session_last_activity(&watch.record.target)
-                    .map_or(Duration::ZERO, |at| at.elapsed());
-                Observed::of(&info.meta, approvals, questions, idle)
-            })
-            .unwrap_or_default();
+        let mut observed = observe_executor(state, &watch.record.target);
+        if machine_offline || progress != PromptProgress::Running {
+            observed.idle = None;
+        }
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
-            Some((kind, ids)) => {
+            Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
+                for id in ids {
+                    if !advisories::request(state, &watch.record, &id).await {
+                        reminders.reminded.remove(&id);
+                    }
+                }
+                Some(kind)
+            }
+            Some((kind @ Reminder::Idle, ids)) => {
                 if let Some(window) = inline.as_mut() {
                     if let Some(title) = deliverable_title(&state.hub, &watch.record) {
                         window.remind(reminder_text(
@@ -495,7 +498,9 @@ async fn watch_prompt(
             }
             None => None,
         };
-        let attention = if !observed.approvals.is_empty() {
+        let attention = if machine_offline {
+            Some(Attention::Offline)
+        } else if !observed.approvals.is_empty() {
             Some(Attention::Approval)
         } else if !observed.questions.is_empty() {
             Some(Attention::Question)
@@ -516,6 +521,22 @@ async fn watch_prompt(
     }
     reminders.withdraw_all(&state.hub, &watch.record.sender);
     Terminal::Discard
+}
+
+fn observe_executor(state: &AppState, target: &str) -> Observed {
+    state
+        .hub
+        .session_info(target)
+        .map(|info| {
+            let (approvals, questions) =
+                state.hub.pending_attention_ids(target).unwrap_or_default();
+            let idle = state
+                .hub
+                .session_last_activity(target)
+                .map_or(Duration::ZERO, |at| at.elapsed());
+            Observed::of(&info.meta, approvals, questions, idle)
+        })
+        .unwrap_or_default()
 }
 
 async fn send_advisory(
@@ -650,9 +671,6 @@ impl Reminders {
             self.first_seen.entry((*id).clone()).or_insert(now);
         }
         self.unheld_since = seen.idle.map(|_| self.unheld_since.unwrap_or(now));
-        if self.sent >= MAX_REMINDERS {
-            return None;
-        }
         let due = |ids: &[String], this: &Self| -> Vec<String> {
             ids.iter()
                 .filter(|id| !this.reminded.contains(*id))
@@ -675,7 +693,10 @@ impl Reminders {
                 // Idle counts only the current unheld stretch.
                 let unheld = self.unheld_since.map(|at| now.duration_since(at));
                 let idle = seen.idle.zip(unheld).map(|(idle, unheld)| idle.min(unheld));
-                if self.idle_sent || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER) {
+                if self.sent >= MAX_REMINDERS
+                    || self.idle_sent
+                    || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER)
+                {
                     return None;
                 }
                 self.idle_sent = true;
@@ -683,7 +704,7 @@ impl Reminders {
             }
         };
         self.reminded.extend(ids.iter().cloned());
-        self.sent += 1;
+        self.sent += usize::from(reminder == Reminder::Idle);
         Some((reminder, ids))
     }
 
@@ -768,7 +789,11 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
 }
 
 /// Capture the outcome before retrying notice delivery.
-fn completion(state: &AppState, watch: &Watch, outcome: &Outcome) -> (Terminal, Option<Value>) {
+async fn completion(
+    state: &AppState,
+    watch: &Watch,
+    outcome: &Outcome,
+) -> (Terminal, Option<Value>) {
     let Some(title) = deliverable_title(&state.hub, &watch.record) else {
         return (Terminal::Discard, None);
     };
@@ -779,13 +804,22 @@ fn completion(state: &AppState, watch: &Watch, outcome: &Outcome) -> (Terminal, 
             .map(|turn| tail(&turn.final_text)),
         _ => None,
     };
-    let text = notice_text(
+    let mut text = notice_text(
         &watch.record.target,
         &title,
         &watch.record.prompt,
         outcome,
         reply.as_deref(),
     );
+    let pending_work = if matches!(outcome, Outcome::Finished { .. }) {
+        pending::line(state, &watch.record.target).await
+    } else {
+        None
+    };
+    if let Some(line) = &pending_work {
+        text.push('\n');
+        text.push_str(line);
+    }
     let key = format!("{}:{}", watch.record.target, watch.record.prompt);
     let (code, reason) = match outcome {
         Outcome::Finished { stop_reason, .. } => ("finished", Some(stop_reason.as_str())),
@@ -798,7 +832,7 @@ fn completion(state: &AppState, watch: &Watch, outcome: &Outcome) -> (Terminal, 
     (
         Terminal::Notice { key, text },
         Some(json!({
-            "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read,
+            "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
         })),
     )
 }
@@ -1146,9 +1180,12 @@ mod tests {
             r.next(&question, at(920)),
             Some((Reminder::Question, ids(&["q1"])))
         );
-        assert_eq!(r.sent, MAX_REMINDERS);
+        assert_eq!(r.sent, 0);
         assert_eq!(r.next(&approval(&["p3"]), at(1000)), None);
-        assert_eq!(r.next(&approval(&["p3"]), at(1200)), None, "at most three");
+        assert_eq!(
+            r.next(&approval(&["p3"]), at(1200)),
+            Some((Reminder::Approval, ids(&["p3"])))
+        );
     }
 
     #[test]

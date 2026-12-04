@@ -168,6 +168,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         context_used: 0,
         context_size: 0,
         usage: None,
+        awaiting: None,
         attention: Default::default(),
         background_tasks: 0,
         supports_current_turn: false,

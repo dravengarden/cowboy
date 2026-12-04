@@ -563,6 +563,13 @@ test("watch attention is suppressed when the executor runtime Machine disconnect
   assertEquals(offline?.health, "Reconnecting");
   assertEquals(offline?.group, "not_reporting");
   assertEquals(offline?.attention, "none");
+  const [offlineAlert] = buildTaskSummaries({
+    ...input,
+    unreachableMachines: new Set(["runtime"]),
+    watches: [{ ...input.watches[0], attention: "offline", task_id: "t3" }],
+  });
+  assertEquals(offlineAlert?.group, "needs_you");
+  assertEquals(offlineAlert?.subtitle, "t3 · Brief · Sol Max · Machine offline");
   const [online] = buildTaskSummaries(input);
   assertEquals(online?.group, "needs_you");
   assertEquals(online?.health, null);

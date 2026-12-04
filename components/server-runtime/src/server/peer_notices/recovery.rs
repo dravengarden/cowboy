@@ -316,7 +316,7 @@ async fn recover_one(
         }
     }
     if job.record.terminal.is_none() {
-        let terminal = match recover_active(state, &job.record, reconcile_age) {
+        let terminal = match recover_active(state, &job.record, reconcile_age).await {
             ActiveRecovery::Deferred => return Some(job),
             ActiveRecovery::Rearmed => return None,
             ActiveRecovery::Terminal(terminal) => terminal,
@@ -338,7 +338,7 @@ enum ActiveRecovery {
     Terminal(Terminal),
 }
 
-fn recover_active(
+async fn recover_active(
     state: &Arc<AppState>,
     record: &PeerWatch,
     reconcile_age: Duration,
@@ -388,7 +388,7 @@ fn recover_active(
             ActiveRecovery::Rearmed
         }
         RestartAction::Finished(outcome) => {
-            ActiveRecovery::Terminal(completion(state, &watch, &outcome).0)
+            ActiveRecovery::Terminal(completion(state, &watch, &outcome).await.0)
         }
         RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::Notice {
             key: format!("{}:{}:restart", record.target, record.prompt),

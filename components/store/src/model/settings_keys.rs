@@ -76,6 +76,8 @@ pub const SESSION_SPAWNED_FROM_PREFIX: &str = "session_spawned_from:";
 /// it was filed; the created id follows. Its messages may start call-budget
 /// turns (docs/managed-agent-calls.md#call-budgets).
 pub const SESSION_CREATED_BY_PREFIX: &str = "session_created_by:";
+/// The task brief metadata of a delegated executor, keyed by the child session.
+pub const DELEGATION_TASK_PREFIX: &str = "delegation_task:";
 /// The creator's messages that started call-budget turns in this session,
 /// newest last; the session id follows.
 pub const SESSION_TURN_GRANTS_PREFIX: &str = "session_turn_grants:";
@@ -178,6 +180,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_CLEARED_WORKER_PREFIX,
     SESSION_SPAWNED_FROM_PREFIX,
     SESSION_CREATED_BY_PREFIX,
+    DELEGATION_TASK_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
     SESSION_OWNER_TURN_LOST_PREFIX,
     SESSION_CONFIG_REVERT_PREFIX,
@@ -225,6 +228,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CLEARED_WORKER_PREFIX,
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
+            DELEGATION_TASK_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -286,6 +290,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_CLEARED_WORKER_PREFIX}sess-1"),
         format!("{SESSION_SPAWNED_FROM_PREFIX}sess-1"),
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
+        format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
         format!("{SESSION_OWNER_TURN_LOST_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_AUTO_UPDATE_PREFIX}sess-1"),
@@ -328,6 +333,7 @@ mod tests {
             "unrelated",
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
+            DELEGATION_TASK_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,

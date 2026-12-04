@@ -37,7 +37,7 @@ test("watch bursts share one in-flight read and a trailing snapshot", async () =
   assertEquals(published, [[queued]]);
 });
 
-test("a failed final watch refresh leaves the last snapshot until retry succeeds", async () => {
+test("a failed watch refresh clears the stale snapshot and retries", async () => {
   const originalFetch = globalThis.fetch;
   const responses = [
     Response.json({ watches: [queued] }),
@@ -62,10 +62,10 @@ test("a failed final watch refresh leaves the last snapshot until retry succeeds
     assertEquals(published, [[queued]]);
     reads.invalidate();
     await Bun.sleep(0);
-    assertEquals(published, [[queued]]);
-    const deadline = Date.now() + 2500;
-    while (published.length < 2 && Date.now() < deadline) await Bun.sleep(20);
     assertEquals(published, [[queued], []]);
+    const deadline = Date.now() + 2500;
+    while (published.length < 3 && Date.now() < deadline) await Bun.sleep(20);
+    assertEquals(published, [[queued], [], []]);
     assertEquals(await readPeerWatches("planner", new AbortController().signal), []);
   } finally {
     reads.dispose();

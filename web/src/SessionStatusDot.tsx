@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Box, CircularProgress, Tooltip } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { Circle, Schedule } from "@mui/icons-material";
-import type { ProviderUpdate, Status } from "./protocol";
+import type { ProviderUpdate, SessionAwaiting, Status } from "./protocol";
 import {
   backgroundProviderUpdateLabel,
   backgroundTasksLabel,
@@ -73,21 +73,31 @@ export function statusLabel(s: Status): string {
 // the surrounding chrome).
 export function StatusDot({
   status,
+  awaiting,
   backgroundTasks,
   providerUpdate,
   resourceWait,
   sx,
 }: {
   status: Status;
+  awaiting?: SessionAwaiting | undefined;
   backgroundTasks?: number | undefined;
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
-  if (resourceWait && status !== "busy" && status !== "starting") {
+  const delegated = (awaiting?.delegations ?? 0) > 0;
+  if (!delegated && resourceWait && status !== "busy" && status !== "starting") {
     const label = `Waiting for resources: ${resourceWait}`;
-    return <Tooltip title={label}><Schedule aria-label={label} sx={[{ fontSize: glyphSize(12), color: "info.main", flexShrink: 0 }, ...extra]} /></Tooltip>;
+    return (
+      <Tooltip title={label}>
+        <Schedule
+          aria-label={label}
+          sx={[{ fontSize: glyphSize(12), color: "info.main", flexShrink: 0 }, ...extra]}
+        />
+      </Tooltip>
+    );
   }
   // "busy" and "starting" are the *active* states — a turn is in flight, or the
   // process is spinning up — so a static dot would read as idle/stuck. Render the
@@ -101,49 +111,54 @@ export function StatusDot({
   // An unattended Provider update is starting without anyone waiting on it;
   // it fills a determinate ring instead of spinning like a cold start.
   const updating = backgroundProviderUpdateLabel(status, providerUpdate);
-  if (updating && providerUpdate) {
+  if (!delegated && updating && providerUpdate) {
     return (
-      <ProviderUpdateRing
-        label={updating}
-        startedAtMs={providerUpdate.started_at_ms}
-        sx={sx}
-      />
+      <ProviderUpdateRing label={updating} startedAtMs={providerUpdate.started_at_ms} sx={sx} />
     );
   }
-  const shown: Status = waiting ? "busy" : status;
-  const label = waiting
-    ? backgroundTasksLabel(backgroundTasks ?? 0)
-    : statusLabel(status);
+  const shown: Status = delegated || waiting ? "busy" : status;
+  const label = delegated
+    ? awaiting?.needs_owner
+      ? "Delegated tasks need you"
+      : "Waiting for delegated tasks"
+    : waiting
+      ? backgroundTasksLabel(backgroundTasks ?? 0)
+      : statusLabel(status);
   const active = shown === "busy" || shown === "starting";
-  const indicator = active
-    ? (
-      <CircularProgress
-        data-session-activity={shown === "busy" ? "true" : undefined}
-        data-session-starting={shown === "starting" ? "true" : undefined}
-        size={ringSize}
-        thickness={6}
-        disableShrink
-        color="inherit"
-        aria-label={label}
-        sx={[{ flexShrink: 0, mx: ringInset, color: statusColor(shown) }, ...extra]}
-      />
-    )
-    : (
-      <Circle
-        aria-label={label}
-        sx={[
-          {
-            fontSize: "0.625rem",
-            // Reserve the same inline slot as the activity glyph so titles
-            // remain aligned when a session starts or finishes work.
-            width: "1rem",
-            flexShrink: 0,
-            color: statusColor(shown),
-          },
-          ...extra,
-        ]}
-      />
-    );
+  const indicator = active ? (
+    <CircularProgress
+      data-session-activity={shown === "busy" ? "true" : undefined}
+      data-session-starting={shown === "starting" ? "true" : undefined}
+      size={ringSize}
+      thickness={6}
+      disableShrink
+      color="inherit"
+      aria-label={label}
+      sx={[
+        {
+          flexShrink: 0,
+          mx: ringInset,
+          color: awaiting?.needs_owner ? "warning.main" : statusColor(shown),
+        },
+        ...extra,
+      ]}
+    />
+  ) : (
+    <Circle
+      aria-label={label}
+      sx={[
+        {
+          fontSize: "0.625rem",
+          // Reserve the same inline slot as the activity glyph so titles
+          // remain aligned when a session starts or finishes work.
+          width: "1rem",
+          flexShrink: 0,
+          color: statusColor(shown),
+        },
+        ...extra,
+      ]}
+    />
+  );
   return (
     <Tooltip title={label} enterDelay={300}>
       {indicator}

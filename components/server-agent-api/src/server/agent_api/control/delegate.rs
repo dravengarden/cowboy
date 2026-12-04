@@ -1,0 +1,332 @@
+use super::*;
+
+pub(super) const EXECUTOR_CONTRACT_V1: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+End EVERY turn with these lines:
+STATUS: done | done_with_concerns | blocked | needs_context
+QUESTION: <only for needs_context/blocked: one concrete decision, with options>
+EVIDENCE: <commit hashes, commands run and their result>
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. Do not ask the human in chat.
+Finish within your turn: wait for any background command in this turn (commands.read) instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Delegate {
+    #[serde(default)]
+    preset: Value,
+    cwd: Option<String>,
+    machine_id: Option<String>,
+    title: String,
+    #[serde(default)]
+    task_id: Value,
+    #[serde(default)]
+    owns: Vec<String>,
+    base: Option<Value>,
+    brief: String,
+    wait_ms_before_async: Option<u64>,
+}
+
+fn identifier(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn branch_name(value: &str) -> bool {
+    value != "HEAD"
+        && !value.starts_with('-')
+        && !value.contains("..")
+        && !value.ends_with('.')
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with(".lock")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+fn base_command(base: &Value) -> Result<String, &'static str> {
+    let map = base
+        .as_object()
+        .filter(|map| map.len() == 1)
+        .ok_or("invalid_base")?;
+    if let Some(sha) = map.get("commit").and_then(Value::as_str)
+        && matches!(sha.len(), 40 | 64)
+        && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(format!("git merge --no-edit {sha}"));
+    }
+    if let Some(branch) = map
+        .get("branch")
+        .and_then(Value::as_str)
+        .filter(|branch| branch_name(branch))
+    {
+        return Ok(format!(
+            "git fetch origin {branch} && git merge --no-edit FETCH_HEAD"
+        ));
+    }
+    Err("invalid_base")
+}
+
+impl Delegate {
+    pub(super) fn prepare(
+        parent: &SessionMeta,
+        input: Value,
+        colocated: bool,
+    ) -> Result<(Value, Value), &'static str> {
+        let request: Self = serde_json::from_value(input).map_err(|_| "invalid_argument")?;
+        let preset = request.preset.as_str().ok_or("invalid_preset")?;
+        let (provider, _) = preset
+            .split_once('/')
+            .filter(|(provider, preset)| identifier(provider) && identifier(preset))
+            .ok_or("invalid_preset")?;
+        let task = request
+            .task_id
+            .as_str()
+            .filter(|id| identifier(id))
+            .ok_or("invalid_task_id")?;
+        let base = request.base.as_ref().map(base_command).transpose()?;
+        if request.brief.len() > 64 * 1024
+            || request.owns.len() > 32
+            || request.owns.iter().any(|path| {
+                path.is_empty()
+                    || path.starts_with('/')
+                    || path.contains(['\\', '\0', '\r', '\n'])
+                    || path.split('/').any(|part| part == "..")
+            })
+        {
+            return Err("invalid_argument");
+        }
+        let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
+        let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
+        let runtime = if colocated && request.machine_id.is_some() {
+            machine
+        } else {
+            &parent.machine_id
+        };
+        let binding = parent
+            .execution_binding
+            .as_ref()
+            .and_then(|binding| binding.decode().ok());
+        let cwd = request
+            .cwd
+            .as_deref()
+            .or_else(|| {
+                binding
+                    .as_ref()
+                    .map(|binding| binding.workspace.id.as_str())
+            })
+            .or(parent.workspace_id.as_deref());
+        let paths = if request.owns.is_empty() {
+            "as stated below".into()
+        } else {
+            request.owns.join(", ")
+        };
+        let mut prompt = format!(
+            "[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
+            parent.id,
+            json!(parent.title)
+        );
+        if let Some(command) = base {
+            prompt.push_str(&format!("First, before anything else: {command}\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\n"));
+        }
+        prompt.push_str(&request.brief);
+        prompt.push_str("\n\n");
+        prompt.push_str(EXECUTOR_CONTRACT_V1);
+        let mut create = json!({"body":{"provider":provider,"preset":preset,"title":request.title,
+            "machine_id":machine,"runtime_machine_id":runtime,"cwd":cwd,"initial_prompt":prompt},
+            "notify":true});
+        if let Some(wait) = request.wait_ms_before_async {
+            create["wait_ms_before_async"] = json!(wait);
+        }
+        Ok((
+            create,
+            json!({"task_id":task,"owns":request.owns,"planner":parent.id,
+            "base":request.base,"contract":"v1"}),
+        ))
+    }
+}
+
+pub(super) async fn validate(
+    state: &AppState,
+    auth: &web::AuthenticatedProductRequest,
+    create: &Value,
+) -> Option<Value> {
+    use super::super::super::provider_accounts;
+    let body = &create["body"];
+    let provider = body["provider"].as_str()?;
+    let machine = body["machine_id"].as_str()?;
+    let runtime = body["runtime_machine_id"].as_str()?;
+    let machines = state.store.as_ref()?.list_machines().await.ok()?;
+    let selected = machines
+        .iter()
+        .find(|entry| entry.id == machine && !entry.revoked)?;
+    let workspaces: Vec<crate::machine_protocol::MachineWorkspace> =
+        serde_json::from_value(selected.inventory["workspaces"].clone()).unwrap_or_default();
+    if let Some(refusal) = validate_choice(
+        body["cwd"].as_str(),
+        workspaces.into_iter().map(|workspace| workspace.id),
+        "unknown_workspace",
+        "Choose an advertised workspace id on the selected execution Machine.",
+    ) {
+        return Some(refusal);
+    }
+    let selected_runtime = machines
+        .iter()
+        .find(|entry| entry.id == runtime && !entry.revoked)?;
+    let plugins = selected_runtime
+        .inventory
+        .get("plugins")
+        .or_else(|| selected_runtime.inventory.get("providers"))?;
+    let plugins =
+        serde_json::from_value::<Vec<crate::machine_protocol::PluginInventory>>(plugins.clone())
+            .ok()?;
+    let owner = &auth.principal.user_id;
+    let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
+        .await
+        .ok()?;
+    let generation = provider_accounts::registration::generation(
+        &state.accounts,
+        &plugins,
+        provider,
+        owner,
+        &account,
+        runtime,
+    )
+    .await
+    .ok()?;
+    let package =
+        state
+            .provider_catalog
+            .package(provider, &generation.version, &generation.digest)?;
+    validate_choice(
+        body["preset"].as_str(),
+        package
+            .manifest
+            .configuration
+            .presets
+            .iter()
+            .map(|preset| format!("{provider}/{}", preset.id)),
+        "preset_unavailable",
+        "Choose a preset available for this Provider on the selected runtime.",
+    )
+}
+
+fn validate_choice(
+    requested: Option<&str>,
+    available: impl IntoIterator<Item = String>,
+    code: &str,
+    message: &str,
+) -> Option<Value> {
+    let valid_ids: Vec<_> = available.into_iter().collect();
+    (!valid_ids.iter().any(|id| Some(id.as_str()) == requested))
+        .then(|| json!({"status":"rejected","error":code,"message":message,"valid_ids":valid_ids}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegate_choice_refusals_list_valid_ids_without_echoing_input() {
+        for (code, allowed) in [
+            ("unknown_workspace", "cowboy"),
+            ("preset_unavailable", "codex/sol-max"),
+        ] {
+            let check = |requested| {
+                validate_choice(
+                    requested,
+                    [allowed.to_owned()],
+                    code,
+                    "Choose an advertised id.",
+                )
+            };
+            assert_eq!(check(Some(allowed)), None);
+            assert_eq!(
+                check(Some("invalid-private-value")),
+                Some(json!({
+                    "status":"rejected","error":code,"message":"Choose an advertised id.","valid_ids":[allowed]
+                }))
+            );
+            assert_eq!(check(None), check(Some("invalid-private-value")));
+        }
+    }
+
+    #[test]
+    fn delegate_contract_v1_is_unchanged() {
+        assert_eq!(
+            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V1.as_bytes()),
+            "6d84c7ec731e93e2e7ccefa0381a64847521c688f683f80235b116fa4d24cbe8"
+        );
+    }
+
+    #[test]
+    fn delegate_base_is_a_validated_literal_git_argument() {
+        let sha = "a".repeat(40);
+        assert_eq!(
+            base_command(&json!({"commit":sha})).unwrap(),
+            format!("git merge --no-edit {sha}")
+        );
+        assert_eq!(
+            base_command(&json!({"branch":"work/feature-1"})).unwrap(),
+            "git fetch origin work/feature-1 && git merge --no-edit FETCH_HEAD"
+        );
+        for base in [
+            json!({"commit":"123"}),
+            json!({"branch":"--upload-pack=malicious"}),
+            json!({"branch":"work/a;echo ignored"}),
+            json!({"branch":"a/../b"}),
+            json!({"branch":"a.lock/b"}),
+            json!({"branch":"main","commit":sha}),
+        ] {
+            assert_eq!(base_command(&base), Err("invalid_base"));
+        }
+    }
+
+    #[test]
+    fn delegate_composes_a_watched_create_with_the_verbatim_contract() {
+        let mut parent: SessionMeta = serde_json::from_value(json!({
+            "id":"planner","provider":"codex","cwd":"/worktrees/planner",
+            "title":"Plan","status":"running","machine_id":"hawk","workspace_id":"cowboy"
+        }))
+        .unwrap();
+        parent.workspace_id = Some("cowboy".into());
+        let mut input = json!({"preset":"codex/sol-max","title":"Execute","task_id":"t3",
+            "brief":"The brief.","owns":["src/core.rs"],"wait_ms_before_async":500});
+        let (create, setting) = Delegate::prepare(&parent, input.clone(), true).unwrap();
+        assert_eq!(create["notify"], true);
+        assert_eq!(create["wait_ms_before_async"], 500);
+        assert_eq!(create["body"]["cwd"], "cowboy");
+        assert_eq!(create["body"]["machine_id"], "hawk");
+        assert_eq!(
+            setting,
+            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v1","base":null})
+        );
+        let prompt = create["body"]["initial_prompt"].as_str().unwrap();
+        assert_eq!(
+            prompt,
+            format!(
+                "[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief.\n\n{EXECUTOR_CONTRACT_V1}"
+            )
+        );
+        input["base"] = json!({"branch":"main"});
+        let (create, _) = Delegate::prepare(&parent, input.clone(), true).unwrap();
+        let prompt = create["body"]["initial_prompt"].as_str().unwrap();
+        assert!(prompt.contains(
+            "First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n"
+        ));
+        assert!(prompt.ends_with(EXECUTOR_CONTRACT_V1));
+        input["task_id"] = json!("a/b");
+        assert_eq!(
+            Delegate::prepare(&parent, input.clone(), true),
+            Err("invalid_task_id")
+        );
+        input["preset"] = json!("sol-max");
+        assert_eq!(
+            Delegate::prepare(&parent, input, true),
+            Err("invalid_preset")
+        );
+    }
+}

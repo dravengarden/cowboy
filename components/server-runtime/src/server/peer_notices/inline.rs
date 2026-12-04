@@ -13,6 +13,7 @@ pub struct Wait {
     ms: u64,
     response: Option<oneshot::Receiver<Response>>,
     events: Option<Events>,
+    caller: Option<Arc<oneshot::Sender<()>>>,
 }
 
 impl Wait {
@@ -34,11 +35,20 @@ impl Wait {
             ms: requested.min(negotiated).min(limit),
             response: None,
             events: None,
+            caller: None,
         }
     }
 
     pub fn active(&self) -> bool {
         self.ms > 0
+    }
+
+    /// A detached effect can still commit its ordinary receipt, but cannot
+    /// claim the result was returned in the original response.
+    pub fn observe_caller(&mut self) -> oneshot::Receiver<()> {
+        let (caller, response) = oneshot::channel();
+        self.caller = Some(Arc::new(caller));
+        response
     }
 
     pub fn observe_parent(&mut self, hub: &Hub) {
@@ -52,7 +62,12 @@ impl Wait {
             receipt["waited_ms"] = json!(self.ms);
             receipt["wait_limit_ms"] = json!(limit);
         }
-        if !self.active() {
+        if !self.active()
+            || self
+                .caller
+                .as_ref()
+                .is_some_and(|caller| caller.is_closed())
+        {
             return None;
         }
         let (reply, response) = oneshot::channel();
@@ -64,12 +79,17 @@ impl Wait {
             reminders: Vec::new(),
             events: self.events.take().unwrap_or_else(|| hub.subscribe()),
             first_poll: true,
+            caller: self.caller.clone(),
         })
     }
 
     pub async fn finish(self, receipt: &mut Value) {
         if let Some(response) = self.response
             && let Ok(response) = response.await
+            && self
+                .caller
+                .as_ref()
+                .is_none_or(|caller| !caller.is_closed())
         {
             response.apply(receipt);
         }
@@ -106,6 +126,7 @@ pub(super) struct Window {
     reminders: Vec<String>,
     events: Events,
     first_poll: bool,
+    caller: Option<Arc<oneshot::Sender<()>>>,
 }
 
 pub(super) struct Delivery<'a> {
@@ -132,12 +153,13 @@ impl Window {
             reply,
             reminders,
             events,
+            caller,
             ..
         } = self;
         let Terminal::Notice { key, text } = terminal else {
             return terminal;
         };
-        if reply.is_closed() {
+        if reply.is_closed() || caller.as_ref().is_some_and(|caller| caller.is_closed()) {
             return Terminal::Notice { key, text };
         }
         let record = &watch.record;
@@ -166,12 +188,13 @@ impl Window {
             .inline_handoffs
             .lock()
             .insert(key.clone(), handoff);
-        let confirmed = reply
-            .send(Response {
-                result: Some(result),
-                reminders,
-            })
-            .is_ok()
+        let confirmed = caller.as_ref().is_none_or(|caller| !caller.is_closed())
+            && reply
+                .send(Response {
+                    result: Some(result),
+                    reminders,
+                })
+                .is_ok()
             && confirmed(
                 delivery.hub,
                 delivery.shutdown,
@@ -477,6 +500,40 @@ mod tests {
         assert!(
             matches!(terminal, Terminal::Notice { key, text } if key == "peer:prompt" && text == "done")
         );
+    }
+
+    #[tokio::test]
+    async fn peer_watch_detached_writer_keeps_its_receipt_asynchronous() {
+        let hub = super::super::tests::hub();
+        let registry = Registry::default();
+        let (_running, shutdown) = tokio::sync::watch::channel(false);
+        let mut wait = wait(100, 60_000);
+        let caller = wait.observe_caller();
+        let mut receipt = json!({"notify":true});
+        let window = wait.start(&hub, &mut receipt).unwrap();
+        drop(caller);
+        let watch = Watch::new("me".into(), None, "peer".into(), "prompt".into(), false);
+        let terminal = window
+            .finish(
+                Delivery {
+                    hub: &hub,
+                    store: None,
+                    registry: &registry,
+                    shutdown: &shutdown,
+                },
+                &watch,
+                Terminal::Notice {
+                    key: "peer:prompt".into(),
+                    text: "done".into(),
+                },
+                json!({"outcome":"finished"}),
+            )
+            .await;
+        wait.finish(&mut receipt).await;
+        assert_eq!(receipt["notify"], true);
+        assert!(receipt.get("result").is_none());
+        assert!(registry.inline_handoffs.lock().is_empty());
+        assert!(matches!(terminal, Terminal::Notice { text, .. } if text == "done"));
     }
 
     #[test]

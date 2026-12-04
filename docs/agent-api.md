@@ -271,8 +271,26 @@ which keeps the prompt for manual recovery) produces the "stopped before
 finishing" notice instead of holding the watch. This is how a planner hands a
 brief to another Provider's session and is woken when it answers.
 
-For short delegations, set the top-level `wait_ms_before_async` on either action
-alongside `notify:true`. It accepts a non-negative integer in milliseconds.
+Use `sessions.delegate` to create an executor from a task brief. Give
+`preset` as `provider/preset`, a `title`, a `task_id`, and a `brief`. Optional
+`cwd` and `machine_id` override the caller's execution workspace and Machine.
+`owns` lists up to 32 repo-relative paths or globs. `base` can name a full commit
+SHA or a branch to merge before beginning the brief. Cowboy appends the v1
+executor contract, forces notifications on, and returns the creation receipt
+with `task_id`. The child exposes the task metadata under `sessions.info`
+`delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
+
+Completion notices include an informational snapshot when the executor has
+pending calls, commands, subagents, workflows, scheduled wakeups or drafts.
+Use a new `notify:true` message if you need a later turn's result. Approval and
+question reminders go through the owner's existing Tasks and notification
+surfaces. A watched Machine offline for 15 minutes alerts the owner. The
+planner still receives the no-activity reminder. Open watches show the planner
+as awaiting delegates in the Sessions list and transcript while its composer
+remains available.
+
+For short delegations, set the top-level `wait_ms_before_async` on these actions
+alongside `notify:true` (implicit for `sessions.delegate`). It accepts a non-negative integer in milliseconds.
 Creation still requires `body.initial_prompt`. The receipt reports the
 effective window as `waited_ms` and the caller's cap as `wait_limit_ms`.
 Codex, Claude Code and Antigravity can wait up to 60,000 ms on a negotiated

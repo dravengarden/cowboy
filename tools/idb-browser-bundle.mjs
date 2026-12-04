@@ -45,6 +45,7 @@ if (
   suite !== "review-context" &&
   suite !== "review-compare" &&
   suite !== "desktop-review" &&
+  suite !== "delegation" &&
   suite !== "loading-progress" &&
   suite !== "subscriptions" &&
   suite !== "client-update" &&
@@ -60,6 +61,9 @@ if (
 if (!outDir?.startsWith("/")) {
   throw new Error("expected an absolute fixture output directory");
 }
+const fixtureEntryUrl = (path, base) =>
+  new URL(suite === "delegation" ? "../web/src/delegationBrowserConformance.tsx" : path, base);
+
 await build({
   root: new URL("../web", import.meta.url).pathname,
   configFile: false,
@@ -102,6 +106,7 @@ await build({
         suite === "outgoing-delivery" ||
         suite === "about-layout" ||
         suite === "info-metrics" ||
+        suite === "delegation" ||
         suite === "loading-progress" ||
         suite === "review-context" ||
         suite === "review-compare" ||
@@ -169,6 +174,7 @@ await build({
     suite === "info-metrics" ||
     suite === "about-layout" ||
     suite === "review-context" ||
+    suite === "delegation" ||
     suite === "loading-progress" ||
     suite === "review-compare" ||
     suite === "desktop-review" ||
@@ -182,7 +188,7 @@ await build({
       ? { rolldownOptions: { output: { codeSplitting: false } } }
       : {}),
     lib: {
-      entry: new URL(
+      entry: fixtureEntryUrl(
         suite === "session-context"
           ? "../web/src/sessionContextBrowserConformance.tsx"
           : suite === "elicitation"

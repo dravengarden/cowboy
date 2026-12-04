@@ -342,21 +342,37 @@ function watchSummary(
   unreachable: boolean,
 ): TaskSummary {
   const preset = options
-    ? activeRunConfigPreset(runConfigPresets(target.provider, options, target.provider_version, target.provider_generation_digest), options)?.name
+    ? activeRunConfigPreset(
+        runConfigPresets(
+          target.provider,
+          options,
+          target.provider_version,
+          target.provider_generation_digest,
+        ),
+        options,
+      )?.name
     : watch.preset;
   const key = `watch:${JSON.stringify([watch.target, watch.prompt])}`;
-  const attention = !unreachable && watch.state === "running" ? watch.attention : null;
-  const stage = attention === "approval" ? "Approval"
-    : attention === "question" ? "Question"
-    : watch.state === "queued" ? "Queued" : "Running";
+  const attention = watch.attention === "offline" || !unreachable ? watch.attention : null;
+  const stage =
+    attention === "approval"
+      ? "Approval"
+      : attention === "question"
+        ? "Question"
+        : attention === "offline"
+          ? "Machine offline"
+          : watch.state === "queued"
+            ? "Queued"
+            : "Running";
   return {
     key,
     source: "watch",
     title: target.title || providerLabel(target.provider),
-    subtitle: [watch.kind === "create" ? "Brief" : "Message", preset, stage]
-      .filter(Boolean).join(" · "),
-    group: unreachable ? "not_reporting" : attention ? "needs_you" : "active",
-    chip: unreachable ? "Not reporting" : attention ? "Needs you" : stage,
+    subtitle: [watch.task_id, watch.kind === "create" ? "Brief" : "Message", preset, stage]
+      .filter(Boolean)
+      .join(" · "),
+    group: attention ? "needs_you" : unreachable ? "not_reporting" : "active",
+    chip: attention ? "Needs you" : unreachable ? "Not reporting" : stage,
     attention: attention ? "needs_you" : "none",
     parentKey: null,
     childAttention: 0,
@@ -367,9 +383,15 @@ function watchSummary(
     pendingRequests: 0,
     sortAt: watch.started_at_ms,
     diag: {
-      source: "watch", entity: key, execution: null, incarnation: null,
-      sourceRevision: null, observedSeq: null, anchorSeq: null,
-      reconciledBy: null, reconciledAt: null,
+      source: "watch",
+      entity: key,
+      execution: null,
+      incarnation: null,
+      sourceRevision: null,
+      observedSeq: null,
+      anchorSeq: null,
+      reconciledBy: null,
+      reconciledAt: null,
     },
     watch: {
       target: target.id,
@@ -441,8 +463,16 @@ export function buildTaskSummaries(inputs: TaskInputs): TaskSummary[] {
       const target = targets.get(watch.target);
       if (!target) continue;
       // Session metadata's Machine runs the agent even when tools run elsewhere.
-      const unreachable = target.machine_id !== undefined && inputs.unreachableMachines?.has(target.machine_id);
-      tasks.push(watchSummary(watch, target, inputs.watchTargetConfigs?.get(target.id), Boolean(unreachable)));
+      const unreachable =
+        target.machine_id !== undefined && inputs.unreachableMachines?.has(target.machine_id);
+      tasks.push(
+        watchSummary(
+          watch,
+          target,
+          inputs.watchTargetConfigs?.get(target.id),
+          Boolean(unreachable),
+        ),
+      );
     }
   }
   return rollUpChildren(tasks);

@@ -224,8 +224,18 @@ pub struct TriggerSessionMeta {
 }
 
 /// Session metadata for the list view (no event log).
+/// Live projection of the Controller's open peer watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAwaiting {
+    pub delegations: usize,
+    pub oldest_started_at_ms: u64,
+    pub needs_owner: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting: Option<SessionAwaiting>,
     #[serde(default, skip_serializing_if = "SessionAttention::is_empty")]
     pub attention: SessionAttention,
     pub id: String,

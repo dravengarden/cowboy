@@ -187,7 +187,12 @@ pub(super) fn read(
                 .filter(|info| visible(&info.meta, owner))
                 .ok_or("not_found")?;
             if method == "info" {
-                return Ok(session_view(&info));
+                let mut view = session_view(&info);
+                let key = format!("{}{id}", crate::core::settings_keys::DELEGATION_TASK_PREFIX);
+                if let Some(delegation) = hub.setting(&key) {
+                    view["delegation"] = delegation;
+                }
+                return Ok(view);
             }
             let meta = &info.meta;
             Ok(json!({

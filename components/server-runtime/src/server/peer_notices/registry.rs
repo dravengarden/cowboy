@@ -30,6 +30,7 @@ impl WatchState {
 pub(super) enum Attention {
     Approval,
     Question,
+    Offline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -54,6 +55,7 @@ struct Row {
     target: String,
     prompt: String,
     kind: String,
+    task_id: Option<String>,
     started_at_ms: u64,
     #[serde(flatten)]
     observed: Observation,
@@ -78,7 +80,12 @@ fn now_ms() -> u64 {
 }
 
 impl Registry {
-    fn add(&self, watch: &Watch, progress: &PromptProgress) -> (Key, u64, Option<String>) {
+    fn add(
+        &self,
+        watch: &Watch,
+        progress: &PromptProgress,
+        task_id: Option<String>,
+    ) -> (Key, u64, Option<String>) {
         let token = self.sequence.fetch_add(1, Ordering::Relaxed);
         let key = (watch.record.target.clone(), watch.record.prompt.clone());
         let prior = self.entries.lock().insert(
@@ -90,6 +97,7 @@ impl Registry {
                 target: watch.record.target.clone(),
                 prompt: watch.record.prompt.clone(),
                 kind: watch.record.kind.clone(),
+                task_id,
                 started_at_ms: u64::try_from(watch.record.started_at_ms).unwrap_or_default(),
                 observed: Observation {
                     state: WatchState::from_progress(progress),
@@ -134,6 +142,20 @@ impl Registry {
         false
     }
 
+    fn publish(&self, hub: &Hub, sender: &str) {
+        let entries = self.entries.lock();
+        let owner = hub
+            .session_info(sender)
+            .and_then(|info| info.meta.owner_user_id);
+        let summary = awaiting(
+            entries
+                .values()
+                .filter(|row| row.sender == sender && row.owner == owner),
+        );
+        hub.set_peer_awaiting(sender, summary);
+        hub.broadcast_peer_watches_updated(sender);
+    }
+
     fn snapshot(&self, sender: &str, owner: Option<&str>) -> Vec<Row> {
         let mut rows: Vec<_> = self
             .entries
@@ -145,6 +167,20 @@ impl Registry {
         rows.sort_unstable_by_key(|row| row.token);
         rows
     }
+}
+
+fn awaiting<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<cowboy::model::SessionAwaiting> {
+    let mut summary = cowboy::model::SessionAwaiting {
+        delegations: 0,
+        oldest_started_at_ms: u64::MAX,
+        needs_owner: false,
+    };
+    for row in rows {
+        summary.delegations += 1;
+        summary.oldest_started_at_ms = summary.oldest_started_at_ms.min(row.started_at_ms);
+        summary.needs_owner |= row.observed.attention.is_some();
+    }
+    (summary.delegations > 0).then_some(summary)
 }
 
 pub(super) struct Registration {
@@ -161,10 +197,18 @@ impl Registration {
             .hub
             .prompt_progress(&watch.record.target, &watch.record.prompt);
         let sender = watch.record.sender.clone();
-        let (key, token, previous_sender) = state.peer_watches.add(watch, &progress);
-        state.hub.broadcast_peer_watches_updated(&sender);
+        let task_id = state
+            .hub
+            .setting(&format!(
+                "{}{}",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX,
+                watch.record.target
+            ))
+            .and_then(|setting| setting["task_id"].as_str().map(str::to_owned));
+        let (key, token, previous_sender) = state.peer_watches.add(watch, &progress, task_id);
+        state.peer_watches.publish(&state.hub, &sender);
         if let Some(previous) = previous_sender.filter(|previous| *previous != sender) {
-            state.hub.broadcast_peer_watches_updated(&previous);
+            state.peer_watches.publish(&state.hub, &previous);
         }
         Self {
             state,
@@ -181,7 +225,9 @@ impl Registration {
             .peer_watches
             .update(&self.key, self.token, observed, reminder)
         {
-            self.state.hub.broadcast_peer_watches_updated(&self.sender);
+            self.state
+                .peer_watches
+                .publish(&self.state.hub, &self.sender);
         }
     }
 }
@@ -189,7 +235,9 @@ impl Registration {
 impl Registration {
     pub(super) fn hide(&self) {
         if self.state.peer_watches.remove(&self.key, self.token) {
-            self.state.hub.broadcast_peer_watches_updated(&self.sender);
+            self.state
+                .peer_watches
+                .publish(&self.state.hub, &self.sender);
         }
     }
 }
@@ -303,7 +351,7 @@ mod tests {
     fn peer_watch_registry_tracks_changes_and_removes_only_its_own_entry() {
         let registry = Registry::default();
         let watch = watch("sender", "target", "owner");
-        let (key, token, _) = registry.add(&watch, &PromptProgress::Queued);
+        let (key, token, _) = registry.add(&watch, &PromptProgress::Queued, None);
         let snapshot = registry.snapshot("sender", Some("owner"));
         assert_eq!(snapshot.len(), 1);
         let queued = snapshot[0].observed;
@@ -333,11 +381,52 @@ mod tests {
                 .is_some()
         );
 
-        let (_, replacement, _) = registry.add(&watch, &PromptProgress::Running);
+        let (_, replacement, _) = registry.add(&watch, &PromptProgress::Running, None);
         assert!(!registry.remove(&key, token));
         assert!(!registry.update(&key, token, queued, None));
         assert!(registry.remove(&key, replacement));
         assert!(registry.snapshot("sender", Some("owner")).is_empty());
+    }
+
+    #[test]
+    fn peer_watch_awaiting_projection_recovers_and_clears_with_registry_entries() {
+        let hub = Hub::new();
+        create(&hub, "sender", "owner", None);
+        create(&hub, "first", "owner", None);
+        create(&hub, "second", "owner", None);
+        let first = watch("sender", "first", "owner");
+        let second = watch("sender", "second", "owner");
+        let registry = Registry::default();
+        let current = || hub.session_info("sender").unwrap().meta.awaiting;
+        assert!(current().is_none());
+        let (first_key, first_token, _) =
+            registry.add(&first, &PromptProgress::Running, Some("task-1".into()));
+        let (second_key, second_token, _) = registry.add(&second, &PromptProgress::Queued, None);
+        registry.publish(&hub, "sender");
+        assert_eq!(current().unwrap().delegations, 2);
+        assert_eq!(
+            current().unwrap().oldest_started_at_ms,
+            first.record.started_at_ms.min(second.record.started_at_ms) as u64
+        );
+        assert!(!current().unwrap().needs_owner);
+        registry.update(
+            &second_key,
+            second_token,
+            Observation {
+                state: WatchState::Queued,
+                attention: Some(Attention::Offline),
+            },
+            None,
+        );
+        registry.publish(&hub, "sender");
+        assert!(current().unwrap().needs_owner);
+        registry.remove(&second_key, second_token);
+        registry.publish(&hub, "sender");
+        assert_eq!(current().unwrap().delegations, 1);
+        assert!(!current().unwrap().needs_owner);
+        registry.remove(&first_key, first_token);
+        registry.publish(&hub, "sender");
+        assert!(current().is_none());
     }
 
     fn create(hub: &Hub, id: &str, owner: &str, execution_binding: Option<ExecutionBinding>) {
@@ -390,7 +479,11 @@ mod tests {
             Some(automation_binding("automation")),
         );
         for target in ["executor", "automation", "other", "gone"] {
-            registry.add(&watch("planner", target, "alice"), &PromptProgress::Queued);
+            registry.add(
+                &watch("planner", target, "alice"),
+                &PromptProgress::Queued,
+                None,
+            );
         }
         let principal = |id: &str, role| ProductPrincipal {
             user_id: id.into(),

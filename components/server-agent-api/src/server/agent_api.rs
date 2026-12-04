@@ -1388,6 +1388,11 @@ fn call_error(op: &str, echo: &str, error: String) -> Value {
                 bounded(echo, 300)
             )
         }
+        "invalid_preset" => "; give the preset as provider/preset".to_owned(),
+        "invalid_task_id" => {
+            "; use 1 to 64 letters, digits, dots, underscores or hyphens".to_owned()
+        }
+        "invalid_base" => "; give a full commit SHA or a valid branch name".to_owned(),
         "invalid_help" => format!("; topics: {}", crate::agent_api::HELP_TOPICS.join(", ")),
         "unknown_operation" => "; discover names with cowboy.control.list(domain)".to_owned(),
         "selection_too_large" => {

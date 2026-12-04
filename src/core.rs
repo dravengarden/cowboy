@@ -97,7 +97,6 @@ pub use session_trash::TRASHED_SESSION_REFUSAL;
 mod product_permissions;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
-pub use crate::model::settings_keys;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
 pub use persistence_queue::{PersistenceHealth, StoreReceiver, StoreSink};
 
@@ -235,7 +234,7 @@ pub use crate::model::{
     HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES_SQL, ProviderUpdate, ProviderUpdateAvailable,
     ProviderUpdateOffer, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin,
     TriggerSessionMeta, bound_history_page, counts_as_activity, estimated_envelope_bytes,
-    merge_session_order, question_summary_title,
+    merge_session_order, question_summary_title, settings_keys,
 };
 #[cfg(test)]
 pub(crate) use crate::model::{HOT_TAIL_TRIM_BATCH, NON_ACTIVITY_SESSION_UPDATES};
@@ -3064,6 +3063,7 @@ impl Hub {
             context_used: 0,
             context_size: 0,
             usage: None,
+            awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
             supports_current_turn: false,
