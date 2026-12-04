@@ -383,6 +383,7 @@ primary phone/desktop product path.
 - [`core-security-ownership.md`](core-security-ownership.md) — CoreSecurity namespace ownership
 - [`core-web-plugin-host.md`](core-web-plugin-host.md) — Core-owned Web Plugin presentation
 - [`native-projects.md`](native-projects.md) — Native projects and AI placement
+- [`project-picker-hidden-design.md`](project-picker-hidden-design.md) — Design: operator rule hiding machine-registered projects from human pickers (presentation only)
 - [`ovh-machine-maintenance.md`](ovh-machine-maintenance.md) — OVH Machine host maintenance
 - [`owned-component-scopes.md`](owned-component-scopes.md) — Owned component lifetimes
 - [`owned-idb-connections.md`](owned-idb-connections.md) — Owned IndexedDB connections
