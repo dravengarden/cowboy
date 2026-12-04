@@ -1002,6 +1002,10 @@ pub struct NewSessionRequest {
 #[derive(Debug, Serialize)]
 pub struct NewSessionResponse {
     pub session_id: String,
+    /// Client message id the creation transaction gave `initial_prompt`, so a
+    /// caller can follow that first turn (`initial:<id>` on these paths).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_prompt_id: Option<String>,
     pub provider_account_id: crate::provider_account::ProviderAccountId,
     pub provider_version: String,
     pub provider_generation_digest: String,

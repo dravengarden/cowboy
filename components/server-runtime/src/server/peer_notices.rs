@@ -1,7 +1,10 @@
 //! Session completion notices (docs/agent-api.md, "Session completion
 //! notices"). A session that queues a prompt into another session with
-//! `notify:true` gets one Cowboy notice when that prompt's own turn ends, so
-//! it can end its turn instead of polling.
+//! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
+//! gets one Cowboy notice when that prompt's own turn ends, so it can end its
+//! turn instead of polling. While the turn runs, a watch also sends at most
+//! [`MAX_REMINDERS`] advisory reminders when the turn waits on the human or
+//! shows no activity; they never end the watch.
 //!
 //! The watch is Controller-process state: a restart loses pending watches, and
 //! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority, as
@@ -21,6 +24,17 @@ const POLL: Duration = Duration::from_secs(2);
 const MAX_WATCH: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_WATCHES: usize = 256;
 const EXCERPT_CHARS: usize = 1200;
+/// A pending approval or in-session question older than this is reported.
+const ATTENTION_REMINDER_AFTER: Duration = Duration::from_secs(2 * 60);
+/// A busy turn with no activity for this long is reported once.
+const IDLE_REMINDER_AFTER: Duration = Duration::from_secs(30 * 60);
+const MAX_REMINDERS: usize = 3;
+/// How long a created session's first prompt may stay unobserved before the
+/// watch treats it as withdrawn (both creation paths queue it synchronously).
+const CREATED_PROMPT_GRACE: Duration = Duration::from_secs(60);
+/// A prompt still queued in a session that stayed crashed this long is
+/// reported as stopped (the prompt stays queued for manual recovery).
+const CRASHED_QUEUED_AFTER: Duration = Duration::from_secs(60);
 /// Longest server-side wait of one progress request, below the CLI's 60 s
 /// HTTP timeout so `cowboy api` can carry it.
 const MAX_LONG_POLL_MS: u64 = 50_000;
@@ -52,7 +66,7 @@ pub fn admit(
     sender: &str,
 ) -> Result<Option<Slot>, Value> {
     let target = input["session_id"].as_str().unwrap_or_default().to_owned();
-    if name != "queue.submit" {
+    if name != "queue.submit" && name != "sessions.create" {
         return Ok(None);
     }
     let Some(notify) = input.as_object_mut().and_then(|map| map.remove("notify")) else {
@@ -63,6 +77,16 @@ pub fn admit(
     };
     if !notify {
         return Ok(None);
+    }
+    if name == "sessions.create" {
+        let prompt = input["body"]["initial_prompt"].as_str();
+        if prompt.is_none_or(|text| text.trim().is_empty()) {
+            return Err(rejected(
+                "notify_requires_initial_prompt",
+                "Give body.initial_prompt to be notified when its turn ends.",
+            ));
+        }
+        return reserve();
     }
     if target == sender {
         return Err(rejected(
@@ -84,6 +108,11 @@ pub fn admit(
             "This prompt cannot run as its own turn of that session.",
         ));
     }
+    reserve()
+}
+
+/// Take one of the process's [`MAX_WATCHES`] watch slots.
+fn reserve() -> Result<Option<Slot>, Value> {
     if WATCHES.fetch_add(1, Ordering::AcqRel) >= MAX_WATCHES {
         WATCHES.fetch_sub(1, Ordering::AcqRel);
         return Err(rejected(
@@ -131,10 +160,75 @@ pub fn after_command(
                 owner,
                 target: target.to_owned(),
                 prompt: prompt.to_owned(),
+                grace: None,
             },
         ));
     }
     receipt
+}
+
+/// After a `sessions.create` write, watch the created session's first prompt
+/// when `notify` was admitted. A creation that failed releases the slot; a
+/// created session without a first prompt cannot happen (admission requires
+/// one). The receipt names the watched prompt like a `queue.submit` receipt,
+/// so a replay reports a lost watch the same way.
+pub fn after_create(
+    state: &Arc<AppState>,
+    slot: Option<Slot>,
+    sender: &str,
+    mut receipt: Value,
+) -> Value {
+    let Some(slot) = slot else {
+        return receipt;
+    };
+    let created = receipt["http_status"]
+        .as_u64()
+        .is_some_and(|status| (200..300).contains(&status));
+    let Some(target) = receipt["result"]["session_id"]
+        .as_str()
+        .filter(|_| created)
+        .map(str::to_owned)
+    else {
+        return receipt;
+    };
+    // The creation handler names the exact id it gave the first prompt; the
+    // probe only covers a handler that predates `initial_prompt_id`.
+    let prompt = receipt["result"]["initial_prompt_id"]
+        .as_str()
+        .map_or_else(|| initial_prompt_cmid(&state.hub, &target), str::to_owned);
+    receipt["prompt"] = json!(prompt);
+    receipt["target"] = json!(target);
+    receipt["notify"] = json!(true);
+    receipt["watch"] = json!(*GENERATION);
+    receipt["next"] = json!(next_step(true, false, ""));
+    let owner = state
+        .hub
+        .session_info(sender)
+        .and_then(|info| info.meta.owner_user_id);
+    tokio::spawn(watch(
+        Arc::clone(state),
+        slot,
+        Watch {
+            sender: sender.to_owned(),
+            owner,
+            target,
+            prompt,
+            grace: Some(Instant::now() + CREATED_PROMPT_GRACE),
+        },
+    ));
+    receipt
+}
+
+/// The id the creation path gave the session's first prompt: the execution
+/// path queues `execution-initial:<id>`, the same-Machine and local paths
+/// `initial:<id>`.
+fn initial_prompt_cmid(hub: &crate::core::Hub, session: &str) -> String {
+    let execution = format!("execution-initial:{session}");
+    if hub.prompt_progress(session, &execution) == PromptProgress::Unknown {
+        format!("initial:{session}")
+    } else {
+        execution
+    }
 }
 
 /// A replayed Agent API operation's receipt, or pending when its outcome was
@@ -186,6 +280,9 @@ struct Watch {
     owner: Option<String>,
     target: String,
     prompt: String,
+    /// Until then an unobserved prompt is still expected (a created
+    /// session's first prompt); afterwards it counts as withdrawn.
+    grace: Option<Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,17 +301,233 @@ enum Outcome {
 async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
     let started = Instant::now();
     let mut ran = false;
+    // Whether the prompt was ever observed (queued, running or echoed). Only
+    // a never-observed first prompt of a created session gets the grace.
+    let mut seen = false;
+    let mut crashed_since: Option<Instant> = None;
+    let mut reminders = Reminders::default();
     while started.elapsed() < MAX_WATCH {
         tokio::time::sleep(POLL).await;
         if state.hub.status(&watch.sender).is_none() {
             return;
         }
+        let now = Instant::now();
         let progress = state.hub.prompt_progress(&watch.target, &watch.prompt);
-        match settle(progress, ran, state.hub.status(&watch.target)) {
-            Ok(outcome) => return notify(&state, &watch, &outcome),
+        seen |= matches!(
+            progress,
+            PromptProgress::Queued | PromptProgress::Running | PromptProgress::Finished { .. }
+        );
+        if progress == PromptProgress::Unknown
+            && !seen
+            && watch.grace.is_some_and(|until| now < until)
+        {
+            continue;
+        }
+        let status = state.hub.status(&watch.target);
+        // A session that crashed (for example a failed workspace preparation)
+        // keeps its prompt queued for manual recovery: report it once the
+        // crash has lasted, instead of holding the watch for a day.
+        crashed_since = (progress == PromptProgress::Queued && status == Some(Status::Crashed))
+            .then(|| crashed_since.unwrap_or(now));
+        let outcome = match crashed_since {
+            Some(since) if now.duration_since(since) >= CRASHED_QUEUED_AFTER => {
+                Ok(Outcome::Stopped(Status::Crashed))
+            }
+            _ => settle(progress.clone(), ran, status),
+        };
+        match outcome {
+            Ok(outcome) => {
+                reminders.withdraw_all(&state.hub, &watch.sender);
+                return notify(&state, &watch, &outcome);
+            }
             Err(now_ran) => ran = now_ran,
         }
+        let observed = (progress == PromptProgress::Running)
+            .then(|| state.hub.session_info(&watch.target))
+            .flatten()
+            .map(|info| {
+                let (approvals, questions) = state
+                    .hub
+                    .pending_attention_ids(&watch.target)
+                    .unwrap_or_default();
+                let idle = state
+                    .hub
+                    .session_last_activity(&watch.target)
+                    .map_or(Duration::ZERO, |at| at.elapsed());
+                Observed::of(&info.meta, approvals, questions, idle)
+            })
+            .unwrap_or_default();
+        reminders.withdraw_resolved(&state.hub, &watch.sender, &observed);
+        if let Some((reminder, ids)) = reminders.next(&observed, now) {
+            let cmid = remind(&state, &watch, reminders.sent, reminder);
+            reminders.track(reminder, ids, cmid);
+        }
     }
+    reminders.withdraw_all(&state.hub, &watch.sender);
+}
+
+/// What one observation of a running watched turn shows. Not running is the
+/// default: nothing pending and no idle clock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Observed {
+    /// Pending tool approvals (and requests whose kind is unknown) by id.
+    approvals: Vec<String>,
+    /// Pending in-session questions for the human by id.
+    questions: Vec<String>,
+    /// Time since the turn's last activity; `None` while held (paused,
+    /// waiting on a resource or on the human) or not busy.
+    idle: Option<Duration>,
+}
+
+impl Observed {
+    fn of(
+        meta: &crate::core::SessionMeta,
+        approvals: Vec<String>,
+        questions: Vec<String>,
+        idle: Duration,
+    ) -> Self {
+        let held = meta.paused
+            || meta.resource_wait.is_some()
+            || !approvals.is_empty()
+            || !questions.is_empty();
+        Self {
+            approvals,
+            questions,
+            idle: (meta.status == Status::Busy && !held).then_some(idle),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reminder {
+    Approval,
+    Question,
+    Idle,
+}
+
+/// Bounded reminder state of one watch. Each pending request is reminded
+/// once, timed from when the watch first saw that request id; the idle
+/// reminder counts only unheld time and is sent once per watch; never more
+/// than [`MAX_REMINDERS`]. A reminder still queued in the sender when its
+/// condition clears (or the watch ends) is withdrawn, so a stale reminder
+/// never starts a sender turn.
+#[derive(Debug, Default)]
+struct Reminders {
+    sent: usize,
+    first_seen: std::collections::HashMap<String, Instant>,
+    reminded: std::collections::HashSet<String>,
+    unheld_since: Option<Instant>,
+    idle_sent: bool,
+    /// Reminders that may still sit in the sender's queue.
+    outstanding: Vec<(Reminder, Vec<String>, String)>,
+}
+
+impl Reminders {
+    fn next(&mut self, seen: &Observed, now: Instant) -> Option<(Reminder, Vec<String>)> {
+        let pending: std::collections::HashSet<&String> =
+            seen.approvals.iter().chain(&seen.questions).collect();
+        self.first_seen.retain(|id, _| pending.contains(id));
+        for id in &pending {
+            self.first_seen.entry((*id).clone()).or_insert(now);
+        }
+        self.unheld_since = seen.idle.map(|_| self.unheld_since.unwrap_or(now));
+        if self.sent >= MAX_REMINDERS {
+            return None;
+        }
+        let due = |ids: &[String], this: &Self| -> Vec<String> {
+            ids.iter()
+                .filter(|id| !this.reminded.contains(*id))
+                .filter(|id| {
+                    this.first_seen
+                        .get(*id)
+                        .is_some_and(|at| now.duration_since(*at) >= ATTENTION_REMINDER_AFTER)
+                })
+                .cloned()
+                .collect()
+        };
+        let (reminder, ids) = {
+            let approvals = due(&seen.approvals, self);
+            let questions = due(&seen.questions, self);
+            if !approvals.is_empty() {
+                (Reminder::Approval, approvals)
+            } else if !questions.is_empty() {
+                (Reminder::Question, questions)
+            } else {
+                // Idle counts only the current unheld stretch.
+                let unheld = self.unheld_since.map(|at| now.duration_since(at));
+                let idle = seen.idle.zip(unheld).map(|(idle, unheld)| idle.min(unheld));
+                if self.idle_sent || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER) {
+                    return None;
+                }
+                self.idle_sent = true;
+                (Reminder::Idle, Vec::new())
+            }
+        };
+        self.reminded.extend(ids.iter().cloned());
+        self.sent += 1;
+        Some((reminder, ids))
+    }
+
+    fn track(&mut self, reminder: Reminder, ids: Vec<String>, cmid: Option<String>) {
+        if let Some(cmid) = cmid {
+            self.outstanding.push((reminder, ids, cmid));
+        }
+    }
+
+    /// Withdraw queued reminders whose condition no longer holds: every
+    /// request they named was answered, or the idle turn showed activity.
+    fn withdraw_resolved(&mut self, hub: &crate::core::Hub, sender: &str, seen: &Observed) {
+        self.outstanding.retain(|(reminder, ids, cmid)| {
+            let holds = match reminder {
+                Reminder::Approval => ids.iter().any(|id| seen.approvals.contains(id)),
+                Reminder::Question => ids.iter().any(|id| seen.questions.contains(id)),
+                Reminder::Idle => seen.idle.is_some_and(|idle| idle >= IDLE_REMINDER_AFTER),
+            };
+            if !holds {
+                hub.remove_queued_by_cmid(sender, cmid);
+            }
+            holds
+        });
+    }
+
+    fn withdraw_all(&mut self, hub: &crate::core::Hub, sender: &str) {
+        for (_, _, cmid) in self.outstanding.drain(..) {
+            hub.remove_queued_by_cmid(sender, &cmid);
+        }
+    }
+}
+
+/// Queue one advisory reminder into the sender, with the same ownership
+/// rechecks as the final notice. Its id is distinct from the final notice's.
+/// Returns the queued prompt's id, or `None` when it was not delivered.
+fn remind(state: &AppState, watch: &Watch, index: usize, reminder: Reminder) -> Option<String> {
+    let title = deliverable_title(state, watch)?;
+    let text = reminder_text(&watch.target, &title, &watch.prompt, reminder);
+    let key = format!("{}:{}:r{index}", watch.target, watch.prompt);
+    state.hub.submit_peer_notice(&watch.sender, &key, text);
+    Some(format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX))
+}
+
+fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {
+    let what = match reminder {
+        Reminder::Approval => {
+            "has been waiting over 2 minutes for a tool approval. Only the human can \
+             approve it, in that session; tell them if they should"
+        }
+        Reminder::Question => {
+            "has been waiting over 2 minutes for an answer to a question it asked the \
+             human in that session. Only the human can answer it there"
+        }
+        Reminder::Idle => {
+            "has shown no activity for 30 minutes while busy. It may be stuck; Cowboy \
+             does not stop it"
+        }
+    };
+    format!(
+        "[Cowboy] Reminder: session {target}{title}, running your message {prompt}, {what}. \
+         This is not the end of its turn: your completion notice still follows. Inspect it \
+         with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
 }
 
 /// The watch's decision for one observation: an outcome, or keep waiting
@@ -249,22 +562,9 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
 /// Deliver once, rechecking that the sender still exists under the owner
 /// that asked and that the target still belongs to that owner.
 fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) {
-    let Some(sender) = state.hub.session_info(&watch.sender) else {
+    let Some(title) = deliverable_title(state, watch) else {
         return;
     };
-    if sender.meta.closing || sender.meta.owner_user_id != watch.owner {
-        return;
-    }
-    let target = state.hub.session_info(&watch.target);
-    if target
-        .as_ref()
-        .is_some_and(|info| info.meta.owner_user_id != watch.owner)
-    {
-        return;
-    }
-    let title = target
-        .map(|info| format!(" ({})", info.meta.title.replace(['\n', '\r'], " ")))
-        .unwrap_or_default();
     let reply = match outcome {
         Outcome::Finished { echo_seq, .. } => state
             .hub
@@ -281,6 +581,28 @@ fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) {
     );
     let key = format!("{}:{}", watch.target, watch.prompt);
     state.hub.submit_peer_notice(&watch.sender, &key, text);
+}
+
+/// The target's title for a notice, or `None` when the notice must not be
+/// delivered: the sender is gone, closing or no longer owned by the owner that
+/// asked, or the target now belongs to another owner.
+fn deliverable_title(state: &AppState, watch: &Watch) -> Option<String> {
+    let sender = state.hub.session_info(&watch.sender)?;
+    if sender.meta.closing || sender.meta.owner_user_id != watch.owner {
+        return None;
+    }
+    let target = state.hub.session_info(&watch.target);
+    if target
+        .as_ref()
+        .is_some_and(|info| info.meta.owner_user_id != watch.owner)
+    {
+        return None;
+    }
+    Some(
+        target
+            .map(|info| format!(" ({})", info.meta.title.replace(['\n', '\r'], " ")))
+            .unwrap_or_default(),
+    )
 }
 
 fn notice_text(
@@ -474,6 +796,172 @@ mod tests {
     }
 
     #[test]
+    fn a_created_session_is_watched_only_with_a_first_prompt() {
+        let hub = hub();
+        let mut input = json!({"body":{"provider":"codex","initial_prompt":"plan"},"notify":true});
+        assert!(
+            admit(&hub, "sessions.create", &mut input, "me")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            input.get("notify").is_none(),
+            "the handler never sees notify"
+        );
+        for body in [json!({"provider":"codex"}), json!({"initial_prompt":"  "})] {
+            let mut input = json!({"body": body, "notify": true});
+            let refusal = admit(&hub, "sessions.create", &mut input, "me")
+                .err()
+                .unwrap();
+            assert_eq!(refusal["error"], "notify_requires_initial_prompt");
+        }
+        let mut plain = json!({"body":{"initial_prompt":"plan"}});
+        assert!(
+            admit(&hub, "sessions.create", &mut plain, "me")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_first_prompt_id_follows_the_creation_path() {
+        let hub = hub();
+        assert_eq!(initial_prompt_cmid(&hub, "peer"), "initial:peer");
+        hub.set_status("peer", Status::Busy, None);
+        hub.submit(
+            "peer",
+            "brief".into(),
+            vec![],
+            Some("execution-initial:peer".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert_eq!(initial_prompt_cmid(&hub, "peer"), "execution-initial:peer");
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn each_request_is_reminded_once_from_when_it_appeared() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let approval = |list: &[&str]| Observed {
+            approvals: ids(list),
+            ..Observed::default()
+        };
+        let mut r = Reminders::default();
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(0)),
+            None,
+            "not yet two minutes"
+        );
+        assert_eq!(r.next(&approval(&["p1"]), at(119)), None);
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(120)),
+            Some((Reminder::Approval, ids(&["p1"])))
+        );
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(600)),
+            None,
+            "once per request"
+        );
+        // p1 is answered and p2 replaces it between polls: p2 gets its own
+        // two minutes instead of inheriting p1's clock or its reminder.
+        assert_eq!(r.next(&approval(&["p2"]), at(601)), None);
+        assert_eq!(r.next(&approval(&["p2"]), at(700)), None);
+        assert_eq!(
+            r.next(&approval(&["p2"]), at(721)),
+            Some((Reminder::Approval, ids(&["p2"])))
+        );
+        let question = Observed {
+            questions: ids(&["q1"]),
+            ..Observed::default()
+        };
+        assert_eq!(r.next(&question, at(800)), None);
+        assert_eq!(
+            r.next(&question, at(920)),
+            Some((Reminder::Question, ids(&["q1"])))
+        );
+        assert_eq!(r.sent, MAX_REMINDERS);
+        assert_eq!(r.next(&approval(&["p3"]), at(1000)), None);
+        assert_eq!(r.next(&approval(&["p3"]), at(1200)), None, "at most three");
+    }
+
+    #[test]
+    fn idle_counts_only_unheld_time_and_fires_once() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let quiet = |secs: u64| Observed {
+            idle: Some(Duration::from_secs(secs)),
+            ..Observed::default()
+        };
+        let held = Observed::default();
+        let mut r = Reminders::default();
+        // Quiet for 40 minutes, but paused until minute 35: the unheld
+        // stretch is what counts.
+        assert_eq!(r.next(&held, at(0)), None);
+        assert_eq!(r.next(&quiet(35 * 60), at(35 * 60)), None);
+        assert_eq!(r.next(&quiet(40 * 60), at(40 * 60)), None);
+        assert_eq!(
+            r.next(&quiet(65 * 60), at(65 * 60)),
+            Some((Reminder::Idle, Vec::new()))
+        );
+        assert_eq!(r.next(&quiet(90 * 60), at(90 * 60)), None, "once per watch");
+    }
+
+    #[tokio::test]
+    async fn a_reminder_is_withdrawn_once_its_condition_clears() {
+        let hub = hub();
+        hub.set_status("me", Status::Busy, None);
+        let mut r = Reminders::default();
+        hub.submit_peer_notice("me", "peer:op:r1", "approve".into());
+        r.track(
+            Reminder::Approval,
+            ids(&["p1"]),
+            Some("session-notice:peer:op:r1".into()),
+        );
+        let still = Observed {
+            approvals: ids(&["p1"]),
+            ..Observed::default()
+        };
+        r.withdraw_resolved(&hub, "me", &still);
+        assert_eq!(hub.queue_and_drafts("me", |_| true).unwrap().0.len(), 1);
+        r.withdraw_resolved(&hub, "me", &Observed::default());
+        assert!(hub.queue_and_drafts("me", |_| true).unwrap().0.is_empty());
+        assert!(r.outstanding.is_empty());
+    }
+
+    #[test]
+    fn a_held_turn_is_not_idle() {
+        let hub = hub();
+        hub.set_status("peer", Status::Busy, None);
+        let mut meta = hub.session_info("peer").unwrap().meta;
+        let busy = Observed::of(&meta, vec![], vec![], IDLE_REMINDER_AFTER);
+        assert_eq!(busy.idle, Some(IDLE_REMINDER_AFTER));
+        meta.paused = true;
+        assert_eq!(
+            Observed::of(&meta, vec![], vec![], IDLE_REMINDER_AFTER).idle,
+            None
+        );
+        meta.paused = false;
+        let waiting = Observed::of(&meta, ids(&["p1"]), vec![], IDLE_REMINDER_AFTER);
+        assert_eq!(waiting.idle, None, "waiting on the human is not a stall");
+    }
+
+    #[test]
+    fn a_reminder_says_it_is_not_the_end_of_the_turn() {
+        let text = reminder_text("sess-2", " (Land it)", "op-1", Reminder::Approval);
+        assert!(
+            text.starts_with(
+                "[Cowboy] Reminder: session sess-2 (Land it), running your message op-1"
+            )
+        );
+        assert!(text.contains("Only the human can approve it"));
+        assert!(text.contains("your completion notice still follows"));
+    }
+
+    #[test]
     fn the_next_step_fits_the_sender() {
         let wait = wait_command("sess-2", "op-1");
         assert!(wait.contains("cowboy api GET '/api/sessions/sess-2/prompts/op-1?wait_ms=50000'"));
@@ -494,6 +982,23 @@ mod tests {
             let mut input = json!({"session_id":"agy","text":"x","id":"d"});
             assert!(admit(&hub, name, &mut input, "me").is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_create_receipt_from_another_process_reports_the_lost_watch() {
+        let old = replayed(
+            Some(json!({"status":"accepted","notify":true,"watch":"old",
+                "target":"sess-9","prompt":"execution-initial:sess-9",
+                "result":{"session_id":"sess-9"}})),
+            "op",
+        );
+        assert_eq!(old["notify"], "lost");
+        assert!(
+            old["next"]
+                .as_str()
+                .unwrap()
+                .contains("prompts/execution-initial:sess-9")
+        );
     }
 
     #[test]

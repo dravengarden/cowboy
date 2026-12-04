@@ -166,9 +166,14 @@ pub async fn create(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let has_initial_prompt = request
+        .initial_prompt
+        .as_ref()
+        .is_some_and(|text| !text.trim().is_empty());
     match create_checked(&state, &authenticated, request).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,
             "provider_account_id":meta.provider_account_id,

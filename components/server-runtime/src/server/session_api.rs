@@ -983,8 +983,7 @@ async fn create_machine_session(
     {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
-    let eager = req.system;
-    session_maintenance::queue_initial_prompt(
+    let initial_prompt_id = session_maintenance::queue_initial_prompt(
         &state.hub,
         &session_id,
         req.initial_prompt,
@@ -994,11 +993,12 @@ async fn create_machine_session(
     if let Err(error) = session_context::initialized(state, &session_id).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    workspace_preparation::schedule(state, &session_id, &req.machine_id, source_path, eager);
+    workspace_preparation::schedule(state, &session_id, &req.machine_id, source_path, req.system);
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {
             session_id,
+            initial_prompt_id,
             provider_account_id: provider_account_id.clone(),
             provider_version: provider_generation.version,
             provider_generation_digest: provider_generation.digest,
@@ -1033,6 +1033,11 @@ async fn create_local_session(
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
+    let initial_prompt_id = req
+        .initial_prompt
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|_| format!("initial:{session_id}"));
     match state.supervisor.new_session_on_with_id(
         &session_id,
         &req.provider,
@@ -1092,6 +1097,7 @@ async fn create_local_session(
                 StatusCode::CREATED,
                 Json(NewSessionResponse {
                     session_id,
+                    initial_prompt_id,
                     provider_version: String::new(),
                     provider_generation_digest: String::new(),
                     provider_account_id,

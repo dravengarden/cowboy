@@ -1198,6 +1198,9 @@ async fn dispatch(
     if let Some(spawn) = spawn {
         let actor = web::folder_actor(state, &auth.principal);
         spawn.finish(state, &parent.id, &actor, &result).await;
+        return Ok(web::peer_notices::after_create(
+            state, notify, &parent.id, result,
+        ));
     }
     Ok(result)
 }
@@ -1445,7 +1448,8 @@ async fn receipt_full(
     Ok(match result {
         None => json!({"status":"unknown"}),
         Some(None) => json!({"status":"pending","outcome":"unknown"}),
-        Some(Some(value)) => value,
+        // A notice promised by another Controller process is gone with it.
+        Some(Some(value)) => web::peer_notices::replayed(Some(value), operation),
     })
 }
 

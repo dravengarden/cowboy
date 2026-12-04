@@ -47,6 +47,18 @@ impl PromptProgress {
     }
 }
 
+/// Whether a user-message echo is a block steered into a running turn.
+fn is_steering_echo(entry: &Envelope) -> bool {
+    matches!(
+        &entry.event,
+        Event::Update { update }
+            if update
+                .pointer("/_meta/cowboyDelivery")
+                .and_then(serde_json::Value::as_str)
+                == Some("current_turn")
+    )
+}
+
 impl Hub {
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
     /// in-memory queue, dispatch window and hot transcript; never wakes a worker.
@@ -84,7 +96,11 @@ impl Hub {
                         echo_seq,
                     };
                 }
+                // A block steered into this running turn (`current_turn`
+                // delivery) belongs to the same turn, as in the durable notice
+                // turn-boundary predicate; only a later prompt starts another.
                 _ if is_user_message_chunk(entry)
+                    && !is_steering_echo(entry)
                     && entry.cmid.as_deref().is_some_and(|other| other != cmid) =>
                 {
                     return PromptProgress::Stopped(Status::Interrupted);
@@ -199,6 +215,39 @@ mod tests {
         assert_eq!(
             hub.prompt_progress("peer", "op-b"),
             PromptProgress::Stopped(Status::Crashed)
+        );
+    }
+
+    #[test]
+    fn a_block_steered_into_the_turn_does_not_end_it() {
+        let hub = hub_with("peer", "codex");
+        hub.set_status("peer", Status::Busy, None);
+        echo(&hub, "peer", "op-a");
+        hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "also check the tests"},
+                    "_meta": {"cowboyDelivery": "current_turn"}
+                }),
+            },
+            Some("op-steer".to_owned()),
+        );
+        assert_eq!(hub.prompt_progress("peer", "op-a"), PromptProgress::Running);
+        turn_end(&hub, "peer", "end_turn");
+        hub.set_status("peer", Status::Running, None);
+        assert!(matches!(
+            hub.prompt_progress("peer", "op-a"),
+            PromptProgress::Finished { .. }
+        ));
+        // A later prompt (not steered) still marks an unfinished turn interrupted.
+        hub.set_status("peer", Status::Busy, None);
+        echo(&hub, "peer", "op-b");
+        echo(&hub, "peer", "op-c");
+        assert_eq!(
+            hub.prompt_progress("peer", "op-b"),
+            PromptProgress::Stopped(Status::Interrupted)
         );
     }
 
