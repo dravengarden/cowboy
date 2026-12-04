@@ -1349,7 +1349,13 @@ impl Bridge {
                                     })
                                 });
                             match status {
-                                Some(Status::Crashed | Status::Exited | Status::Interrupted) => {
+                                // A prepared remote session is published dormant
+                                // (`Exited`, "Ready; starts when a message is
+                                // sent"): no worker runs until the first prompt,
+                                // so there are no config options yet. Preparation
+                                // failures are published as `Crashed`.
+                                Some(Status::Exited) => return Ok(None),
+                                Some(Status::Crashed | Status::Interrupted) => {
                                     return Err(cached.last_detail.clone().unwrap_or_else(|| {
                                         "remote Machine session preparation failed".to_owned()
                                     }));
@@ -2732,6 +2738,23 @@ mod tests {
         .unwrap()
         .unwrap_err();
         assert!(error.contains("disconnected during workspace preparation"));
+        // A prepared session waits dormant for its first prompt.
+        {
+            let mut state = bridge.state.lock();
+            let cached = state.sessions.get_mut(&created).unwrap();
+            cached.meta.as_mut().unwrap().status = Status::Exited;
+            cached.last_detail = Some("Ready; starts when a message is sent".to_owned());
+        }
+        assert_eq!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                bridge.wait_for_initial_config_options(&created),
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+            None
+        );
         {
             let mut state = bridge.state.lock();
             state
