@@ -1,7 +1,7 @@
 # `sessions.delegate`: one validated action to hand a task to an executor
 
-Status: decided design, 2026-12-04. Thin wrapper over `sessions.create`; no new
-state machine. Strategy (planning, choosing executors, verification) stays in
+Status: decided design, 2026-12-04, revised after the high-risk design review
+(see 'v1 scope'). Thin wrapper over `sessions.create`; no new state machine. Strategy (planning, choosing executors, verification) stays in
 the `deep-plan` / `dispatch-plan` skills.
 
 ## Why
@@ -185,3 +185,38 @@ though its own turn has ended.
   period and a Controller restart (recovered watches), shows attention for
   owner-only conditions, clears on each terminal kind, never blocks sending
   to the planner; Desktop and Mobile browser conformance in light and dark.
+
+
+## v1 scope (after the design review)
+
+The review (Codex sol-6-2-max, 13 high) showed that a session-level settle
+watch and combined notice dispatch reopen the same core problems as the
+earlier delegation protocol (settle racing new work, every self-continuation
+path, evidence lost across restarts, batch claims). v1 therefore keeps the
+shipped, reviewed per-prompt watch and implements only the following. The
+sections "Delegation watch", "When the planner is woken" and "Fewer wakes when
+several executors finish together" are deferred and are **not** part of v1.
+
+1. `sessions.delegate` as specified above, **without `share_calls`** (and
+   without automatic `sessions.retry`). Review findings for an executor are
+   written into a Cowboy document or the brief.
+2. **Pending-work line in the completion notice.** When a watched executor
+   turn ends, the notice adds one informational line if the executor still
+   has its own pending background work (managed calls, background commands,
+   subagents, workflows, scheduled wakeups or drafts), e.g.
+   `Executor still has 1 call and 1 command pending; it may continue on its
+   own. Send a notify:true follow-up if you need its final result.` This is a
+   snapshot, never a settlement decision.
+3. **Owner-only conditions go to the owner.** The existing reminders for a
+   pending tool approval or in-session question are sent to the owner (Web
+   Push and Tasks needs-you), not into the planner. A new owner alert fires
+   once when a watched executor's Machine has been offline for 15 minutes.
+   The no-activity reminder still goes to the planner. All remain advisory
+   and never end the watch.
+4. **Planner shows as working** (section above), derived from the planner's
+   open watches in the peer-watch registry: while any executor is working for
+   the planner the planner session shows the loading icon and the live line;
+   when the last open watch ends (its notice has been produced), it clears.
+5. The wait-on-spawn implementation is reviewed in code review for the
+   detached-writer case (a response already gone must never mark the result
+   delivered; it then goes to the notice path).
