@@ -290,16 +290,19 @@ as awaiting delegates in the Sessions list and transcript while its composer
 remains available.
 
 For short delegations, set the top-level `wait_ms_before_async` on these actions
-alongside `notify:true` (implicit for `sessions.delegate`). It accepts a non-negative integer in milliseconds.
+alongside `notify:true` (implicit for `sessions.delegate`). It accepts a
+non-negative integer in milliseconds.
 Creation still requires `body.initial_prompt`. The receipt reports the
 effective window as `waited_ms` and the caller's cap as `wait_limit_ms`.
 Codex, Claude Code and Antigravity can wait up to 60,000 ms on a negotiated
 Machine protocol 63 connection with an updated `cowboy mcp`. Other Providers
 and older paths use an asynchronous watch (both values are zero). Claude
-Code's own MCP timeout has yet to be measured. The opt-in tool request
-carries a bounded deadline budget of the effective wait plus 15 seconds,
-with a 75-second end-to-end cap. Other gateway actions retain their existing
-deadlines.
+Code's own MCP timeout has yet to be measured. Dispatch time can shorten the
+inline window so the Controller has time to save its receipt. A zero request
+on a capable connection still reports the Provider limit. After capability
+preflight, the Machine host, gateway, and MCP client allow the negotiated wait
+plus 10, 12, and 15 seconds respectively. The MCP client caps submission at 75
+seconds. Other gateway actions retain their existing deadlines.
 
 If the prompt settles inside the window, the receipt has
 `notify:"delivered_inline"` and `result:{outcome,stop_reason,reply_tail,read}`.
@@ -316,17 +319,12 @@ handoff is unconfirmed by turn end, cancellation, disconnect or Controller
 restart, the notice can still arrive. It names the original operation so the
 caller can ignore a result it already saw.
 
-While a watched turn runs, the watch queues at most three advisory
-`[Cowboy] Reminder` prompts into the sender (ids
-`session-notice:<target>:<prompt>:r<n>`): once for each tool approval or
-in-session question for the human that has been pending for 2 minutes since the
-watch first saw its request id (only the human can answer either, in that
-session), and once when the busy turn has shown no activity for 30 minutes of
-unheld time (a pause, a resource wait or a pending approval or question stops
-that clock). A reminder still queued in the sender when its requests are
-answered, the turn shows activity again, or the watch ends is withdrawn, so a
-stale reminder never starts a turn. A reminder never ends the watch; the
-completion notice still follows.
+While a watched turn runs, the watch can queue a `[Cowboy] Reminder` into the
+sender after 30 minutes of unheld inactivity. A pause, resource wait, or
+pending human request stops that clock. A queued reminder is withdrawn if
+activity resumes or the watch ends. Approval and question reminders go to
+the owner after 2 minutes, with one reminder per request. These advisories
+leave the completion watch open.
 
 The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
 record when the watch starts. After a Controller restart it rechecks ownership

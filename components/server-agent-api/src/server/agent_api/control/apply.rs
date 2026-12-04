@@ -12,8 +12,9 @@ pub(in crate::server::agent_api) async fn apply(
     parent: &SessionMeta,
     args: Value,
     operation: &str,
-    peer_wait_ms: u64,
+    (peer_wait_ms, peer_wait_supported): (u64, bool),
 ) -> Result<Value, &'static str> {
+    let started = tokio::time::Instant::now();
     if !control_supported(state, parent) {
         return Err("unsupported_capability");
     }
@@ -23,9 +24,7 @@ pub(in crate::server::agent_api) async fn apply(
     }
     let auth = identity(state, parent, true).await?;
     let delegation = if input.name == "sessions.delegate" {
-        let colocated = execution_machine(parent)
-            .is_some_and(|machine| state.colocated_machines.contains(&machine));
-        let (create, delegation) = delegate::Delegate::prepare(parent, input.input, colocated)?;
+        let (create, delegation) = delegate::Delegate::prepare(parent, input.input)?;
         input.name = "sessions.create".into();
         input.input = create;
         Some(delegation)
@@ -65,15 +64,22 @@ pub(in crate::server::agent_api) async fn apply(
         Admission::Conflict => return Err("operation_conflict"),
         Admission::New => {}
     }
-    let limit = if peer_wait_ms > 0 {
+    let limit = if peer_wait_supported {
         crate::managed_calls::protocol::peer_wait_provider_limit(&parent.provider)
     } else {
         0
     };
     let mut wait =
         web::peer_notices::Wait::new(&input.name, &input.input, (peer_wait_ms, limit), operation);
-    let inline = wait.active();
-    wait.observe_parent(&state.hub);
+    let reply_deadline = if wait.active() {
+        started + Duration::from_millis(peer_wait_ms + 5_000)
+    } else {
+        tokio::time::Instant::now() + Duration::from_millis(500)
+    };
+    if wait.active() {
+        wait.anchor(started, reply_deadline);
+        wait.observe_parent(&state.hub, &parent.id);
+    }
     let _caller = wait.observe_caller();
     let state = Arc::clone(state);
     let parent = parent.clone();
@@ -84,7 +90,13 @@ pub(in crate::server::agent_api) async fn apply(
     let task = tokio::spawn(async move {
         let _slot = slot;
         let refusal = if delegation.is_some() {
-            delegate::validate(&state, &auth, &input.input).await
+            match delegate::resolve_runtime(&state, &auth, &parent, &input.input).await {
+                Ok(runtime) => {
+                    input.input["body"]["runtime_machine_id"] = json!(runtime);
+                    None
+                }
+                Err(refusal) => Some(refusal),
+            }
         } else {
             None
         };
@@ -107,8 +119,17 @@ pub(in crate::server::agent_api) async fn apply(
             }
         };
         spawn::commit_turn_grant(&state, grant, &result).await;
-        wait.finish(&mut result).await;
         result["domain_operation"] = json!(domain_operation);
+        let asynchronous = wait.active().then(|| result.clone());
+        wait.finish(&mut result).await;
+        let can_persist_inline = wait.caller_open()
+            && tokio::time::Instant::now() + Duration::from_secs(2) < reply_deadline;
+        if !can_persist_inline
+            && result["notify"] == "delivered_inline"
+            && let Some(asynchronous) = asynchronous
+        {
+            result = asynchronous;
+        }
         store
             .finish_agent_operation(&owner, &parent.id, &operation, &result)
             .await
@@ -116,14 +137,7 @@ pub(in crate::server::agent_api) async fn apply(
         current_identity(&state, &parent, &auth).await?;
         Ok(receipt_view(result))
     });
-    let reply_budget = if inline {
-        // Reserve the rest of the negotiated 15 s transport margin for
-        // admission, forwarding and the final reply.
-        Duration::from_millis(peer_wait_ms + 5_000)
-    } else {
-        Duration::from_millis(500)
-    };
-    submission_reply(task, pending, reply_budget).await
+    submission_reply_at(task, pending, reply_deadline).await
 }
 
 pub(super) fn operation_digest(mut args: Value) -> String {
@@ -138,14 +152,23 @@ pub(super) fn operation_digest(mut args: Value) -> String {
     crate::managed_calls::canonical_digest(&args)
 }
 
+#[cfg(test)]
 pub(super) async fn submission_reply(
     task: tokio::task::JoinHandle<Result<Value, &'static str>>,
     pending: Value,
     wait: Duration,
 ) -> Result<Value, &'static str> {
+    submission_reply_at(task, pending, tokio::time::Instant::now() + wait).await
+}
+
+async fn submission_reply_at(
+    task: tokio::task::JoinHandle<Result<Value, &'static str>>,
+    pending: Value,
+    deadline: tokio::time::Instant,
+) -> Result<Value, &'static str> {
     // Return before the gateway's transport deadline. Dropping a JoinHandle
     // detaches it; the admitted writer and durable result keep their owner.
-    match tokio::time::timeout(wait, task).await {
+    match tokio::time::timeout_at(deadline, task).await {
         Ok(result) => result.map_err(|_| "outcome_unknown")?,
         Err(_) => Ok(pending),
     }

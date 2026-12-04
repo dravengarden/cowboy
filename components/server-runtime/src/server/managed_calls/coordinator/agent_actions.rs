@@ -52,7 +52,8 @@ pub(super) async fn dispatch(
                 grant,
                 super::super::cleared_workers::current_worker(state, &meta.id),
             );
-            if supports_peer_wait(state, connection) {
+            invocation.peer_wait_supported = supports_peer_wait(state, connection);
+            if invocation.peer_wait_supported {
                 invocation.peer_wait_ms = peer_wait_ms.unwrap_or_default().min(
                     crate::managed_calls::protocol::peer_wait_provider_limit(&meta.provider),
                 );

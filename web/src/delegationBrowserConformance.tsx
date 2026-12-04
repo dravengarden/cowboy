@@ -48,7 +48,8 @@ export function runDelegationBrowserConformance(): string[] {
   try {
     for (const desktop of [true, false]) {
       const surface = desktop ? "Desktop" : "Mobile";
-      const render = (watches: PeerWatch[]): void => {
+      let selected: string | undefined;
+      const render = (watches: PeerWatch[], status = planner.status): void => {
         const awaiting = watches.length
           ? {
               delegations: watches.length,
@@ -71,22 +72,35 @@ export function runDelegationBrowserConformance(): string[] {
               >
                 <Stack sx={{ width: desktop ? 560 : 340, maxWidth: "100%" }}>
                   <SessionRowTitleView
-                    session={awaiting ? { ...planner, awaiting } : planner}
+                    session={awaiting ? { ...planner, status, awaiting } : { ...planner, status }}
                     providerIcon={<Box />}
                   />
-                  <DelegationWaitLineView watches={watches} now={now} />
+                  <DelegationWaitLineView
+                    watches={watches}
+                    now={now}
+                    onSelectSession={(id): void => {
+                      selected = id;
+                    }}
+                  />
                 </Stack>
               </SurfaceContext.Provider>
             </BrowserProductTheme>,
           ),
         );
       };
+      const preservesLifecycle = (["crashed", "interrupted", "starting"] as const).every(
+        (status) => {
+          render([first], status);
+          return container.querySelector('[aria-label="Waiting for delegated tasks"]') === null;
+        },
+      );
       render([first]);
       const ring = container.querySelector('[aria-label="Waiting for delegated tasks"]');
       check(
-        ring?.getAttribute("role") === "progressbar" &&
+        preservesLifecycle &&
+          ring?.getAttribute("role") === "progressbar" &&
           container.textContent?.includes("1 delegated") === true,
-        surface + " idle planner shows a busy ring and compact count",
+        surface + " idle planner shows a busy ring and preserves other lifecycle marks",
       );
       const busyColor = ring && getComputedStyle(ring).color;
       render([first, second]);
@@ -99,12 +113,16 @@ export function runDelegationBrowserConformance(): string[] {
           getComputedStyle(attentionRing).color !== busyColor,
         surface + " awaiting ring uses attention treatment",
       );
+      const link = line?.querySelector("a[href='/?session=second']");
+      const primary = new MouseEvent("click", { bubbles: true, cancelable: true });
+      link?.dispatchEvent(primary);
       check(
         line?.textContent ===
           "Waiting for 2 delegated tasks · t3 running 14m · t4 waiting for your approval" &&
           line.querySelectorAll("a").length === 2 &&
-          line.querySelector("a[href='/?session=second']") !== null,
-        surface + " transcript lists each executor as a session link",
+          primary.defaultPrevented &&
+          selected === "second",
+        surface + " transcript links select the executor without reloading",
       );
       render([]);
       check(

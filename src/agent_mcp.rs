@@ -546,29 +546,13 @@ async fn exchange_agent_action(
         let timeout = action.wait_ms();
         return exchange(context, action, timeout).await;
     };
-    let started = tokio::time::Instant::now();
-    let hard_limit = std::time::Duration::from_millis(
-        crate::managed_calls::protocol::MAX_WAIT_MS
-            + crate::managed_calls::protocol::PEER_WAIT_MARGIN_MS,
-    );
-    match tokio::time::timeout_at(
-        started + hard_limit,
-        exchange_peer_wait(context, &mut action, requested, started),
-    )
-    .await
-    {
-        Ok(reply) => reply,
-        Err(_) => {
-            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
-        }
-    }
+    exchange_peer_wait(context, &mut action, requested).await
 }
 
 async fn exchange_peer_wait(
     context: crate::managed_calls::cli::Wiring,
     action: &mut Action,
     requested: u64,
-    started: tokio::time::Instant,
 ) -> Value {
     let mut legacy_wait = false;
     if let Action::AgentInvoke {
@@ -590,25 +574,32 @@ async fn exchange_peer_wait(
             .min(crate::managed_calls::protocol::MAX_WAIT_MS);
         *peer_wait_ms = (wait > 0).then_some(wait);
     }
-    let deadline = action
-        .peer_reply_budget_ms()
-        .map(|budget| started + std::time::Duration::from_millis(budget));
-    let timeout = action.wait_ms();
-    let call = exchange(context.clone(), action.clone(), timeout);
-    let mut reply = if let Some(deadline) = deadline {
-        if tokio::time::Instant::now() >= deadline {
-            return json!({"schema":1,"state":"error","error":{"code":"timeout","admission":"not_submitted"}});
+    // Status is read-only preflight with its own timeout. Start the
+    // submission deadline only when the negotiated action is ready to send.
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(crate::managed_calls::reply_budget::client_ms(action));
+    let opted_in = action.peer_reply_budget_ms().is_some();
+    match tokio::time::timeout_at(
+        deadline,
+        exchange_peer_submission(context, action, opted_in, legacy_wait),
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(_) => {
+            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
         }
-        match tokio::time::timeout_at(deadline, call).await {
-            Ok(reply) => reply,
-            Err(_) => {
-                return json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}});
-            }
-        }
-    } else {
-        call.await
-    };
-    if deadline.is_some()
+    }
+}
+
+async fn exchange_peer_submission(
+    context: crate::managed_calls::cli::Wiring,
+    action: &Action,
+    opted_in: bool,
+    mut legacy_wait: bool,
+) -> Value {
+    let mut reply = exchange(context.clone(), action.clone(), action.wait_ms()).await;
+    if opted_in
         && matches!(
             reply.pointer("/error/code").and_then(Value::as_str),
             Some("unsupported_capability" | "invalid_contract")
@@ -749,7 +740,8 @@ async fn serve_io(
     let output = std::sync::Arc::new(Mutex::new(output));
     let mut lines = BufReader::new(input);
     let mut tasks = tokio::task::JoinSet::new();
-    let mut inline_calls = std::collections::HashMap::<String, tokio::task::AbortHandle>::new();
+    let mut inline_calls =
+        std::collections::HashMap::<String, tokio::sync::oneshot::Sender<()>>::new();
     loop {
         let mut line = Vec::new();
         let read = (&mut lines)
@@ -801,7 +793,7 @@ async fn serve_io(
             if message["method"] == "notifications/cancelled"
                 && let Some(task) = inline_calls.remove(&message["params"]["requestId"].to_string())
             {
-                task.abort();
+                let _ = task.send(());
             }
             continue;
         };
@@ -828,12 +820,22 @@ async fn serve_io(
         {
             check_reply_task(result)?;
         }
-        inline_calls.retain(|_, task| !task.is_finished());
+        inline_calls.retain(|_, task| !task.is_closed());
         let inline_id = peer_wait_call(&method, &params).then(|| id.to_string());
         let output = std::sync::Arc::clone(&output);
         let surface = surface.clone();
-        let task = tasks.spawn(async move {
-            let reply = match handle(&method, &params, surface).await {
+        let cancellation = inline_id.map(|id| {
+            let (cancel, receive) = tokio::sync::oneshot::channel();
+            inline_calls.insert(id, cancel);
+            receive
+        });
+        tasks.spawn(async move {
+            let Some(handled) =
+                cancellable_reply(cancellation, handle(&method, &params, surface)).await
+            else {
+                return Ok(());
+            };
+            let reply = match handled {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err((code, message)) => {
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
@@ -843,17 +845,28 @@ async fn serve_io(
             confirm_inline_handoff(&params, &reply).await;
             Ok::<(), std::io::Error>(())
         });
-        if let Some(id) = inline_id {
-            inline_calls.insert(id, task);
-        }
     }
     for task in inline_calls.into_values() {
-        task.abort();
+        let _ = task.send(());
     }
     while let Some(result) = tasks.join_next().await {
         check_reply_task(result)?;
     }
     Ok(())
+}
+
+async fn cancellable_reply<T>(
+    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    handle: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let Some(mut cancelled) = cancelled else {
+        return Some(handle.await);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut cancelled => None,
+        handled = handle => Some(handled),
+    }
 }
 
 fn check_reply_task(
@@ -867,6 +880,32 @@ fn check_reply_task(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn peer_wait_cancellation_ends_handling_and_leaves_started_replies_alone() {
+        use super::*;
+        let (cancel, receive) = tokio::sync::oneshot::channel();
+        cancel.send(()).unwrap();
+        assert_eq!(cancellable_reply(Some(receive), async { 1 }).await, None);
+        let (cancel, receive) = tokio::sync::oneshot::channel();
+        let (output, mut reader) = tokio::io::duplex(2);
+        let reply = json!({"jsonrpc":"2.0","id":1,"result":"complete"});
+        let expected = reply.clone();
+        let writer = tokio::spawn(async move {
+            let ready = cancellable_reply(Some(receive), async { reply })
+                .await
+                .unwrap();
+            write_reply(&Mutex::new(output), &ready).await.unwrap();
+        });
+        // The pipe fits only two bytes, so the writer is mid-frame here.
+        let mut frame = vec![0; 2];
+        reader.read_exact(&mut frame).await.unwrap();
+        assert!(cancel.send(()).is_err());
+        reader.read_to_end(&mut frame).await.unwrap();
+        writer.await.unwrap();
+        assert_eq!(frame.last(), Some(&b'\n'));
+        assert_eq!(serde_json::from_slice::<Value>(&frame).unwrap(), expected);
+    }
+
     #[test]
     fn binding_capability_probe_is_explicit_and_excludes_serving() {
         use clap::Parser as _;
