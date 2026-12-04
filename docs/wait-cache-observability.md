@@ -232,3 +232,27 @@ paired with the shared Columbus harness contract in `conventions/review.md`.
 
 See [component builds and activation](architecture/10-deploy-build.md) and
 the [worker pin advance runbook](machine-worker-pin-advance-runbook.md).
+
+## Planner heartbeat shadow projection
+
+Claude's worker projects its existing native attempt evidence into the
+Controller's shadow cache collector. The worker joins attempt-start spans and
+matching `api_request` logs, then binds the start to a worker-observed Cowboy
+turn interval when possible. The Controller checks the admitted epoch,
+provider generation and account. The persisted projection keeps the native
+conversation and interaction identifiers, timestamps, cache reads, cache
+creation at 5 minutes and 1 hour, new uncached input and output. A positive
+cache-write total with zeros in both split fields leaves retention unknown.
+Turn-only records keep the reported aggregate and leave per-request evidence
+unknown.
+
+Only a complete, single-tier write of a cacheable prefix establishes nominal
+retention. A subsequent zero-write full prefix read can link back to that
+evidence. Model, worker epoch, generation, route, launch signature, known
+effort, compaction and worker-local date are invalidation signals. The launch
+signature does not include the rendered system prompt, effective tool schemas
+or per-turn injections. Phase A records the missing evidence as uncertainty.
+
+The owner-scoped `cache.heartbeat_report` accepts `query.days` from 1 to 30,
+defaults to 7 and reports truncation when its input or group cap is reached.
+Cache events expire after 30 days and survive transcript Clear.

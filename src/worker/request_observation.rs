@@ -25,6 +25,7 @@ use tokio::sync::Semaphore;
 mod antigravity;
 mod claude;
 mod codex;
+pub(super) mod heartbeat;
 mod launch;
 mod metadata;
 #[cfg(test)]
@@ -103,7 +104,7 @@ impl Collector {
             spec.remove_env.push(CODEX_REQUEST_OBSERVATION_ENV);
         }
         let (observer, facts) = Observer::new(args.resume.clone());
-        let state = Observations::new(producer, args, epoch, prefix_fingerprint, facts);
+        let state = Observations::new(producer, args, epoch, prefix_fingerprint, facts, spec);
         let Some(listener) =
             launch::open_listener(spec, args, producer, prepared.codex_request_observation).await
         else {
@@ -250,6 +251,7 @@ struct Attempt {
 }
 
 struct Observations {
+    heartbeat: heartbeat::Producer,
     producer: Producer,
     attached: bool,
     session: String,
@@ -280,9 +282,11 @@ impl Observations {
         epoch: &str,
         launch_prefix_fingerprint: String,
         facts: metadata::Facts,
+        spec: &LaunchSpec,
     ) -> Self {
         Self {
             producer,
+            heartbeat: heartbeat::Producer::new(args, spec),
             attached: producer == Producer::Claude,
             session: args.session_id.clone(),
             epoch: epoch.into(),
@@ -502,6 +506,7 @@ impl Observations {
                 fields = fields.string(key, value);
             }
         }
+        self.heartbeat.record(self, &attempt, index, first_compact);
         wait_cache::record(
             wait_cache::REQUEST,
             &[&self.session, &self.epoch, &attempt.id],

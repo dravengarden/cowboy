@@ -174,6 +174,10 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/provider-accounts/{account_id}/cache-metrics",
             get(cache_metrics_api::account_cache_metrics),
         )
+        .route(
+            "/api/provider-accounts/cache-heartbeat-report",
+            get(cache_metrics_api::heartbeat::report),
+        )
         .route("/api/usage", get(api_usage).post(api_usage_refresh))
         .route("/api/usage/executors", get(api_usage_executors))
         .route(

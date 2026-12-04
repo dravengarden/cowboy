@@ -37,6 +37,7 @@ mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
+mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
@@ -2775,6 +2776,7 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
                 hub.set_background_tasks(session_id, count);
             }
         }
+        RuntimeEvent::Update { update, .. } if cache_events::is_observation(&update) => {}
         RuntimeEvent::Update { update, cmid } => {
             if update
                 .get("sessionUpdate")

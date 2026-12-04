@@ -155,6 +155,7 @@ async fn enqueue_confirmed(
     match tokio::time::timeout(NOTICE_ACK_TIMEOUT, write.ack).await {
         Ok(Ok(Ok(true))) => {
             drop(commit);
+            cache_metrics_api::heartbeat::completed(state, record, &cmid);
             state.hub.drain_peer_notice(&record.sender, &write.row_id);
             Ok(())
         }
