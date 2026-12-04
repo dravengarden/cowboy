@@ -84,6 +84,68 @@ fn shadow_cache_estimates_charge_reads_and_bound_expiry() {
     assert_eq!(estimate["est_saving"], -80_000.0);
 }
 
+async fn incremental_writes_preserve_only_the_anchored_retention(store: &Store, binding: &Binding) {
+    let anchor = request(200, 0, 100_000);
+    let middle = request(300, 100_000, 500);
+    for attempt in [anchor, middle] {
+        let event = binding.event(
+            &format!("attempt:epoch:{}", attempt.start_ms),
+            "request_observed",
+            attempt.start_ms,
+            &json!(attempt),
+        );
+        store.record_cache_events(&[event]).await.unwrap();
+    }
+
+    let mut tail = request(400, 100_500, 500);
+    for (short, long, expected) in [
+        (Some(0), Some(500), Some(3_600_000)),
+        (None, Some(500), None),
+        (Some(0), Some(0), None),
+        (Some(500), Some(0), None),
+        (Some(250), Some(250), None),
+    ] {
+        tail.write_5m = short;
+        tail.write_1h = long;
+        assert_eq!(tail.retention_ms(), None);
+        assert_eq!(
+            store
+                .cache_retention_for_request(binding, &tail)
+                .await
+                .unwrap(),
+            expected,
+            "tail split {short:?}/{long:?}"
+        );
+    }
+
+    let mut zero_write = request(400, 100_500, 0);
+    zero_write.write_5m = None;
+    zero_write.write_1h = None;
+    assert_eq!(
+        store
+            .cache_retention_for_request(binding, &zero_write)
+            .await
+            .unwrap(),
+        Some(3_600_000)
+    );
+}
+
+async fn retained_cache_history_reserves_session_number(store: &Store, mut binding: Binding) {
+    // This ID exists only in retained telemetry, as after a session purge.
+    let number = store.next_session_number().await.unwrap();
+    binding.session = format!("sess-{number}");
+    let retained = binding.event("turn:purged", "request_observed", 1, &json!(null));
+    binding.session.push_str("-invalid");
+    let invalid = binding.event("turn:invalid", "request_observed", 1, &json!(null));
+    store
+        .record_cache_events(&[retained, invalid])
+        .await
+        .unwrap();
+    assert_eq!(store.next_session_number().await.unwrap(), number + 1);
+    assert_eq!(store.prune_cache_events(2 + RETENTION_MS).await.unwrap(), 2);
+    assert_eq!(store.next_session_number().await.unwrap(), number);
+}
+
 async fn check_backend(url: &str, artifacts: &std::path::Path) {
     let store = Store::connect(url, artifacts.to_path_buf()).await.unwrap();
     store.migrate().await.unwrap();
@@ -169,6 +231,8 @@ async fn check_backend(url: &str, artifacts: &std::path::Path) {
         store.prune_cache_events(101 + RETENTION_MS).await.unwrap(),
         1
     );
+    incremental_writes_preserve_only_the_anchored_retention(&store, &binding).await;
+    retained_cache_history_reserves_session_number(&store, binding).await;
 }
 
 #[tokio::test]

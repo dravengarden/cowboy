@@ -2247,6 +2247,11 @@ impl SqliteStorage {
                WHERE session_id LIKE 'sess-%' \
                  AND substr(session_id, 6) <> '' \
                  AND substr(session_id, 6) NOT GLOB '*[^0-9]*' \
+               UNION ALL \
+               SELECT CAST(substr(session_id, 6) AS INTEGER) AS n FROM session_cache_events \
+               WHERE session_id LIKE 'sess-%' \
+                 AND substr(session_id, 6) <> '' \
+                 AND substr(session_id, 6) NOT GLOB '*[^0-9]*' \
              )",
         )
         .fetch_one(&self.pool)

@@ -3363,6 +3363,9 @@ impl PostgresStorage {
                UNION ALL \
                SELECT (substring(session_id FROM 6))::bigint AS n FROM turn_cache_facts \
                WHERE session_id ~ '^sess-[0-9]+$' \
+               UNION ALL \
+               SELECT (substring(session_id FROM 6))::bigint AS n FROM session_cache_events \
+               WHERE session_id ~ '^sess-[0-9]+$' \
              ) AS ids",
         )
         .fetch_one(&self.pool)

@@ -263,15 +263,26 @@ impl Store {
             )
             .await?;
         let mut next = request;
+        let mut suffix_ttl = None;
         for prior in &history {
             if !model::invalidations(prior, next).is_empty()
                 || model::classify(prior, next) != "warm"
-                || next.write != Some(0)
             {
                 break;
             }
+            if next.write != Some(0) {
+                let Some(ttl) = next.write_retention_ms() else {
+                    return Ok(None);
+                };
+                if suffix_ttl.is_some_and(|expected| expected != ttl) {
+                    return Ok(None);
+                }
+                suffix_ttl = Some(ttl);
+            }
             if let Some(ttl) = prior.retention_ms() {
-                return Ok(Some(ttl));
+                return Ok(suffix_ttl
+                    .is_none_or(|expected| expected == ttl)
+                    .then_some(ttl));
             }
             next = prior;
         }
