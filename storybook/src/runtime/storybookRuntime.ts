@@ -4,7 +4,12 @@
  * WebAuthn ceremony responses they receive in production Cowboy — without
  * modifying production `web/src/` code.
  */
+import type { PluginRelease } from "@cowboy/web/admin/adminApi";
+import type { authApi, PasskeyCeremony, ProductLogoutResult, ProductPasskey } from "@cowboy/web/auth/authApi";
+import type { CardeaPasskeyOptionsResponse } from "@cowboy/web/auth/cardeaPasskey";
+import type { AuthStatus, ProductMe } from "@cowboy/web/auth/authTypes";
 import { webPluginHosts } from "@cowboy/web/pluginHost/inventory";
+import type { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { bindProductSyncPrincipal } from "@cowboy/web/productSyncIdentity";
 import { STORYBOOK_USER_ID } from "./mockCowboyFixtures";
 import { mockCowboyServer } from "./mockCowboyServer";
@@ -141,7 +146,7 @@ const CATALOG_HOST_PLUGINS = [
 
 const STORY_RP_ID = () => globalThis.location?.hostname || "localhost";
 
-function makeUnlockedMe(primaryAuthMethod = "cardea", account = "draven") {
+function makeUnlockedMe(primaryAuthMethod = "cardea", account = "draven"): ProductMe {
   const now = Date.now();
   return {
     user_id: "usr-draven",
@@ -154,9 +159,8 @@ function makeUnlockedMe(primaryAuthMethod = "cardea", account = "draven") {
     passkey_reauth_required: false,
     passkey_reauth_due_at_ms: now + 86_400_000,
     passkey_reauth_after_ms: 86_400_000,
-    passkey_verified_at_ms: now,
     session_expires_at_ms: now + 7 * 86_400_000,
-    primary_expires_at_ms: now + 30 * 86_400_000,
+    primary_reauth_due_at_ms: now + 30 * 86_400_000,
   };
 }
 
@@ -348,14 +352,16 @@ async function handleStorybookApi(
       authentication_executors: [],
       authentications: [],
       plugins: [],
-      platform: { hosts: CATALOG_HOST_PLUGINS },
+      platform: { hosts: [...CATALOG_HOST_PLUGINS] },
+    } satisfies Awaited<ReturnType<typeof loadProviderCatalog>> & {
+      plugins: PluginRelease[];
+      platform: { hosts: typeof CATALOG_HOST_PLUGINS[number][] };
     });
   }
 
   // 2. Auth status & session identity
   if (pathname === "/api/auth/status" && method === "GET") {
     return jsonResponse({
-      enabled: true,
       registration: {
         enabled: false,
         mode: "disabled",
@@ -382,8 +388,8 @@ async function handleStorybookApi(
           provider_logout_supported: true,
         },
       ],
-      host_plugins: AUTH_HOST_PLUGINS,
-    });
+      host_plugins: AUTH_HOST_PLUGINS.map((host) => ({ ...host, slots: [...host.slots] })),
+    } satisfies AuthStatus);
   }
 
   if (pathname === "/api/auth/me" && method === "GET") {
@@ -425,18 +431,22 @@ async function handleStorybookApi(
   if (pathname === "/api/auth/setup" && method === "POST") {
     await delay(220, init?.signal);
     return jsonResponse({
-      enabled: true,
+      registration: { enabled: false, mode: "disabled", accepts_registration: false },
       setup_required: false,
       setup_pending: true,
       password_enabled: true,
       providers: [],
-      host_plugins: AUTH_HOST_PLUGINS,
-    });
+      host_plugins: AUTH_HOST_PLUGINS.map((host) => ({ ...host, slots: [...host.slots] })),
+    } satisfies AuthStatus);
   }
 
   if (pathname === "/api/auth/logout" && method === "POST") {
     await delay(140, init?.signal);
-    return jsonResponse({ ok: true });
+    return jsonResponse({
+      ok: true,
+      scope: "current",
+      revoked_sessions: 1,
+    } satisfies ProductLogoutResult);
   }
 
   // 3. Cardea direct Face ID / Passkey login ceremony
@@ -460,7 +470,7 @@ async function handleStorybookApi(
         ],
       },
       expires_in: 120,
-    });
+    } satisfies CardeaPasskeyOptionsResponse);
   }
 
   if (
@@ -489,7 +499,7 @@ async function handleStorybookApi(
           },
         ],
       },
-    });
+    } satisfies PasskeyCeremony);
   }
 
   if (pathname === "/api/auth/passkeys/assert/complete" && method === "POST") {
@@ -511,7 +521,7 @@ async function handleStorybookApi(
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         timeout: 120_000,
       },
-    });
+    } satisfies PasskeyCeremony);
   }
 
   if (pathname === "/api/auth/passkeys/register/complete" && method === "POST") {
@@ -521,7 +531,7 @@ async function handleStorybookApi(
       nickname: "MacBook Air Touch ID",
       created_at_ms: Date.now(),
       last_used_at_ms: Date.now(),
-    });
+    } satisfies ProductPasskey);
   }
 
   if (pathname === "/api/auth/passkeys" && method === "GET") {
@@ -541,7 +551,7 @@ async function handleStorybookApi(
         },
       ],
       reauth_after_ms: 86_400_000,
-    });
+    } satisfies Awaited<ReturnType<typeof authApi.listPasskeys>>);
   }
 
   if (pathname === "/api/auth/passkeys/reauth" && method === "PUT") {
@@ -551,52 +561,6 @@ async function handleStorybookApi(
   // 5. Live Full-App stateful Mock Cowboy Server routes (/api/sync/dataset, sessions, code review, preferences, machines, usage)
   const serverHandled = await mockCowboyServer.handleHttp(url, init);
   if (serverHandled) return serverHandled;
-
-  // 6. Code Review workspace checks fallback
-  if (/^\/api\/code\/sessions\/[^/]+\/checks$/u.test(pathname)) {
-    if (method === "POST") {
-      await delay(150, init?.signal);
-      return jsonResponse({ status: "accepted" });
-    }
-    return jsonResponse({
-      apiVersion: 1,
-      allowed: true,
-      runnable: true,
-      epoch: "story-epoch-1",
-      declared: [
-        {
-          id: "check-compact",
-          title: "just check-compact",
-          format: "text",
-          timeoutSeconds: 300,
-        },
-        {
-          id: "web-lint",
-          title: "web typecheck & lint",
-          format: "text",
-          timeoutSeconds: 120,
-        },
-      ],
-      runs: [
-        {
-          id: "run-story-1",
-          check: "check-compact",
-          status: "passed",
-          startedAtMs: Date.UTC(2026, 11, 1, 13, 18, 0),
-          finishedAtMs: Date.UTC(2026, 11, 1, 13, 20, 42),
-          summary: "3,243 web tests · structure ok · 0 warnings",
-        },
-        {
-          id: "run-story-2",
-          check: "web-lint",
-          status: "passed",
-          startedAtMs: Date.UTC(2026, 11, 1, 13, 21, 0),
-          finishedAtMs: Date.UTC(2026, 11, 1, 13, 21, 14),
-          summary: "tsc --noEmit · biome check clean",
-        },
-      ],
-    });
-  }
 
   // Safe JSON fallback for any other `/api/*` request so static Storybook
   // servers never leak raw 404/501 HTML into Cowboy alert banners. A shape
