@@ -3,6 +3,8 @@
 
 import { persisted, useStore } from "@cowboy/state-store";
 import { useMemo, useSyncExternalStore } from "react";
+import type { PeerWatch } from "./api/peerWatchesApi";
+import type { SessionMeta } from "./protocol";
 import type { CallApproval } from "./callApproval";
 import { callApprovalTitle } from "./callApproval";
 import type { PendingPermission, RenderItem } from "./derive";
@@ -24,7 +26,7 @@ import {
 } from "./subagents";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
 
-export type TaskSource = "subagent" | "call" | "approval";
+export type TaskSource = "subagent" | "call" | "approval" | "watch";
 
 export interface TaskDiagnostics {
   source: TaskSource;
@@ -39,7 +41,7 @@ export interface TaskDiagnostics {
 }
 
 export interface TaskSummary {
-  /** "subagent:<child>" | "call:<call_id>" | "approval:<id>" */
+  /** Source-prefixed task identity. */
   key: string;
   source: TaskSource;
   title: string;
@@ -66,6 +68,13 @@ export interface TaskSummary {
   subagent?: Subagent;
   call?: ManagedCallSummary;
   approval?: CallApproval;
+  watch?: {
+    target: string;
+    provider: string;
+    providerVersion: string | undefined;
+    providerDigest: string | undefined;
+    startedAt: number;
+  };
 }
 
 export function subagentKey(child: string): string {
@@ -325,6 +334,44 @@ export function groupTasks(
     .filter((entry) => entry.tasks.length > 0);
 }
 
+function watchSummary(watch: PeerWatch, target: SessionMeta): TaskSummary {
+  const key = `watch:${JSON.stringify([watch.target, watch.prompt])}`;
+  const attention = watch.state === "running" ? watch.attention : null;
+  const stage = attention === "approval" ? "Approval"
+    : attention === "question" ? "Question"
+    : watch.state === "queued" ? "Queued" : "Running";
+  return {
+    key,
+    source: "watch",
+    title: target.title || providerLabel(target.provider),
+    subtitle: [watch.kind === "create" ? "Brief" : "Message", watch.preset, stage]
+      .filter(Boolean).join(" · "),
+    group: attention ? "needs_you" : "active",
+    chip: attention ? "Needs you" : stage,
+    attention: attention ? "needs_you" : "none",
+    parentKey: null,
+    childAttention: 0,
+    childCount: 0,
+    canStop: false,
+    anchorSeq: null,
+    health: null,
+    pendingRequests: 0,
+    sortAt: watch.started_at_ms,
+    diag: {
+      source: "watch", entity: key, execution: null, incarnation: null,
+      sourceRevision: null, observedSeq: null, anchorSeq: null,
+      reconciledBy: null, reconciledAt: null,
+    },
+    watch: {
+      target: target.id,
+      provider: target.provider,
+      providerVersion: target.provider_version,
+      providerDigest: target.provider_generation_digest,
+      startedAt: watch.started_at_ms,
+    },
+  };
+}
+
 export interface TaskInputs {
   subagents: readonly {
     subagent: Subagent;
@@ -333,6 +380,8 @@ export interface TaskInputs {
     reconciledAt: number | null;
   }[];
   calls: readonly ManagedCallSummary[];
+  watches?: readonly PeerWatch[];
+  watchTargets?: readonly SessionMeta[];
   callAnchors?: ReadonlyMap<string, number>;
   approval: CallApproval | null;
   pending: readonly PendingPermission[];
@@ -376,6 +425,13 @@ export function buildTaskSummaries(inputs: TaskInputs): TaskSummary[] {
     );
   }
   if (inputs.approval) tasks.push(approvalSummary(inputs.approval));
+  if (inputs.watches?.length) {
+    const targets = new Map(inputs.watchTargets?.map((target) => [target.id, target]));
+    for (const watch of inputs.watches) {
+      const target = targets.get(watch.target);
+      if (target) tasks.push(watchSummary(watch, target));
+    }
+  }
   return rollUpChildren(tasks);
 }
 

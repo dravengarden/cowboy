@@ -295,6 +295,15 @@ bounded hot window), and 404 for a deleted session. `?wait_ms=N` (at most
 installed CLI can wait with `cowboy api GET`. `cowboy session wait <session>
 <prompt>` loops over it (default 540 s) and prints one JSON line.
 
+`GET /api/sessions/{id}/watches` lists the sender session's active watches.
+Each row records the target and prompt id, `submit` or `create`, the epoch-ms
+start time, queued or running state, pending human attention, and the most
+recent reminder Cowboy admitted, if any. A later withdrawal can remove that
+reminder from the sender's queue. The endpoint applies session visibility to
+the sender and target. The `peer_watches_updated` WebSocket event names the
+sender so clients can refresh the list. The list is empty after a Controller
+restart until new watches are registered.
+
 Antigravity sessions are paced like every other Provider's
 ([requirements](requirements.md), owner decision 2026-11-22): Agent API
 commands dispatch into them, and call, peer and scheduled notices start their

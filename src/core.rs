@@ -1057,21 +1057,31 @@ pub enum Inbound {
 pub enum Outbound {
     /// Per-cookie session deadlines. The server emits this only to the socket
     /// authenticated by that cookie; it never enters Hub broadcast history.
-    AuthSession { session: serde_json::Value },
+    AuthSession {
+        session: serde_json::Value,
+    },
     /// Admission state for this logical interactive client. This is sent
     /// directly while a client waits for, acquires, or loses an active seat;
     /// it is never broadcast to another account or client.
-    ClientCapacity { capacity: serde_json::Value },
+    ClientCapacity {
+        capacity: serde_json::Value,
+    },
     /// Full session list (sent on connect and on global order / bulk changes).
-    Sessions { sessions: Vec<SessionMeta> },
+    Sessions {
+        sessions: Vec<SessionMeta>,
+    },
     /// Incremental metadata update for one created or modified session.
     /// Sent only to WebSockets that negotiate `session_deltas=1`; legacy
     /// clients receive a translated full `Sessions` list instead.
-    SessionUpdated { session: Box<SessionMeta> },
+    SessionUpdated {
+        session: Box<SessionMeta>,
+    },
     /// Incremental removal of one deleted/purged session. Sent only to
     /// WebSockets that negotiate `session_deltas=1`; legacy clients receive a
     /// translated full `Sessions` list instead.
-    SessionRemoved { session_id: String },
+    SessionRemoved {
+        session_id: String,
+    },
     /// Full enrolled-Machine projection. `resync` marks the deterministic
     /// connect snapshot; live revisions are monotonic within one Controller
     /// process so a delayed async projection cannot overwrite newer state.
@@ -1094,7 +1104,9 @@ pub enum Outbound {
         reached_start: bool,
     },
     /// A single live event.
-    Event { envelope: Envelope },
+    Event {
+        envelope: Envelope,
+    },
     /// Application-level heartbeat, sent to each client on a fixed interval.
     /// Browsers don't expose WS protocol ping/pong to JS, so a client can't tell
     /// a live-but-silent (idle) connection from a HALF-OPEN one (TCP alive, no
@@ -1105,7 +1117,9 @@ pub enum Outbound {
     /// server-side. Carries no data; the client only reads its arrival time.
     Ping,
     /// Addressed reply on the requesting socket, never broadcast or persisted.
-    ConnectionProbe { nonce: u64 },
+    ConnectionProbe {
+        nonce: u64,
+    },
     /// Agent-advertised per-session config options (mode / model / effort and
     /// whatever else upstream adds). Sent (a) on client connect for every
     /// session whose options were captured during this daemon's lifetime,
@@ -1144,10 +1158,14 @@ pub enum Outbound {
     },
     /// The Controller's account usage snapshot, including which accounts are
     /// refreshing. Sent whenever it changes so every client shows one state.
-    Usage { snapshot: serde_json::Value },
+    Usage {
+        snapshot: serde_json::Value,
+    },
     /// Owner-scoped invalidation of native account observations and progress.
     /// Clients share one cached read; no credentials enter this notification.
-    AccountUsageChanged { owner_user_id: String },
+    AccountUsageChanged {
+        owner_user_id: String,
+    },
     /// Agent calls a session's agent is waiting for a person to approve, or
     /// `None` once nothing waits. Re-sent while the agent keeps asking, so a
     /// reconnecting client recovers it; it expires after `ttl_ms` otherwise.
@@ -1161,6 +1179,9 @@ pub enum Outbound {
     SwarmUpdated {
         session_id: String,
         swarm_id: String,
+    },
+    PeerWatchesUpdated {
+        session_id: String,
     },
     /// Lightweight invalidation telling viewers of a parent session that one of
     /// its Stage 4 workflows changed state, phase, logs, or child agents.
@@ -2662,21 +2683,6 @@ impl Hub {
     pub fn submit_call_notice(&self, session_id: &str, call_id: &str, text: String) {
         let cmid = format!("{}{call_id}", crate::agent_model::CALL_NOTICE_PREFIX);
         self.submit_automatic(session_id, text, cmid, "managed_call");
-    }
-
-    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
-    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
-        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
-        self.submit_inner(
-            session_id,
-            text,
-            Vec::new(),
-            Some(cmid),
-            false,
-            false,
-            Some(origin.clone()),
-            origin,
-        );
     }
 
     /// Subscribe to the live event stream.

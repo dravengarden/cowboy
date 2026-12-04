@@ -11,7 +11,8 @@ import {
   ShortcutKeycap,
   TaskChip,
 } from "@cowboy/web/components";
-import type { TaskSummary } from "@cowboy/web/backgroundTasks";
+import { buildTaskSummaries, type TaskSummary } from "@cowboy/web/backgroundTasks";
+import { TaskRoster } from "@cowboy/web/tasks/TaskRoster";
 
 const DEMO_TASKS: readonly TaskSummary[] = [
   {
@@ -217,4 +218,50 @@ export const Default = meta.story({
     appleDevice: { defaults: { device: "desktop", chrome: false, theme: "dark" } },
   },
   render: () => <TasksAndApprovalsDemo />,
+});
+
+function WatchedExecutorDemo({ desktop }: { desktop: boolean }) {
+  const [opened, setOpened] = useState<string | null>(null);
+  const [startedAt] = useState(() => Date.now() - 96_000);
+  const session = { provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const watch = { sender: "planner", started_at_ms: startedAt, last_reminder: null, preset: "Sol Max" } as const;
+  const tasks = buildTaskSummaries({
+    subagents: [], calls: [], approval: null, pending: [],
+    watchTargets: [
+      { ...session, id: "export", title: "Implement export" },
+      { ...session, id: "restore", title: "Verify restore" },
+      { ...session, id: "migration", title: "Review migration" },
+    ],
+    watches: [
+      { ...watch, target: "export", prompt: "brief", kind: "create", state: "queued", attention: null },
+      { ...watch, target: "restore", prompt: "brief", kind: "create", state: "running", attention: null },
+      { ...watch, target: "migration", prompt: "message", kind: "submit", state: "running", attention: "approval" },
+    ],
+  });
+  return (
+    <Box sx={{ maxWidth: desktop ? 300 : 390, mx: "auto", p: 1 }}>
+      <TaskRoster
+        sessionId="planner"
+        tasks={tasks}
+        calls={[]}
+        selectedKey={null}
+        desktop={desktop}
+        hideEnded={false}
+        onToggleHideEnded={() => undefined}
+        collapsedKeys={new Set()}
+        onToggleFold={() => undefined}
+        onSelect={(key) => setOpened(tasks.find((task) => task.key === key)?.title ?? null)}
+        onRefreshCalls={() => undefined}
+      />
+      {opened && <Typography role="status" variant="caption">Opened {opened}</Typography>}
+    </Box>
+  );
+}
+
+export const WatchedExecutorsDesktop = meta.story({
+  render: () => <WatchedExecutorDemo desktop />,
+});
+
+export const WatchedExecutorsMobile = meta.story({
+  render: () => <WatchedExecutorDemo desktop={false} />,
 });

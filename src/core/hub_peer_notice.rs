@@ -60,6 +60,27 @@ fn is_steering_echo(entry: &Envelope) -> bool {
 }
 
 impl Hub {
+    pub fn broadcast_peer_watches_updated(&self, session_id: &str) {
+        self.fanout(Outbound::PeerWatchesUpdated {
+            session_id: session_id.to_owned(),
+        });
+    }
+
+    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
+    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
+        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
+        self.submit_inner(
+            session_id,
+            text,
+            Vec::new(),
+            Some(cmid),
+            false,
+            false,
+            Some(origin.clone()),
+            origin,
+        );
+    }
+
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
     /// in-memory queue, dispatch window and hot transcript; never wakes a worker.
     /// A closing session stays observable: a failed close keeps it.

@@ -554,6 +554,9 @@ export function handle(msg: Outbound): void {
     case "command_result":
       applyCommandResult(msg);
       break;
+    case "peer_watches_updated":
+      dispatchWindowEvent("cowboy:peer-watches-updated", { sessionId: msg.session_id });
+      break;
     case "swarm_updated":
       dispatchWindowEvent("cowboy:swarm-updated", { sessionId: msg.session_id, swarmId: msg.swarm_id });
       break;

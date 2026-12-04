@@ -28,6 +28,7 @@ import { derive, type RenderItem } from "./derive";
 import type { ManagedCallSummary } from "./managedCalls";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { subagentOf, subagentStatus } from "./subagents";
+import { taskTimeLabel } from "./tasks/taskTree";
 
 function subagentUpdate(child: string, state: string, revision: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -512,4 +513,36 @@ test("a local acknowledgement stays in its session", async () => {
   assertEquals(acknowledgedInSession("session-a", "subagent:shared-child", "78"), true);
   assertEquals(acknowledgedInSession("session-b", "subagent:shared-child", "78"), false);
   setAcknowledgementTransport(null);
+});
+
+test("watch summaries show the watched prompt, executor, state and elapsed time", () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const common = {
+    sender: "planner",
+    target: target.id,
+    started_at_ms: 1000,
+    last_reminder: null,
+    preset: "Sol Max",
+  } as const;
+  const tasks = buildTaskSummaries({
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [target],
+    watches: [
+      { ...common, prompt: "brief", kind: "create", state: "queued", attention: null },
+      { ...common, prompt: "run", kind: "submit", state: "running", attention: null },
+      { ...common, prompt: "approval", kind: "submit", state: "running", attention: "approval" },
+      { ...common, prompt: "question", kind: "submit", state: "running", attention: "question" },
+      { ...common, prompt: "unknown", target: "hidden", kind: "submit", state: "queued", attention: null },
+    ],
+  });
+  assertEquals(tasks.map((task) => [
+    task.title, task.subtitle, task.group, task.chip, task.watch?.provider,
+    task.watch?.target, task.pendingRequests, task.canStop, taskTimeLabel(task, 4000),
+  ]), [
+    ["Implement export", "Brief · Sol Max · Queued", "active", "Queued", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Running", "active", "Running", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Approval", "needs_you", "Needs you", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Question", "needs_you", "Needs you", "codex", "executor", 0, false, "3s"],
+  ]);
+  assertEquals(new Set(tasks.map((task) => task.key)).size, 4);
 });

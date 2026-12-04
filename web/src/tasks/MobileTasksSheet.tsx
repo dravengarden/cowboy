@@ -216,7 +216,8 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
   const summary = useMemo(() => taskTabSummary(tasks, backgroundActivity), [tasks, backgroundActivity]);
   const relationCount = useBranchRelationCount(sessionId);
   const inspectorTab = useInspectorState().tab;
-  const nav = useMobileTasksHistory({ sessionId, background, visibleTasks });
+  const readerTasks = useMemo(() => visibleTasks.filter((task) => !task.watch), [visibleTasks]);
+  const nav = useMobileTasksHistory({ sessionId, background, visibleTasks: readerTasks });
   const subagentTranscript = useSubagentTranscript(sessionId, nav.open && nav.selected?.source === "subagent" ? (nav.selected.subagent ?? null) : null);
   const hasConversation = Boolean(nav.selected && (nav.selected.source === "call" || (nav.selected.source === "subagent" && subagentTranscript.observed)));
 
@@ -294,7 +295,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
       floatingActions={!isPeek}
       footerDock={isPeek ? peekFooter : (
         <MobileReaderDock
-          tasks={visibleTasks.length > 0 ? visibleTasks : tasks}
+          tasks={readerTasks}
           selected={nav.selected!}
           mode={effectiveMode}
           hasConversation={hasConversation}
@@ -339,7 +340,11 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
                     )}
                     <MobileSwarmSection sessionId={sessionId} open={nav.open} onOpenMemberSession={nav.openChildSession} />
                     <MobileWorkflowsSection sessionId={sessionId} open={nav.open} onOpenChildSession={nav.openChildSession} />
-                    <TaskRoster sessionId={sessionId} tasks={tasks} calls={calls} selectedKey={null} desktop={false} hideEnded={hideEnded} onToggleHideEnded={(): void => setHideEnded((value) => !value)} collapsedKeys={collapsedKeys} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={nav.openWorkerFromPeek} onRefreshCalls={refreshCalls} onReviewRequest={answerApproval} />
+                    <TaskRoster sessionId={sessionId} tasks={tasks} calls={calls} selectedKey={null} desktop={false} hideEnded={hideEnded} onToggleHideEnded={(): void => setHideEnded((value) => !value)} collapsedKeys={collapsedKeys} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={(key): void => {
+                      const watch = background.byKey.get(key)?.watch;
+                      if (watch) nav.openChildSession(watch.target);
+                      else nav.openWorkerFromPeek(key);
+                    }} onRefreshCalls={refreshCalls} onReviewRequest={answerApproval} />
                     <LegacyCallsSwitch onSwitch={nav.close} />
                   </>
                 )}

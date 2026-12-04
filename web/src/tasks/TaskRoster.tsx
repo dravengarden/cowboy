@@ -26,9 +26,11 @@ import {
 import { CallCleanup } from "../CallCleanup";
 import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
 import type { ManagedCallSummary } from "../managedCalls";
+import { useSecondClock } from "../managedCalls/CallBadges";
+import { ProviderIcon } from "../ProviderIcon";
 import { taskToneColor } from "../SubagentCard";
 import { glyphSize } from "../surface/desktopSize";
-import { TaskChip, taskTone } from "../TaskRow";
+import { TaskChip, TaskStatusSlot, taskTone } from "../TaskRow";
 import {
   buildTaskForest,
   flattenTaskSections,
@@ -85,7 +87,9 @@ function RosterRowContent({
       }}
     >
       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ width: "100%", minWidth: 0 }}>
-        <Icon sx={(theme) => ({ fontSize: glyphSize(16), color: taskToneColor(tone, theme), flexShrink: 0 })} />
+        {task.watch
+          ? <ProviderIcon provider={task.watch.provider} providerVersion={task.watch.providerVersion} providerDigest={task.watch.providerDigest} sx={{ fontSize: glyphSize(16), flexShrink: 0 }} />
+          : <Icon sx={(theme) => ({ fontSize: glyphSize(16), color: taskToneColor(tone, theme), flexShrink: 0 })} /> }
         <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0, fontWeight: selected ? 700 : 620, fontSize: desktop ? "0.8125rem" : "0.875rem" }}>
           {task.title}
           {collapsed && descendantCount > 0 && (
@@ -100,7 +104,9 @@ function RosterRowContent({
             {elapsed}
           </Typography>
         )}
-        <TaskChip task={task} compact />
+        {task.watch && task.group === "active"
+          ? <TaskStatusSlot task={task} desktop={desktop} />
+          : <TaskChip task={task} compact />}
       </Stack>
       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, pl: 2.75 }}>
         <Typography variant="caption" noWrap data-task-headline sx={{ flex: 1, minWidth: 0, color: task.group === "failed" ? "error.main" : task.group === "needs_you" ? "warning.main" : "text.secondary" }}>
@@ -132,7 +138,7 @@ function RosterRow({
   onReviewRequest?: ((task: TaskSummary) => void) | undefined;
 }): React.JSX.Element {
   const { task, depth, hasChildren, collapsed } = row;
-  const actionableRequest = !desktop && (task.source === "approval" || task.group === "needs_you");
+  const actionableRequest = !desktop && !task.watch && (task.source === "approval" || task.group === "needs_you");
   const chevronSlot = desktop ? 24 : 32;
   const step = desktop ? 18 : 16;
   const indent = depth === 0 ? 0 : (hasChildren ? depth * step : chevronSlot + depth * step);
@@ -208,7 +214,7 @@ export function TaskRoster({
   onSelect,
   onRefreshCalls,
   onReviewRequest,
-  now = Date.now(),
+  now,
 }: {
   sessionId: string;
   tasks: readonly TaskSummary[];
@@ -225,6 +231,7 @@ export function TaskRoster({
   onReviewRequest?: ((task: TaskSummary) => void) | undefined;
   now?: number;
 }): React.JSX.Element {
+  const watchClock = useSecondClock(now === undefined && tasks.some((task) => task.watch));
   const forest = useMemo(() => buildTaskForest(tasks), [tasks]);
   const flatRows = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }), [forest, collapsedKeys, hideEnded]);
   const groupedRows = useMemo(() => {
@@ -267,7 +274,7 @@ export function TaskRoster({
                 </Typography>
                 <Stack spacing={desktop ? 0.25 : 0.75} role="listbox" aria-label={TASK_SECTION_LABEL[section]}>
                   {rows.map((row) => (
-                    <RosterRow key={row.task.key} row={row} selected={row.task.key === selectedKey} cursor={row.task.key === (cursorKey ?? null)} desktop={desktop} now={now} onSelect={onSelect} onToggleFold={onToggleFold} onReviewRequest={onReviewRequest} />
+                    <RosterRow key={row.task.key} row={row} selected={row.task.key === selectedKey} cursor={row.task.key === (cursorKey ?? null)} desktop={desktop} now={now ?? watchClock} onSelect={onSelect} onToggleFold={onToggleFold} onReviewRequest={onReviewRequest} />
                   ))}
                 </Stack>
               </Box>

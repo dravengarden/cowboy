@@ -19,6 +19,11 @@ use serde_json::{Value, json};
 use super::*;
 use crate::core::PromptProgress;
 
+mod registry;
+
+pub(super) use registry::Registry;
+use registry::{Attention, Observation, WatchState};
+
 const POLL: Duration = Duration::from_secs(2);
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -152,8 +157,8 @@ pub fn after_command(
             .hub
             .session_info(sender)
             .and_then(|info| info.meta.owner_user_id);
-        tokio::spawn(watch(
-            Arc::clone(state),
+        start_watch(
+            state,
             slot,
             Watch {
                 sender: sender.to_owned(),
@@ -162,7 +167,7 @@ pub fn after_command(
                 prompt: prompt.to_owned(),
                 grace: None,
             },
-        ));
+        );
     }
     receipt
 }
@@ -205,8 +210,8 @@ pub fn after_create(
         .hub
         .session_info(sender)
         .and_then(|info| info.meta.owner_user_id);
-    tokio::spawn(watch(
-        Arc::clone(state),
+    start_watch(
+        state,
         slot,
         Watch {
             sender: sender.to_owned(),
@@ -215,7 +220,7 @@ pub fn after_create(
             prompt,
             grace: Some(Instant::now() + CREATED_PROMPT_GRACE),
         },
-    ));
+    );
     receipt
 }
 
@@ -298,7 +303,12 @@ enum Outcome {
     Gone,
 }
 
-async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
+fn start_watch(state: &Arc<AppState>, slot: Slot, watch: Watch) {
+    let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
+    tokio::spawn(watch_prompt(Arc::clone(state), registration, watch));
+}
+
+async fn watch_prompt(state: Arc<AppState>, registration: registry::Registration, watch: Watch) {
     let started = Instant::now();
     let mut ran = false;
     // Whether the prompt was ever observed (queued, running or echoed). Only
@@ -358,10 +368,40 @@ async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
             })
             .unwrap_or_default();
         reminders.withdraw_resolved(&state.hub, &watch.sender, &observed);
+        let mut last_reminder = None;
         if let Some((reminder, ids)) = reminders.next(&observed, now) {
             let cmid = remind(&state, &watch, reminders.sent, reminder);
+            last_reminder = cmid
+                .as_deref()
+                .filter(|cmid| {
+                    matches!(
+                        state.hub.prompt_progress(&watch.sender, cmid),
+                        PromptProgress::Queued
+                            | PromptProgress::Running
+                            | PromptProgress::Finished { .. }
+                    )
+                })
+                .map(|_| reminder);
             reminders.track(reminder, ids, cmid);
         }
+        let attention = if !observed.approvals.is_empty() {
+            Some(Attention::Approval)
+        } else if !observed.questions.is_empty() {
+            Some(Attention::Question)
+        } else {
+            None
+        };
+        registration.observe(
+            Observation {
+                state: if ran {
+                    WatchState::Running
+                } else {
+                    WatchState::Queued
+                },
+                attention,
+            },
+            last_reminder,
+        );
     }
     reminders.withdraw_all(&state.hub, &watch.sender);
 }
@@ -398,7 +438,8 @@ impl Observed {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Reminder {
     Approval,
     Question,
@@ -668,7 +709,9 @@ fn tail(text: &str) -> String {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+    Router::new()
+        .route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+        .route("/api/sessions/{id}/watches", get(registry::read))
 }
 
 #[derive(serde::Deserialize)]

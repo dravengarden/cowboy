@@ -98,6 +98,7 @@ export function handleBackgroundTasksKeyDown(
       }
       return;
     case "Enter":
+      if (targetInsideDialog && event.target instanceof Element && event.target.closest("[data-task-option^='watch:']")) return;
       if (ctx.selected?.source === "approval") {
         event.preventDefault();
         event.stopPropagation();
