@@ -961,7 +961,14 @@ async fn execute(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
         "control.apply" => Ok(success(
-            super::control::apply(state, meta, args, operation, invocation.peer_wait_ms).await?,
+            super::control::apply(
+                state,
+                meta,
+                args,
+                operation,
+                (invocation.peer_wait_ms, invocation.peer_wait_supported),
+            )
+            .await?,
         )),
         "accounts.transition_plan" => transition_plan(state, meta, args, operation).await,
         "accounts.transition_reconcile" => {

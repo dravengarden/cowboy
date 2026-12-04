@@ -16,22 +16,24 @@ pub const GATEWAY_MARGIN_MS: u64 = HOST_MARGIN_MS + 2_000;
 /// Gateway clients outlast the gateway so they read its answer, not a timeout.
 pub const CLIENT_MARGIN_MS: u64 = GATEWAY_MARGIN_MS + 3_000;
 
+fn with_margin(action: &Action, margin: u64) -> u64 {
+    let wait = action.peer_reply_budget_ms().map_or_else(
+        || action.wait_ms(),
+        |budget| budget - super::protocol::PEER_WAIT_MARGIN_MS,
+    );
+    wait + margin
+}
+
 pub fn host_ms(action: &Action) -> u64 {
-    action
-        .peer_reply_budget_ms()
-        .unwrap_or_else(|| action.wait_ms() + HOST_MARGIN_MS)
+    with_margin(action, HOST_MARGIN_MS)
 }
 
 pub fn gateway_ms(action: &Action) -> u64 {
-    action
-        .peer_reply_budget_ms()
-        .unwrap_or_else(|| action.wait_ms() + GATEWAY_MARGIN_MS)
+    with_margin(action, GATEWAY_MARGIN_MS)
 }
 
 pub fn client_ms(action: &Action) -> u64 {
-    action
-        .peer_reply_budget_ms()
-        .unwrap_or_else(|| action.wait_ms() + CLIENT_MARGIN_MS)
+    with_margin(action, CLIENT_MARGIN_MS)
 }
 
 #[cfg(test)]
@@ -51,7 +53,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&action).unwrap(), wire);
         assert_eq!(
             [host_ms(&action), gateway_ms(&action), client_ms(&action)],
-            [75_000; 3]
+            [70_000, 72_000, 75_000]
         );
         wire["peer_wait_ms"] = json!(60_001);
         assert!(

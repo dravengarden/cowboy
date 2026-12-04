@@ -36,6 +36,7 @@ pub struct Invocation {
     /// Authenticated worker epoch captured when the gateway authorized `grant`.
     pub worker_epoch: Option<String>,
     pub peer_wait_ms: u64,
+    pub peer_wait_supported: bool,
 }
 
 impl Invocation {
@@ -51,6 +52,7 @@ impl Invocation {
             grant_id: grant.grant_id.clone(),
             worker_epoch,
             peer_wait_ms: 0,
+            peer_wait_supported: false,
         }
     }
 }

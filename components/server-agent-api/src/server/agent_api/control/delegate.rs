@@ -74,7 +74,6 @@ impl Delegate {
     pub(super) fn prepare(
         parent: &SessionMeta,
         input: Value,
-        colocated: bool,
     ) -> Result<(Value, Value), &'static str> {
         let request: Self = serde_json::from_value(input).map_err(|_| "invalid_argument")?;
         let preset = request.preset.as_str().ok_or("invalid_preset")?;
@@ -101,11 +100,6 @@ impl Delegate {
         }
         let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
-        let runtime = if colocated && request.machine_id.is_some() {
-            machine
-        } else {
-            &parent.machine_id
-        };
         let binding = parent
             .execution_binding
             .as_ref()
@@ -136,7 +130,7 @@ impl Delegate {
         prompt.push_str("\n\n");
         prompt.push_str(EXECUTOR_CONTRACT_V1);
         let mut create = json!({"body":{"provider":provider,"preset":preset,"title":request.title,
-            "machine_id":machine,"runtime_machine_id":runtime,"cwd":cwd,"initial_prompt":prompt},
+            "machine_id":machine,"runtime_machine_id":machine,"cwd":cwd,"initial_prompt":prompt},
             "notify":true});
         if let Some(wait) = request.wait_ms_before_async {
             create["wait_ms_before_async"] = json!(wait);
@@ -149,20 +143,31 @@ impl Delegate {
     }
 }
 
-pub(super) async fn validate(
+/// Resolve the runtime after admission so a replay does not depend on today's
+/// inventory. Dispatch rechecks authority with the resolved placement.
+pub(super) async fn resolve_runtime(
     state: &AppState,
     auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
     create: &Value,
-) -> Option<Value> {
+) -> Result<String, Value> {
     use super::super::super::provider_accounts;
     let body = &create["body"];
-    let provider = body["provider"].as_str()?;
-    let machine = body["machine_id"].as_str()?;
-    let runtime = body["runtime_machine_id"].as_str()?;
-    let machines = state.store.as_ref()?.list_machines().await.ok()?;
+    let provider = body["provider"]
+        .as_str()
+        .ok_or_else(|| refuse("invalid_preset"))?;
+    let target = body["machine_id"]
+        .as_str()
+        .ok_or_else(|| refuse("unknown_machine"))?;
+    let store = state.store.as_ref().ok_or_else(|| refuse("unavailable"))?;
+    let machines = store
+        .list_machines()
+        .await
+        .map_err(|_| refuse("unavailable"))?;
     let selected = machines
         .iter()
-        .find(|entry| entry.id == machine && !entry.revoked)?;
+        .find(|entry| entry.id == target && !entry.revoked)
+        .ok_or_else(|| refuse("unknown_machine"))?;
     let workspaces: Vec<crate::machine_protocol::MachineWorkspace> =
         serde_json::from_value(selected.inventory["workspaces"].clone()).unwrap_or_default();
     if let Some(refusal) = validate_choice(
@@ -171,47 +176,92 @@ pub(super) async fn validate(
         "unknown_workspace",
         "Choose an advertised workspace id on the selected execution Machine.",
     ) {
-        return Some(refusal);
+        return Err(refusal);
     }
-    let selected_runtime = machines
-        .iter()
-        .find(|entry| entry.id == runtime && !entry.revoked)?;
-    let plugins = selected_runtime
-        .inventory
-        .get("plugins")
-        .or_else(|| selected_runtime.inventory.get("providers"))?;
-    let plugins =
-        serde_json::from_value::<Vec<crate::machine_protocol::PluginInventory>>(plugins.clone())
-            .ok()?;
     let owner = &auth.principal.user_id;
     let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
         .await
-        .ok()?;
-    let generation = provider_accounts::registration::generation(
-        &state.accounts,
-        &plugins,
-        provider,
-        owner,
-        &account,
-        runtime,
-    )
-    .await
-    .ok()?;
-    let package =
-        state
-            .provider_catalog
-            .package(provider, &generation.version, &generation.digest)?;
-    validate_choice(
-        body["preset"].as_str(),
-        package
+        .map_err(refuse)?;
+    let policy = state.project_placement.snapshot();
+    let colocated = execution_machine(parent)
+        .is_some_and(|machine| state.colocated_machines.contains(&machine));
+    let mut valid_ids = std::collections::BTreeSet::new();
+    for runtime in runtime_candidates(
+        target,
+        policy.default_runtime_machine_id.as_deref(),
+        &parent.machine_id,
+        colocated,
+    ) {
+        if !policy.allows(runtime, target) || !state.supervisor.runtime_allowed(provider, runtime) {
+            continue;
+        }
+        let Some(machine) = machines
+            .iter()
+            .find(|entry| entry.id == runtime && !entry.revoked)
+        else {
+            continue;
+        };
+        let plugins = web::execution::sessions::providers(machine);
+        let Ok(generation) = provider_accounts::registration::generation(
+            &state.accounts,
+            &plugins,
+            provider,
+            owner,
+            &account,
+            runtime,
+        )
+        .await
+        else {
+            continue;
+        };
+        let Some(package) =
+            state
+                .provider_catalog
+                .package(provider, &generation.version, &generation.digest)
+        else {
+            continue;
+        };
+        let ids = package
             .manifest
             .configuration
             .presets
             .iter()
-            .map(|preset| format!("{provider}/{}", preset.id)),
-        "preset_unavailable",
-        "Choose a preset available for this Provider on the selected runtime.",
-    )
+            .map(|preset| format!("{provider}/{}", preset.id));
+        for id in ids {
+            if Some(id.as_str()) == body["preset"].as_str() {
+                return Ok(runtime.to_owned());
+            }
+            valid_ids.insert(id);
+        }
+    }
+    Err(json!({"status":"rejected","error":"preset_unavailable",
+        "message":"Choose a preset available on an authorized runtime for this execution Machine.","valid_ids":valid_ids}))
+}
+
+fn refuse(code: &str) -> Value {
+    json!({"status":"rejected","error":code})
+}
+
+fn runtime_candidates<'a>(
+    target: &'a str,
+    default: Option<&'a str>,
+    parent: &'a str,
+    colocated: bool,
+) -> impl Iterator<Item = &'a str> {
+    let candidates = if colocated {
+        [Some(target), default, None]
+    } else {
+        [
+            default.filter(|runtime| *runtime == target || *runtime == parent),
+            Some(target),
+            Some(parent),
+        ]
+    };
+    let mut seen = std::collections::HashSet::new();
+    candidates
+        .into_iter()
+        .flatten()
+        .filter(move |runtime| seen.insert(*runtime))
 }
 
 fn validate_choice(
@@ -228,6 +278,17 @@ fn validate_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegate_runtime_preference_uses_default_without_widening_remote_scope() {
+        let candidates = |default, colocated| {
+            runtime_candidates("hawk", default, "ovh", colocated).collect::<Vec<_>>()
+        };
+        assert_eq!(candidates(Some("ovh"), true), ["hawk", "ovh"]);
+        assert_eq!(candidates(Some("ovh"), false), ["ovh", "hawk"]);
+        assert_eq!(candidates(Some("other"), false), ["hawk", "ovh"]);
+        assert_eq!(candidates(Some("hawk"), true), ["hawk"]);
+    }
 
     #[test]
     fn delegate_choice_refusals_list_valid_ids_without_echoing_input() {
@@ -295,11 +356,14 @@ mod tests {
         parent.workspace_id = Some("cowboy".into());
         let mut input = json!({"preset":"codex/sol-max","title":"Execute","task_id":"t3",
             "brief":"The brief.","owns":["src/core.rs"],"wait_ms_before_async":500});
-        let (create, setting) = Delegate::prepare(&parent, input.clone(), true).unwrap();
+        let (create, setting) = Delegate::prepare(&parent, input.clone()).unwrap();
         assert_eq!(create["notify"], true);
         assert_eq!(create["wait_ms_before_async"], 500);
         assert_eq!(create["body"]["cwd"], "cowboy");
         assert_eq!(create["body"]["machine_id"], "hawk");
+        let mut explicit = input.clone();
+        explicit["machine_id"] = json!("hawk");
+        assert_eq!(Delegate::prepare(&parent, explicit).unwrap().0, create);
         assert_eq!(
             setting,
             json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v1","base":null})
@@ -312,7 +376,7 @@ mod tests {
             )
         );
         input["base"] = json!({"branch":"main"});
-        let (create, _) = Delegate::prepare(&parent, input.clone(), true).unwrap();
+        let (create, _) = Delegate::prepare(&parent, input.clone()).unwrap();
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
         assert!(prompt.contains(
             "First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n"
@@ -320,13 +384,10 @@ mod tests {
         assert!(prompt.ends_with(EXECUTOR_CONTRACT_V1));
         input["task_id"] = json!("a/b");
         assert_eq!(
-            Delegate::prepare(&parent, input.clone(), true),
+            Delegate::prepare(&parent, input.clone()),
             Err("invalid_task_id")
         );
         input["preset"] = json!("sol-max");
-        assert_eq!(
-            Delegate::prepare(&parent, input, true),
-            Err("invalid_preset")
-        );
+        assert_eq!(Delegate::prepare(&parent, input), Err("invalid_preset"));
     }
 }

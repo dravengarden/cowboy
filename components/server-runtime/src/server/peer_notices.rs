@@ -370,7 +370,7 @@ async fn start_new_watch(
     if let Some(store) = &state.store {
         recovery::persist(store, &watch.record).await;
     }
-    let inline = wait.start(&state.hub, &mut receipt);
+    let inline = wait.start(&mut receipt);
     spawn_watch(state, registration, watch, deadline, false, inline);
     receipt
 }
@@ -472,12 +472,17 @@ async fn watch_prompt(
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
-                for id in ids {
-                    if !advisories::request(state, &watch.record, &id).await {
-                        reminders.reminded.remove(&id);
+                let mut notified = false;
+                if watch.record.owner.is_some() {
+                    for id in ids {
+                        if advisories::request(state, &watch.record, &id).await {
+                            notified = true;
+                        } else {
+                            reminders.reminded.remove(&id);
+                        }
                     }
                 }
-                Some(kind)
+                notified.then_some(kind)
             }
             Some((kind @ Reminder::Idle, ids)) => {
                 if let Some(window) = inline.as_mut() {

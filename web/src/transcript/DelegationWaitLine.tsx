@@ -1,3 +1,4 @@
+import { setActiveSessionId } from "../controlPlane";
 import { Link, Typography } from "@mui/material";
 import type { PeerWatch } from "../api/peerWatchesApi";
 import { usePeerWatches } from "../usePeerWatches";
@@ -15,9 +16,11 @@ function watchLabel(watch: PeerWatch, now: number): string {
 export function DelegationWaitLineView({
   watches,
   now,
+  onSelectSession,
 }: {
   watches: readonly PeerWatch[];
   now: number;
+  onSelectSession?: (sessionId: string) => void;
 }): React.JSX.Element | null {
   if (watches.length === 0) return null;
   return (
@@ -35,6 +38,20 @@ export function DelegationWaitLineView({
           {" · "}
           <Link
             href={"/?session=" + encodeURIComponent(watch.target)}
+            onClick={(event): void => {
+              if (
+                !onSelectSession ||
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              )
+                return;
+              event.preventDefault();
+              onSelectSession(watch.target);
+            }}
             color={watch.attention ? "warning.main" : "inherit"}
           >
             {watchLabel(watch, now)}
@@ -51,7 +68,9 @@ function LiveDelegationWaitLine({ watches }: { watches: readonly PeerWatch[] }):
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  return <DelegationWaitLineView watches={watches} now={now} />;
+  return (
+    <DelegationWaitLineView watches={watches} now={now} onSelectSession={setActiveSessionId} />
+  );
 }
 
 export function DelegationWaitLine({ sessionId }: { sessionId: string }): React.JSX.Element | null {

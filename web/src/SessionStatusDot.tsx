@@ -87,7 +87,8 @@ export function StatusDot({
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
-  const delegated = (awaiting?.delegations ?? 0) > 0;
+  const delegated =
+    (status === "running" || status === "exited") && (awaiting?.delegations ?? 0) > 0;
   if (!delegated && resourceWait && status !== "busy" && status !== "starting") {
     const label = `Waiting for resources: ${resourceWait}`;
     return (
@@ -138,7 +139,7 @@ export function StatusDot({
         {
           flexShrink: 0,
           mx: ringInset,
-          color: awaiting?.needs_owner ? "warning.main" : statusColor(shown),
+          color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
         },
         ...extra,
       ]}
