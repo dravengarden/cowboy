@@ -185,57 +185,80 @@ pub(super) async fn resolve_runtime(
     let policy = state.project_placement.snapshot();
     let colocated = execution_machine(parent)
         .is_some_and(|machine| state.colocated_machines.contains(&machine));
-    let mut valid_ids = std::collections::BTreeSet::new();
-    for runtime in runtime_candidates(
+    let mut enrolled: Vec<_> = machines
+        .iter()
+        .filter(|row| !row.revoked)
+        .map(|row| row.id.as_str())
+        .collect();
+    enrolled.sort_unstable();
+    let candidates = runtime_candidates(
         target,
-        policy.default_runtime_machine_id.as_deref(),
         &parent.machine_id,
+        policy.default_runtime_machine_id.as_deref(),
         colocated,
-    ) {
-        if !policy.allows(runtime, target) || !state.supervisor.runtime_allowed(provider, runtime) {
-            continue;
-        }
-        let Some(machine) = machines
-            .iter()
-            .find(|entry| entry.id == runtime && !entry.revoked)
-        else {
-            continue;
-        };
-        let plugins = web::execution::sessions::providers(machine);
-        let Ok(generation) = provider_accounts::registration::generation(
-            &state.accounts,
-            &plugins,
-            provider,
-            owner,
-            &account,
-            runtime,
-        )
-        .await
-        else {
-            continue;
-        };
-        let Some(package) =
-            state
+        &enrolled,
+    );
+    let executor = tokio::sync::OnceCell::new();
+    let (policy, machines, account, executor) = (&policy, &machines, &account, &executor);
+    select_runtime(
+        candidates,
+        body["preset"].as_str(),
+        move |runtime| async move {
+            if !policy.allows(runtime, target)
+                || !state.supervisor.runtime_allowed(provider, runtime)
+            {
+                return Err("placement_not_allowed");
+            }
+            let machine = machines
+                .iter()
+                .find(|entry| entry.id == runtime && !entry.revoked)
+                .ok_or("runtime_not_enrolled")?;
+            if !state.runtime_router.connected(target) || !state.runtime_router.connected(runtime) {
+                return Err("machine_disconnected");
+            }
+            let capacity: crate::machine_protocol::MachineCapacity =
+                serde_json::from_value(machine.inventory["capacity"].clone()).unwrap_or_default();
+            if capacity.draining {
+                return Err("runtime_draining");
+            }
+            let plugins = web::execution::sessions::providers(machine);
+            if !plugins.iter().any(|plugin| plugin.plugin_id == provider) {
+                return Err("provider_not_installed");
+            }
+            let generation = provider_accounts::registration::generation(
+                &state.accounts,
+                &plugins,
+                provider,
+                owner,
+                account,
+                runtime,
+            )
+            .await
+            .map_err(|_| "provider_unavailable")?;
+            if runtime != target {
+                let execution = executor
+                    .get_or_init(|| web::execution::sessions::executor(state, target))
+                    .await;
+                if !execution.as_ref().is_ok_and(|execution| {
+                    web::execution::sessions::accepts(&generation.behavior, execution)
+                }) {
+                    return Err("executor_incompatible");
+                }
+            }
+            let package = state
                 .provider_catalog
                 .package(provider, &generation.version, &generation.digest)
-        else {
-            continue;
-        };
-        let ids = package
-            .manifest
-            .configuration
-            .presets
-            .iter()
-            .map(|preset| format!("{provider}/{}", preset.id));
-        for id in ids {
-            if Some(id.as_str()) == body["preset"].as_str() {
-                return Ok(runtime.to_owned());
-            }
-            valid_ids.insert(id);
-        }
-    }
-    Err(json!({"status":"rejected","error":"preset_unavailable",
-        "message":"Choose a preset available on an authorized runtime for this execution Machine.","valid_ids":valid_ids}))
+                .ok_or("provider_unavailable")?;
+            Ok(package
+                .manifest
+                .configuration
+                .presets
+                .iter()
+                .map(|preset| format!("{provider}/{}", preset.id))
+                .collect())
+        },
+    )
+    .await
 }
 
 fn refuse(code: &str) -> Value {
@@ -244,24 +267,50 @@ fn refuse(code: &str) -> Value {
 
 fn runtime_candidates<'a>(
     target: &'a str,
-    default: Option<&'a str>,
     parent: &'a str,
+    default: Option<&'a str>,
     colocated: bool,
+    enrolled: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
-    let candidates = if colocated {
-        [Some(target), default, None]
-    } else {
-        [
-            default.filter(|runtime| *runtime == target || *runtime == parent),
-            Some(target),
-            Some(parent),
-        ]
-    };
     let mut seen = std::collections::HashSet::new();
-    candidates
+    [Some(target), Some(parent), default]
         .into_iter()
         .flatten()
-        .filter(move |runtime| seen.insert(*runtime))
+        .chain(enrolled.iter().copied())
+        // A remote caller can only place a session on its own execution Machine
+        // and use that Machine or its current runtime for the Provider.
+        .filter(move |runtime| {
+            (colocated || *runtime == target || *runtime == parent) && seen.insert(*runtime)
+        })
+}
+
+async fn select_runtime<'a, Probe>(
+    candidates: impl Iterator<Item = &'a str> + Send,
+    requested: Option<&str>,
+    mut presets_for: impl FnMut(&'a str) -> Probe + Send,
+) -> Result<String, Value>
+where
+    Probe: std::future::Future<Output = Result<Vec<String>, &'static str>> + Send,
+{
+    let mut valid_ids = std::collections::BTreeSet::new();
+    let mut reasons = std::collections::BTreeSet::new();
+    for runtime in candidates {
+        match presets_for(runtime).await {
+            Ok(ids) => {
+                if ids.iter().any(|id| Some(id.as_str()) == requested) {
+                    return Ok(runtime.to_owned());
+                }
+                valid_ids.extend(ids);
+                reasons.insert("preset_not_installed");
+            }
+            Err(reason) => {
+                reasons.insert(reason);
+            }
+        }
+    }
+    Err(json!({"status":"rejected","error":"preset_unavailable",
+        "message":"No eligible runtime offers this preset for the execution Machine.",
+        "valid_ids":valid_ids,"reasons":reasons}))
 }
 
 fn validate_choice(
@@ -279,15 +328,78 @@ fn validate_choice(
 mod tests {
     use super::*;
 
-    #[test]
-    fn delegate_runtime_preference_uses_default_without_widening_remote_scope() {
-        let candidates = |default, colocated| {
-            runtime_candidates("hawk", default, "ovh", colocated).collect::<Vec<_>>()
+    #[tokio::test]
+    async fn delegate_prefers_local_codex_and_can_reuse_split_claude_runtime() {
+        for default in [None, Some("elsewhere")] {
+            for (provider, preset, expected) in [
+                ("codex", "codex/sol-max", "hawk"),
+                ("claude-code", "claude-code/opus-high", "ovh"),
+            ] {
+                let candidates =
+                    runtime_candidates("hawk", "ovh", default, true, &["elsewhere", "hawk", "ovh"]);
+                let runtime = select_runtime(candidates, Some(preset), |machine| async move {
+                    match (provider, machine) {
+                        ("codex", "hawk") | ("claude-code", "ovh") => Ok(vec![preset.to_owned()]),
+                        _ => Err("provider_not_installed"),
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(runtime, expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_tries_other_enrolled_machines_and_returns_definite_reasons() {
+        let candidates = || {
+            runtime_candidates(
+                "hawk",
+                "ovh",
+                Some("default"),
+                true,
+                &["hawk", "ovh", "spare"],
+            )
         };
-        assert_eq!(candidates(Some("ovh"), true), ["hawk", "ovh"]);
-        assert_eq!(candidates(Some("ovh"), false), ["ovh", "hawk"]);
-        assert_eq!(candidates(Some("other"), false), ["hawk", "ovh"]);
-        assert_eq!(candidates(Some("hawk"), true), ["hawk"]);
+        let available = |machine| async move {
+            match machine {
+                "hawk" => Err("placement_not_allowed"),
+                "ovh" => Err("runtime_draining"),
+                "default" => Err("machine_disconnected"),
+                _ => Ok(vec!["codex/sol-max".into()]),
+            }
+        };
+        assert_eq!(
+            select_runtime(candidates(), Some("codex/sol-max"), available)
+                .await
+                .unwrap(),
+            "spare"
+        );
+        let refusal = select_runtime(candidates(), Some("codex/sol-max"), |machine| async move {
+            if machine == "spare" {
+                Err("executor_incompatible")
+            } else {
+                available(machine).await
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refusal["status"], "rejected");
+        assert_eq!(refusal["error"], "preset_unavailable");
+        assert_eq!(
+            refusal["reasons"],
+            json!([
+                "executor_incompatible",
+                "machine_disconnected",
+                "placement_not_allowed",
+                "runtime_draining"
+            ])
+        );
+        assert_eq!(
+            runtime_candidates("hawk", "ovh", Some("default"), false, &["spare", "hawk"])
+                .collect::<Vec<_>>(),
+            ["hawk", "ovh"]
+        );
     }
 
     #[test]
