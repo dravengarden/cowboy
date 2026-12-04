@@ -148,7 +148,11 @@ on Provider observations, not on a synthetic tokenizer count.
 
 The offline native gate is `tools/execution_managed_image_conformance.py` with
 the exact candidate launcher and CLI in a private network/PID namespace. It uses
-a scripted loopback service and no real account. Rust tests cover image parsing,
-minimal snapshots, symlink refusal, exact delivery ownership and replay. These
-checks do not by themselves establish live image-service availability or billed
-usage. Document exact production receipts separately when activated.
+a scripted loopback service and synthetic test credentials. The assembled Linux
+x86-64 Codex 0.173.0 and codex-acp 2.13.0 package passed the ACP v2 gate with
+`acp_v2: true` in the `just execution-image-conformance` input. The gate
+checked read-only configuration, cold resume and idempotent prompt retry,
+the remote input read, and verified PNG delivery through the keeper. Local
+generation and editing also passed over ACP v1. Rust tests cover image parsing,
+minimal snapshots, symlink refusal, exact delivery ownership and replay.
+Live image-service availability and billed usage require production evidence.

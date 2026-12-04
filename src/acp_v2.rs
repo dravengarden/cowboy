@@ -65,10 +65,13 @@ pub(super) fn offer_for(
     match spec.id.as_str() {
         "codex" => {
             !sink.session_is_managed_read_only(session_id)
-                || spec
-                    .args
-                    .iter()
-                    .any(|arg| arg == "--cowboy-managed-profile=read-only-v1")
+                || spec.args.iter().any(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "--cowboy-managed-profile=read-only-v1"
+                            | "--cowboy-managed-profile=image-v1"
+                    )
+                })
         }
         "claude-code" => spec
             .env

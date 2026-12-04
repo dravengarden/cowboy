@@ -406,6 +406,29 @@ fn v2_native_terminal_updates_are_valid_v1_tool_frames() {
     assert_eq!(ended[0]["toolCallId"], announced[0]["toolCallId"]);
 }
 
+#[test]
+fn v2_native_image_projection_preserves_the_output_marker_and_content() {
+    let native = json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "fixture-image",
+        "status": "completed",
+        "rawOutput": { "cowboyGeneratedImage": true },
+        "content": [{
+            "type": "content",
+            "content": { "type": "image", "mimeType": "image/png", "data": "AA==" }
+        }]
+    });
+    let mut projection = updates::Projection::default();
+    let update = cast::<schema::SessionUpdate>(&native).unwrap();
+    let frames = projection.normalize("native", update);
+    assert_eq!(frames.len(), 1);
+    let frame = &frames[0];
+    assert!(cast::<v1::SessionUpdate>(frame).is_ok());
+    assert_eq!(frame["status"], "completed");
+    assert_eq!(frame["rawOutput"], native["rawOutput"]);
+    assert_eq!(frame["content"], native["content"]);
+}
+
 fn pending() -> ForegroundRuns {
     let mut tracker = ForegroundRuns::default();
     tracker
