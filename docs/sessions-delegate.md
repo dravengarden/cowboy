@@ -81,3 +81,76 @@ through the same path (notify forced, wait passthrough); setting recorded and
 exposed; shared reads allowed only for listed ids, creator's calls, same
 owner, terminal state; denied for other sessions and after deletion; receipt
 replay.
+
+## Delegation watch: wake the planner only when it must decide
+
+Principle: Cowboy observes executors deterministically (no tokens) and wakes
+the planner only when a planner decision is needed or a delegation reached a
+terminal point. Things only the owner can resolve go to the owner directly.
+Every delegation ends in exactly one planner-visible terminal event.
+
+### Watch scope: until the executor settles, not one turn
+
+The `queue.submit`/`sessions.create` watch follows one prompt's turn. A
+delegation instead watches the executor **session** until it settles:
+idle, empty queue, no in-flight prompt, and no pending background work of its
+own (its managed calls, background commands, subagents, workflows or
+notices). Turns the executor starts for itself (woken by its own background
+notice) and turns started by the owner typing into the executor are covered,
+so a completion can never happen outside the watch. A session-level watch
+replaces the per-turn watch for `sessions.delegate` (and for follow-ups sent
+to a delegated executor with `notify:true`).
+
+### When the planner is woken
+
+| Executor state | Planner woken? | What happens |
+| --- | --- | --- |
+| Settled; last reply has `STATUS: done` / `done_with_concerns` | Yes, once | Completion notice with the reply tail (verification needed) |
+| Settled; `STATUS: needs_context` / `blocked` | Yes, once | Decision notice with the question |
+| Settled without a `STATUS` line | Yes, once | Notice flags "no status line"; planner corrects once |
+| A turn ended, but the executor is not settled (background work pending, more queued) | No | Watch continues |
+| Turn stopped abnormally: rate limit / quota, refusal, provider error | Yes, once | Planner decides (wait, switch preset, stop) |
+| Crashed / interrupted, or workspace preparation failed | Once, after one automatic `sessions.retry` attempt for transient preparation failures | Notice with the cause if the retry did not recover it |
+| Waiting on a tool approval or an in-session question | **No** | Owner is notified directly (Web Push + Tasks needs-you) after 2 min; planner learns at settlement |
+| Executor Machine offline / reconnecting | **No** | Owner is notified after 15 min offline; planner learns at settlement |
+| Busy with no observed activity for 30 min (unheld) | Yes, once per delegation | Stall notice: planner may wait, correct or cancel |
+| Executor deleted / trashed | Yes, once | Terminal notice |
+| Watch older than 24 h | Yes, once | Expiry notice with current state |
+| Controller restart | Per restart catch-up | Same rules after recovery; never silent |
+
+All planner notices are capped per delegation (default 6) so a looping
+executor cannot drain the planner's budget; the cap is reported in the last
+notice.
+
+### Fewer wakes when several executors finish together
+
+When more than one delegation notice for the same planner is queued and not
+yet dispatched, the dispatcher delivers them as **one** prompt (one turn, one
+read of the planner's context) instead of one turn each. Each notice keeps
+its own id and settles from the combined turn's echo and `TurnEnd`; a
+combined delivery never merges notices with owner prompts or other kinds.
+No artificial delay is added: only notices that are already waiting are
+combined.
+
+### Prompt cache
+
+- Fewer, meaningful wakes are the first saving: intermediate turn ends,
+  owner-only conditions and machine outages no longer cost a planner wake.
+- While a planner waits, a wake inside the effective cache lifetime is warm;
+  beyond it, phase B heartbeats (`docs/session-heartbeat.md`) keep it warm
+  only when measurements prove it pays; otherwise the single cold wake is
+  accepted as the cheapest outcome. Delegated work that is blocked on the
+  owner or offline never keeps the planner warm.
+- Notices are compact and decision-oriented (state, status line, question or
+  evidence summary, read hint), so a routine wake needs little reasoning.
+
+### Corner cases covered by tests
+
+Executor self-continues through its own background notices; owner types into
+the executor mid-task; executor queues more work for itself; reply missing a
+status line; status says done while background work is still pending (not
+settled, no wake); rate-limit stop; crash before start with brief queued
+(automatic retry once); approval pending then resolved (owner notified,
+planner not woken); Machine offline then back; stall; deletion; 24 h expiry;
+two and three executors settling within one dispatch window (one combined
+turn); notice cap reached; Controller restart at each step.
