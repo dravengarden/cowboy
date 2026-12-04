@@ -339,6 +339,7 @@ fn epoch_ordering_stays_unknown_when_loss_precedes_first_or_earlier_request_is_p
         "ep-loss",
         metadata::compute_launch_prefix_fingerprint(&args, &prep.spec),
         facts,
+        &prep.spec,
     );
     state.dropped = 1;
     state.flush(1_000, false);
@@ -352,6 +353,7 @@ fn epoch_ordering_stays_unknown_when_loss_precedes_first_or_earlier_request_is_p
         "ep-pending",
         metadata::compute_launch_prefix_fingerprint(&args, &prep.spec),
         facts2,
+        &prep.spec,
     );
     let later = Attempt {
         id: "late-1".into(),

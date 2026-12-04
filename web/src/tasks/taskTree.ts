@@ -81,6 +81,8 @@ function sourceRank(source: TaskSummary["source"]): number {
     case "subagent":
     case "observed":
       return 2;
+    case "watch":
+      return 3;
   }
 }
 
@@ -373,9 +375,10 @@ function callStateLabelFallback(task: TaskSummary): string {
   return task.call ? callStateLabel(task.call) : task.chip;
 }
 
-/** Trustworthy elapsed duration (only for Calls with recorded timestamps).
+/** Elapsed duration for Calls and watches with recorded timestamps.
  *  Subagents with only sequence numbers never fabricate an elapsed timer. */
 export function taskTimeLabel(task: TaskSummary, now = Date.now()): string | null {
+  if (task.watch) return elapsedLabel(task.watch.startedAt, now);
   if (task.source !== "call" || !task.call) return null;
   const call = task.call;
   const start = call.state === "queued" ? call.created_at_ms : (call.started_at_ms ?? call.created_at_ms);

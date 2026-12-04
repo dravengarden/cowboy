@@ -962,9 +962,12 @@ async fn execute(
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
-        "control.apply" => Ok(success(
-            super::control::apply(state, meta, args, operation).await?,
-        )),
+        "control.apply" => {
+            let peer_wait = (invocation.peer_wait_ms, invocation.peer_wait_supported);
+            Ok(success(
+                super::control::apply(state, meta, args, operation, peer_wait).await?,
+            ))
+        }
         "accounts.transition_plan" => transition_plan(state, meta, args, operation).await,
         "accounts.transition_reconcile" => {
             if args.as_object().is_none_or(|args| !args.is_empty()) {

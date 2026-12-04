@@ -33,6 +33,7 @@ import type { Envelope } from "./protocol";
 import { useProviderLabels } from "./providerDisplayName";
 import type { Subagent } from "./subagents";
 import { cancelSubagent, useStoreSelector } from "./store";
+import { usePeerWatches } from "./usePeerWatches";
 
 // ---------------------------------------------------------------------------
 // Stop outcomes (§6.2): Accepted -> Stopping -> the source confirms, or one of
@@ -269,6 +270,9 @@ export function useBackgroundTasks(
   const backgroundActivity = useStoreSelector((snapshot) =>
     snapshot.sessions.find((session) => session.id === sessionId)?.background_tasks ?? 0
   );
+  const watches = usePeerWatches(sessionId);
+  const watchTargets = useStoreSelector((snapshot) => watches.length ? snapshot.sessions : undefined);
+  const watchTargetConfigs = useStoreSelector((snapshot) => watches.length ? snapshot.configOptions : undefined);
   const lastError = useStoreSelector((snapshot) => snapshot.lastError);
   const authority = useSessionAuthority(sessionId);
   // Without the transcript's own items (the Composer bar), derive only the
@@ -332,6 +336,9 @@ export function useBackgroundTasks(
     return mergeUnifiedTasks(buildTaskSummaries({
       subagents,
       calls,
+      watches,
+      ...(watchTargets ? { watchTargets } : {}),
+      ...(watchTargetConfigs ? { watchTargetConfigs } : {}),
       callAnchors: new Map([...anchors].map(([id, anchor]) => [id, anchor.seq])),
       approval,
       pending,
@@ -340,7 +347,7 @@ export function useBackgroundTasks(
       callsStale: error !== null && observedAt !== null,
       acknowledged,
     }), unified);
-  }, [items, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog]);
+  }, [items, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
   // A rejected subagent Stop surfaces as a session error while it waits.
   useEffect(() => {
     if (!lastError || lastError.sessionId !== sessionId) return;

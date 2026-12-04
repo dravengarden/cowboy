@@ -15,6 +15,7 @@ if (themeMode !== "light" && themeMode !== "dark") {
   throw new Error("unknown theme mode");
 }
 if (
+  suite !== "delegation" &&
   suite !== "idb" &&
   suite !== "idb-outbox" &&
   suite !== "provider-ui" &&
@@ -53,7 +54,7 @@ if (
 ) {
   throw new Error("unknown suite");
 }
-const entry =
+const legacyEntry =
   suite === "session-context"
     ? "runSessionContextBrowserConformance"
     : suite === "subscriptions"
@@ -123,6 +124,7 @@ const entry =
                                                                     : suite === "review-recovery"
                                                                       ? "runReviewRecoveryBrowserConformance"
                                                                       : "runProviderManagementBrowserConformance";
+const entry = suite === "delegation" ? "runDelegationBrowserConformance" : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
 }
@@ -286,7 +288,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "review-diff"
+      (suite === "review-diff" || suite === "delegation"
         ? 8
         : suite === "session-context"
           ? 146

@@ -100,7 +100,6 @@ pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
-pub use crate::model::settings_keys;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
 pub use persistence_queue::{PersistenceHealth, StoreReceiver, StoreSink};
 
@@ -238,7 +237,7 @@ pub use crate::model::{
     HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES_SQL, ProviderUpdate, ProviderUpdateAvailable,
     ProviderUpdateOffer, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin,
     TriggerSessionMeta, bound_history_page, counts_as_activity, estimated_envelope_bytes,
-    merge_session_order, question_summary_title,
+    merge_session_order, question_summary_title, settings_keys,
 };
 #[cfg(test)]
 pub(crate) use crate::model::{HOT_TAIL_TRIM_BATCH, NON_ACTIVITY_SESSION_UPDATES};
@@ -1107,21 +1106,31 @@ pub enum Inbound {
 pub enum Outbound {
     /// Per-cookie session deadlines. The server emits this only to the socket
     /// authenticated by that cookie; it never enters Hub broadcast history.
-    AuthSession { session: serde_json::Value },
+    AuthSession {
+        session: serde_json::Value,
+    },
     /// Admission state for this logical interactive client. This is sent
     /// directly while a client waits for, acquires, or loses an active seat;
     /// it is never broadcast to another account or client.
-    ClientCapacity { capacity: serde_json::Value },
+    ClientCapacity {
+        capacity: serde_json::Value,
+    },
     /// Full session list (sent on connect and on global order / bulk changes).
-    Sessions { sessions: Vec<SessionMeta> },
+    Sessions {
+        sessions: Vec<SessionMeta>,
+    },
     /// Incremental metadata update for one created or modified session.
     /// Sent only to WebSockets that negotiate `session_deltas=1`; legacy
     /// clients receive a translated full `Sessions` list instead.
-    SessionUpdated { session: Box<SessionMeta> },
+    SessionUpdated {
+        session: Box<SessionMeta>,
+    },
     /// Incremental removal of one deleted/purged session. Sent only to
     /// WebSockets that negotiate `session_deltas=1`; legacy clients receive a
     /// translated full `Sessions` list instead.
-    SessionRemoved { session_id: String },
+    SessionRemoved {
+        session_id: String,
+    },
     /// A session task ledger changed; authorized clients refetch its projection.
     SessionTasksUpdated {
         session_id: String,
@@ -1156,7 +1165,9 @@ pub enum Outbound {
         reached_start: bool,
     },
     /// A single live event.
-    Event { envelope: Envelope },
+    Event {
+        envelope: Envelope,
+    },
     /// Application-level heartbeat, sent to each client on a fixed interval.
     /// Browsers don't expose WS protocol ping/pong to JS, so a client can't tell
     /// a live-but-silent (idle) connection from a HALF-OPEN one (TCP alive, no
@@ -1167,7 +1178,9 @@ pub enum Outbound {
     /// server-side. Carries no data; the client only reads its arrival time.
     Ping,
     /// Addressed reply on the requesting socket, never broadcast or persisted.
-    ConnectionProbe { nonce: u64 },
+    ConnectionProbe {
+        nonce: u64,
+    },
     /// Agent-advertised per-session config options (mode / model / effort and
     /// whatever else upstream adds). Sent (a) on client connect for every
     /// session whose options were captured during this daemon's lifetime,
@@ -1206,10 +1219,14 @@ pub enum Outbound {
     },
     /// The Controller's account usage snapshot, including which accounts are
     /// refreshing. Sent whenever it changes so every client shows one state.
-    Usage { snapshot: serde_json::Value },
+    Usage {
+        snapshot: serde_json::Value,
+    },
     /// Owner-scoped invalidation of native account observations and progress.
     /// Clients share one cached read; no credentials enter this notification.
-    AccountUsageChanged { owner_user_id: String },
+    AccountUsageChanged {
+        owner_user_id: String,
+    },
     /// Agent calls a session's agent is waiting for a person to approve, or
     /// `None` once nothing waits. Re-sent while the agent keeps asking, so a
     /// reconnecting client recovers it; it expires after `ttl_ms` otherwise.
@@ -1223,6 +1240,9 @@ pub enum Outbound {
     SwarmUpdated {
         session_id: String,
         swarm_id: String,
+    },
+    PeerWatchesUpdated {
+        session_id: String,
     },
     /// Lightweight invalidation telling viewers of a parent session that one of
     /// its Stage 4 workflows changed state, phase, logs, or child agents.
@@ -2605,21 +2625,6 @@ impl Hub {
         self.submit_automatic(session_id, text, cmid, "managed_call");
     }
 
-    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
-    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
-        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
-        self.submit_inner(
-            session_id,
-            text,
-            Vec::new(),
-            Some(cmid),
-            false,
-            false,
-            Some(origin.clone()),
-            origin,
-        );
-    }
-
     /// Subscribe to the live event stream.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<FanoutFrame>> {
@@ -2999,6 +3004,7 @@ impl Hub {
             context_used: 0,
             context_size: 0,
             usage: None,
+            awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
             supports_current_turn: false,

@@ -403,6 +403,7 @@ pub const PROVIDER_USAGE_RETENTION_DAYS: i32 = 30;
 /// tick (clears any backlog accrued while the daemon was down), then every 6h.
 /// Errors are logged, never fatal.
 pub async fn run_purge_sweeper(store: Store) {
+    crate::store::cache_events::run(store.clone());
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
     loop {
         tick.tick().await;
@@ -414,6 +415,7 @@ pub async fn run_purge_sweeper(store: Store) {
             }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
         }
+        crate::store::cache_events::prune(&store).await;
         match store.reclaim_free_pages().await {
             Ok(0) => {}
             Ok(bytes) => tracing::info!(bytes, "returned free database pages to the filesystem"),

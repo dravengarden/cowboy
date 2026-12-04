@@ -303,6 +303,7 @@ fn action(name: &str, arguments: &Value) -> Result<Action, String> {
             action: "receipts.get".into(),
             arguments: tagged,
             operation: None,
+            peer_wait_ms: None,
         });
     }
     tagged["kind"] = json!(match name {
@@ -521,8 +522,7 @@ async fn handle(
                     json!({"state":"error","error":{"code":"context_unavailable"}}),
                 ));
             };
-            let timeout = action.wait_ms();
-            let mut reply = exchange(context, action, timeout).await;
+            let mut reply = exchange_agent_action(context, action).await;
             if name == "cowboy_status" && reply["state"] == "ok" {
                 reply["client"] = json!({"action_catalog":true,"receipt_domains":"dynamic"});
             }
@@ -530,6 +530,115 @@ async fn handle(
         }
         _ => Err((-32601, "method not found".into())),
     }
+}
+
+async fn exchange_agent_action(
+    context: crate::managed_calls::cli::Wiring,
+    mut action: Action,
+) -> Value {
+    let requested = match &action {
+        Action::AgentInvoke {
+            action, arguments, ..
+        } => crate::managed_calls::protocol::peer_wait_requested(action, arguments),
+        _ => None,
+    };
+    let Some(requested) = requested else {
+        let timeout = action.wait_ms();
+        return exchange(context, action, timeout).await;
+    };
+    exchange_peer_wait(context, &mut action, requested).await
+}
+
+async fn exchange_peer_wait(
+    context: crate::managed_calls::cli::Wiring,
+    action: &mut Action,
+    requested: u64,
+) -> Value {
+    let mut legacy_wait = false;
+    if let Action::AgentInvoke {
+        arguments,
+        peer_wait_ms,
+        ..
+    } = &mut *action
+    {
+        let status = exchange(context.clone(), Action::AgentStatus {}, 0).await;
+        let limit = status["peer_wait_limit_ms"].as_u64();
+        if status["state"] == "ok" && limit.is_none() {
+            if let Some(input) = arguments["input"].as_object_mut() {
+                input.remove("wait_ms_before_async");
+            }
+            legacy_wait = true;
+        }
+        let wait = requested
+            .min(limit.unwrap_or_default())
+            .min(crate::managed_calls::protocol::MAX_WAIT_MS);
+        *peer_wait_ms = (wait > 0).then_some(wait);
+    }
+    // Status is read-only preflight with its own timeout. Start the
+    // submission deadline only when the negotiated action is ready to send.
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(crate::managed_calls::reply_budget::client_ms(action));
+    let opted_in = action.peer_reply_budget_ms().is_some();
+    match tokio::time::timeout_at(
+        deadline,
+        exchange_peer_submission(context, action, opted_in, legacy_wait),
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(_) => {
+            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+        }
+    }
+}
+
+async fn exchange_peer_submission(
+    context: crate::managed_calls::cli::Wiring,
+    action: &Action,
+    opted_in: bool,
+    mut legacy_wait: bool,
+) -> Value {
+    let mut reply = exchange(context.clone(), action.clone(), action.wait_ms()).await;
+    if opted_in
+        && matches!(
+            reply.pointer("/error/code").and_then(Value::as_str),
+            Some("unsupported_capability" | "invalid_contract")
+        )
+        && reply.pointer("/error/admission").and_then(Value::as_str) == Some("not_submitted")
+        && let Action::AgentInvoke {
+            mut arguments,
+            action,
+            operation,
+            ..
+        } = action.clone()
+    {
+        // A downgrade between preflight and dispatch was rejected
+        // before any effect. Retry through the legacy envelope.
+        let status = exchange(context.clone(), Action::AgentStatus {}, 0).await;
+        if status["state"] == "ok"
+            && status.get("peer_wait_limit_ms").is_none()
+            && let Some(input) = arguments["input"].as_object_mut()
+        {
+            input.remove("wait_ms_before_async");
+            legacy_wait = true;
+        }
+        reply = exchange(
+            context,
+            Action::AgentInvoke {
+                action,
+                operation,
+                arguments,
+                peer_wait_ms: None,
+            },
+            0,
+        )
+        .await;
+    }
+    if legacy_wait && reply["value"]["notify"] == true {
+        reply["value"]["waited_ms"] = json!(0);
+        reply["value"]["wait_limit_ms"] = json!(0);
+    }
+    reply
 }
 
 async fn discover(arguments: &Value) -> Value {
@@ -575,6 +684,54 @@ async fn write_reply(
     output.flush().await
 }
 
+async fn confirm_inline_handoff(params: &Value, reply: &Value) {
+    if params["name"] != "cowboy_execute" || params["arguments"]["action"] != "control.apply" {
+        return;
+    }
+    let Some(operation) = params
+        .pointer("/arguments/operation")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let Some(receipt) = reply
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
+        return;
+    };
+    if receipt["notify"] == "delivered_inline"
+        && let Ok(context) = wiring()
+    {
+        let _ = exchange(
+            context,
+            Action::AgentInvoke {
+                action: "control.peer_inline_handoff".into(),
+                operation: Some(operation.to_owned()),
+                arguments: json!({}),
+                peer_wait_ms: None,
+            },
+            0,
+        )
+        .await;
+    }
+}
+
+fn peer_wait_call(method: &str, params: &Value) -> bool {
+    method == "tools/call"
+        && params["name"] == "cowboy_execute"
+        && params["arguments"]["action"]
+            .as_str()
+            .is_some_and(|action| {
+                crate::managed_calls::protocol::peer_wait_requested(
+                    action,
+                    &params["arguments"]["arguments"],
+                )
+                .is_some_and(|wait| wait > 0)
+            })
+}
+
 async fn serve_io(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
@@ -583,6 +740,8 @@ async fn serve_io(
     let output = std::sync::Arc::new(Mutex::new(output));
     let mut lines = BufReader::new(input);
     let mut tasks = tokio::task::JoinSet::new();
+    let mut inline_calls =
+        std::collections::HashMap::<String, tokio::sync::oneshot::Sender<()>>::new();
     loop {
         let mut line = Vec::new();
         let read = (&mut lines)
@@ -631,6 +790,11 @@ async fn serve_io(
         // Notifications never have replies. Cancellation does not roll back
         // domain writes; their original operation/receipt remains authoritative.
         let Some(id) = message.get("id").cloned() else {
+            if message["method"] == "notifications/cancelled"
+                && let Some(task) = inline_calls.remove(&message["params"]["requestId"].to_string())
+            {
+                let _ = task.send(());
+            }
             continue;
         };
         if message
@@ -649,33 +813,99 @@ async fn serve_io(
         // Backpressure bounds both running requests and completed replies
         // waiting for stdout; idle servers still hold no gateway connection.
         while let Some(result) = tasks.try_join_next() {
-            result??;
+            check_reply_task(result)?;
         }
         if tasks.len() >= MAX_IN_FLIGHT
             && let Some(result) = tasks.join_next().await
         {
-            result??;
+            check_reply_task(result)?;
         }
+        inline_calls.retain(|_, task| !task.is_closed());
+        let inline_id = peer_wait_call(&method, &params).then(|| id.to_string());
         let output = std::sync::Arc::clone(&output);
         let surface = surface.clone();
+        let cancellation = inline_id.map(|id| {
+            let (cancel, receive) = tokio::sync::oneshot::channel();
+            inline_calls.insert(id, cancel);
+            receive
+        });
         tasks.spawn(async move {
-            let reply = match handle(&method, &params, surface).await {
+            let Some(handled) =
+                cancellable_reply(cancellation, handle(&method, &params, surface)).await
+            else {
+                return Ok(());
+            };
+            let reply = match handled {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err((code, message)) => {
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
                 }
             };
-            write_reply(&output, &reply).await
+            write_reply(&output, &reply).await?;
+            confirm_inline_handoff(&params, &reply).await;
+            Ok::<(), std::io::Error>(())
         });
     }
+    for task in inline_calls.into_values() {
+        let _ = task.send(());
+    }
     while let Some(result) = tasks.join_next().await {
-        result??;
+        check_reply_task(result)?;
     }
     Ok(())
 }
 
+async fn cancellable_reply<T>(
+    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
+    handle: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let Some(mut cancelled) = cancelled else {
+        return Some(handle.await);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut cancelled => None,
+        handled = handle => Some(handled),
+    }
+}
+
+fn check_reply_task(
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> anyhow::Result<()> {
+    match result {
+        Err(error) if error.is_cancelled() => Ok(()),
+        result => Ok(result??),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn peer_wait_cancellation_ends_handling_and_leaves_started_replies_alone() {
+        use super::*;
+        let (cancel, receive) = tokio::sync::oneshot::channel();
+        cancel.send(()).unwrap();
+        assert_eq!(cancellable_reply(Some(receive), async { 1 }).await, None);
+        let (cancel, receive) = tokio::sync::oneshot::channel();
+        let (output, mut reader) = tokio::io::duplex(2);
+        let reply = json!({"jsonrpc":"2.0","id":1,"result":"complete"});
+        let expected = reply.clone();
+        let writer = tokio::spawn(async move {
+            let ready = cancellable_reply(Some(receive), async { reply })
+                .await
+                .unwrap();
+            write_reply(&Mutex::new(output), &ready).await.unwrap();
+        });
+        // The pipe fits only two bytes, so the writer is mid-frame here.
+        let mut frame = vec![0; 2];
+        reader.read_exact(&mut frame).await.unwrap();
+        assert!(cancel.send(()).is_err());
+        reader.read_to_end(&mut frame).await.unwrap();
+        writer.await.unwrap();
+        assert_eq!(frame.last(), Some(&b'\n'));
+        assert_eq!(serde_json::from_slice::<Value>(&frame).unwrap(), expected);
+    }
+
     #[test]
     fn binding_capability_probe_is_explicit_and_excludes_serving() {
         use clap::Parser as _;

@@ -182,9 +182,9 @@ impl Shared {
         }
         self.emit_locked(&mut outbox, event)
     }
-
     fn emit_locked(&self, outbox: &mut BTreeMap<u64, RuntimeEvent>, event: RuntimeEvent) -> u64 {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        request_observation::heartbeat::boundary(self, &event);
         self.apply_snapshot_event(seq, &event);
         let diagnostics = self.telemetry.lock().event(&event);
         crate::logs::runtime_spans(&self.session_id, &diagnostics);
@@ -667,6 +667,7 @@ async fn run_with_shutdown(
         crashed_drain: crashed_drain::State::default(),
     });
     execution_launch::observe_with_slot(&shared, ledger_slot);
+    request_observation::heartbeat::attach(&shared);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (done_tx, mut done_rx) = mpsc::channel(1);
     let thread_shared = Arc::clone(&shared);

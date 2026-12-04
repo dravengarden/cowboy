@@ -15,11 +15,16 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 mod account_routes;
+mod apply;
 mod browser_routes;
 mod config_routes;
 mod context_routes;
 mod experiments_control;
 mod spawn;
+pub(super) use apply::apply;
+#[cfg(test)]
+use apply::{operation_digest, submission_reply};
+mod delegate;
 mod substate_routes;
 
 static EFFECTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
@@ -609,7 +614,9 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/sessions/{session_id}/tools",
             put(web::agent_tools::configure_session),
         ),
-        "sessions.create" => ("POST", "/api/sessions", post(web::api_new_session)),
+        "sessions.create" | "sessions.delegate" => {
+            ("POST", "/api/sessions", post(web::api_new_session))
+        }
         "sessions.reload_plan" => (
             "GET",
             "/api/sessions/{session_id}/reload",
@@ -878,7 +885,7 @@ async fn dispatch(
     parent: &SessionMeta,
     name: &str,
     mut input: Value,
-    operation: Option<&str>,
+    (operation, wait, delegation): (Option<&str>, &mut web::peer_notices::Wait, Option<Value>),
     auth: &web::AuthenticatedProductRequest,
 ) -> Result<Value, String> {
     let spec = catalog::find(name).ok_or("unknown_operation")?;
@@ -1158,9 +1165,7 @@ async fn dispatch(
         let op = operation.ok_or("read_only")?;
         let receipt = run_command(state, auth, name, &input, op).await?;
         let call = (parent.id.as_str(), name, &input);
-        return Ok(web::peer_notices::after_command(
-            state, notify, call, op, receipt,
-        ));
+        return Ok(web::peer_notices::after_command(state, notify, call, op, receipt, wait).await);
     }
     let spawn = spawn::Spawn::prepare_for(name, &mut input)?;
     if name == "projects.placements" {
@@ -1194,13 +1199,13 @@ async fn dispatch(
         .body(Body::from(body.to_string()))
         .map_err(|_| "invalid_argument")?;
     let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
-    let result = response_value(response, spec.write).await?;
+    let mut result = response_value(response, spec.write).await?;
     if let Some(spawn) = spawn {
         let actor = web::folder_actor(state, &auth.principal);
-        spawn.finish(state, &parent.id, &actor, &result).await;
-        return Ok(web::peer_notices::after_create(
-            state, notify, &parent.id, result,
-        ));
+        spawn
+            .finish(state, &parent.id, &actor, &mut result, delegation)
+            .await;
+        return Ok(web::peer_notices::after_create(state, notify, &parent.id, result, wait).await);
     }
     Ok(result)
 }
@@ -1302,7 +1307,7 @@ pub(super) async fn read(
                 parent,
                 name,
                 args.get("input").cloned().unwrap_or(json!({})),
-                None,
+                (None, &mut Default::default(), None),
                 &auth,
             )
             .await?;
@@ -1316,105 +1321,6 @@ pub(super) async fn read(
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Apply {
-    name: String,
-    input: Value,
-}
-
-pub(super) async fn apply(
-    state: &Arc<AppState>,
-    parent: &SessionMeta,
-    args: Value,
-    operation: &str,
-) -> Result<Value, &'static str> {
-    if !control_supported(state, parent) {
-        return Err("unsupported_capability");
-    }
-    let input: Apply = serde_json::from_value(args.clone()).map_err(|_| "invalid_argument")?;
-    if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
-        return Err("read_only");
-    }
-    let auth = identity(state, parent, true).await?;
-    scoped_targets(&state.hub, parent, &input.name, &input.input)?;
-    write_gate(state, parent, &input.name, &input.input)?;
-    if input.name == "sessions.create" {
-        spawn::Spawn::check(&input.input)?;
-    }
-    let store = state.store.as_ref().ok_or("unavailable")?.clone();
-    let slot = Arc::clone(&EFFECTS)
-        .try_acquire_owned()
-        .map_err(|_| "capacity")?;
-    let owner = auth.principal.user_id.clone();
-    let domain_operation = format!(
-        "agent-{}",
-        crate::admin::hex_sha256(
-            &serde_json::to_vec(&(&state.service_id, &owner, &parent.id, operation))
-                .expect("strings serialize")
-        )
-    );
-    let hash = crate::managed_calls::canonical_digest(&args);
-    match store
-        .admit_agent_operation(&owner, &parent.id, operation, &hash)
-        .await
-        .map_err(|_| "unavailable")?
-    {
-        Admission::Existing(result) => {
-            current_identity(state, parent, &auth).await?;
-            let receipt = web::peer_notices::replayed(result, &domain_operation);
-            return Ok(receipt_view(receipt));
-        }
-        Admission::Conflict => return Err("operation_conflict"),
-        Admission::New => {}
-    }
-    let state = Arc::clone(state);
-    let parent = parent.clone();
-    let operation = operation.to_owned();
-    let pending =
-        json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation});
-    // A caller disconnect must not cancel an admitted effect or its receipt.
-    let task = tokio::spawn(async move {
-        let _slot = slot;
-        let grant = spawn::turn_grant(&state, &parent.id, &input.name, &input.input).await;
-        let mut result = match dispatch(
-            &state,
-            &parent,
-            &input.name,
-            input.input,
-            Some(&domain_operation),
-            &auth,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(code) => json!({"status":"unknown","error":code}),
-        };
-        spawn::commit_turn_grant(&state, grant, &result).await;
-        result["domain_operation"] = json!(domain_operation);
-        store
-            .finish_agent_operation(&owner, &parent.id, &operation, &result)
-            .await
-            .map_err(|_| "outcome_unknown")?;
-        current_identity(&state, &parent, &auth).await?;
-        Ok(receipt_view(result))
-    });
-    submission_reply(task, pending, Duration::from_millis(500)).await
-}
-
-async fn submission_reply(
-    task: tokio::task::JoinHandle<Result<Value, &'static str>>,
-    pending: Value,
-    wait: Duration,
-) -> Result<Value, &'static str> {
-    // Return before the gateway's transport deadline. Dropping a JoinHandle
-    // detaches it; the admitted writer and durable result keep their owner.
-    match tokio::time::timeout(wait, task).await {
-        Ok(result) => result.map_err(|_| "outcome_unknown")?,
-        Err(_) => Ok(pending),
-    }
-}
-
 pub(super) async fn receipt(
     state: &AppState,
     parent: &SessionMeta,
@@ -1424,7 +1330,9 @@ pub(super) async fn receipt(
 }
 
 fn receipt_view(value: Value) -> Value {
-    if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024) {
+    if value["notify"] == "delivered_inline"
+        || serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024)
+    {
         return value;
     }
     json!({"status":value["status"],"http_status":value["http_status"],"domain_operation":value["domain_operation"],"partial":true,
@@ -1448,8 +1356,10 @@ async fn receipt_full(
     Ok(match result {
         None => json!({"status":"unknown"}),
         Some(None) => json!({"status":"pending","outcome":"unknown"}),
-        // A notice promised by another Controller process is gone with it.
-        Some(Some(value)) => web::peer_notices::replayed(Some(value), operation),
+        Some(Some(value)) => {
+            web::peer_notices::replayed(state.store.as_ref(), &parent.id, Some(value), operation)
+                .await?
+        }
     })
 }
 

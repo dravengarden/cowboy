@@ -449,6 +449,26 @@ function announceTaskUpdate(msg: Extract<Outbound, {
   }
 }
 
+function applyMachineSnapshot(msg: Extract<Outbound, { type: "machines" }>): void {
+  if (!acceptsMachineSnapshot(
+    rt.state.machinesRevision,
+    rt.state.machinesLoaded && rt.machinesSource === "live",
+    msg.revision,
+    msg.resync === true,
+  )) return;
+  rt.machinesSource = "live";
+  setState({
+    ...rt.state,
+    machines: projectMachineOccupancy(msg.machines, rt.state.sessions),
+    machinesLoaded: true,
+    machinesRevision: msg.revision,
+  });
+  replica.recordMachines(msg.revision, msg.machines);
+  // A Provider release installed after this tab read the Catalog would
+  // otherwise vanish from exact-identity joins until a reload.
+  reconcileProviderCatalog(msg.machines.map((machine) => machine.plugins));
+}
+
 export function handle(msg: Outbound): void {
   switch (msg.type) {
     case "connection_probe":
@@ -492,26 +512,9 @@ export function handle(msg: Outbound): void {
       handleSessionsMessage(msg);
       break;
     }
-    case "machines": {
-      if (!acceptsMachineSnapshot(
-        rt.state.machinesRevision,
-        rt.state.machinesLoaded && rt.machinesSource === "live",
-        msg.revision,
-        msg.resync === true,
-      )) break;
-      rt.machinesSource = "live";
-      setState({
-        ...rt.state,
-        machines: projectMachineOccupancy(msg.machines, rt.state.sessions),
-        machinesLoaded: true,
-        machinesRevision: msg.revision,
-      });
-      replica.recordMachines(msg.revision, msg.machines);
-      // A Provider release installed after this tab read the Catalog would
-      // otherwise vanish from exact-identity joins until a reload.
-      reconcileProviderCatalog(msg.machines.map((machine) => machine.plugins));
+    case "machines":
+      applyMachineSnapshot(msg);
       break;
-    }
     case "session_updated":
       applySessionUpdated(msg.session);
       break;
@@ -567,6 +570,9 @@ export function handle(msg: Outbound): void {
     }
     case "command_result":
       applyCommandResult(msg);
+      break;
+    case "peer_watches_updated":
+      dispatchWindowEvent("cowboy:peer-watches-updated", { sessionId: msg.session_id });
       break;
     case "swarm_updated":
       dispatchWindowEvent("cowboy:swarm-updated", { sessionId: msg.session_id, swarmId: msg.swarm_id });

@@ -16,22 +16,67 @@ pub const GATEWAY_MARGIN_MS: u64 = HOST_MARGIN_MS + 2_000;
 /// Gateway clients outlast the gateway so they read its answer, not a timeout.
 pub const CLIENT_MARGIN_MS: u64 = GATEWAY_MARGIN_MS + 3_000;
 
+fn with_margin(action: &Action, margin: u64) -> u64 {
+    let wait = action.peer_reply_budget_ms().map_or_else(
+        || action.wait_ms(),
+        |budget| budget - super::protocol::PEER_WAIT_MARGIN_MS,
+    );
+    wait + margin
+}
+
 pub fn host_ms(action: &Action) -> u64 {
-    action.wait_ms() + HOST_MARGIN_MS
+    with_margin(action, HOST_MARGIN_MS)
 }
 
 pub fn gateway_ms(action: &Action) -> u64 {
-    action.wait_ms() + GATEWAY_MARGIN_MS
+    with_margin(action, GATEWAY_MARGIN_MS)
 }
 
 pub fn client_ms(action: &Action) -> u64 {
-    action.wait_ms() + CLIENT_MARGIN_MS
+    with_margin(action, CLIENT_MARGIN_MS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn peer_wait_deadline_round_trips_only_for_the_opted_in_action() {
+        let mut wire = json!({
+            "kind":"agent_invoke","action":"control.apply","operation":"op",
+            "arguments":{"name":"queue.submit","input":{"notify":true,"wait_ms_before_async":120000}},
+            "peer_wait_ms":60000
+        });
+        let action: Action = serde_json::from_value(wire.clone()).unwrap();
+        action.validate().unwrap();
+        assert_eq!(serde_json::to_value(&action).unwrap(), wire);
+        assert_eq!(
+            [host_ms(&action), gateway_ms(&action), client_ms(&action)],
+            [70_000, 72_000, 75_000]
+        );
+        wire["peer_wait_ms"] = json!(60_001);
+        assert!(
+            serde_json::from_value::<Action>(wire.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        wire["peer_wait_ms"] = json!(100);
+        wire["arguments"]["name"] = json!("queue.remove");
+        assert!(
+            serde_json::from_value::<Action>(wire.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        wire.as_object_mut().unwrap().remove("peer_wait_ms");
+        let old: Action = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            [host_ms(&old), gateway_ms(&old), client_ms(&old)],
+            [10_000, 12_000, 15_000]
+        );
+    }
 
     #[test]
     fn reply_budgets_nest_host_inside_gateway_inside_client() {

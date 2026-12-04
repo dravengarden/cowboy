@@ -186,6 +186,7 @@ pub fn fanout_sends_shared_frame(principal: &ProductPrincipal, outbound: &Outbou
             .execution_binding
             .as_ref()
             .is_some_and(|b| b.automation_run().is_some()),
+        Outbound::PeerWatchesUpdated { .. } => return false,
         _ => false,
     };
     !contains_automation_run
@@ -237,6 +238,7 @@ pub fn project_outbound(
         | Outbound::SwarmUpdated { ref session_id, .. }
         | Outbound::SessionTasksUpdated { ref session_id, .. }
         | Outbound::SessionTaskOutputAvailable { ref session_id, .. }
+        | Outbound::PeerWatchesUpdated { ref session_id }
         | Outbound::WorkflowUpdated { ref session_id, .. } => {
             session_is_visible(hub, principal, session_id).then_some(message)
         }

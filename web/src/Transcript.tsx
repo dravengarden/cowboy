@@ -31,6 +31,7 @@ import {
   shouldShowFreshSessionEmptyState,
 } from "./transcriptViewport";
 import { TranscriptContent } from "./transcript/TranscriptContent";
+import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
 import { useTranscriptScrollListeners } from "./transcript/transcriptScrollListeners";
 import {
@@ -278,6 +279,7 @@ export function Transcript({
           },
         }}
       >
+        <DelegationWaitLine sessionId={sessionId} />
         <TranscriptContent
           sessionId={sessionId}
           status={status}

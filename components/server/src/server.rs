@@ -473,7 +473,7 @@ async fn serve_axum(
     #[cfg(unix)]
     local_operator.shutdown().await;
     convergence_task.abort();
-    for task in &background_tasks {
+    for task in background_tasks {
         task.abort();
     }
     code_buffers.shutdown().await;
@@ -481,10 +481,13 @@ async fn serve_axum(
     Ok(())
 }
 
-fn spawn_background_tasks(state: &Arc<AppState>) -> [tokio::task::JoinHandle<()>; 18] {
+fn spawn_background_tasks(
+    state: &Arc<AppState>,
+) -> impl IntoIterator<Item = tokio::task::JoinHandle<()>> {
     let adoption_state = Arc::clone(state);
     // Aborted together once the server stops serving.
     [
+        tokio::spawn(peer_notices::recover(Arc::clone(state))),
         tokio::spawn(session_provider_updates::run(Arc::clone(state))),
         tokio::spawn(execution::reconciler::run(Arc::clone(state))),
         tokio::spawn(run_generation_retention(Arc::clone(state))),

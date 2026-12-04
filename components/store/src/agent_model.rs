@@ -171,6 +171,14 @@ pub fn is_reserved_call_notice_cmid(raw: &str) -> bool {
 /// to another session ended. Deduplicated like [`CALL_NOTICE_PREFIX`].
 pub const PEER_NOTICE_PREFIX: &str = "session-notice:";
 
+/// A peer watch advisory reminder. Its waiting evidence expires on restart.
+#[must_use]
+pub fn is_peer_reminder_cmid(cmid: &str) -> bool {
+    cmid.strip_prefix(PEER_NOTICE_PREFIX)
+        .and_then(|id| id.rsplit_once(':'))
+        .is_some_and(|(_, suffix)| matches!(suffix, "r1" | "r2" | "r3"))
+}
+
 #[cfg(test)]
 mod usage_tests {
     use super::*;

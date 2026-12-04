@@ -271,22 +271,76 @@ which keeps the prompt for manual recovery) produces the "stopped before
 finishing" notice instead of holding the watch. This is how a planner hands a
 brief to another Provider's session and is woken when it answers.
 
-While a watched turn runs, the watch queues at most three advisory
-`[Cowboy] Reminder` prompts into the sender (ids
-`session-notice:<target>:<prompt>:r<n>`): once for each tool approval or
-in-session question for the human that has been pending for 2 minutes since the
-watch first saw its request id (only the human can answer either, in that
-session), and once when the busy turn has shown no activity for 30 minutes of
-unheld time (a pause, a resource wait or a pending approval or question stops
-that clock). A reminder still queued in the sender when its requests are
-answered, the turn shows activity again, or the watch ends is withdrawn, so a
-stale reminder never starts a turn. A reminder never ends the watch; the
-completion notice still follows.
+Use `sessions.delegate` to create an executor from a task brief. Give
+`preset` as `provider/preset`, a `title`, a `task_id`, and a `brief`. Optional
+`cwd` and `machine_id` override the caller's execution workspace and Machine.
+`owns` lists up to 32 repo-relative paths or globs. `base` can name a full commit
+SHA or a branch to merge before beginning the brief. Cowboy appends the v1
+executor contract, forces notifications on, and returns the creation receipt
+with `task_id`. The child exposes the task metadata under `sessions.info`
+`delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
 
-The watch polls Hub state every 2 s for at most 24 h and is Controller-process
-state. A restart loses it; replaying the same operation, or reading its
-receipt (`cowboy_receipt`, `operations.receipt`), afterwards reports
-`notify:"lost"` with a wait command instead of promising a notice.
+Completion notices include an informational snapshot when the executor has
+pending calls, commands, subagents, workflows, scheduled wakeups or drafts.
+Use a new `notify:true` message if you need a later turn's result. Approval and
+question reminders go through the owner's existing Tasks and notification
+surfaces. A watched Machine offline for 15 minutes alerts the owner. The
+planner still receives the no-activity reminder. Open watches show the planner
+as awaiting delegates in the Sessions list and transcript while its composer
+remains available.
+
+For short delegations, set the top-level `wait_ms_before_async` on these actions
+alongside `notify:true` (implicit for `sessions.delegate`). It accepts a
+non-negative integer in milliseconds.
+Creation still requires `body.initial_prompt`. The receipt reports the
+effective window as `waited_ms` and the caller's cap as `wait_limit_ms`.
+Codex, Claude Code and Antigravity can wait up to 60,000 ms on a negotiated
+Machine protocol 63 connection with an updated `cowboy mcp`. Other Providers
+and older paths use an asynchronous watch (both values are zero). Claude
+Code's own MCP timeout has yet to be measured. Dispatch time can shorten the
+inline window so the Controller has time to save its receipt. A zero request
+on a capable connection still reports the Provider limit. After capability
+preflight, the Machine host, gateway, and MCP client allow the negotiated wait
+plus 10, 12, and 15 seconds respectively. The MCP client caps submission at 75
+seconds. Other gateway actions retain their existing deadlines.
+
+If the prompt settles inside the window, the receipt has
+`notify:"delivered_inline"` and `result:{outcome,stop_reason,reply_tail,read}`.
+An inline creation receipt keeps the original creation response in `created`.
+If the window expires first, the ordinary accepted receipt returns and the
+watch continues. Advisory reminders raised during the window appear in
+`reminders` on the receipt. The operation receipt is stored after the inline
+decision and returns the same result on replay. Changing the wait window
+does not resubmit an otherwise identical operation.
+
+Cowboy retains a durable completion notice until the caller shows activity
+in the same turn after the MCP reply was handed to its transport. If that
+handoff is unconfirmed by turn end, cancellation, disconnect or Controller
+restart, the notice can still arrive. It names the original operation so the
+caller can ignore a result it already saw.
+
+While a watched turn runs, the watch can queue a `[Cowboy] Reminder` into the
+sender after 30 minutes of unheld inactivity. A pause, resource wait, or
+pending human request stops that clock. A queued reminder is withdrawn if
+activity resumes or the watch ends. Approval and question reminders go to
+the owner after 2 minutes, with one reminder per request. These advisories
+leave the completion watch open.
+
+The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
+record when the watch starts. After a Controller restart it rechecks ownership
+and resumes a still-queued or running prompt for the remaining time. If the
+completed turn is still visible, Cowboy submits the normal completion notice
+with its original id. If the outcome is unknown or the watch has already
+reached 24 h, Cowboy submits a catch-up with the prompt's current state.
+If saving the record fails, the watch still runs for the lifetime of the
+Controller process. On replay or receipt read (`cowboy_receipt`,
+`operations.receipt`), an older receipt reports `notify:"recovering"` while its
+restart record exists and `notify:"lost"` once it is absent. Both receipt states
+offer a wait command. Cowboy waits for runtime reconciliation when prompt
+evidence is missing and retries terminal delivery until the sender's queue
+write is acknowledged or a worker echo is durable. On restart, restored
+advisory reminders are withdrawn before their queues can drain, and their saved
+history still counts against the watch's reminder limit.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
 `queued`, `running`, `finished` (with `stop_reason` and `reply_tail`),
 `stopped`, or `unknown` (removed, moved to drafts, or evidence that left the
@@ -294,6 +348,15 @@ bounded hot window), and 404 for a deleted session. `?wait_ms=N` (at most
 50,000) answers as soon as the prompt is no longer queued or running, so any
 installed CLI can wait with `cowboy api GET`. `cowboy session wait <session>
 <prompt>` loops over it (default 540 s) and prints one JSON line.
+
+`GET /api/sessions/{id}/watches` lists the sender session's active watches.
+Each row records the target and prompt id, `submit` or `create`, the epoch-ms
+start time, queued or running state, pending human attention, and the most
+recent reminder Cowboy admitted, if any. A later withdrawal can remove that
+reminder from the sender's queue. The endpoint applies session visibility to
+the sender and target. The `peer_watches_updated` WebSocket event names the
+sender so clients can refresh the list. After a restart the pane repopulates
+as Cowboy re-arms watches for still-queued or running prompts.
 
 Antigravity sessions are paced like every other Provider's
 ([requirements](requirements.md), owner decision 2026-11-22): Agent API

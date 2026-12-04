@@ -6,7 +6,38 @@ use serde::{Deserialize, Serialize};
 use super::{InputError, Request, valid_id};
 
 pub const MAX_WAIT_MS: u64 = 60_000;
-pub const MAX_FRAME_BYTES: usize = super::MAX_REQUEST_BYTES + 4096;
+pub const PEER_WAIT_MARGIN_MS: u64 = 15_000;
+pub const PEER_WAIT_PROTOCOL_VERSION: u16 = 63;
+
+// Claude Code's actual MCP tool timeout still needs measurement.
+pub fn peer_wait_provider_limit(provider: &str) -> u64 {
+    match provider {
+        "codex" | "claude-code" | "antigravity" => MAX_WAIT_MS,
+        _ => 0,
+    }
+}
+
+pub fn peer_wait_requested(action: &str, arguments: &serde_json::Value) -> Option<u64> {
+    if is_delegate(action, arguments) {
+        return arguments["input"]["wait_ms_before_async"].as_u64();
+    }
+    if action != "control.apply" {
+        return None;
+    }
+    match arguments["name"].as_str() {
+        Some("queue.submit" | "sessions.create") if arguments["input"]["notify"] == true => {}
+        _ => return None,
+    }
+    arguments["input"]["wait_ms_before_async"].as_u64()
+}
+
+fn is_delegate(action: &str, arguments: &serde_json::Value) -> bool {
+    action == "control.apply" && arguments["name"] == "sessions.delegate"
+}
+
+// JSON escaping can expand a byte of the 64 KiB brief to six wire bytes.
+const MAX_DELEGATE_ARGUMENT_BYTES: usize = 64 * 1024 * 6 + crate::agent_api::MAX_SOURCE_BYTES;
+pub const MAX_FRAME_BYTES: usize = MAX_DELEGATE_ARGUMENT_BYTES + 4096;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -50,6 +81,8 @@ pub enum Action {
         arguments: serde_json::Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         operation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_wait_ms: Option<u64>,
     },
     /// Agent API: one read-only program run beside the Controller's state.
     AgentRead {
@@ -132,16 +165,26 @@ impl Action {
                 action,
                 arguments,
                 operation,
+                peer_wait_ms,
             } => {
                 // The Controller owns live operation discovery. Transport
                 // validates the bounded envelope, never a frozen SDK allowlist.
                 // Unknown operations still fail closed in its dispatcher.
-                if !valid_id(action)
+                let max_arguments = if is_delegate(action, arguments) {
+                    MAX_DELEGATE_ARGUMENT_BYTES
+                } else {
+                    crate::agent_api::MAX_SOURCE_BYTES
+                };
+                if peer_wait_ms.is_some_and(|wait| {
+                    wait == 0
+                        || wait > MAX_WAIT_MS
+                        || peer_wait_requested(action, arguments)
+                            .is_none_or(|requested| wait > requested)
+                }) || !valid_id(action)
                     || !arguments.is_object()
                     || operation.as_ref().is_some_and(|id| !valid_id(id))
                     || (action == "receipts.get") != operation.is_none()
-                    || serde_json::to_vec(arguments)
-                        .map_or(true, |v| v.len() > crate::agent_api::MAX_SOURCE_BYTES)
+                    || serde_json::to_vec(arguments).map_or(true, |v| v.len() > max_arguments)
                 {
                     return Err(InputError::InvalidContract);
                 }
@@ -168,6 +211,16 @@ impl Action {
                 }
                 Ok(())
             }
+        }
+    }
+
+    pub fn peer_reply_budget_ms(&self) -> Option<u64> {
+        match self {
+            Self::AgentInvoke {
+                peer_wait_ms: Some(wait),
+                ..
+            } => Some((*wait).min(MAX_WAIT_MS) + PEER_WAIT_MARGIN_MS),
+            _ => None,
         }
     }
 
@@ -440,5 +493,40 @@ mod preset_tests {
         // An absent preset stays off the wire for older gateways.
         let wire = serde_json::to_value(start("codex", None)).unwrap();
         assert!(wire.get("preset").is_none());
+    }
+}
+
+#[cfg(test)]
+mod peer_wait_tests {
+    use super::*;
+
+    #[test]
+    fn peer_wait_delegate_negotiates_with_implicit_notify() {
+        let arguments =
+            serde_json::json!({"name":"sessions.delegate","input":{"wait_ms_before_async":4000}});
+        assert_eq!(peer_wait_requested("control.apply", &arguments), Some(4000));
+        assert_eq!(peer_wait_requested("control.read", &arguments), None);
+        let validate = |wait| {
+            Action::AgentInvoke {
+                action: "control.apply".into(),
+                arguments: arguments.clone(),
+                operation: Some("delegate-1".into()),
+                peer_wait_ms: wait,
+            }
+            .validate()
+        };
+        assert!(validate(Some(4000)).is_ok());
+        assert!(validate(Some(4001)).is_err());
+        assert!(validate(None).is_ok());
+    }
+
+    #[test]
+    fn peer_wait_provider_limits_use_the_callers_provider() {
+        for provider in ["codex", "claude-code", "antigravity"] {
+            assert_eq!(peer_wait_provider_limit(provider), 60_000);
+        }
+        for provider in ["codex-deepseek", "claude-deepseek", "other", ""] {
+            assert_eq!(peer_wait_provider_limit(provider), 0);
+        }
     }
 }

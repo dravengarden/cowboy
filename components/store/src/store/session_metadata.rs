@@ -58,6 +58,7 @@ impl SessionRow {
             context_used: last_usage.as_ref().map_or(0, |usage| usage.used),
             context_size: last_usage.as_ref().map_or(0, |usage| usage.size),
             usage: last_usage,
+            awaiting: None,
             attention: crate::model::SessionAttention::default(),
             background_tasks: 0,
             supports_current_turn: false,

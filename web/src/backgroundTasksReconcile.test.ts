@@ -26,8 +26,11 @@ import { callApprovalDecisionBody, type CallApproval } from "./callApproval";
 import { mergeCanonicalTimeline } from "./canonicalTimeline";
 import { derive, type RenderItem } from "./derive";
 import type { ManagedCallSummary } from "./managedCalls";
+import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
+import { providerUiManifestFixture } from "./providerUiContract.fixture";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { subagentOf, subagentStatus } from "./subagents";
+import { taskTimeLabel } from "./tasks/taskTree";
 
 function subagentUpdate(child: string, state: string, revision: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -512,4 +515,106 @@ test("a local acknowledgement stays in its session", async () => {
   assertEquals(acknowledgedInSession("session-a", "subagent:shared-child", "78"), true);
   assertEquals(acknowledgedInSession("session-b", "subagent:shared-child", "78"), false);
   setAcknowledgementTransport(null);
+});
+
+test("watch summaries show the watched prompt, executor, state and elapsed time", () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const common = {
+    sender: "planner",
+    target: target.id,
+    started_at_ms: 1000,
+    last_reminder: null,
+    preset: "Sol Max",
+  } as const;
+  const tasks = buildTaskSummaries({
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [target],
+    watches: [
+      { ...common, prompt: "brief", kind: "create", state: "queued", attention: null },
+      { ...common, prompt: "run", kind: "submit", state: "running", attention: null },
+      { ...common, prompt: "approval", kind: "submit", state: "running", attention: "approval" },
+      { ...common, prompt: "question", kind: "submit", state: "running", attention: "question" },
+      { ...common, prompt: "unknown", target: "hidden", kind: "submit", state: "queued", attention: null },
+    ],
+  });
+  assertEquals(tasks.map((task) => [
+    task.title, task.subtitle, task.group, task.chip, task.watch?.provider,
+    task.watch?.target, task.pendingRequests, task.canStop, taskTimeLabel(task, 4000),
+  ]), [
+    ["Implement export", "Brief · Sol Max · Queued", "active", "Queued", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Running", "active", "Running", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Approval", "needs_you", "Needs you", "codex", "executor", 0, false, "3s"],
+    ["Implement export", "Message · Sol Max · Question", "needs_you", "Needs you", "codex", "executor", 0, false, "3s"],
+  ]);
+  assertEquals(new Set(tasks.map((task) => task.key)).size, 4);
+});
+
+test("watch attention is suppressed when the executor runtime Machine disconnects", () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy", machine_id: "runtime" } as const;
+  const input = {
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [target],
+    watches: [{
+      sender: "planner", target: target.id, prompt: "brief", kind: "create", state: "running",
+      attention: "approval", started_at_ms: 1, last_reminder: null, preset: "Sol Max",
+    }],
+  } as const;
+  const [offline] = buildTaskSummaries({ ...input, unreachableMachines: new Set(["runtime"]) });
+  assertEquals(offline?.health, "Reconnecting");
+  assertEquals(offline?.group, "not_reporting");
+  assertEquals(offline?.attention, "none");
+  const [offlineAlert] = buildTaskSummaries({
+    ...input,
+    unreachableMachines: new Set(["runtime"]),
+    watches: [{ ...input.watches[0], attention: "offline", task_id: "t3" }],
+  });
+  assertEquals(offlineAlert?.group, "needs_you");
+  assertEquals(offlineAlert?.subtitle, "t3 · Brief · Sol Max · Machine offline");
+  const [online] = buildTaskSummaries(input);
+  assertEquals(online?.group, "needs_you");
+  assertEquals(online?.health, null);
+});
+
+test("watch preset follows live configuration while REST watch state stays the same", async () => {
+  const target = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const manifest = providerUiManifestFixture();
+  manifest.id = target.provider;
+  manifest.configuration.presets = [
+    { id: "quick", name: "Quick", detail: "", is_default: true, values: { model: "quick" } },
+    { id: "deep", name: "Deep", detail: "", is_default: false, values: { model: "deep" } },
+  ];
+  const digest = `sha256:${"a".repeat(64)}`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    providers: [{
+      provider_id: manifest.id, provider_version: manifest.version,
+      package_digest: digest, artifact_digest: digest, release_state: "ready",
+      authentication_scope: "none-v1", release_detail: "published", publisher: manifest.publisher,
+      contract_fingerprint: digest, supported_platforms: [{ os: "linux", architecture: "x86_64" }],
+      manifest,
+    }],
+    authentications: [], authentication_executors: [], platform: { hosts: [] },
+  });
+  const input = {
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [{ ...target, provider_version: manifest.version, provider_generation_digest: digest }],
+    watches: [{
+      sender: "planner", target: target.id, prompt: "brief", kind: "create", state: "queued",
+      attention: null, started_at_ms: 1, last_reminder: null, preset: "Quick",
+    }],
+  } as const;
+  const configs = (model: string) => new Map([[target.id, [{
+    id: "model", name: "Model", currentValue: model,
+    options: ["quick", "deep", "custom"].map((value) => ({ value, name: value })),
+  }]]]);
+  try {
+    resetProviderCatalog();
+    await loadProviderCatalog(true);
+    assertEquals(buildTaskSummaries(input)[0]?.subtitle, "Brief · Quick · Queued");
+    assertEquals(buildTaskSummaries({ ...input, watchTargetConfigs: configs("deep") })[0]?.subtitle, "Brief · Deep · Queued");
+    assertEquals(buildTaskSummaries({ ...input, watchTargetConfigs: configs("custom") })[0]?.subtitle, "Brief · Queued");
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetProviderCatalog();
+  }
 });

@@ -59,7 +59,69 @@ fn is_steering_echo(entry: &Envelope) -> bool {
     )
 }
 
+/// The receipt for a store write containing the exact peer notice queue row.
+pub struct PeerNoticeQueueWrite {
+    pub row_id: String,
+    pub ack: StoreAckRx,
+}
+
 impl Hub {
+    pub fn broadcast_peer_watches_updated(&self, session_id: &str) {
+        self.fanout(Outbound::PeerWatchesUpdated {
+            session_id: session_id.to_owned(),
+        });
+    }
+
+    /// Publish the current watch projection without persisting it as session state.
+    pub fn set_peer_awaiting(
+        &self,
+        session_id: &str,
+        awaiting: Option<crate::model::SessionAwaiting>,
+    ) {
+        let mut sessions = self.inner.sessions.lock();
+        if let Some(session) = sessions.get_mut(session_id)
+            && session.meta.awaiting != awaiting
+        {
+            session.meta.awaiting = awaiting;
+            self.broadcast_session_locked(&sessions, session_id);
+        }
+    }
+
+    #[must_use]
+    pub fn pending_scheduled_drafts(&self, session_id: &str) -> usize {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .map_or(0, |session| {
+                session
+                    .drafts
+                    .iter()
+                    .filter(|draft| draft.schedule.is_some())
+                    .count()
+            })
+    }
+
+    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
+    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
+        self.admit_automatic(session_id, text, cmid, source);
+    }
+
+    /// Whether this automatic prompt was newly admitted to the Hub.
+    fn admit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) -> bool {
+        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
+        self.submit_inner(
+            session_id,
+            text,
+            Vec::new(),
+            Some(cmid),
+            false,
+            false,
+            Some(origin.clone()),
+            origin,
+        )
+    }
+
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
     /// in-memory queue, dispatch window and hot transcript; never wakes a worker.
     /// A closing session stays observable: a failed close keeps it.
@@ -115,11 +177,87 @@ impl Hub {
         }
     }
 
+    /// Admit an exact queue snapshot under the pending-commit ordering fence.
+    /// Restored dispatch provenance cannot prove that a worker received a prompt.
+    /// The caller holds the per-session pending commit lock through the ack.
+    pub fn queue_durable_peer_notice(
+        &self,
+        sender: &str,
+        owner: Option<&str>,
+        cmid: &str,
+        text: &str,
+    ) -> Option<PeerNoticeQueueWrite> {
+        let mut sessions = self.inner.sessions.lock();
+        let session = sessions.get_mut(sender)?;
+        if session.meta.closing || session.meta.owner_user_id.as_deref() != owner {
+            return None;
+        }
+        let claims = self.inner.notice_claims.lock();
+        if claims.in_flight_pending_commits.contains_key(sender)
+            || session
+                .log
+                .iter()
+                .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+        {
+            return None;
+        }
+
+        let mut queue = Self::durable_queue_snapshot(session);
+        let existing = queue.iter().find(|row| row.cmid.as_deref() == Some(cmid));
+        let added = if existing.is_none() {
+            // An actual dispatch by this process may still be on its way to the
+            // worker. Wait for its result without trusting hydrated provenance.
+            if session.in_flight
+                && session
+                    .dispatched_cmids
+                    .iter()
+                    .any(|entry| entry.epoch == session.in_flight_epoch && entry.cmid == cmid)
+            {
+                return None;
+            }
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("session_notice");
+            Some(QueuedMessage {
+                id: self.next_qid(),
+                text: text.to_owned(),
+                content: Vec::new(),
+                cmid: Some(cmid.to_owned()),
+                schedule: None,
+                origin: Some(origin.clone()),
+                initiator: Some(origin),
+                explicit: None,
+            })
+        } else {
+            None
+        };
+        let row_id = existing.or(added.as_ref())?.id.clone();
+        queue.extend(added.iter().cloned());
+        let ack = self.send_acked_update_pending(
+            sender,
+            queue,
+            session.drafts.clone(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        )?;
+        if let Some(row) = added {
+            session.queue.push(row);
+        }
+        drop(claims);
+        drop(sessions);
+        self.publish_pending_snapshot(sender, &[]);
+        Some(PeerNoticeQueueWrite { row_id, ack })
+    }
+
+    /// Wake the exact durable notice if it is at the head and can run.
+    pub fn drain_peer_notice(&self, sender: &str, row_id: &str) {
+        self.drain_specific_head(sender, row_id, true, None);
+    }
+
     /// Queue the sender's notice that the turn of a prompt it sent ended.
     /// The id makes a repeat a no-op.
-    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) {
+    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) -> bool {
         let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
-        self.submit_automatic(session_id, text, cmid, "session_notice");
+        self.admit_automatic(session_id, text, cmid, "session_notice")
     }
 }
 
@@ -267,12 +405,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn durable_peer_notice_acks_its_queue_row_even_after_a_bare_dispatch_record() {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+
+        let (sink, mut writes) =
+            StoreSink::channel(64, std::sync::Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink));
+        hub.create_local_session(
+            "sender".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "Sender".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        hub.set_status("sender", Status::Running, None);
+        let (dispatch, mut dispatched) = tokio::sync::mpsc::channel(4);
+        hub.set_dispatch_tx(dispatch);
+        let cmid = "session-notice:executor:brief";
+        let origin = DeliveryOrigin::cowboy("session_notice");
+        hub.hydrate_prompt_dispatches(vec![PromptDispatchRecord {
+            session_id: "sender".into(),
+            cmid: cmid.into(),
+            origin: origin.clone(),
+            trigger: origin,
+            dispatched_at_ms: 100,
+            undelivered_retired: false,
+            dispatch_seq: 1,
+        }]);
+
+        let _lock = hub.pending_commit_lock("sender").await;
+        hub.inner
+            .notice_claims
+            .lock()
+            .in_flight_pending_commits
+            .insert(
+                "sender".into(),
+                super::super::hub_managed_calls::DeferredPendingFlush::default(),
+            );
+        assert!(
+            hub.queue_durable_peer_notice("sender", None, cmid, "done")
+                .is_none()
+        );
+        assert!(
+            hub.queue_and_drafts("sender", |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        hub.inner
+            .notice_claims
+            .lock()
+            .in_flight_pending_commits
+            .remove("sender");
+
+        for accepted in [false, true] {
+            let mut write = hub
+                .queue_durable_peer_notice("sender", None, cmid, "done")
+                .unwrap();
+            assert!(dispatched.try_recv().is_err());
+            assert!(matches!(
+                write.ack.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            let (queue, ack_id) = loop {
+                let message = writes.recv().await.unwrap();
+                if let StoreWrite::UpdatePending {
+                    queue,
+                    ack_id: Some(ack_id),
+                    ..
+                } = message
+                {
+                    break (queue, ack_id);
+                }
+            };
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0].cmid.as_deref(), Some(cmid));
+            assert_eq!(queue[0].id, write.row_id);
+            hub.store_ack_sink().complete(ack_id, Ok(accepted));
+            assert_eq!(write.ack.await.unwrap().unwrap(), accepted);
+        }
+        assert_eq!(hub.queue_and_drafts("sender", |_| true).unwrap().0.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_peer_notice_queues_once_for_every_provider() {
         for provider in ["codex", "antigravity"] {
             let hub = hub_with("sender", provider);
             hub.set_status("sender", Status::Busy, None);
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
+            assert!(hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("missing", "peer:op-1", "done".into()));
             let (queue, drafts) = hub.queue_and_drafts("sender", |_| true).unwrap();
             assert_eq!(queue.len(), 1, "{provider}");
             assert!(drafts.is_empty(), "{provider}");

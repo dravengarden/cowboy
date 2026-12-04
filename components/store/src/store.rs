@@ -91,6 +91,7 @@ pub mod session_widgets;
 pub mod subagent_events;
 mod workspace_documents;
 pub use core_security::HandoffPoint;
+pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
 mod provider_action_reads;
@@ -3363,6 +3364,9 @@ impl PostgresStorage {
                WHERE key ~ '^session_fork:sess-[0-9]+$' \
                UNION ALL \
                SELECT (substring(session_id FROM 6))::bigint AS n FROM turn_cache_facts \
+               WHERE session_id ~ '^sess-[0-9]+$' \
+               UNION ALL \
+               SELECT (substring(session_id FROM 6))::bigint AS n FROM session_cache_events \
                WHERE session_id ~ '^sess-[0-9]+$' \
              ) AS ids",
         )

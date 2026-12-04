@@ -584,6 +584,7 @@ fn send_under_dispatch_fence(
     let trace = state
         .observability
         .dispatch_trace(session_id, cmid.map(String::as_str));
+    cache_metrics_api::heartbeat::dispatch(state, session_id, cmid);
     match state.supervisor.send_traced_after_execution_recovery(
         session_id,
         AgentCommand::Prompt(blocks, cmid.cloned(), None),

@@ -3,12 +3,11 @@
 //! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
 //! gets one Cowboy notice when that prompt's own turn ends, so it can end its
 //! turn instead of polling. While the turn runs, a watch also sends at most
-//! [`MAX_REMINDERS`] advisory reminders when the turn waits on the human or
-//! shows no activity; they never end the watch.
+//! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
+//! Machine outages alert the owner; they never end the watch.
 //!
-//! The watch is Controller-process state: a restart loses pending watches, and
-//! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority, as
-//! `calls.inspect` is for managed calls.
+//! A restart recovers saved watches from the Store's small restart record.
+//! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority on a prompt.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +17,22 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::core::PromptProgress;
+use crate::store::agent_api_operations::peer_watches::PeerWatch;
+
+mod advisories;
+mod inline;
+mod pending;
+mod recovery;
+mod registry;
+
+pub use inline::{Wait, reply_handed_off};
+pub use recovery::recover;
+use recovery::{SavedReminder, Terminal};
+use tokio::time::Instant as DeadlineClock;
+
+pub(super) use advisories::machine_offline;
+pub(super) use registry::Registry;
+use registry::{Attention, Observation, WatchState};
 
 const POLL: Duration = Duration::from_secs(2);
 /// A watch older than this stops silently; the sender can still read state.
@@ -40,8 +55,7 @@ const CRASHED_QUEUED_AFTER: Duration = Duration::from_secs(60);
 const MAX_LONG_POLL_MS: u64 = 50_000;
 
 static WATCHES: AtomicUsize = AtomicUsize::new(0);
-/// This Controller process. A replayed receipt from another process no
-/// longer has its watch.
+/// This Controller process. Older receipts consult the persisted watch.
 static GENERATION: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
 /// One admitted watch slot, released when its watch ends or is never started.
@@ -68,6 +82,16 @@ pub fn admit(
     let target = input["session_id"].as_str().unwrap_or_default().to_owned();
     if name != "queue.submit" && name != "sessions.create" {
         return Ok(None);
+    }
+    if let Some(wait) = input
+        .as_object_mut()
+        .and_then(|map| map.remove("wait_ms_before_async"))
+        && (wait.as_u64().is_none() || input["notify"] != true)
+    {
+        return Err(rejected(
+            "invalid_argument",
+            "wait_ms_before_async requires a non-negative integer and notify:true.",
+        ));
     }
     let Some(notify) = input.as_object_mut().and_then(|map| map.remove("notify")) else {
         return Ok(None);
@@ -125,12 +149,13 @@ fn reserve() -> Result<Option<Slot>, Value> {
 
 /// After an accepted `queue.submit`, start watching `prompt` (its queue id)
 /// and name it in the receipt with the next step.
-pub fn after_command(
+pub async fn after_command(
     state: &Arc<AppState>,
     slot: Option<Slot>,
     (sender, name, input): (&str, &str, &Value),
     prompt: &str,
     mut receipt: Value,
+    wait: &mut Wait,
 ) -> Value {
     let Some(target) = input["session_id"].as_str() else {
         return receipt;
@@ -152,17 +177,14 @@ pub fn after_command(
             .hub
             .session_info(sender)
             .and_then(|info| info.meta.owner_user_id);
-        tokio::spawn(watch(
-            Arc::clone(state),
-            slot,
-            Watch {
-                sender: sender.to_owned(),
-                owner,
-                target: target.to_owned(),
-                prompt: prompt.to_owned(),
-                grace: None,
-            },
-        ));
+        let watch = Watch::new(
+            sender.to_owned(),
+            owner,
+            target.to_owned(),
+            prompt.to_owned(),
+            false,
+        );
+        return start_new_watch(state, slot, watch, wait, receipt).await;
     }
     receipt
 }
@@ -171,12 +193,13 @@ pub fn after_command(
 /// when `notify` was admitted. A creation that failed releases the slot; a
 /// created session without a first prompt cannot happen (admission requires
 /// one). The receipt names the watched prompt like a `queue.submit` receipt,
-/// so a replay reports a lost watch the same way.
-pub fn after_create(
+/// so a replay reports its recovery state the same way.
+pub async fn after_create(
     state: &Arc<AppState>,
     slot: Option<Slot>,
     sender: &str,
     mut receipt: Value,
+    wait: &mut Wait,
 ) -> Value {
     let Some(slot) = slot else {
         return receipt;
@@ -205,18 +228,8 @@ pub fn after_create(
         .hub
         .session_info(sender)
         .and_then(|info| info.meta.owner_user_id);
-    tokio::spawn(watch(
-        Arc::clone(state),
-        slot,
-        Watch {
-            sender: sender.to_owned(),
-            owner,
-            target,
-            prompt,
-            grace: Some(Instant::now() + CREATED_PROMPT_GRACE),
-        },
-    ));
-    receipt
+    let watch = Watch::new(sender.to_owned(), owner, target, prompt, true);
+    start_new_watch(state, slot, watch, wait, receipt).await
 }
 
 /// The id the creation path gave the session's first prompt: the execution
@@ -231,26 +244,50 @@ fn initial_prompt_cmid(hub: &crate::core::Hub, session: &str) -> String {
     }
 }
 
-/// A replayed Agent API operation's receipt, or pending when its outcome was
-/// never recorded. A `queue.submit` whose watch belonged to an earlier
-/// Controller process no longer promises a notice.
-pub fn replayed(receipt: Option<Value>, domain_operation: &str) -> Value {
+/// A replayed operation, or pending when its outcome was never recorded.
+pub async fn replayed(
+    store: Option<&Store>,
+    sender: &str,
+    receipt: Option<Value>,
+    domain_operation: &str,
+) -> Result<Value, &'static str> {
     let Some(mut receipt) = receipt else {
-        return json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation});
-    };
-    if receipt["notify"] == true && receipt["watch"].as_str() != Some(GENERATION.as_str()) {
-        receipt["notify"] = json!("lost");
-        receipt["next"] = json!(
-            match (receipt["target"].as_str(), receipt["prompt"].as_str()) {
-                (Some(target), Some(prompt)) => format!(
-                    "Cowboy restarted, so no notice will come. Check with: {}",
-                    wait_command(target, prompt)
-                ),
-                _ => "Cowboy restarted, so no notice will come. Read the session.".to_owned(),
-            }
+        return Ok(
+            json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation}),
         );
+    };
+    let generation = receipt["watch"].as_str();
+    if receipt["notify"] != true || generation == Some(GENERATION.as_str()) {
+        return Ok(receipt);
     }
-    receipt
+    let target = receipt["target"].as_str();
+    let prompt = receipt["prompt"].as_str();
+    let recovering = if let (Some(store), Some(target), Some(prompt), Some(generation)) =
+        (store, target, prompt, generation)
+    {
+        store
+            .peer_watch_exists(sender, target, prompt, generation)
+            .await
+            .map_err(|_| "unavailable")?
+    } else {
+        false
+    };
+    let tracking = if recovering {
+        "restart tracking remains"
+    } else {
+        "no restart tracking remains"
+    };
+    let next = if let (Some(target), Some(prompt)) = (target, prompt) {
+        format!(
+            "Cowboy restarted; {tracking}. Check with: {}",
+            wait_command(target, prompt)
+        )
+    } else {
+        format!("Cowboy restarted; {tracking}. Read the session.")
+    };
+    receipt["notify"] = json!(if recovering { "recovering" } else { "lost" });
+    receipt["next"] = json!(next);
+    Ok(receipt)
 }
 
 /// A blocking wait that works with any installed `cowboy` CLI: each request
@@ -276,13 +313,36 @@ fn next_step(notify: bool, own: bool, wait: &str) -> String {
 }
 
 struct Watch {
-    sender: String,
-    owner: Option<String>,
-    target: String,
-    prompt: String,
-    /// Until then an unobserved prompt is still expected (a created
-    /// session's first prompt); afterwards it counts as withdrawn.
+    record: PeerWatch,
+    /// A never-observed first prompt is still expected during this grace.
     grace: Option<Instant>,
+}
+
+impl Watch {
+    fn new(
+        sender: String,
+        owner: Option<String>,
+        target: String,
+        prompt: String,
+        create: bool,
+    ) -> Self {
+        Self {
+            record: PeerWatch {
+                sender,
+                owner,
+                target,
+                prompt,
+                kind: if create { "create" } else { "submit" }.into(),
+                started_at_ms: chrono::Utc::now().timestamp_millis(),
+                generation: GENERATION.clone(),
+                sender_created_at_ms: None,
+                target_created_at_ms: None,
+                terminal: None,
+                reminders: "[]".into(),
+            },
+            grace: create.then(|| Instant::now() + CREATED_PROMPT_GRACE),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,21 +358,64 @@ enum Outcome {
     Gone,
 }
 
-async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
-    let started = Instant::now();
-    let mut ran = false;
+async fn start_new_watch(
+    state: &Arc<AppState>,
+    slot: Slot,
+    watch: Watch,
+    wait: &mut Wait,
+    mut receipt: Value,
+) -> Value {
+    let deadline = DeadlineClock::now() + MAX_WATCH;
+    let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
+    if let Some(store) = &state.store {
+        recovery::persist(store, &watch.record).await;
+    }
+    let inline = wait.start(&mut receipt);
+    spawn_watch(state, registration, watch, deadline, false, inline);
+    receipt
+}
+
+fn spawn_watch(
+    state: &Arc<AppState>,
+    registration: registry::Registration,
+    watch: Watch,
+    deadline: DeadlineClock,
+    ran: bool,
+    mut inline: Option<inline::Window>,
+) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let terminal =
+            watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
+        registration.hide();
+        recovery::finish_live(&state, &watch.record, &terminal).await;
+    });
+}
+
+async fn watch_prompt(
+    state: &AppState,
+    registration: &registry::Registration,
+    watch: &Watch,
+    deadline: DeadlineClock,
+    mut ran: bool,
+    inline: &mut Option<inline::Window>,
+) -> Terminal {
     // Whether the prompt was ever observed (queued, running or echoed). Only
     // a never-observed first prompt of a created session gets the grace.
     let mut seen = false;
     let mut crashed_since: Option<Instant> = None;
-    let mut reminders = Reminders::default();
-    while started.elapsed() < MAX_WATCH {
-        tokio::time::sleep(POLL).await;
-        if state.hub.status(&watch.sender).is_none() {
-            return;
+    let mut saved: Vec<SavedReminder> =
+        serde_json::from_str(&watch.record.reminders).unwrap_or_default();
+    let mut reminders = Reminders::from_saved(&saved);
+    let mut offline = advisories::Offline::default();
+    while inline::poll(deadline, inline).await {
+        if state.hub.status(&watch.record.sender).is_none() {
+            return Terminal::Discard;
         }
         let now = Instant::now();
-        let progress = state.hub.prompt_progress(&watch.target, &watch.prompt);
+        let progress = state
+            .hub
+            .prompt_progress(&watch.record.target, &watch.record.prompt);
         seen |= matches!(
             progress,
             PromptProgress::Queued | PromptProgress::Running | PromptProgress::Finished { .. }
@@ -323,7 +426,8 @@ async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
         {
             continue;
         }
-        let status = state.hub.status(&watch.target);
+        let machine_offline = offline.observe(state, &watch.record, now).await;
+        let status = state.hub.status(&watch.record.target);
         // A session that crashed (for example a failed workspace preparation)
         // keeps its prompt queued for manual recovery: report it once the
         // crash has lasted, instead of holding the watch for a day.
@@ -337,33 +441,159 @@ async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
         };
         match outcome {
             Ok(outcome) => {
-                reminders.withdraw_all(&state.hub, &watch.sender);
-                return notify(&state, &watch, &outcome);
+                reminders.withdraw_all(&state.hub, &watch.record.sender);
+                let (terminal, result) = completion(state, watch, &outcome).await;
+                registration.hide();
+                return match (inline.take(), result) {
+                    (Some(window), Some(result)) => {
+                        window
+                            .finish(
+                                inline::Delivery {
+                                    hub: &state.hub,
+                                    store: state.store.as_ref(),
+                                    registry: &state.peer_watches,
+                                    shutdown: &state.shutdown,
+                                },
+                                watch,
+                                terminal,
+                                result,
+                            )
+                            .await
+                    }
+                    _ => terminal,
+                };
             }
             Err(now_ran) => ran = now_ran,
         }
-        let observed = (progress == PromptProgress::Running)
-            .then(|| state.hub.session_info(&watch.target))
-            .flatten()
-            .map(|info| {
-                let (approvals, questions) = state
-                    .hub
-                    .pending_attention_ids(&watch.target)
-                    .unwrap_or_default();
-                let idle = state
-                    .hub
-                    .session_last_activity(&watch.target)
-                    .map_or(Duration::ZERO, |at| at.elapsed());
-                Observed::of(&info.meta, approvals, questions, idle)
-            })
-            .unwrap_or_default();
-        reminders.withdraw_resolved(&state.hub, &watch.sender, &observed);
-        if let Some((reminder, ids)) = reminders.next(&observed, now) {
-            let cmid = remind(&state, &watch, reminders.sent, reminder);
-            reminders.track(reminder, ids, cmid);
+        let mut observed = observe_executor(state, &watch.record.target);
+        if machine_offline || progress != PromptProgress::Running {
+            observed.idle = None;
+        }
+        cache_metrics_api::heartbeat::peer_progress(state, &watch.record, &progress);
+        reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
+        let last_reminder = match reminders.next(&observed, now) {
+            Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
+                let mut notified = false;
+                if watch.record.owner.is_some() {
+                    for id in ids {
+                        if advisories::request(state, &watch.record, &id).await {
+                            notified = true;
+                        } else {
+                            reminders.reminded.remove(&id);
+                        }
+                    }
+                }
+                notified.then_some(kind)
+            }
+            Some((kind @ Reminder::Idle, ids)) => {
+                if let Some(window) = inline.as_mut() {
+                    if let Some(title) = deliverable_title(&state.hub, &watch.record) {
+                        window.remind(reminder_text(
+                            &watch.record.target,
+                            &title,
+                            &watch.record.prompt,
+                            kind,
+                        ));
+                    }
+                    continue;
+                }
+                match send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await {
+                    Ok(reminder) => reminder,
+                    Err(()) => return Terminal::Discard,
+                }
+            }
+            None => None,
+        };
+        let attention = if machine_offline {
+            Some(Attention::Offline)
+        } else if !observed.approvals.is_empty() {
+            Some(Attention::Approval)
+        } else if !observed.questions.is_empty() {
+            Some(Attention::Question)
+        } else {
+            None
+        };
+        registration.observe(
+            Observation {
+                state: if ran {
+                    WatchState::Running
+                } else {
+                    WatchState::Queued
+                },
+                attention,
+            },
+            last_reminder,
+        );
+    }
+    reminders.withdraw_all(&state.hub, &watch.record.sender);
+    Terminal::Discard
+}
+
+fn observe_executor(state: &AppState, target: &str) -> Observed {
+    state
+        .hub
+        .session_info(target)
+        .map(|info| {
+            let (approvals, questions) =
+                state.hub.pending_attention_ids(target).unwrap_or_default();
+            let idle = state
+                .hub
+                .session_last_activity(target)
+                .map_or(Duration::ZERO, |at| at.elapsed());
+            Observed::of(&info.meta, approvals, questions, idle)
+        })
+        .unwrap_or_default()
+}
+
+async fn send_advisory(
+    state: &AppState,
+    watch: &Watch,
+    reminders: &mut Reminders,
+    saved: &mut Vec<SavedReminder>,
+    kind: Reminder,
+    ids: Vec<String>,
+) -> Result<Option<Reminder>, ()> {
+    let Some(title) = deliverable_title(&state.hub, &watch.record) else {
+        return Ok(None);
+    };
+    let key = format!(
+        "{}:{}:r{}",
+        watch.record.target, watch.record.prompt, reminders.sent
+    );
+    let text = reminder_text(&watch.record.target, &title, &watch.record.prompt, kind);
+    let entry = SavedReminder::new(&key, kind, ids);
+    let cmid = entry.cmid.clone();
+    let ids = entry.ids.clone();
+    saved.push(entry);
+    if !recovery::save_reminders(state, &watch.record, saved).await {
+        return Ok(None);
+    }
+    if let Some(store) = &state.store {
+        match recovery::same_recovered_sessions(store, &state.hub, &watch.record).await {
+            Ok(true) => {}
+            Ok(false) => return Err(()),
+            Err(error) => {
+                tracing::warn!(sender = %watch.record.sender, %error, "peer reminder identity check unavailable");
+                return Ok(None);
+            }
         }
     }
-    reminders.withdraw_all(&state.hub, &watch.sender);
+    // Ownership may have changed while the durable write was pending.
+    if deliverable_title(&state.hub, &watch.record).is_none() {
+        return Ok(None);
+    }
+    cache_metrics_api::heartbeat::reminder(state, &watch.record, &cmid);
+    let admitted = state
+        .hub
+        .submit_peer_notice(&watch.record.sender, &key, text);
+    reminders.track(kind, ids, Some(cmid));
+    Ok(admitted.then_some(kind))
+}
+
+async fn poll_before(deadline: DeadlineClock) -> bool {
+    let wake = (DeadlineClock::now() + POLL).min(deadline);
+    tokio::time::sleep_until(wake).await;
+    DeadlineClock::now() < deadline
 }
 
 /// What one observation of a running watched turn shows. Not running is the
@@ -398,7 +628,8 @@ impl Observed {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Reminder {
     Approval,
     Question,
@@ -423,6 +654,22 @@ struct Reminders {
 }
 
 impl Reminders {
+    fn from_saved(saved: &[SavedReminder]) -> Self {
+        Self {
+            sent: saved
+                .iter()
+                .filter_map(SavedReminder::index)
+                .max()
+                .unwrap_or(0),
+            reminded: saved
+                .iter()
+                .flat_map(|entry| entry.ids.iter().cloned())
+                .collect(),
+            idle_sent: saved.iter().any(|entry| entry.kind == Reminder::Idle),
+            ..Self::default()
+        }
+    }
+
     fn next(&mut self, seen: &Observed, now: Instant) -> Option<(Reminder, Vec<String>)> {
         let pending: std::collections::HashSet<&String> =
             seen.approvals.iter().chain(&seen.questions).collect();
@@ -431,9 +678,6 @@ impl Reminders {
             self.first_seen.entry((*id).clone()).or_insert(now);
         }
         self.unheld_since = seen.idle.map(|_| self.unheld_since.unwrap_or(now));
-        if self.sent >= MAX_REMINDERS {
-            return None;
-        }
         let due = |ids: &[String], this: &Self| -> Vec<String> {
             ids.iter()
                 .filter(|id| !this.reminded.contains(*id))
@@ -456,7 +700,10 @@ impl Reminders {
                 // Idle counts only the current unheld stretch.
                 let unheld = self.unheld_since.map(|at| now.duration_since(at));
                 let idle = seen.idle.zip(unheld).map(|(idle, unheld)| idle.min(unheld));
-                if self.idle_sent || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER) {
+                if self.sent >= MAX_REMINDERS
+                    || self.idle_sent
+                    || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER)
+                {
                     return None;
                 }
                 self.idle_sent = true;
@@ -464,7 +711,7 @@ impl Reminders {
             }
         };
         self.reminded.extend(ids.iter().cloned());
-        self.sent += 1;
+        self.sent += usize::from(reminder == Reminder::Idle);
         Some((reminder, ids))
     }
 
@@ -495,17 +742,6 @@ impl Reminders {
             hub.remove_queued_by_cmid(sender, &cmid);
         }
     }
-}
-
-/// Queue one advisory reminder into the sender, with the same ownership
-/// rechecks as the final notice. Its id is distinct from the final notice's.
-/// Returns the queued prompt's id, or `None` when it was not delivered.
-fn remind(state: &AppState, watch: &Watch, index: usize, reminder: Reminder) -> Option<String> {
-    let title = deliverable_title(state, watch)?;
-    let text = reminder_text(&watch.target, &title, &watch.prompt, reminder);
-    let key = format!("{}:{}:r{index}", watch.target, watch.prompt);
-    state.hub.submit_peer_notice(&watch.sender, &key, text);
-    Some(format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX))
 }
 
 fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {
@@ -559,42 +795,67 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
     }
 }
 
-/// Deliver once, rechecking that the sender still exists under the owner
-/// that asked and that the target still belongs to that owner.
-fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) {
-    let Some(title) = deliverable_title(state, watch) else {
-        return;
+/// Capture the outcome before retrying notice delivery.
+async fn completion(
+    state: &AppState,
+    watch: &Watch,
+    outcome: &Outcome,
+) -> (Terminal, Option<Value>) {
+    let Some(title) = deliverable_title(&state.hub, &watch.record) else {
+        return (Terminal::Discard, None);
     };
     let reply = match outcome {
         Outcome::Finished { echo_seq, .. } => state
             .hub
-            .managed_turn(&watch.target, *echo_seq)
+            .managed_turn(&watch.record.target, *echo_seq)
             .map(|turn| tail(&turn.final_text)),
         _ => None,
     };
-    let text = notice_text(
-        &watch.target,
+    let mut text = notice_text(
+        &watch.record.target,
         &title,
-        &watch.prompt,
+        &watch.record.prompt,
         outcome,
         reply.as_deref(),
     );
-    let key = format!("{}:{}", watch.target, watch.prompt);
-    state.hub.submit_peer_notice(&watch.sender, &key, text);
+    let pending_work = if matches!(outcome, Outcome::Finished { .. }) {
+        pending::line(state, &watch.record.target).await
+    } else {
+        None
+    };
+    if let Some(line) = &pending_work {
+        text.push('\n');
+        text.push_str(line);
+    }
+    let key = format!("{}:{}", watch.record.target, watch.record.prompt);
+    let (code, reason) = match outcome {
+        Outcome::Finished { stop_reason, .. } => ("finished", Some(stop_reason.as_str())),
+        Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
+        Outcome::Ended => ("ended", None),
+        Outcome::Withdrawn => ("withdrawn", None),
+        Outcome::Gone => ("gone", None),
+    };
+    let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&watch.record.target));
+    (
+        Terminal::Notice { key, text },
+        Some(json!({
+            "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
+        })),
+    )
 }
 
 /// The target's title for a notice, or `None` when the notice must not be
 /// delivered: the sender is gone, closing or no longer owned by the owner that
 /// asked, or the target now belongs to another owner.
-fn deliverable_title(state: &AppState, watch: &Watch) -> Option<String> {
-    let sender = state.hub.session_info(&watch.sender)?;
-    if sender.meta.closing || sender.meta.owner_user_id != watch.owner {
+fn deliverable_title(hub: &Hub, record: &PeerWatch) -> Option<String> {
+    let sender = hub.session_info(&record.sender)?;
+    if sender.meta.closing || sender.meta.owner_user_id != record.owner {
         return None;
     }
-    let target = state.hub.session_info(&watch.target);
+    let target = hub.session_info(&record.target);
     if target
         .as_ref()
-        .is_some_and(|info| info.meta.owner_user_id != watch.owner)
+        .is_some_and(|info| info.meta.owner_user_id != record.owner)
     {
         return None;
     }
@@ -605,6 +866,12 @@ fn deliverable_title(state: &AppState, watch: &Watch) -> Option<String> {
     )
 }
 
+fn read_hint(target: &str) -> String {
+    format!(
+        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
+}
+
 fn notice_text(
     target: &str,
     title: &str,
@@ -612,9 +879,7 @@ fn notice_text(
     outcome: &Outcome,
     reply: Option<&str>,
 ) -> String {
-    let read = format!(
-        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
-    );
+    let read = read_hint(target);
     match outcome {
         Outcome::Finished { stop_reason, .. } => {
             let excerpt = reply
@@ -668,7 +933,9 @@ fn tail(text: &str) -> String {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+    Router::new()
+        .route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+        .route("/api/sessions/{id}/watches", get(registry::read))
 }
 
 #[derive(serde::Deserialize)]
@@ -718,7 +985,7 @@ async fn progress(
 mod tests {
     use super::*;
 
-    fn hub() -> crate::core::Hub {
+    pub(super) fn hub() -> crate::core::Hub {
         let hub = crate::core::Hub::new();
         for (id, provider) in [("me", "codex"), ("peer", "codex"), ("agy", "antigravity")] {
             hub.create_local_session(
@@ -731,6 +998,24 @@ mod tests {
             );
         }
         hub
+    }
+
+    #[test]
+    fn peer_watch_wait_requires_notify_and_an_integer() {
+        let hub = hub();
+        for name in ["queue.submit", "sessions.create"] {
+            for mut input in [
+                json!({"wait_ms_before_async":20}),
+                json!({"notify":false,"wait_ms_before_async":20}),
+                json!({"notify":true,"wait_ms_before_async":-1}),
+                json!({"notify":true,"wait_ms_before_async":"20"}),
+            ] {
+                assert_eq!(
+                    admit(&hub, name, &mut input, "me").err().unwrap()["error"],
+                    "invalid_argument"
+                );
+            }
+        }
     }
 
     #[test]
@@ -842,6 +1127,25 @@ mod tests {
         list.iter().map(|id| (*id).to_owned()).collect()
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn peer_watch_does_not_poll_at_or_after_its_deadline() {
+        assert!(poll_before(DeadlineClock::now() + POLL * 2).await);
+        assert!(!poll_before(DeadlineClock::now() + POLL / 2).await);
+    }
+
+    #[test]
+    fn peer_watch_resume_preserves_spent_reminders_but_drops_stale_queue_tracking() {
+        let saved = vec![
+            SavedReminder::new("peer:brief:r1", Reminder::Idle, vec![]),
+            SavedReminder::new("peer:brief:r2", Reminder::Approval, ids(&["p1"])),
+        ];
+        let reminders = Reminders::from_saved(&saved);
+        assert_eq!(reminders.sent, 2);
+        assert!(reminders.idle_sent);
+        assert!(reminders.reminded.contains("p1"));
+        assert!(reminders.outstanding.is_empty());
+    }
+
     #[test]
     fn each_request_is_reminded_once_from_when_it_appeared() {
         let start = Instant::now();
@@ -883,9 +1187,12 @@ mod tests {
             r.next(&question, at(920)),
             Some((Reminder::Question, ids(&["q1"])))
         );
-        assert_eq!(r.sent, MAX_REMINDERS);
+        assert_eq!(r.sent, 0);
         assert_eq!(r.next(&approval(&["p3"]), at(1000)), None);
-        assert_eq!(r.next(&approval(&["p3"]), at(1200)), None, "at most three");
+        assert_eq!(
+            r.next(&approval(&["p3"]), at(1200)),
+            Some((Reminder::Approval, ids(&["p3"])))
+        );
     }
 
     #[test]
@@ -984,35 +1291,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_create_receipt_from_another_process_reports_the_lost_watch() {
-        let old = replayed(
-            Some(json!({"status":"accepted","notify":true,"watch":"old",
-                "target":"sess-9","prompt":"execution-initial:sess-9",
-                "result":{"session_id":"sess-9"}})),
-            "op",
+    #[tokio::test]
+    async fn an_old_receipt_recovers_only_while_its_scoped_watch_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut record = Watch::new(
+            "me".into(),
+            Some("owner".into()),
+            "sess-9".into(),
+            "execution-initial:sess-9".into(),
+            true,
+        )
+        .record;
+        record.generation = "old".into();
+        let receipt = json!({"status":"accepted","notify":true,"watch":"old",
+            "target":record.target,"prompt":record.prompt,"result":{"session_id":"sess-9"}});
+        for id in [&record.sender, &record.target] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
+        store.insert_peer_watch(&record).await.unwrap();
+        let recovering = replayed(Some(&store), "me", Some(receipt.clone()), "op")
+            .await
+            .unwrap();
+        assert_eq!(recovering["notify"], "recovering");
+        assert_eq!(
+            recovering["next"],
+            format!(
+                "Cowboy restarted; restart tracking remains. Check with: {}",
+                wait_command(&record.target, &record.prompt)
+            )
         );
-        assert_eq!(old["notify"], "lost");
+        let other = replayed(Some(&store), "other", Some(receipt.clone()), "op")
+            .await
+            .unwrap();
+        assert_eq!(other["notify"], "lost");
+        store.delete_peer_watch(&record).await.unwrap();
+        let retired = replayed(Some(&store), "me", Some(receipt), "op")
+            .await
+            .unwrap();
+        assert_eq!(retired["notify"], "lost");
         assert!(
-            old["next"]
+            retired["next"]
                 .as_str()
                 .unwrap()
                 .contains("prompts/execution-initial:sess-9")
         );
     }
 
-    #[test]
-    fn a_replay_from_another_process_admits_the_watch_is_lost() {
+    #[tokio::test]
+    async fn a_current_or_pending_receipt_needs_no_watch_lookup() {
         let current = json!({"status":"accepted","notify":true,"watch":*GENERATION});
-        assert_eq!(replayed(Some(current.clone()), "d"), current);
-        assert_eq!(replayed(None, "d")["status"], "pending");
-        let old = replayed(
-            Some(json!({"status":"accepted","notify":true,"watch":"old",
-            "target":"sess-2","prompt":"op-1"})),
-            "d",
+        assert_eq!(
+            replayed(None, "me", Some(current.clone()), "d")
+                .await
+                .unwrap(),
+            current
         );
-        assert_eq!(old["notify"], "lost");
-        assert!(old["next"].as_str().unwrap().contains("prompts/op-1"));
+        assert_eq!(
+            replayed(None, "me", None, "d").await.unwrap()["status"],
+            "pending"
+        );
     }
 
     #[test]

@@ -41,6 +41,12 @@ snapshot; delivery to the client failed:
 - One idempotent transcript anchor per accepted Call.
 - "Needs you" only for a currently actionable human request.
 
+Desktop and Mobile Tasks also list active [session completion watches](agent-api.md#session-completion-notices)
+under the session that delegated the work. Each row names the destination,
+shows whether Cowboy is watching its brief or a later message, and opens the
+destination. Pending executor approvals and questions appear under Needs you.
+Rows leave the pane when their watches end.
+
 | Phase | Content | Components | State |
 |---|---|---|---|
 | 1 | Terminal-state reconciliation, compact rows + inspector, unified list and bar, Call anchors, approval binding, diagnostics | Web + Controller (one new durable table); no Machine release | **implemented** |

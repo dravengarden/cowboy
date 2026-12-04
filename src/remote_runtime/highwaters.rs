@@ -166,6 +166,7 @@ fn project_admitted_worker_event(
         if let Some((machine, telemetry)) = shared.telemetry.lock().as_ref() {
             telemetry.record_runtime_spans(machine, session_id, diagnostics);
         }
+        super::cache_events::observe(&shared.hub, session_id, worker_epoch, event);
         let auto_permission = snapshot::codex_full_access_permission(shared, session_id, event);
         let is_config_options = matches!(event, RuntimeEvent::ConfigOptions { .. });
         resolve_steering_update(shared, session_id, event);

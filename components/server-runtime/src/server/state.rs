@@ -39,6 +39,7 @@ pub struct AppState {
     pub telemetry_writer_admission:
         Option<Arc<crate::telemetry_plugin::writer_admission::WriterAdmission>>,
     pub plugin_lifecycle_fences: PluginLifecycleFences,
+    pub(super) peer_watches: peer_notices::Registry,
     pub session_create_replays: Arc<session_create_replay::Replays>,
     pub desired_machine_components: Arc<crate::machine_convergence::DesiredComponentSource>,
     pub component_convergence: Arc<crate::machine_convergence::ConvergenceState>,
@@ -264,6 +265,7 @@ impl AppState {
             telemetry_binding_fence: i.telemetry_binding_fence,
             telemetry_writer_admission: i.telemetry_writer_admission,
             plugin_lifecycle_fences: i.plugin_lifecycle_fences,
+            peer_watches: Default::default(),
             session_create_replays: Arc::default(),
             desired_machine_components: i.desired_machine_components,
             component_convergence: i.component_convergence,

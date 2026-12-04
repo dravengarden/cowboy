@@ -450,6 +450,13 @@ pub(crate) fn resolve_fanout_delivery<'a>(
             }
             return FanoutDelivery::Shared(frame);
         }
+        Outbound::PeerWatchesUpdated { session_id } => {
+            return if session_is_visible(hub, principal, session_id) {
+                FanoutDelivery::Shared(frame)
+            } else {
+                FanoutDelivery::Skip
+            };
+        }
         Outbound::SessionRemoved { session_id } => {
             let visible = frame.session_owner().map_or_else(
                 || principal.sees_every_session(),

@@ -13,7 +13,7 @@ import { requestDesktopWorkView } from "../desktop/review/desktopWorkView";
 import { callConversationId } from "../managedCalls";
 import { useSubagentTranscript } from "../SubagentTranscript";
 import { taskToneColor } from "../SubagentCard";
-import { taskTone } from "../TaskRow";
+import { TaskStatusSlot, taskTone } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
 import { countSwarmMembers, useSwarm } from "../useSwarm";
 import { countWorkflows, useWorkflows } from "../useWorkflows";
@@ -76,8 +76,10 @@ function DesktopTasksCompactStrip({
         const isSelected = !showRoster && selectedKey === task.key;
         const tone = taskTone(task.group);
         return (
-          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
-            <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />
+          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: task.watch ? theme.shape.borderRadius : 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
+            {task.watch && task.group === "active"
+              ? <TaskStatusSlot task={task} desktop />
+              : <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />}
             <Typography variant="caption" noWrap sx={{ fontWeight: "inherit", fontSize: "inherit" }}>{taskPillLabel(task)}</Typography>
           </ButtonBase>
         );
@@ -93,6 +95,30 @@ function focusedRosterTask(
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const optionKey = activeEl?.closest<HTMLElement>("[data-desktop-region='tasks.roster'] [data-task-option]")?.dataset["taskOption"];
   return (optionKey ? byKey.get(optionKey) : undefined) ?? fallback;
+}
+
+function stepRoster({
+  root, tasks, current, delta, choose, showRoster,
+}: {
+  root: HTMLElement | null;
+  tasks: readonly TaskSummary[];
+  current: TaskSummary | null;
+  delta: number;
+  choose: (key: string) => void;
+  showRoster: () => void;
+}): void {
+  if (tasks.length === 0) return;
+  const index = tasks.findIndex((task) => task.key === current?.key);
+  const next = tasks[index === -1 ? 0 : (index + delta + tasks.length) % tasks.length];
+  if (!next) return;
+  const focus = (): void => root?.querySelector<HTMLElement>(`[data-task-option="${CSS.escape(next.key)}"]`)?.focus();
+  if (next.watch) {
+    showRoster();
+    requestAnimationFrame(focus);
+  } else {
+    choose(next.key);
+    if (current?.watch) focus();
+  }
 }
 
 function DesktopTasksPanes({
@@ -149,7 +175,7 @@ function DesktopTasksPanes({
   return (
     <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden" }}>
       {showRosterPane && (
-        <Box data-desktop-region="tasks.roster" data-desktop-focus-default={!showReaderPane ? "true" : undefined} tabIndex={-1} sx={{ ...(wide ? { width: 236, flexShrink: 0, borderRight: 1, borderColor: "divider" } : { flex: 1 }), minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
+        <Box data-desktop-region="tasks.roster" data-desktop-focus-default={!showReaderPane ? "true" : undefined} tabIndex={-1} sx={{ ...(wide && showReaderPane ? { width: 236, flexShrink: 0, borderRight: 1, borderColor: "divider" } : { flex: 1 }), minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
           <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto", ...desktopScrollbarSx }}>
             <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selected?.key ?? null} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} now={now} />
             <Box sx={{ flex: 1 }} />
@@ -227,7 +253,7 @@ export function DesktopTasksView({
   const hasConversation = Boolean(selected && (selected.source === "call" || (selected.source === "subagent" && subagentTranscript.observed)));
   const wide = paneWidth >= SPLIT_MIN_WIDTH_PX;
   const showRosterPane = wide || ctrl.compactShowRoster || !selected;
-  const showReaderPane = wide || (!ctrl.compactShowRoster && Boolean(selected));
+  const showReaderPane = (wide && (selected !== null || visibleTasks.length === 0)) || (!ctrl.compactShowRoster && Boolean(selected));
   const fallbackMode: TaskReaderContentMode = selected ? defaultReaderMode(selected, subagentTranscript.observed) : "result";
   const effectiveMode: TaskReaderViewMode = ctrl.readerMode && selected && ctrl.readerMode.key === selected.key ? ctrl.readerMode.mode : fallbackMode;
 
@@ -267,17 +293,20 @@ export function DesktopTasksView({
   }, [sessionId]);
   const handleAnswerApproval = useCallback((task: TaskSummary): void => { focusTaskApprovalSurface(sessionId, task); }, [sessionId]);
   const chooseAndFocus = useCallback((key: string): void => {
+    const watch = background.byKey.get(key)?.watch;
+    if (watch) {
+      requestDesktopWorkView("conversation");
+      handleOpenChildSession(watch.target);
+      return;
+    }
     setStopTrigger(null);
     const wasCompactRoster = !wide && ctrl.compactShowRoster;
     ctrl.chooseTask(key);
     if (wasCompactRoster) requestAnimationFrame(() => workspace.focusRegion("tasks.reader"));
-  }, [ctrl, wide, workspace]);
-  const stepAndFocus = useCallback((delta: number): void => {
-    setStopTrigger(null);
-    const wasCompactRoster = !wide && ctrl.compactShowRoster;
-    ctrl.stepTask(delta);
-    if (wasCompactRoster) requestAnimationFrame(() => workspace.focusRegion("tasks.reader"));
-  }, [ctrl, wide, workspace]);
+  }, [background.byKey, ctrl, handleOpenChildSession, wide, workspace]);
+  const stepAndFocus = (delta: number): void => {
+    stepRoster({ root: rootRef.current, tasks: visibleTasks, current: focusedRosterTask(background.byKey, selected), delta, choose: chooseAndFocus, showRoster: () => ctrl.setCompactShowRoster(true) });
+  };
 
   const liveOwnerRef = useRef({ active, sessionId, key: selected?.key ?? null });
   liveOwnerRef.current = { active, sessionId, key: selected?.key ?? null };
@@ -325,7 +354,10 @@ export function DesktopTasksView({
     toggleInfo: (task): void => openModeForTask(task, "info"),
     toggleTranscript: (task): void => openModeForTask(task, "transcript"),
     quote: handleQuoteTask,
-    openChild: (task): void => { if (task.source === "call" && task.call) handleOpenChildSession(callConversationId(task.call)); },
+    openChild: (task): void => {
+      if (task.watch) chooseAndFocus(task.key);
+      else if (task.call) handleOpenChildSession(callConversationId(task.call));
+    },
     locate: handleLocateTask,
     stop: (task): void => { if (!task.canStop) return; if (task.key !== selected?.key) ctrl.chooseTask(task.key); revealReader(); setStopTrigger((prev) => ({ key: task.key, nonce: (prev?.nonce ?? 0) + 1 })); },
     escape: (): void => { if (effectiveMode === "info") restoreFromInfo(); else if (ctrl.hideEnded) ctrl.setHideEnded(false); },
@@ -389,7 +421,7 @@ function DesktopTasksSectionBody(props: {
   }
   return (
     <>
-      {!props.wide && props.background.tasks.length > 0 && (
+      {!props.wide && props.selected !== null && (
         <DesktopTasksCompactStrip
           totalCount={props.background.tasks.length}
           visibleTasks={props.visibleTasks}

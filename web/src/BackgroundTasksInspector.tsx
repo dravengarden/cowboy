@@ -93,7 +93,8 @@ function StandaloneDesktopTasksDialog({ sessionId, background, onLocate, onOpenT
   const inspectorRef = useRef<HTMLDivElement>(null);
   const forest = useMemo(() => buildTaskForest(background.tasks), [background.tasks]);
   const ordered = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }).map((row) => row.task), [forest, collapsedKeys, hideEnded]);
-  const selectedKey = state.key && background.byKey.has(state.key) ? state.key : ordered[0]?.key ?? null;
+  const preferred = state.key ? background.byKey.get(state.key) : undefined;
+  const selectedKey = preferred && !preferred.watch ? preferred.key : ordered.find((task) => !task.watch)?.key ?? null;
   const selected = selectedKey ? background.byKey.get(selectedKey) ?? null : null;
 
   useEffect(() => {
@@ -120,23 +121,33 @@ function StandaloneDesktopTasksDialog({ sessionId, background, onLocate, onOpenT
     if (returnFocus?.isConnected) requestAnimationFrame(() => returnFocus.focus({ preventScroll: true }));
   }, []);
   const select = useCallback((key: string): void => {
-    selectBackgroundTask(key);
     const picked = background.byKey.get(key);
+    if (picked?.watch) {
+      closeBackgroundTasks();
+      setActiveSessionId(picked.watch.target);
+      return;
+    }
+    selectBackgroundTask(key);
     if (picked?.attention === "failed_unseen") acknowledgeTask(sessionId, picked);
   }, [background.byKey, sessionId]);
   const step = useCallback((delta: number): void => {
     if (ordered.length === 0) return;
-    const index = selected ? ordered.findIndex((item) => item.key === selected.key) : -1;
+    const key = document.activeElement?.closest<HTMLElement>("[data-task-option]")?.dataset["taskOption"] ?? selected?.key;
+    const index = ordered.findIndex((item) => item.key === key);
     const next = ordered[(index === -1 ? 0 : index + delta + ordered.length) % ordered.length];
-    if (next) select(next.key);
+    if (!next) return;
+    if (!next.watch) select(next.key);
+    if (next.watch || (next.key === selected?.key && key !== selected.key)) {
+      inspectorRef.current?.querySelector<HTMLElement>(`[data-task-option="${CSS.escape(next.key)}"]`)?.focus();
+    }
   }, [ordered, select, selected]);
   const locate = useCallback((key: string): void => { close(); requestAnimationFrame(() => onLocate?.(key)); }, [close, onLocate]);
-  const answerApproval = useCallback((): void => {
-    const target = selected;
+  const answerApproval = useCallback((key: string | undefined): void => {
+    const target = key ? background.byKey.get(key) : undefined;
     close();
     if (!target) return;
     requestAnimationFrame(() => { focusTaskApprovalSurface(sessionId, target); });
-  }, [close, selected, sessionId]);
+  }, [background.byKey, close, sessionId]);
   const handleQuote = useCallback((): void => {
     if (!selected) return;
     const rev = inspectorState().revision;
@@ -148,13 +159,26 @@ function StandaloneDesktopTasksDialog({ sessionId, background, onLocate, onOpenT
   }, [close, selected, sessionId]);
 
   const keyContextRef = useRef<BackgroundTasksKeyContext>({ ownNode: null, selected: null, step: () => undefined, openConversation: () => undefined, locate: () => undefined, answerApproval: () => undefined, close: () => undefined });
-  keyContextRef.current = { ownNode: inspectorRef.current, selected, step, openConversation: () => { if (selected?.call) setActiveSessionId(callConversationId(selected.call)); }, locate, answerApproval, close };
+  keyContextRef.current = {
+    ownNode: inspectorRef.current,
+    selected,
+    rosterTask: (key) => background.byKey.get(key) ?? null,
+    step,
+    openConversation: (key): void => {
+      const task = background.byKey.get(key);
+      if (task?.watch) select(key);
+      else if (task?.call) setActiveSessionId(callConversationId(task.call));
+    },
+    locate,
+    answerApproval,
+    close,
+  };
   useBackgroundTasksKeyboard({ enabled: open, selectedKey, inspectorRef, contextRef: keyContextRef });
 
   if (!open) return null;
   return createPortal(
     <Dialog open onClose={(event, reason): void => { if (!isImeBlockedEscape(event, reason)) close(); }} maxWidth={false} fullWidth disableScrollLock aria-labelledby="background-tasks-title" slots={{ transition: InstantModalTransition }} slotProps={desktopDialogSlotProps({ paperSx: { width: "calc(100vw - 24px)", maxWidth: "none", height: "calc(100dvh - 24px)", maxHeight: "none", m: 1.5, overflow: "hidden" } })}>
-      <StandaloneDesktopTasksContent sessionId={sessionId} background={background} ordered={ordered} selected={selected} selectedKey={selectedKey} hideEnded={hideEnded} collapsedKeys={collapsedKeys} inspectorRef={inspectorRef} onToggleHideEnded={(): void => setHideEnded((value) => !value)} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={select} onLocate={locate} onAnswerApproval={answerApproval} onQuoteRequest={handleQuote} onOpenTool={onOpenTool} onClose={close} />
+      <StandaloneDesktopTasksContent sessionId={sessionId} background={background} ordered={ordered} selected={selected} selectedKey={selectedKey} hideEnded={hideEnded} collapsedKeys={collapsedKeys} inspectorRef={inspectorRef} onToggleHideEnded={(): void => setHideEnded((value) => !value)} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={select} onLocate={locate} onAnswerApproval={(): void => answerApproval(selected?.key)} onQuoteRequest={handleQuote} onOpenTool={onOpenTool} onClose={close} />
     </Dialog>,
     document.body,
   );

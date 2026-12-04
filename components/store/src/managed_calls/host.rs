@@ -50,6 +50,7 @@ pub use live_grant::LiveGrant;
 
 struct Connection {
     id: u64,
+    protocol: u16,
     events: mpsc::UnboundedSender<MachineEvent>,
     lifetime: Arc<live_grant::Lifetime>,
 }
@@ -152,9 +153,18 @@ impl CallHost {
     }
 
     pub fn attach(self: &Arc<Self>, events: mpsc::UnboundedSender<MachineEvent>) -> Uplink {
+        self.attach_with_protocol(events, 0)
+    }
+
+    pub fn attach_with_protocol(
+        self: &Arc<Self>,
+        events: mpsc::UnboundedSender<MachineEvent>,
+        protocol: u16,
+    ) -> Uplink {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         *self.uplink.lock() = Some(Connection {
             id,
+            protocol,
             events,
             lifetime: Arc::new(live_grant::Lifetime::default()),
         });
@@ -295,6 +305,11 @@ impl CallHost {
             let Some(connection) = uplink.as_ref() else {
                 return refusal("gateway_unavailable", "not_submitted");
             };
+            if action.peer_reply_budget_ms().is_some()
+                && connection.protocol < super::protocol::PEER_WAIT_PROTOCOL_VERSION
+            {
+                return refusal("unsupported_capability", "not_submitted");
+            }
             self.pending.lock().insert(request_id.clone(), sender);
             if connection
                 .events
@@ -346,6 +361,50 @@ mod tests {
             .create(&root)
             .unwrap();
         root
+    }
+
+    #[tokio::test]
+    async fn peer_wait_is_forwarded_only_on_a_negotiated_uplink() {
+        let root = state();
+        let host = CallHost::new(&root).unwrap();
+        let grant = Grant {
+            grant_id: "grant-1".into(),
+            parent_session_id: "parent-1".into(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        host.install(&grant).unwrap();
+        let context = host.context_path("parent-1").unwrap();
+        let action = json!({
+            "kind":"agent_invoke", "action":"control.apply", "operation":"op",
+            "arguments":{"name":"queue.submit","input":{"notify":true,"wait_ms_before_async":60_000}},
+            "peer_wait_ms":60_000,
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let old =
+            host.attach_with_protocol(tx, super::super::protocol::PEER_WAIT_PROTOCOL_VERSION - 1);
+        let refused = request(&context, action.clone()).await;
+        assert_eq!(refused["error"]["code"], "unsupported_capability");
+        assert_eq!(refused["error"]["admission"], "not_submitted");
+        assert!(rx.try_recv().is_err());
+        drop(old);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let new = host.attach_with_protocol(tx, super::super::protocol::PEER_WAIT_PROTOCOL_VERSION);
+        let waiting = tokio::spawn(async move { request(&context, action).await });
+        let Some(MachineEvent::ManagedCall {
+            request_id, action, ..
+        }) = rx.recv().await
+        else {
+            panic!("expected the negotiated managed call");
+        };
+        assert_eq!(action.peer_reply_budget_ms(), Some(75_000));
+        host.reply(&request_id, json!({"schema":1,"state":"ok"}));
+        assert_eq!(waiting.await.unwrap()["state"], "ok");
+        drop(new);
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

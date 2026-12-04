@@ -43,6 +43,7 @@ struct GrantEntry {
     retry_after: Option<Instant>,
 }
 
+mod agent_actions;
 mod context_only;
 mod fable_gate;
 mod observation;
@@ -486,27 +487,8 @@ async fn dispatch(
 ) -> Value {
     match action {
         Action::Mcp { .. } => error("invalid_contract", "not_submitted"),
-        Action::AgentStatus {} => state.agent_api.status(state, meta, grant),
-        Action::AgentInvoke {
-            action,
-            arguments,
-            operation,
-        } => {
-            state
-                .agent_api
-                .invoke(
-                    state,
-                    meta,
-                    ledger,
-                    &action,
-                    arguments,
-                    operation.as_deref(),
-                    super::super::agent_api_bridge::Invocation::of(
-                        clear_epoch,
-                        grant,
-                        super::cleared_workers::current_worker(state, &meta.id),
-                    ),
-                )
+        action @ (Action::AgentStatus {} | Action::AgentInvoke { .. }) => {
+            agent_actions::dispatch(state, connection, meta, ledger, grant, action, clear_epoch)
                 .await
         }
         Action::AgentRead {

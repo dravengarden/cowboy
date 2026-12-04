@@ -1996,6 +1996,7 @@ impl Bridge {
             | Outbound::AccountUsageChanged { .. }
             | Outbound::CallApproval { .. }
             | Outbound::SwarmUpdated { .. }
+            | Outbound::PeerWatchesUpdated { .. }
             | Outbound::WorkflowUpdated { .. }
             | Outbound::Settings { .. } => {}
         }
@@ -2432,6 +2433,7 @@ fn apply_bootstrap_outbound(state: &Arc<Mutex<BridgeState>>, outbound: Outbound)
         | Outbound::AccountUsageChanged { .. }
         | Outbound::CallApproval { .. }
         | Outbound::SwarmUpdated { .. }
+        | Outbound::PeerWatchesUpdated { .. }
         | Outbound::WorkflowUpdated { .. }
         | Outbound::CommandResult { .. }
         | Outbound::Error { .. } => {}
@@ -2942,6 +2944,7 @@ mod tests {
             context_used: 0,
             context_size: 0,
             usage: None,
+            awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
             supports_current_turn: false,

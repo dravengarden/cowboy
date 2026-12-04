@@ -307,6 +307,8 @@ async fn mcp_stop(state: &Arc<AppState>, store: Store, target: &SubagentStopTarg
                 clear_epoch: None,
                 grant_id: "stop-fixture-grant".into(),
                 worker_epoch: None,
+                peer_wait_ms: 0,
+                peer_wait_supported: false,
             },
         )
         .await;

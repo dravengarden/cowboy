@@ -192,7 +192,7 @@ pub async fn start_scheduler(
 /// the same time can take minutes to finish its hello (2026-11-17: OVH
 /// connected 104 s after a Controller restart and its 8 surviving turns were
 /// reported cut off). A Machine still absent after this bound is gone.
-const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Duration =
+pub(super) const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 /// Machine WebSockets can only reconnect after Axum starts listening. Keep
@@ -244,7 +244,7 @@ pub fn spawn_runtime_reconciliation(
     })
 }
 
-fn runtime_machine_settled(
+pub(super) fn runtime_machine_settled(
     machine_control: &MachineControl,
     machine_id: &str,
     absence_expired: bool,
