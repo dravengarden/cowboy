@@ -78,11 +78,25 @@ ambient and count as activity.
   so a Controller reconnect restores it.
 - The Controller projects it onto transient `SessionMeta.background_tasks`,
   never into the transcript. Worker restart, exit, and interruption clear it.
-- It is presentation only. Busy still means a running turn: a background
-  server may never finish, so the level must not hold the queue or block a
-  send. The session status indicator spins while an idle session has
-  background tasks and names the count in its label.
+- It guards hibernation and automatic reclaim. Busy still means a running
+  turn. A background server may never finish, so the level must not hold the
+  queue or block a send. The session status indicator spins while an idle
+  session has background tasks and names the count in its label.
 
 Deliver Controller and Web before the Machine release. A worker from the new
 Machine release talking to an older Controller would record the update as an
 unrecognized transcript row.
+
+## Codex background commands
+
+Codex reports live native `exec_command` processes after each turn. The ACP
+adapter lists unified-exec terminals through the app-server and checks again
+every 15 seconds while any are still running. It sends count changes through
+`session_info_update._meta.cowboyBackgroundTasks` and clears the count when
+the session closes. MCP server processes are outside this inventory.
+
+Cowboy uses the count to refuse manual hibernation and automatic reclaim in
+both native and remote execution. A forgotten long-running process, such as a
+dev server, keeps its session from being reclaimed until it exits or the agent
+stops it and the next check observes its exit. The session can accept prompts
+while the process runs.
