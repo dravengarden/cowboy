@@ -76,7 +76,7 @@ function stripOtelConfigArgs(configuration) {
   return cleaned;
 }
 
-export function nativeMcpServerNames(executable, configuration) {
+export function nativeMcpServers(executable, configuration) {
   const env = { ...process.env };
   delete env.COWBOY_PRIVATE_CODEX_REQUEST_OBSERVATION;
   const listing = spawnSync(
@@ -96,7 +96,11 @@ export function nativeMcpServerNames(executable, configuration) {
   if (!Array.isArray(entries) || entries.some((entry) => typeof entry?.name !== "string")) {
     throw new Error("Cowboy MCP received an invalid native server list");
   }
-  return entries.map((entry) => entry.name);
+  return entries.map((entry) => ({ name: entry.name, enabled: entry.enabled !== false }));
+}
+
+export function nativeMcpServerNames(executable, configuration) {
+  return nativeMcpServers(executable, configuration).map((entry) => entry.name);
 }
 
 /**
@@ -188,7 +192,9 @@ async function runNative(args, execution, descriptor) {
   let servers = [];
   if (descriptor || process.env.COWBOY_CALL_CONTEXT) {
     // Retain only server names from native's bounded reply.
-    servers = nativeMcpServerNames(process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE, configuration);
+    servers = process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES
+      ? JSON.parse(process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES)
+      : nativeMcpServerNames(process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE, configuration);
     if (config?.tools) servers.push(config.server);
   }
   const extensions = await sessionExtensions();

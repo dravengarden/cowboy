@@ -94,14 +94,15 @@ honors it only for servers in the request's `mcpServers`. Every server a Cowboy
 Codex session uses comes from native configuration instead: user/project
 `config.toml`, or the launcher's `-c mcp_servers.*` options.
 
-The `configured-mcp-startup-wait` delta extends the wait to the servers the Provider's native bridge
-injects. The launcher computes their exact names with the bridge's own naming
+The `configured-mcp-startup-wait` delta extends the wait to enabled native servers and servers the Provider injects.
+The launcher lists native servers once per ordinary launch, excludes disabled
+and unsupported names, and computes injected names with the bridge's own naming
 rules (`injectedMcpServerNames` in `memory.mjs`): the session Cowboy MCP
 (`cowboy`, or a fresh `cowboy_session*` name when native configuration already
 defines `cowboy`) for executor or call-context sessions, and Matrix when its
-backend tools are enabled. It passes them as a JSON array in
+backend tools are enabled, plus session binding servers. It passes the deduplicated union as a JSON array in
 `COWBOY_CODEX_AWAIT_MCP_SERVERS`. Inherited values are removed and only an
-ordinary launch with the bridge declares any; managed profiles never do, and
+ordinary launch declares any; managed profiles never do, and
 the adapter also ignores the list under a managed profile.
 
 When the metadata asks for a positive wait, `tryCreateSession` adds those names
@@ -110,7 +111,7 @@ events for the thread or global events, after the version read before the
 native request, bounded by the requested timeout. Each failed or cancelled
 server is reported as an `mcp__<server>__startup` tool call; a fork waits but
 publishes nothing. Without the metadata, without names, and for `session/load`
-nothing changes. User-configured servers are not awaited.
+nothing changes. User-configured servers remain enabled and participate in the bounded wait.
 
 Native Codex `0.165.0` reports natively configured servers on the thread. An
 offline probe of the packaged CLI with two `-c mcp_servers.*` servers (one

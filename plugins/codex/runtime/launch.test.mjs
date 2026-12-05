@@ -12,6 +12,7 @@ import {
   applyAwaitedMcpServers,
   applyDefaultAuthRequest,
   AWAIT_MCP_SERVERS_ENV,
+  awaitedMcpServerNames,
   defaultAuthRequest,
   managedMcpOverrides,
   managedRuleViolations,
@@ -36,7 +37,7 @@ import {
   resolveCodexObservation,
   tomlHasOtelPolicy,
 } from "./otel-observation.mjs";
-import { nativeMcpServerNames } from "./memory.mjs";
+import { nativeMcpServerNames, nativeMcpServers } from "./memory.mjs";
 
 test("Cowboy MCP follows native execution placement without copying credentials", () => {
   assert.deepEqual(agentApiConfiguration(), []);
@@ -122,6 +123,10 @@ test("ordinary sessions learn Cowboy calls without replacing user instructions",
   // The agent decides, skipping is the default, and the always-on text is a
   // pointer rather than a manual.
   assert.match(AGENT_CALLS_PROMPT, /Skip it by default/);
+  assert.match(
+    AGENT_CALLS_PROMPT,
+    /durability, access settings, concurrency, persistence or migrations, deletion paths, billing limits/,
+  );
   assert.ok(AGENT_CALLS_PROMPT.length < 900, AGENT_CALLS_PROMPT.length);
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /capabilities|"schema"/);
   // The user's own developer instructions, or Cowboy's, are never replaced.
@@ -197,7 +202,7 @@ test("the package no longer declares an unconditional API-key login", () => {
   });
 });
 
-test("the adapter awaits exactly the MCP servers the bridge injects", () => {
+test("the bridge identifies its injected MCP servers", () => {
   assert.equal(agentApiServerName([]), "cowboy");
   assert.equal(agentApiServerName(["cowboy"]), "cowboy_session");
   assert.equal(
@@ -242,7 +247,7 @@ test("the adapter awaits exactly the MCP servers the bridge injects", () => {
   ]);
   assert.deepEqual(injectedMcpServerNames({ cowboy: false, memory: null, listServers }), []);
   assert.equal(listed.length, 0, "only Cowboy MCP naming lists native servers");
-  // The listed user servers are never awaited.
+  // Injected names do not include configured user servers.
   assert.doesNotMatch(
     JSON.stringify(injectedMcpServerNames({ cowboy: true, memory: null, listServers })),
     /chrome-devtools/,
@@ -253,6 +258,33 @@ test("the adapter awaits exactly the MCP servers the bridge injects", () => {
   assert.equal(AWAIT_MCP_SERVERS_ENV in environment, false);
   applyAwaitedMcpServers(["cowboy", "matrix"], environment);
   assert.deepEqual(JSON.parse(environment[AWAIT_MCP_SERVERS_ENV]), ["cowboy", "matrix"]);
+});
+
+test("ordinary startup awaits enabled configured and injected servers", () => {
+  const native = [
+    { name: "chrome-devtools", enabled: true },
+    { name: "openaiDeveloperDocs", enabled: true },
+    { name: "disabled", enabled: false },
+    { name: "overridden", enabled: true },
+    { name: "a.b", enabled: true },
+    { name: "cowboy", enabled: true },
+  ];
+  const configuration = ["-c", "mcp_servers.overridden.enabled=false"];
+  assert.deepEqual(
+    awaitedMcpServerNames(
+      native,
+      configuration,
+      ["cowboy_session", "matrix", "binding", "a.b", "matrix"],
+      true,
+    ),
+    ["chrome-devtools", "openaiDeveloperDocs", "cowboy_session", "matrix", "binding"],
+  );
+  assert.deepEqual(awaitedMcpServerNames(native, configuration, [], false), [
+    "chrome-devtools",
+    "openaiDeveloperDocs",
+    "cowboy",
+  ]);
+  assert.deepEqual(awaitedMcpServerNames([], [], [], false), []);
 });
 
 test("Cowboy core MCP uses the verified CLI alongside binding servers", () => {
@@ -664,7 +696,7 @@ test("codex OTLP round-2 hardening: strict TOML scalars/duplicates, ordered prob
       `#!${process.execPath}
 if (process.env.COWBOY_PRIVATE_CODEX_REQUEST_OBSERVATION) process.exit(11);
 if (process.argv.some((a) => a.startsWith("otel."))) process.exit(12);
-process.stdout.write(JSON.stringify([{ name: "srv1" }]));
+process.stdout.write(JSON.stringify([{ name: "srv1" }, { name: "srv2", enabled: false }]));
 `,
       { mode: 0o755 },
     );
@@ -677,7 +709,11 @@ process.stdout.write(JSON.stringify([{ name: "srv1" }]));
         "-c",
         "approval_policy=never",
       ]);
-      assert.deepEqual(names, ["srv1"]);
+      assert.deepEqual(names, ["srv1", "srv2"]);
+      assert.deepEqual(nativeMcpServers(fakeMcp, []), [
+        { name: "srv1", enabled: true },
+        { name: "srv2", enabled: false },
+      ]);
     } finally {
       if (prevObs === undefined) delete process.env[CODEX_OBSERVATION_ENV];
       else process.env[CODEX_OBSERVATION_ENV] = prevObs;
