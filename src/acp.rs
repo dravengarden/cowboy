@@ -3889,6 +3889,40 @@ fn visible_config_options(
     options
 }
 
+/// Project a Codex adapter's live native background-process count
+/// (`session_info_update._meta.cowboyBackgroundTasks`) onto the session's
+/// background activity, and strip it from the stored update. Returns true
+/// when nothing else remains to record.
+fn take_codex_background_tasks(
+    state: &ClientState,
+    notif: &SessionNotification,
+    update: &mut serde_json::Value,
+) -> bool {
+    let Some(fields) = update.as_object_mut() else {
+        return false;
+    };
+    let Some(meta) = fields
+        .get_mut("_meta")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let Some(tasks) = meta.remove("cowboyBackgroundTasks") else {
+        return false;
+    };
+    if let Some(count) = tasks["count"].as_u64()
+        && (state.provider_id == "codex" || state.provider_id.starts_with("codex-"))
+    {
+        let count = u32::try_from(count).unwrap_or(u32::MAX);
+        set_native_background_tasks(state, notif.session_id.0.as_ref(), count);
+    }
+    if meta.is_empty() {
+        fields.remove("_meta");
+        return fields.len() == 1;
+    }
+    false
+}
+
 fn handle_session_notification(state: &ClientState, notif: &SessionNotification) {
     // During a `session/load` resume the agent replays prior turns; drop them
     // — cowboy already has this history persisted (see field docs).
@@ -3960,24 +3994,9 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
         }
     };
     if matches!(notif.update, SessionUpdate::SessionInfoUpdate(_))
-        && let Some(fields) = update.as_object_mut()
-        && let Some(meta) = fields
-            .get_mut("_meta")
-            .and_then(serde_json::Value::as_object_mut)
-        && let Some(tasks) = meta.remove("cowboyBackgroundTasks")
+        && take_codex_background_tasks(state, notif, &mut update)
     {
-        if let Some(count) = tasks["count"].as_u64()
-            && (state.provider_id == "codex" || state.provider_id.starts_with("codex-"))
-        {
-            let count = u32::try_from(count).unwrap_or(u32::MAX);
-            set_native_background_tasks(state, notif.session_id.0.as_ref(), count);
-        }
-        if meta.is_empty() {
-            fields.remove("_meta");
-            if fields.len() == 1 {
-                return;
-            }
-        }
+        return;
     }
     if synthetic_empty_stream && is_empty_stream_message_update(&update) {
         if let Some(prompt) = active_prompt {
