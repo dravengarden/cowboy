@@ -441,6 +441,7 @@ primary phone/desktop product path.
 - [`releases/machine-navigation-candidate-2026-09-17.md`](releases/machine-navigation-candidate-2026-09-17.md) — Machine navigation continuation candidate — 2026-09-17
 - [`releases/machine-writer-preflight-2026-09-14.md`](releases/machine-writer-preflight-2026-09-14.md) — Machine writer-policy preflight candidate: 2026-09-14
 - [`releases/machine-writer-preflight-activation-2026-09-14.md`](releases/machine-writer-preflight-activation-2026-09-14.md) — Machine writer-policy preflight activation: 2026-09-14
+- [`releases/main-rollout-3-189-0-2026-12-05.md`](releases/main-rollout-3-189-0-2026-12-05.md) — Rollout of main at component release 3.189.0: Controller, Web, seven Plugins, Hawk worker pin and both Machines (protocol 67) — 2026-12-05
 - [`releases/native-acquisition-budgets-candidate-2026-09-18.md`](releases/native-acquisition-budgets-candidate-2026-09-18.md) — Native acquisition lifetime candidate — 2026-09-18
 - [`releases/native-close-confirmation-candidate-2026-09-18.md`](releases/native-close-confirmation-candidate-2026-09-18.md) — Original-peer native close candidate — 2026-09-18
 - [`releases/native-execution-rollout-2026-10-02.md`](releases/native-execution-rollout-2026-10-02.md) — Native execution rollout, 2026-10-02
