@@ -1353,11 +1353,15 @@ search and `L`/`Enter` chooses. `Esc` on the tree closes.
 ### Draft document
 
 **Draft vs Doc.** These are different item kinds with different glyphs. A
-**Draft** is a document you write: the Obsidian-style editor below — a
-frameless, centred reading column, the inline title as the first line,
-Markdown live preview (syntax shows only on the caret line), autosave, and
-the document actions drawn once in a bottom bar with their keys (`␣R` title,
-`␣Y` copy to a session, `␣H` history, `␣E` export, `␣UW` width). A **Doc** is
+**Draft** is a document you write, laid out like Obsidian: a quiet view
+header (breadcrumb `Folder › title` on the left; on the right the Source /
+Live preview toggle `␣UE` and the `⋯` document menu `␣M` — title `R`, copy
+to a session `Y`, history `H`, export `E`, width `W`); a frameless centred
+column with the inline title as the first line, a compact Properties block
+(icon · key · value: folder, tags, updated, sync) and the body in Markdown
+live preview; no toolbar and no bottom bar — a faint
+`Saved · N words · N chars` status floats bottom-right. The root keys `␣R`
+`␣Y` `␣H` `␣E` `␣UW` keep working without the menu. A **Doc** is
 a Markdown document rendered for reading and review: the document reader
 with section structure, diff against a previous version and annotations
 (e.g. a Lasso artifact). A Draft uses the edit-note glyph, a Doc the article

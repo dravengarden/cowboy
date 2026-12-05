@@ -90,6 +90,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L43 | Doc review is keyboard-first (`j/k` `gg/G` sections, `c` comment, `n/N` notes, `r` resolve, `x` remove, `D` diff, live legend). Annotations always compile to sendable Markdown (doc path + revision header, one quoted section per note); `⌘↵` stages it into the target session's Prompt (switching to it from a standalone Doc), `␣Y` copies, `⌘⇧↵` approves. Diff stripes replaced by badges. | Decided | 2026-12-05 |
 
+| L44 | Draft editor chrome follows Obsidian in Cowboy's language: view header (breadcrumb · `␣UE` Source/Live toggle · `⋯ ␣M` document menu), Properties block under the inline title, faint bottom-right status; the bottom action bar was rejected as crude. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |
