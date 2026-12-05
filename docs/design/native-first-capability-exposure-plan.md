@@ -1,606 +1,861 @@
 # Native-First Capability Exposure, Code Intelligence, and Cross-Provider Delegation Plan
 
-**Status:** Decision-complete implementation plan (2026-12-05). Do not implement until the owner approves this plan and the marked high-risk design review gates pass.
+**Status:** Revision 2 (2026-12-05), decision-complete. Revision 1 (Gemini
+Neon Extra, commit `3af4ea72e`) was reviewed against the code, production data
+and live probes by an independent Opus Max reviewer; §0 records every finding
+and its resolution. This revision is the design review for the high-risk parts
+(configuration schema, permission widening, Machine protocol, hibernation);
+tasks are dispatched per §9.
 
 ---
 
-## 1. Goal and Non-Goals
+## 0. Review record (Revision 1 → Revision 2)
 
-### Hard Standard (Non-Negotiable)
+| # | Severity | Finding (evidence) | Resolution |
+|---|---|---|---|
+| F1 | critical | Revision 1's `structured_output_invalid` repair turn rested on a false premise. Every one of the 19 failures with that code (Controller DB) has the final text `This content was flagged for possible cybersecurity risk…` (OpenAI's cyber safety filter), not malformed JSON; 12 more flagged results were recorded as **completed** (4 analysis, 8 review). A repair turn would re-send the flagged context and cannot recover the spent tokens. | D14: classify a flagged final text as the existing error code `refusal` with detail `cyber_flag` for every purpose, and tell the caller to switch Provider. No repair turn. |
+| F2 | high | `managed_calls::lifecycle::Record` is `deny_unknown_fields`; a persisted `repair_attempts` would make the row undecodable by a predecessor Controller, and `active_managed_calls` collects rows fallibly, so one such row stops recovery of every active call after a rollback. | No `Record` field is added anywhere in this plan. |
+| F3 | high | Revision 1 stored the per-session override inside `SessionTools` (`deny_unknown_fields`). A predecessor Controller fails to parse it and `hub_session_override` silently falls back to an empty override, re-widening that session's calls/memory switches; `tools.session_set` also replaces the whole document, losing the new field. | D4: separate settings key `session_capabilities:<id>` with its own CAS revision and control operations. `SessionTools` is unchanged. |
+| F4 | high | `auto/off/all` choices cannot express the owner's Provider × run-mode axis, nor enable one combination (for example `codex:remote`). | D3: each Service key is a list of `<provider>:<mode>` selectors. |
+| F5 | high | Revision 1's release activated `.#cowboy-machine-release`, which advances the worker generation (owner confirmation required), and edited `src/agent_mcp.rs`, which ships only with workers. `main` already differs from the pinned `cowboy-workers` interface (`components/wire/src/machine_protocol.rs`, `managed_calls/protocol.rs`), so `.#cowboy-machine-host-release` cannot be built until the pin advances. | §7: every owner-mandated default ships in a Controller release plus Plugin releases (R1). Machine-side items (preflight, Codex background guard) are merged dormant and activated only in the owner-confirmed Machine release (R2). `src/agent_mcp.rs` is not changed: it already maps absent status keys to `false`. |
+| F6 | high | The new logical `delivery:"steer"` with atomic fallback would compose an asynchronous steer outcome (reported by the worker) with a durable re-queue inside one operation; a crash between them risks duplicate delivery. It saves one in-turn tool call in a rare scenario. | D20: no new delivery mode; the scenario table uses the existing modes and the `not_delivered` receipt. |
+| F7 | high | Drain-time coalescing rewrites the Phase 2A notice ledger (multi-claim, SQL echo projection) and its default 2 s debounce adds latency, against the hard standard. Its motivating incident (three stale `bg-command-notice` wakes) is already removed: Codex/Claude no longer start Cowboy commands, and reading a terminal command already withdraws its notice. | Deferred. D21 adds a record-only drain metric so the remaining opportunity can be measured first. |
+| F8 | medium | Revision 1 D22 already exists: `background_commands.rs:614` and `subagents.rs:1083/1125` withdraw notices on terminal reads; `peer_notices.rs:444` withdraws reminders when a watch settles. | Removed. |
+| F9 | medium | "Empty guidance when calls are disabled" cannot work as written: no launch switch carries `calls.enabled` to the Machine (`SessionExtensions` has only memory switches), and `callGuidance` returns the built-in fallback prompt when guidance is empty. | Removed. The review Plugin guidance becomes one ~200-byte pointer line instead of ~920 bytes of policy (D16). The Codex/Claude built-in fallbacks are used only on Machines without a call profile and change at their next routine Plugin release. |
+| F10 | medium | The two Codex unknowns were open, and the proposed Python probe broke the Bun/TypeScript toolchain rule and was not a deterministic gate. | Closed by live probes (§1 E3). D22 specifies the hibernation guard. |
+| F11 | medium | `review_incomplete` has two classes in production: (a) Claude design reviews of an empty snapshot ("nothing to review"); (b) Codex reviews that found 9–40 findings but declared themselves incomplete because earlier-round findings or call ids were referenced but not supplied. A contract text change must also keep recognising the old suffix, or `review::prompt` appends a second contract. | D15 (contract v2 with legacy recognition) and D18 (`nothing_to_review` preflight). |
+| F12 | medium | Silence must cover `help("index")` operation lists, `help("read")`/`cowboy://sdk/v1`, `help("actions")`, v2_compact exact operation cards and `help("blitz")`; the help `revision` must change when exposure changes. | D5, D6. |
+| F13 | medium | Revision 1 kept read/stop access only for Swarm/Workflows records. Commands and subagents need the same when switched off mid-session. | D7: only creation verbs are refused. |
+| F14 | medium | A policy module that reads Swarm/Workflow readiness while those modules call it would add a module cycle (layering ratchet). | D2: the policy module is pure; readiness stays with the callers. |
+| F15 | low | Codex does not fall back from `next_checkpoint` to `current_turn`: `src/acp.rs:4592` answers `not_delivered`. | Corrected in §4.5. |
+| F16 | low | Acceptance commands: plugin runtime tests need `node --import ./tools/register-memory-client.mjs --test …` or the `just` recipes. | Corrected per task. |
+| F17 | low | The Antigravity proxy already treats absent status keys as false (`extensions.mjs:159-175`). Its five-minute status refresh now carries live policy changes, so it stays. | Revision 1 t3 reduced to the inline-wait change, moved to T7. |
+| F18 | low | Shadow replies need no new `"shadow"` field; post-edit Off uses the existing `Refused{reason}` outcome. | D11. |
+| F19 | low | A `design` flag on `calls.start` duplicates `purpose:"design_review"`. | D17 accepts `focus`/`task`/`base`/`fresh` only. |
+| F20 | low | A new per-session settings prefix must be registered (persisted and tombstoned) and carried across continuations. | D4, T1 owns `settings_keys.rs` and `session_context/inheritance.rs`. |
+| F21 | low | Revision 1 quoted raw line counts for the structure ratchet, which counts production lines. | Executors run `just structure-check`; extract before growing an offender. |
+| F22 | high | Revision 1 let three tasks edit Plugin sources without version changes. `tools/check-plugin-components.ts` (part of `just check`) refuses `unchanged Plugin version has changed source or binding`, and `components/registry.json` is append-only, so parallel edits would both fail the gate and collide on the appended component release. | Only T6 (Codex) and T7 (review, Antigravity) change Plugin sources; they run in sequence and each bumps the affected versions and appends one component release in its own commit, following commit `dd22b0197`. No other task touches `plugins/`, `components/provider-runtime/` or `third_party/`. |
 
-Cowboy may offer capabilities, but **by default it must not affect the agent**: zero wasted tokens, zero added latency, zero degraded agent performance. Whenever a Provider has a native capability, Cowboy's counterpart must default **OFF** and stay **silent** (omitted from `cowboy_status`, omitted from `help("index")` / `help("read")` / `help("actions")`, zero resident prompt text, and refused with a pointer to the native tool if called anyway).
+Owner-facing observations (no plan change): the flagged calls name OpenAI's
+"Daybreak access" application at
+`platform.openai.com/settings/organization/status-and-access`; only the
+account owner can apply. Claude callers' high-risk reviews route to Codex by
+default, the population most exposed to the flag.
+
+---
+
+## 1. Evidence
+
+- **E1 — Cyber safety flags.** `managed_agent_calls` (Hawk Controller,
+  read-only): 31 calls whose final text begins with the OpenAI cyber flag. 19
+  failed as `structured_output_invalid` (≈88.7M total tokens, all Codex), 12
+  completed (4 analysis, 8 review, all stop reason `EndTurn`).
+- **E2 — `review_incomplete`.** Of the latest 24: 8 Claude design reviews
+  stopped because the snapshot had no change against base (75k–275k tokens,
+  one 17M); 16 Codex reviews returned 9–40 findings yet set
+  `review_complete=false` because earlier-round findings, call ids or external
+  sources were referenced but absent.
+- **E3 — Codex native probes (2026-12-05, `codex/sol-6-2-medium`).**
+  - A (native, Hawk, `sess-1796432422945`): a background `exec_command` process
+    lived in the worker unit; `sessions.hibernate` killed it; after wake
+    `write_stdin` → `Unknown process id 68330`.
+  - B (remote, OVH runtime → Hawk, `sess-1796432422946`): the native subagent
+    ran `hostname; pwd` on **hawk** in the session worktree. Native subagents
+    execute on the target.
+  - C (same remote session): the background process ran on Hawk in the
+    `cowboy-execution-*` unit, survived hibernation as an orphan, and after
+    wake `write_stdin` → `Unknown process id 9512`.
+  - Neither session reported `background_tasks > 0`, so nothing refused the
+    hibernation.
+- **E4 — Populations.** All 72 Antigravity sessions are bound (runtime OVH,
+  target Hawk). All Claude Code sessions are bound (OVH → Hawk). Codex sessions
+  are mostly native on Hawk, some bound OVH → Hawk.
+- **E5 — Live records.** No active swarm, workflow, subagent or background
+  command exists.
+- **E6 — Worker interface.** `flake.nix` `retained-worker-interface-files`
+  includes `components/wire/src`; HEAD already differs from the pinned worker
+  (Protocol 63 peer waits), so the next Machine release necessarily advances the
+  worker pin.
+
+---
+
+## 2. Goal and Non-Goals
+
+### Hard standard (owner, non-negotiable)
+
+Cowboy may offer capabilities, but **by default it must not affect the
+agent**: no wasted tokens, no added latency, no degraded agent performance.
+Where a Provider has a native capability, Cowboy's counterpart defaults **off
+and silent**: absent from `cowboy_status` and every help/SDK surface, no
+resident prompt text, and refused with a pointer to the native tool if called.
 
 ### Goals
 
-1. **Single capability-exposure decision point (`Provider × RunMode` + per-session override)**: Replace scattered, inconsistent checks across `command_actions.rs`, `subagent_actions.rs`, `swarms.rs`, `workflows.rs`, `code_reads.rs`, `agent_api.rs`, and `antigravity-acp` with one computed `CapabilityExposure` shared by `cowboy_status`, dynamic `help()`, `cowboy mcp initialize`, read/action dispatch, and adapters.
-2. **Native-first defaults and silent deactivation**:
-   - Keep Cowboy background commands (`commands.*`) and subagents (`subagents.*` plus Antigravity proxy's in-turn `Subagent`) default **ON only** for `antigravity × remote`. Default **OFF and silent** for `codex`, `claude-code`, `claude-deepseek`, `antigravity × native`, and all other native-capable providers.
-   - Keep Swarm (`swarm.*`) and Workflows (`workflows.*`) code intact, but default **OFF and silent for ALL providers** including `antigravity × remote`.
-   - Freeze Antigravity remote mode (no new compensating features; document the freeze).
-3. **Verify and close Codex native capability gaps**: Prove whether Codex `0.172.0` `unified_exec` survives hibernation and whether Codex native multi-agent (`multi_agent v2`) runs on the target via `exec-server` in remote mode; block hibernation while live Codex `unified_exec` sessions exist.
-4. **Cost-effective `code.*` intelligence**: Measure post-edit diagnostics in **shadow mode** first (compute + record effectiveness without injecting and with `postEditInlineWaitMs: 0` on Antigravity); keep high-value on-demand warm-LSP reads (`code.diagnostics`, `code.hover`, `code.summary`) at zero default cost; silence redundant/unused operations (`code.search`, `code.outline`, `code.symbols`, `code.checks`, `code.check`) by default; fix `mcp.call` telemetry bucketing.
-5. **Cross-provider delegation reliability, low-overhead prompts, two-verb surface, and delivery semantics**:
-   - Eliminate the two largest token-burning failure modes (`structured_output_invalid` via single cached repair turn; `review_incomplete` via tightened prompt + preserved partial findings) and catch pre-execution input errors at submit time (`PreflightManagedRound`).
-   - Compress ~1 KB resident review rules to a single-line pointer (~130 bytes) and shrink `calls.capabilities().review_selection`.
-   - Present two model-facing verbs (`calls.start` = ask, `sessions.delegate` = delegate) while keeping all existing actions/CLI for compatibility.
-   - Record per-call token/duration telemetry across all managed-call purposes (record-only).
-   - Define and implement principled delegation delivery modes, including auto-fallback `steer` and bounded drain-time notice coalescing to eliminate repeated ~200k-context wake-ups.
+1. One capability policy per session from **Provider × run mode** Service
+   defaults plus a per-session override (T1), silent in status (T1) and in
+   every help/SDK surface (T3).
+2. Background commands and subagents on only for `antigravity:remote`; Swarm
+   and Workflows off for every Provider; Antigravity remote mode frozen and
+   recorded (T1).
+3. `code.*` at highest cost-effectiveness: on-demand reads kept, search/outline/
+   symbols/checks off, post-edit diagnostics measured in shadow mode with no
+   injection (T2), and no inline post-edit wait in Antigravity (T7).
+4. `calls` / `review.start` / `sessions.delegate`: one-line resident pointer
+   (T7), two model-facing verbs (T3), honest failure classification, review
+   contract that stops discarding findings, record-only call telemetry (T4),
+   submit-time preflight (T5).
+5. A decided delivery mode per delegation scenario and Provider (§4.5), with no
+   new delivery mode.
+6. Codex native background commands survive Cowboy hibernation by blocking it
+   while they run, as Claude's already do (T6).
 
-### Non-Goals
+### Non-goals
 
-- Implementing Antigravity native mode (being built in a separate session; this plan ensures native Antigravity sessions automatically inherit native-first silent defaults as soon as they launch with `execution_binding: None`).
-- Extending or redesigning Swarm (`swarm.*`) or Workflows (`workflows.*`) for multi-provider use (deferred).
-- Adding new compensating tools to Antigravity remote mode (frozen).
-- Enforcing per-call token caps or auto-truncating long reviews (this plan adds record-only telemetry first).
-- Designing new Web/Desktop visual UI for per-session capability overrides (operators use `cowboy-service.toml` and `PUT /api/sessions/{id}/tools`; visual UI design is out of scope here and would require Antigravity Neon rather than GPT models).
-- Building/signing final Provider Plugin packages or activating production releases during task execution (left to the explicit release phase after all task commits pass `just check-compact`).
+- Implementing Antigravity native mode (another session). This plan only makes
+  native sessions inherit the native-first defaults through `RunMode`.
+- Extending Swarm or Workflows (code kept, off).
+- New compensating features for Antigravity remote mode (frozen).
+- Notice coalescing (deferred, §4.5), call token caps, repair turns.
+- Web UI for capability overrides (no UI design in this plan).
+- Executors never bump Plugin versions, sign, publish, release or deploy.
 
 ---
 
-## 2. Capability Matrix (`Provider × RunMode × Capability`)
+## 3. Capability Matrix (defaults)
 
-`RunMode` is derived deterministically from `SessionMeta` with zero new wire or DB columns:
-- **`remote`**: `meta.execution_binding.is_some()` (split execution / sandboxed runtime routing tools to a target Machine).
-- **`native`**: `meta.execution_binding.is_none()` (agent process runs directly on the target Machine).
+`RunMode`: `remote` iff `SessionMeta.execution_binding.is_some()`, else
+`native`. Selectors match `meta.provider` exactly (`codex`, `codex-deepseek`,
+`claude-code`, `claude-deepseek`, `antigravity`, `grok`, …).
 
-| Capability | `codex*` (`remote` & `native`) | `claude-code` / `claude-deepseek` (`remote` & `native`) | `antigravity` (`remote`) | `antigravity` (`native`) | Default Mechanism & Refusal When Off |
+| Capability | `codex*` (both modes) | `claude*` (both modes) | `antigravity:remote` | `antigravity:native` | Other |
 |---|---|---|---|---|---|
-| **`commands.*`** (`start`, `stop`, `list`, `read`) | **OFF (silent)** | **OFF (silent)** | **ON** (Protocol 57 target) | **OFF (silent)** | Native `exec_command`/`write_stdin` (Codex), `Bash run_in_background` (Claude), native `run_command`/`manage_task` (agy native). Refusal: `native_background_preferred` + native tool pointer (`capability_disabled` if policy-off). |
-| **`subagents.*`** + proxy `Subagent` | **OFF (silent)** *(pending T2 remote probe)* | **OFF (silent)** | **ON** (Tier B / proxy) | **OFF (silent)** | Native multi-agent v2 (Codex), native `Agent`/`Task` (Claude), native `invoke_subagent` (agy native). Refusal: `native_subagents_preferred` + native tool pointer (`capability_disabled` if policy-off). |
-| **`swarm.*`** + proxy `Swarm`/`SwarmBoard` | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | Code retained; gated by `capabilities.swarm = "off"`. Omitted from `cowboy_status`, `help`, and `antigravity-acp` `tools/list`. Refusal: `capability_disabled`. |
-| **`workflows.*`** + proxy `RunWorkflow`/`StopWorkflow` | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | Code retained; gated by `capabilities.workflows = "off"`. Omitted from `cowboy_status`, `help`, and `antigravity-acp` `tools/list`; stops 5-min refresh polling. Refusal: `capability_disabled`. |
-| **`code.post_edit`** (Codex push, Claude Mod, agy inspect) | **Shadow** (compute + record, **no inject**) | **Shadow** (compute + record, **no inject**) | **Shadow** (`postEditInlineWaitMs: 0`, **no inject**) | **Shadow** (compute + record, **no inject**) | Controlled by `capabilities.code_post_edit = "shadow"`. Adapters receive `deliver: false`; zero model tokens and zero synchronous edit latency. Promoted to `"inject"` only after shadow vs A/B effectiveness data proves value. |
-| **`code.diagnostics` / `code.hover` / `code.summary`** | **ON on-demand** (if LSP allowed) | **ON on-demand** (if LSP allowed) | **ON on-demand** (if LSP allowed) | **ON on-demand** (if LSP allowed) | Zero resident prompt text and zero latency unless explicitly called; backed by Cowboy's shared warm Zed LSP (`docs/architecture/20-agent-code-intelligence.md` Principle 1). Switchable off via `capabilities.code_diagnostics = "off"`. |
-| **`code.search` / `code.outline` / `code.symbols`** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | Duplicates native `rg`/`grep`/`Grep`/`Read`; unused in telemetry. Gated by `capabilities.code_extras = false`. Refusal: `native_search_preferred`. |
-| **`code.checks` / `code.check`** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | **OFF (silent)** | Zero registered projects declare `.cowboy/checks.json`. Gated by `capabilities.code_extras = false`. Refusal: `capability_disabled`. |
-| **Delegation: `calls.start` (`review.start` alias) & `sessions.delegate`** | **ON** (per Tools policy) | **ON** (per Tools policy) | **ON** (per Tools policy) | **ON** (per Tools policy) | No native cross-provider equivalent. Resident guidance compressed to 1 line (~130 B; empty when `calls.enabled == false`). Model-facing help shows only two verbs: `calls.start` (ask) and `sessions.delegate` (delegate). |
+| `commands.*` | off → `exec_command` + `write_stdin` | off → `Bash run_in_background` | **on** | off → `run_command` | off |
+| `subagents.*` + proxy `Subagent` | off → native multi-agent (runs on target, E3-B) | off → `Agent` | **on** | off → `invoke_subagent` | off |
+| `swarm.*` + proxy `Swarm`/`SwarmBoard` | off | off | off | off | off |
+| `workflows.*` + proxy `RunWorkflow`/`StopWorkflow` | off | off | off | off | off |
+| `code.diagnostics` / `hover` / `summary` | on (on demand) | on | on | on | on |
+| `code.search` / `outline` / `symbols` / `checks` / `check` | off | off | off | off | off |
+| Post-edit diagnostics | shadow | shadow | shadow (inline wait 0) | shadow | shadow |
+| `calls.*`, `review.start`, `sessions.delegate` | on (Tools policy) | on | on | on | on |
 
-*(Note: Any other legacy/portable provider without native background commands, e.g., `grok`/`xai` if `PermissionBehavior != PortableV1`, defaults to `commands: OFF` unless explicitly matched by policy; `"auto"` restricts fallback orchestration strictly to `antigravity × remote`.)*
+"Off" is silent everywhere (D5, D6) and refused with the code in D7.
 
 ---
 
-## 3. Design Decisions
+## 4. Decisions
 
-### 3.1 Single Computed Exposure & Configuration Schema
+### 4.1 Capability policy and configuration
 
-- **D1 — RunMode derivation**: `RunMode::from_session(meta)` returns `RunMode::Remote` when `meta.execution_binding.is_some()` and `RunMode::Native` when `None` (`components/store/src/model.rs:285-292`, `components/machine/src/machine_broker/worker_launch.rs:247`).
-  - *Reason:* Matches Cowboy's actual split-execution vs runtime-local boundary with zero new wire fields or migrations.
-- **D2 — Single exposure module (`components/server-runtime/src/server/capability_exposure.rs`)**: Compute one `CapabilityExposure` struct per `(state: &AppState, meta: &SessionMeta)` combining: (a) hard session/lifecycle invariants (system/closing/trashed/managed-child/orchestrated-child always refuse orchestration), (b) Service TOML defaults (`cowboy-service.toml`), (c) per-session DB override (`SessionTools.capabilities`), (d) `Provider × RunMode` native-capability table, and (e) live Machine protocol/readiness prerequisites (`background_commands_ready`, `parent_supports_subagent_worktrees`, `FORK_WORKSPACE_MODE_PROTOCOL_VERSION`, `SWARM_LAUNCH_POLICY_PROTOCOL_VERSION`, `workflows_ready`, `language_servers_allowed`).
-  - *Reason:* Eliminates the scattered ad-hoc checks that let Codex/Claude remote sessions see `swarm.enabled: true` and `subagents.enabled: true`.
-- **D3 — Service configuration keys (`src/config/schema.rs`, `Scope::Service`, `Reload::Live`)**: Add eight live-reloadable settings to `SERVICE_FIELDS` (and regenerate `config/cowboy-service.example.toml` via `cowboy config init --scope service --print`):
-  1. `capabilities.commands`: `Choice(&["auto", "off", "all"])`, default `"auto"` (`antigravity × remote` only).
-  2. `capabilities.subagents`: `Choice(&["auto", "off", "all"])`, default `"auto"` (`antigravity × remote` only).
-  3. `capabilities.swarm`: `Choice(&["off", "antigravity_remote", "all"])`, default `"off"`.
-  4. `capabilities.workflows`: `Choice(&["off", "antigravity_remote", "all"])`, default `"off"`.
-  5. `capabilities.code_post_edit`: `Choice(&["off", "shadow", "inject"])`, default `"shadow"`.
-  6. `capabilities.code_diagnostics`: `Choice(&["auto", "off"])`, default `"auto"`.
-  7. `capabilities.code_extras`: `Bool`, default `false`.
-  8. `notifications.notice_coalesce_window`: `Duration { min: 0s, max: 15s }`, default `2s` (added in `t8`).
-  - *Reason:* Per `docs/configuration.md`, fleet-wide operator switches enforced by the Controller belong in `cowboy-service.toml`, require no DB migration, hot-reload live, and default safely when the file is absent.
-- **D4 — Per-session override (`components/server-runtime/src/server/agent_tools.rs`)**: Extend `SessionTools` (keeping `schema: 1`) with `#[serde(default, skip_serializing_if = "Option::is_none")] pub capabilities: Option<SessionCapabilitiesOverride>` holding optional overrides for `commands`, `subagents`, `swarm`, `workflows`, `code_post_edit`, `code_diagnostics`, `code_extras`. Update `agent_tools::override_widens` so enabling any disabled capability (or raising `code_post_edit` to `inject`) counts as widening and is refused when initiated by the session itself; only owner-authenticated HTTP/UI/CLI writes may widen.
-  - *Reason:* Reuses the existing durable `session_tools:<id>` setting, `PUT /api/sessions/{id}/tools`, `configuration.read("tools")`, and `override_widens` security boundary with zero schema break.
-- **D5 — Silent `cowboy_status` & `cowboy mcp initialize`**: In `components/server-agent-api/src/server/agent_api.rs::status`, **omit** `commands`, `subagents`, `swarm`, `workflows`, and `orchestrator_accepted` JSON keys whenever their resolved exposure is `enabled == false` (emit them only when `enabled == true`). In `src/agent_mcp.rs::handle("initialize")`, omit disabled `cowboyCommands` / `cowboySubagents` / `cowboySwarm` / `cowboyWorkflows` / `cowboyOrchestrator` entries from `capabilities.experimental`.
-  - *Reason:* Both `src/agent_mcp.rs:233-238` (`reply["swarm"]["enabled"] == true`) and `antigravity-acp/extensions.mjs:160-175` (`status.swarm?.enabled === true`) already treat absent keys as `false`, so omitting disabled sections achieves full model silence with 100% backward compatibility across older shims and proxies.
-- **D6 — Dynamic exposure-filtered `help()` and `SDK`**: Pass `&CapabilityExposure` into `agent_api::help(args, profile, &exposure)` (`components/server-agent-api/src/server/agent_api.rs:333`) and `crate::agent_api::help_for_session(topic, profile, &exposure)` (`components/server-runtime/src/agent_api.rs`).
-  - `help("index")`: Omit `"commands"`, `"subagents"`, `"swarm"`, `"workflows"` when disabled; omit `"code"` when both `code.diagnostics_pull` and `code.extras` are false.
-  - `help("read")` / `cowboy://sdk/v1`: Compose TypeScript declarations from enabled slices only; split `CODE_SDK` into `CODE_DIAGNOSTICS_SDK` (`diagnostics`, `hover`, `summary`) and `CODE_EXTRAS_SDK` (`search`, `outline`, `symbols`, `checks`) so `code_extras == false` never mentions search/outline/symbols/checks.
-  - `help("actions")`: Omit disabled action sections (`commands.*`, `subagents.*`, `swarm.*`, `workflows.*`, `code.check`, `code.post_edit`).
-  - Explicit `help("<disabled>")`: Return `capability_disabled` with native pointer for `commands`/`subagents`, and `invalid_help` for `swarm`/`workflows` (completely silent).
-  - *Reason:* Keeps disabled features invisible in discovery while preserving existing `the_resident_surface_stays_small` byte bounds.
-- **D7 — Closed Refusal Code Table (enforced in both `SessionHost::call` and `actions::invoke`)**:
+- **D1 — RunMode.** `RunMode::of(meta)`: `Remote` iff
+  `meta.execution_binding.is_some()`; else `Native`. Selector tokens `remote`
+  and `native`. *Reason:* matches the split-execution boundary with no new
+  field (E4: every Antigravity session today is bound). The Antigravity native
+  session must launch without an execution binding; if it needs one, it extends
+  `RunMode::of`, the single derivation point (recorded in the freeze doc).
+- **D2 — Pure policy module.** New
+  `components/server-runtime/src/server/capability_exposure.rs` computes
+  `CapabilityPolicy` from (a) hard invariants, (b) the per-session override,
+  (c) Service selectors. It reads no Machine readiness and calls no Swarm,
+  Workflow, subagent or command module. Callers combine policy with their
+  existing readiness checks (`background_commands_ready`,
+  `parent_supports_subagent_worktrees`, `session_supports_swarm`,
+  `session_supports_workflows`, `language_servers_allowed`). *Reason:* one
+  decision point without a module cycle (F14). API:
 
-| Disabled Surface | Refusal `code` | Fixed `message` (echoes zero caller input) |
+  ```rust
+  pub enum RunMode { Remote, Native }            // as_str(): "remote" | "native"
+  pub enum PostEditMode { Off, Shadow, Inject }  // serde snake_case; Off < Shadow < Inject
+  pub enum Capability { Commands, Subagents, Swarm, Workflows, CodeReads, CodeExtras }
+  pub struct CapabilityPolicy {
+      pub run_mode: RunMode,
+      pub commands: bool, pub subagents: bool, pub swarm: bool, pub workflows: bool,
+      pub code_reads: bool, pub code_extras: bool, pub post_edit: PostEditMode,
+  }
+  pub fn policy(state: &AppState, meta: &SessionMeta) -> CapabilityPolicy;
+  // (code, message) per D7; also emits cowboy.capability.refused
+  pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'static str);
+  ```
+
+  Hard invariants: `meta.system || meta.closing || meta.trashed_at_ms.is_some()
+  || meta.is_orchestrated_child() || hub.is_managed_child(&meta.id)` forces
+  `commands`, `subagents`, `swarm` and `workflows` false; code and post-edit
+  fields are not affected (their own paths keep their existing guards).
+- **D3 — Service keys (Scope::Service, Reload::Live).** New
+  `PatternSyntax::CapabilitySelector` in `src/config.rs`: each entry is
+  `<provider>:<mode>`, provider `*` or `[a-z0-9][a-z0-9-]{0,63}`, mode
+  `*|remote|native`; `Kind::Patterns { max_items: 32, syntax: CapabilitySelector }`.
+  A session matches an entry when the provider part equals `meta.provider` or
+  is `*`, and the mode part equals its RunMode or is `*`.
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `capabilities.commands` | `["antigravity:remote"]` | Cowboy background commands |
+  | `capabilities.subagents` | `["antigravity:remote"]` | Cowboy subagents (incl. proxy `Subagent`) |
+  | `capabilities.swarm` | `[]` | Swarm |
+  | `capabilities.workflows` | `[]` | Workflows |
+  | `capabilities.code_reads` | `["*:*"]` | `code.diagnostics`/`hover`/`summary` |
+  | `capabilities.code_extras` | `[]` | `code.search`/`outline`/`symbols`/`checks`/`check` |
+  | `capabilities.post_edit_observe` | `["*:*"]` | post-edit observation (shadow) |
+  | `capabilities.post_edit_inject` | `[]` | post-edit delivery to the model (implies observe) |
+
+  Post-edit default: `Inject` if `post_edit_inject` matches, else `Shadow` if
+  `post_edit_observe` matches, else `Off`. *Reason:* fleet-wide operator
+  switches enforced by the Controller belong in `cowboy-service.toml`
+  (`docs/configuration.md` "Where a setting belongs"); a selector list is the
+  Provider × run-mode axis (F4).
+- **D4 — Per-session override.** Settings key `session_capabilities:<session_id>`
+  (`SESSION_CAPABILITIES_PREFIX` in `components/store/src/model/settings_keys.rs`,
+  added to `SESSION_STATE_PREFIXES`, `is_persisted_setting_key` and
+  `session_setting_id`). Document (`deny_unknown_fields` is safe: only new
+  Controllers read this key):
+
+  ```json
+  {"schema":1,"revision":3,"commands":false,"post_edit":"inject"}
+  ```
+
+  Fields `commands`, `subagents`, `swarm`, `workflows`, `code_reads`,
+  `code_extras` (bool) and `post_edit` (`"off"|"shadow"|"inject"`) are optional;
+  absent inherits the Service default. Writes are compare-and-set on
+  `revision` (mismatch → `revision_conflict` carrying the current document),
+  using `store.compare_and_put_setting` like
+  `send_delivery::set_policy`. Continuations and duplicates copy the source
+  document with `revision: 0` (`session_context/inheritance.rs`, beside the
+  delivery policy copy). *Reason:* rollback-safe and free of lost updates (F3).
+- **D5 — Control operations and widening.**
+  - Read `tools.capabilities` `{session_id}` → `GET /api/sessions/{session_id}/capabilities`
+    returning `{run_mode, defaults:{…policy from selectors…}, override:{…}|null,
+    effective:{…CapabilityPolicy…}, revision}`.
+  - Write `tools.capabilities_set` `{session_id, body:{revision, values:{commands?:bool|null, …, post_edit?:"off"|"shadow"|"inject"|null}}}`
+    → `PUT /api/sessions/{session_id}/capabilities`; `null` clears a field.
+  - Widening = any boolean false→true or a higher `PostEditMode` than the
+    target's current effective policy. Through the Agent API it is refused for
+    **every** target with `tools_widening_denied` (add the case to
+    `tools_widening` in `components/server-agent-api/src/server/agent_api/control.rs`,
+    mirroring `tools.session_set`). The owner's authenticated HTTP request may
+    widen. HTTP handlers use `AuthenticatedProductRequest` + `session_is_visible`
+    like `agent_tools::session`.
+- **D6 — Silent status (T1), help and SDK (T3).**
+  - `status()` emits `commands`, `subagents` (`{enabled:true,worktrees}`),
+    `swarm`, `workflows` only when enabled (policy && readiness), and
+    `orchestrator_accepted` only when true. `src/agent_mcp.rs` and the
+    Antigravity proxy already read absence as false.
+  - `call_error`'s `invalid_help` hint says `see cowboy_read({help:"index"})`
+    instead of listing every topic.
+  - `components/server-runtime/src/agent_api.rs` gains
+    `pub struct HelpExposure { commands, subagents, swarm, workflows, code_reads, code_extras: bool }`
+    (`HelpExposure::ALL` for tests and the static revision) and
+    `help(topic, &HelpExposure)`, `help_for_profile(topic, profile, &HelpExposure)`,
+    `revision_for(&HelpExposure)`. The `sdk!` macro also emits
+    `SDK_PARTS: &[(&str, &str)]` so `help("read")` (and therefore
+    `cowboy://sdk/v1`) concatenates only enabled parts. `CODE_SDK`/`CODE_TYPES`
+    split into `CODE_READS_*` (diagnostics, hover, summary) and `CODE_EXTRAS_*`
+    (search, outline, symbols, checks).
+  - `help("index")` drops disabled operations from `read`/`actions` and
+    disabled topics from `help`; drops topic `code` when both code switches are
+    off; never lists `code.post_edit` (adapter-internal, still callable).
+  - `help("actions")` (and its `review`/`receipts` aliases) emits the
+    `commands`/`subagents`/`swarm`/`workflows` pointer keys and the
+    `commands.*` comment lines only when enabled.
+  - v2_compact: `exact_operation_help` and comma-batched topics apply the same
+    filter.
+  - `help("blitz"|"manifest")` renders a manifest built from the filtered
+    operation lists (cached per exposure fingerprint); dispatch validation
+    (`is_declared_action`) keeps the full manifest.
+  - A disabled topic or exact operation answers the D7 refusal for that
+    capability instead of help: `agent_api.rs` adds
+    `pub fn disabled_topic(topic: &str, exposure: &HelpExposure) -> Option<&'static str>`
+    (the capability name, also for dotted operations such as
+    `commands.start`), and the server-agent-api `help()` checks it first and
+    returns `capability_exposure::refusal(...)` for that capability.
+  - `status().revision` and every help `revision` become
+    `revision_for(&exposure)`: the first 16 hex of
+    `sha256(static revision || exposure bits)`.
+- **D7 — Refusals.** Only creation verbs are gated: `commands.start`,
+  `subagents.define`, `subagents.start`, `subagents.send`, `swarm.add`,
+  `workflows.start`. Reads, `commands.stop`, `subagents.stop`/`kill` and the
+  remaining `swarm.*`/`workflows.*` verbs keep working on existing records. When
+  the policy is off, the verb returns
+  `{"schema":1,"state":"error","error":{"code":…,"message":…}}` with fixed text
+  (never caller input):
+
+  | Capability off | Provider (run mode) | code | message |
+  |---|---|---|---|
+  | commands | `codex*` | `native_background_preferred` | `Use your native exec_command tool (poll it with write_stdin) for background shell commands.` |
+  | commands | `claude*` | `native_background_preferred` | `Use the native Bash tool with run_in_background: true for background shell commands.` |
+  | commands | `antigravity` native | `native_background_preferred` | `Use the native Antigravity run_command tool for background shell commands.` |
+  | subagents | `codex*` | `native_subagents_preferred` | `Use Codex's native subagent tools for subagents.` |
+  | subagents | `claude*` | `native_subagents_preferred` | `Use the native Agent tool for subagents.` |
+  | subagents | `antigravity` native | `native_subagents_preferred` | `Use the native Antigravity invoke_subagent tool for subagents.` |
+  | commands / subagents | any other (incl. `antigravity` remote) | `capability_disabled` | `Cowboy background commands are disabled for this session.` / `Cowboy subagents are disabled for this session.` |
+  | swarm / workflows | any | `capability_disabled` | `Swarm is disabled for this session.` / `Workflows are disabled for this session.` |
+  | code reads (T2) | any | `capability_disabled` | `Cowboy code reads are disabled for this session.` |
+  | code extras search/outline/symbols (T2) | any | `native_search_preferred` | `Use your native file search and read tools (rg, grep, Grep, Read) instead.` |
+  | code extras checks/check (T2) | any | `capability_disabled` | `Cowboy code checks are disabled for this session.` |
+
+  When the policy is on but readiness fails, the existing codes stay. Every
+  refusal emits `cowboy.capability.refused {capability, code, provider, run_mode}`.
+  `NATIVE_BACKGROUND_PROVIDERS` in `command_actions.rs` is replaced by the
+  policy; `provider_supports_commands`' `PermissionBehavior::PortableV1` check and
+  `permission_mode_allowed` remain readiness.
+- **D8 — Antigravity remote freeze.** New `docs/antigravity-remote-freeze.md`
+  (indexed): remote mode (`antigravity:remote`, runtime OVH) keeps commands and
+  subagents; bug and security fixes only; no new compensating capability;
+  revisit only when Antigravity ships native remote execution comparable to
+  Claude Mods or Codex exec-server; once Antigravity native mode ships, it is
+  the permanent mode and inherits D3 defaults automatically (D1 requirement);
+  Swarm/Workflows stay off. Owner decision 2026-12-05.
+
+### 4.2 `code.*`
+
+- **D9 — Code gates (T2).** `code_reads::read` refuses
+  diagnostics/hover/summary when `!policy.code_reads`, search/outline/symbols
+  and checks when `!policy.code_extras`; `code_reads::check` (action
+  `code.check`) refuses when `!policy.code_extras`. Codes per D7, in the
+  existing `"<code>: <message>"` error-string convention.
+- **D10 — Post-edit modes (T2).**
+  - `Off`: `code.post_edit` returns `{"deliver":false,"files":[],"truncated":false}`
+    without target work; `post_edit_inspect` replies
+    `PostEditInspectOutcome::Refused{reason:"disabled"}`; `codex_push` neither
+    observes nor delivers.
+  - `Shadow` (default): compute the same observation (baseline update included),
+    record D12 telemetry, and deliver nothing: `code.post_edit` and
+    `post_edit_inspect` return the computed value with `deliver:false` and never
+    call `deliveries::begin`; `codex_push` never steers.
+  - `Inject`: existing behaviour, plus D12 telemetry.
+  *Reason:* the owner asked to measure before injecting; Shadow keeps the
+  measurement path while costing the model no tokens.
+- **D11 — Antigravity inline wait (T7).** `postEditInlineWaitMs: 350` → `0` in
+  `components/provider-runtime/packages/antigravity-acp/launch.mjs`; the
+  deferred path (`facade.mjs:1129`) already exists. Until the Antigravity
+  Plugin release in §7 R1, shadow-mode inspections still hold each edit reply
+  for up to 350 ms.
+- **D12 — Effectiveness telemetry (T2).** New
+  `components/server-agent-api/src/server/agent_api/code_reads/effectiveness.rs`,
+  a bounded in-memory tracker (64 sessions × 32 files × 32 fingerprints, LRU;
+  evicted entries emit nothing). Fingerprint = first 8 bytes of
+  `sha256(path, severity, code, source, message)`, never emitted.
+  - `cowboy.code.post_edit_observation {provider, run_mode, mode, files, introduced_errors, introduced_warnings, escalated, compute_ms, delivered}`
+    at every observation (Codex push, adapter `code.post_edit`, inspect).
+  - `cowboy.code.post_edit_followup {provider, run_mode, mode, resolved, persisted, edits_between, elapsed_ms}`
+    at the next observation of the same `(session, path)` after one that
+    introduced diagnostics.
+- **D13 — `mcp.call` buckets (T2).** `normalize_inner_op` adds `code.search`,
+  `code.outline`, `code.symbols`, `code.diagnostics`, `code.hover`,
+  `code.summary`, `code.checks`, `code.check`, `code.post_edit`,
+  `commands.start`, `commands.read`, `commands.list`, `commands.stop`,
+  `subagents.start`, `subagents.read`, `subagents.list`, `sessions.delegate`,
+  `calls.wait`, `calls.inspect`; `normalize_help_topic` adds `code`,
+  `commands`, `subagents`, `swarm`, `workflows`; `normalize_error_code` adds
+  `refusal`, `native_background_preferred`, `native_subagents_preferred`,
+  `native_search_preferred`, `capability_disabled` where absent.
+
+### 4.3 Calls, reviews and delegation
+
+- **D14 — Provider safety refusals (T4).** `runner/outcome.rs` gains
+  `provider_refusal(final_text) -> Option<&'static str>`: `Some("cyber_flag")`
+  when the trimmed final text is at most 2 KiB and starts with
+  `This content was flagged for possible cybersecurity risk.`. In
+  `runner.rs`, a completed turn with a refusal becomes `State::Failed` with
+  `CallError::new("refusal", Some("cyber_flag"))` for every purpose, ahead of
+  the truncation, image, schema and incomplete checks. `result.text` keeps the
+  raw text. `call_notice` adds: ` The provider's safety filter withheld the
+  result after the work ran; the same input on this provider will likely be
+  refused again. Use another provider (for example provider:"claude-code") or
+  narrow the request.` *Reason:* F1; reuses the existing `refusal` code.
+- **D15 — Review contract v2 (T4).** `components/wire/src/managed_calls/review.rs`:
+  keep the current text as `input_contract_v1(base)` verbatim; `input_contract(base)`
+  returns v2:
+
+  > Review input contract: compare the current immutable snapshot against base
+  > commit {base}. First confirm that commit exists in the snapshot repository;
+  > if it does not, stop without reviewing and report review_complete=false and
+  > verdict=incomplete naming the missing base. Read files from the current
+  > snapshot, not the source checkout. All requirements and evidence must come
+  > from this request or the captured files; do not consult mutable external
+  > paths or branch refs. Return JSON matching the supplied output schema.
+  > Report review_complete=false and verdict=incomplete only when the base
+  > commit is missing, the snapshot has no change against it and no files were
+  > supplied, or you could not read the changed code. Anything else that is
+  > absent never makes the review incomplete — earlier review rounds or
+  > findings, call ids, documents or tools the request mentions but did not
+  > supply, or checks you cannot run: review what is present, set
+  > review_complete=true, name each gap in the summary and return every
+  > finding. A completed review may still have findings and
+  > verdict=needs-attention.
+
+  `prompt()` returns the instruction unchanged when it already ends with the v1
+  or the v2 contract. Calls admitted before the upgrade keep v1; replaying an
+  uncertain `review.start` across the upgrade yields a different request
+  digest (documented in `docs/managed-agent-calls.md`).
+- **D16 — One-line resident pointer (T7).** Review Plugin
+  `plugins/review/contract.json` `guidance` becomes exactly:
+
+  > Cross-provider asks, reviews and delegation: use Cowboy MCP calls (help:'calls'; CLI fallback `cowboy {{peer_command}} --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.
+
+  Codex, Claude and Antigravity sessions all receive the call profile guidance
+  through `callGuidance`; the built-in Codex/Claude fallbacks apply only when
+  no call profile is installed and are left for their next routine release.
+  The review policy moves to on-demand `calls.capabilities().review_selection`
+  (D17).
+- **D17 — Two verbs (T3).**
+  - Model-facing help presents exactly two delegation verbs: **ask** =
+    `calls.start` (read-only; `purpose` `analysis`|`review`|`design_review`, or
+    `capability` for images) and **delegate** = `control.apply`
+    `sessions.delegate`. `review.start`, `sessions.create`+notify, `queue.submit`
+    and the CLI keep working; `review.start` is described only as an alias in
+    `help("review")`.
+  - `calls.start` accepts `focus`, `task`, `base` and `fresh` when `purpose` is
+    `review` or `design_review` and builds the request exactly as
+    `review.start` with `design = purpose == "design_review"` (same
+    `review_instruction`, labels and output schema). `focus` with
+    `instruction` → refusal `pass focus (review scope) or instruction, not both`.
+    `design` stays `review.start`-only.
+  - `selection::GUIDANCE` is replaced by at most 1,024 bytes (test-asserted)
+    that keeps: skip classes; review non-trivial plans once (`design_review`);
+    routine ≤1 round per task and 2 per owner turn with no fix-confirmation
+    loops; `risk:'high'` + concrete reason only for the AGENTS.md high-risk
+    classes, ≤3 rounds while critical/high findings remain; omit `preset` for
+    automatic routing (Codex high Astra/Sol Max, Claude high Opus Max); never
+    Fable unless the user asks; another vendor preferred, own model refused;
+    honour user review requests; `notify:true`, end the turn, read
+    `calls.result`. `calls.capabilities()` gains
+    `round_budgets:{routine_per_task,routine_per_turn,high_per_task,high_per_turn}`
+    from the enforcing constants and `fable_requires_user_request:true`.
+  - `EXECUTOR_CONTRACT_V1` line 9 becomes `Finish within your turn: wait for
+    any background command you started in this turn instead of ending the turn.
+    Do not start reviews (review.start / calls.start): the task is complete as
+    specified.`
+  - `mcp.call` facts for `control.apply` with `name:"sessions.delegate"` use
+    `inner_op:"sessions.delegate"`.
+- **D18 — Submit-time preflight (T5, dormant until §7 R2).**
+  - Wire: `MANAGED_PREFLIGHT_PROTOCOL_VERSION: u16 = 64`;
+    `MACHINE_PROTOCOL_VERSION = MANAGED_PREFLIGHT_PROTOCOL_VERSION`;
+    `execution::Action::PreflightManagedRound { preflight: Box<ManagedRoundPreflight> }`
+    carrying exactly the snapshot inputs `PrepareManagedRound`'s round uses
+    (workspace cwd, root, base, files) plus `review: bool`;
+    `execution::Response::ManagedRoundPreflight { refused: Option<String> }`.
+  - Target (`machine_cli/execution.rs` → `managed_calls::snapshot::preflight`),
+    read-only, no clone or worktree: root exists and is the Git top-level
+    (`source_unavailable` / `subdirectory_unsupported`); `HEAD` born
+    (`unborn_head`); `base` given → `git cat-file -e <base>^{commit}`
+    (`base_not_found`); each file inside root, no escaping symlink, regular
+    file (`context_unreadable` / `symlink_unsupported` /
+    `context_unsupported`); `review && base && files.is_empty()` and
+    `git diff --quiet <base> --` succeeds and
+    `git ls-files --others --exclude-standard` is empty → `nothing_to_review`.
+    Same codes as `PrepareManagedRound` where they exist.
+  - Controller (`coordinator.rs` start path): for calls with a worktree
+    context, after the existing admission checks and before the `Queued` row is
+    written, when the target Machine supports Protocol 64, send the preflight
+    with a 3 s deadline. `refused: Some(detail)` → error `invalid_input`
+    (`not_submitted`) with `detail` and `input_hint(detail)`; no row is written,
+    so no turn budget is consumed. Timeout, transport error or an older Machine
+    → proceed exactly as today.
+    `PrepareManagedRound` stays the authoritative check. Emit
+    `cowboy.call.preflight {outcome: passed|refused|skipped|timeout, detail}`.
+  - `notice::input_hint` gains `base_not_found` (`resolve base with git
+    rev-parse in this worktree and pass the full SHA`) and `nothing_to_review`
+    (`commit or save the change, or pass base as the commit before it`).
+- **D19 — Call telemetry and partial findings (T4).** `runner/outcome.rs`
+  emits `cowboy.call.finished` for every terminal call of every purpose:
+  `call_id, parent_session_id, provider, purpose, preset, model, effort, state,
+  error, error_detail, reused, queue_wait_ms (started − created), duration_ms`
+  and the token breakdown already read by `cowboy.review.finished` (which stays
+  unchanged). `call_notice` for a failed `review_incomplete` call whose
+  `result.structured.findings` is non-empty adds: ` Its result still holds N
+  findings: read them with calls.result before deciding whether to continue
+  that child or start a fresh review.`
+
+### 4.4 Codex native background commands
+
+- **D22 — Hibernation guard (T6, worker part dormant until §7 R2).** E3 shows
+  a live `exec_command` process loses its handle on hibernation in both modes
+  (and dies in native mode). The patched codex-acp tracks live unified-exec
+  processes per session and publishes the count as
+  `session_info_update._meta.cowboyBackgroundTasks = {"count": N}` whenever it
+  changes (0 at session close); the worker (`src/acp.rs`) maps it, for
+  `codex`/`codex-*` providers, to `native_background_tasks` and
+  `report_background_tasks`, so `supervisor::hibernate_session` (409),
+  `session_reclaim::choose`, `memory_reclaim` and
+  `account_unit::hibernation_refusal` refuse hibernation exactly as for Claude
+  (`docs/claude-autonomous-activity.md`). Tracking source, in order:
+  (a) app-server notifications that report background process start and exit,
+  including exits of unpolled processes; else (b) an app-server request listing
+  a thread's background processes, queried after each turn completes and every
+  15 s while the last count is above 0. MCP server processes never count.
+  The delta changes the Codex Plugin source, so T6 bumps the Codex Plugin patch
+  version and appends one component release (F22). `plugins/codex-deepseek`
+  consumes upstream codex-acp from the registry and is unaffected.
+  Consequence (same as Claude): a forgotten long-running process (for example a
+  dev server) keeps its session from being reclaimed until it exits or the
+  agent stops it.
+
+### 4.5 Delegation delivery modes (owner's open question, decided)
+
+Native steering support (verified): Claude `current_turn` and `next_checkpoint`
+(`priority:"now"|"next"`, `idleBehavior:"promptRequired"`); Codex
+`current_turn` only (`next_checkpoint` → `not_delivered`, `src/acp.rs:4592`);
+Antigravity neither (opt-in `wrap_up` steering exists but remote mode is
+frozen). `queue.options` reports each target's exact controls.
+
+| Scenario | Decision | Reason |
 |---|---|---|
-| `commands.*` (provider has native background) | `native_background_preferred` | Codex: `"Use native exec_command and write_stdin for background shell commands."` / Claude: `"Use native Bash with run_in_background: true for background shell commands."` / agy native: `"Use native Antigravity run_command/manage_task for background shell commands."` |
-| `subagents.*` (provider has native subagents) | `native_subagents_preferred` | Codex: `"Use native Codex multi-agent subagents."` / Claude: `"Use the native Agent/Task tool for subagents."` / agy native: `"Use native Antigravity invoke_subagent."` |
-| `code.search` / `code.outline` / `code.symbols` | `native_search_preferred` | `"Use native file search/read tools (rg, grep, Grep, Read) instead of cowboy.code search/outline/symbols."` |
-| `swarm.*`, `workflows.*`, `code.checks`/`check`, `code.diagnostics`/`hover`/`summary`, or policy-disabled `commands`/`subagents` | `capability_disabled` | `"<Surface> is disabled for this session."` |
+| 1. Initial task | `sessions.delegate` (the brief is the new session's first turn) with notify; add `wait_ms_before_async` (cap 60 s) only when the task should finish within a minute; otherwise end the planner turn. | No running turn exists; ending the planner turn protects its prompt cache; the inline wait catches short tasks without a wake. |
+| 2. Answer to an executor question | `queue.submit` `next_turn`, `notify:true`. | The executor's turn has ended; steering would be refused (`promptRequired`). |
+| 3. Mid-run correction | `queue.submit` with the delivery `queue.options` recommends: Claude `next_checkpoint`, Codex `current_turn`, Antigravity `next_turn` with `front:true`. `not_delivered` means the turn already ended: resubmit as `next_turn` with `notify:true` under a new operation (the first outcome is definite). Hard stop: `interrupt` with `target`. | Keeps the executor's cache hot and stops wasted work; the retry costs one in-turn tool call, not a wake (F6). |
+| 4. Scope addition | `next_turn` (FIFO) with `notify:true`. | Never mix new scope into an active commit/STATUS boundary. |
+| 5. Completion/failure notices to the planner | Queued `next_turn` notices; never steered into a busy planner. Reads already withdraw stale call/command/subagent notices (F8). Coalescing deferred until D21 data shows bursts worth a ledger change. | Steering breaks the planner's reasoning; coalescing is high-risk for little measured gain (F7). |
 
-- **D8 — Antigravity remote mode freeze**: Create `docs/antigravity-remote-freeze.md` (linked in `docs/INDEX.md`) recording that Antigravity remote mode (`execution_binding.is_some()` on OVH) is frozen: retain existing `commands.*` and `subagents.*` fallback until Antigravity native mode replaces it permanently; accept bug/security fixes only; add no new compensating capabilities; revisit only if upstream Antigravity ships native remote execution equivalent to Claude Mods or Codex `exec-server`.
-  - *Reason:* Prevents future sessions from investing in dead-end OVH proxy shims.
-
-### 3.2 Codex Native Capabilities Verification & Hibernation Guard
-
-- **D9 — Verify Codex `unified_exec` & remote `multi_agent v2` before closing the book**: Add `tools/codex_native_capabilities_probe.py` exercising pinned `codex 0.172.0` + `codex-acp 2.13.0` + `exec-server` to prove:
-  1. Whether `unified_exec` background sessions survive worker hibernation (expected: **no**, killing `codex app-server` loses in-memory `UnifiedExecProcessManager` handles).
-  2. Whether `multi_agent v2` subagents spawned by a remote bound Codex session execute on the target `exec-server` rather than OVH local disk (also check `components/provider-runtime/packages/codex-acp/launch.mjs:45-59`, which currently binds `environments` on `thread/start` and `turn/start` but not `thread/resume` or `thread/fork`).
-  - *Reason:* Eliminates unverified assumptions before turning off Cowboy `commands.*`/`subagents.*` permanently for Codex.
-- **D10 — Reuse `cowboy_background_tasks` for live Codex `unified_exec` processes**: Track active non-MCP `unified_exec` processes and report the count through the existing `AgentSink::set_background_tasks` -> `cowboy_background_tasks` (`components/wire/src/runtime_wire.rs:213`) -> `SessionMeta.background_tasks` path.
-  - *Primary mechanism (native + remote)*: Add a narrow `third_party/codex-acp` delta patch (via `tools/third-party.ts`) observing active `unified_exec` / background terminal lifecycle events from `codex app-server` and emitting a Codex-scoped background-task count update, consumed in `src/acp.rs` beside Claude's `handle_native_background_tasks`.
-  - *Remote backup mechanism (if `codex app-server 0.172` lacks an idle process-count notification)*: Track non-MCP `process/start` vs `process/exited` frames on the `exec-server` WebSocket in `plugins/codex/runtime/execution-mcp.mjs` and surface the live count via a private sideband frame/notification to the adapter.
-  - *Effect*: Zero new wire variants or Controller changes — `supervisor::hibernate_session` (409), `session_reclaim::choose`, `memory_reclaim`, and `machine_broker::account_unit::hibernation_refusal` automatically protect Codex sessions with live background exec processes.
-  - *Reason:* Reuses Claude's proven hibernation-refusal contract (`docs/claude-autonomous-activity.md`) for Codex at zero protocol cost.
-
-### 3.3 `code.*` Cost-Effectiveness, Shadow Mode, and Telemetry
-
-- **D11 — Post-edit diagnostics default to `shadow` mode**:
-  - In `codex_push.rs`, `code_reads.rs::post_edit`, and `post_edit_inspect.rs`: check `exposure.code.post_edit`.
-  - `Off`: return immediately (`{"deliver": false, "files": [], "truncated": false}`), opening no Zed buffers and acquiring no target permits.
-  - `Shadow` (default): run existing debounced/async observation, update baselines, record effectiveness telemetry, and **do NOT inject** (Codex skips `send_delivery::begin`; `code.post_edit` and `post_edit_inspect` return `deliver: false` with `"shadow": true`).
-  - `Inject`: existing delivery path (enabled per-session via override or A/B experiment once shadow data justifies it).
-  - *Reason:* Zero wasted tokens on unverified diagnostic noise while preserving the exact measurement pipeline needed to evaluate injection value.
-- **D12 — Remove Antigravity 350 ms inline edit wait**: Change `postEditInlineWaitMs: 350` to **`postEditInlineWaitMs: 0`** in `components/provider-runtime/packages/antigravity-acp/launch.mjs:776`.
-  - *Reason:* Every edit previously stalled up to 350 ms waiting on LSP round trips; setting `0` enforces zero added edit latency in both `shadow` and future `inject` modes (using the already-tested deferred path in `post-edit.test.mjs:3860`).
-- **D13 — Post-edit effectiveness tracker (`components/server-agent-api/src/server/agent_api/code_reads/effectiveness.rs`)**: Maintain a bounded in-memory ring (max 64 sessions × 32 diagnostic fingerprints `{path_hash, severity, code, source}`) tracking diagnostics observed at edit `N` and re-checked on subsequent edits `N+1..` or turn completion. Emit structured OTel/tracing events (zero source text or paths):
-  - `cowboy.code.post_edit_observation`: `{provider, run_mode, mode, file_ext, introduced_errors, introduced_warnings, escalated, suppressed, compute_ms, injected}`.
-  - `cowboy.code.post_edit_followup`: `{provider, run_mode, mode, resolved_count, persisted_count, edits_until_resolved, elapsed_ms}`.
-  - *Reason:* Directly answers "did the model fix pushed diagnostics faster than it would have on its own?" via shadow vs A/B `inject` comparison.
-- **D14 — Fix `mcp.call` inner-op bucketing**: Expand `normalize_inner_op` and `normalize_help_topic` in `components/store/src/store/experiments/telemetry_types.rs:196-253` to recognize `code.diagnostics`, `code.hover`, `code.summary`, `code.post_edit`, `code.search`, `code.outline`, `code.symbols`, `code.checks`, `code.check`, `sessions.delegate`, `commands.start`, `commands.read`, `subagents.start`, and help topic `"code"`.
-  - *Reason:* Stops bucketing all `code.*` and `sessions.delegate` usage into `inner_op="other"`.
-
-### 3.4 Cross-Provider Delegation Improvements (`calls.*`, `review.start`, `sessions.delegate`)
-
-- **D15 — Structured-output repair (`structured_output_invalid`)**:
-  1. In `components/server-runtime/src/server/managed_calls/runner.rs:1251`, strip optional Markdown JSON fences (```` ```json ... ``` ````) before `serde_json::from_str` and validate required fields/types against `output_schema()`, producing a concise field-only error (echoing zero raw model text).
-  2. Add `#[serde(default, skip_serializing_if = "is_zero")] pub repair_attempts: u8` to `managed_calls::lifecycle::Record` (`components/wire/src/managed_calls/lifecycle.rs:98`). When `wants_schema && code == "completed"` fails validation and `record.repair_attempts == 0` and `!stopping && !cancel_requested`, keep the warm `child` alive, CAS `repair_attempts = 1` + update `child_cursor`, and send ONE bounded repair prompt:
-     `"Your previous response did not match the required JSON schema (<field error>). Do not re-read files or run tools; re-emit your already-completed conclusions strictly as one raw JSON object matching the schema."`
-  3. Only fail `structured_output_invalid` if the repair turn also fails validation; retain raw text in `result.text`.
-  - *Reason:* Recovers ~46.5M tokens of already-completed review work for ~1k cached-context output tokens instead of throwing it away.
-- **D16 — Preserve partial findings on `review_incomplete` & tighten contract**:
-  1. Update `components/wire/src/managed_calls/review.rs:87-91` (`input_contract`) to state explicitly: set `review_complete=true` whenever changed code was readable, even if tests/builds could not run or optional external context was absent (note gaps in `summary`); set `review_complete=false` + `verdict="incomplete"` **only** when the base commit is missing or required changed files cannot be read, and still include all findings already identified in `findings[]`.
-  2. Keep `State::Failed` + `error.code = "review_incomplete"` + `review::complete() == false` (so an incomplete review is **never** reused as a clean approval), **and** surface `partial_findings: Option<u64>` in `CallSummary`, `CallView`, and `call_notice` (`components/store/src/managed_calls/notice.rs:49`), e.g.:
-     `"... finished: failed, error review_incomplete (4 partial findings preserved; inspect with calls.result before deciding whether to continue child_session_id)."`
-  3. Guarantee `result_window.rs` returns `structured` (including `findings[]` and `summary`) intact for `State::Failed` calls with `review_incomplete`.
-  - *Reason:* Stops callers from discarding up to 17M-token partial reviews while keeping clean-review safety invariants strict.
-- **D17 — Submit-time preflight (`PreflightManagedRound`)**:
-  - Add read-only `Action::PreflightManagedRound` + `Response::ManagedRoundPreflight { ok: bool, detail: Option<String> }` on the Machine execution protocol (bump `MACHINE_PROTOCOL_VERSION`; skip preflight automatically when target Machine protocol is older, falling back to `PrepareManagedRound`).
-  - Implement fast read-only `snapshot::preflight()` (`components/store/src/managed_calls/snapshot.rs`): verify `root` exists and is a Git worktree top-level (`git rev-parse --show-toplevel`), `HEAD` is born, `base^{commit}` exists via `git cat-file -e` (new detail `base_not_found`), every `files[]` path exists as a regular file inside `root`, and no escaping symlinks exist in explicit files or dirty worktree entries — no object cloning or worktree creation.
-  - Run with a 3 s timeout inside `coordinator::start` **before** inserting a `Queued` ledger row or charging a turn-budget slot. Refuse immediately with `invalid_input` + `detail` + `notice::input_hint(detail)`. Keep `PrepareManagedRound`'s full double-capture verification unchanged as the authoritative TOCTOU boundary.
-  - *Reason:* Eliminates wasted parent turns waiting on `snapshot_unavailable` (13) and `unsupported_input` (4) failures.
-- **D18 — One-line resident call guidance & compact `review_selection`**:
-  - Replace the ~920 B `guidance` in `plugins/review/contract.json:27` and ~650 B `AGENT_CALLS_PROMPT` fallbacks in `plugins/codex/runtime/launch.mjs:40-47` and `plugins/claude-code/runtime/agent-calls.mjs:9-16` with one ~130 B line:
-    `"For cross-provider asks/reviews or delegating code edits to another session, use Cowboy MCP (help:'calls' or calls.capabilities); never run hidden codex exec/codex review/claude -p."`
-  - When `calls.enabled == false` in `agent_tools`, emit empty guidance (`""`) so non-delegating sessions pay 0 resident tokens.
-  - Shrink `components/server-runtime/src/server/managed_calls/selection.rs:12` (`GUIDANCE`) from ~2.1 KB to ~450 B and expose structured `round_budgets` + `fable_requires_user_request: true` in `calls.capabilities()`. Move verbose prose to on-demand `help("review")` and `docs/review-routing.md`.
-  - *Reason:* Satisfies the hard standard (near-zero resident prompt impact on every session) while keeping the anti-hidden-CLI guardrail intact.
-- **D19 — Two-verb model-facing surface (`ask` / `delegate`)**:
-  - In `components/server-agent-api/src/server/agent_api/actions.rs:312-340`, permit `focus`, `design`, `task`, `base`, and `fresh` on `calls.start` when `purpose` is `"review" | "design_review"` (eliminating the refusal that forces models to split between `calls.start` and `review.start`). Keep `review.start` as a silent backward-compatible alias.
-  - Update `help("actions")` and `help("calls")` (`components/server-runtime/src/agent_api.rs`) to present strictly two delegation verbs:
-    1. **Ask (read-only → result)**: `calls.start` (`purpose`: `analysis` | `review` | `design_review` | `image_generate` | `image_edit`).
-    2. **Delegate (code edits → isolated worktree session)**: `control.apply` `sessions.delegate` (with `wait_ms_before_async` + `notify: true`).
-  - Remove `review.start`, `sessions.create + notify`, and CLI `cowboy codex/claude/review` from primary model-facing action help (all remain functional for compatibility and documented in `control.describe` / CLI `--help`).
-  - Fix `EXECUTOR_CONTRACT_V1` (`components/server-agent-api/src/server/agent_api/control/delegate.rs:9`): replace `"wait for any background command in this turn (commands.read)"` with `"wait for any background command you started in this turn instead of ending the turn"`.
-  - *Reason:* Cuts model tool-selection cognitive load and stops advertising disabled `commands.read` to Codex/Claude executors.
-- **D20 — Record-only all-purpose call telemetry**: In `components/server-runtime/src/server/managed_calls/runner/outcome.rs`, retain `cowboy.review.finished` and emit `cowboy.call.finished` for **every** terminal managed call (`review`, `design_review`, `analysis`, `image_generate`, `image_edit`, context asks) carrying `call_id`, `parent_session_id`, `provider`, `purpose`, `preset`, `model`, `effort`, `state`, `error`, `error_detail`, `reused`, `repair_attempts`, `repaired`, `partial_findings`, `queue_wait_ms`, `duration_ms`, and full token breakdown (`total_tokens`, `input_tokens`, `cached_input_tokens`, `uncached_input_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`).
-  - *Reason:* Gives objective cost/latency visibility across all purposes and presets before considering future call budgets.
-
-### 3.5 Delegation Delivery Mode (Owner's Open Question — Decided)
-
-#### Verified Provider Native Delivery Capabilities
-
-| Provider | `current_turn` (steer now) | `next_checkpoint` (steer after foreground tools) | `wrap_up_steering` (front-of-queue + hint) | `interrupt` (cancel + resend) | `next_turn` (queue) |
-|---|---|---|---|---|---|
-| **Claude Code / `claude-deepseek`** (`plugins/claude-code/runtime/launch.mjs:149-151`, `steering.mjs`) | Yes (`priority: "now"`, `promptRequired`, compaction-safe) | Yes (`priority: "next"`, `promptRequired`) | N/A | Yes | Yes |
-| **Codex / `codex-*`** (`third_party/codex-acp/patches/0003-steer-prompt-required.patch`) | Yes (`promptRequired`) | No (falls back to `current_turn`) | N/A | Yes | Yes |
-| **Antigravity (`remote`)** (`src/acp_wrap_up.rs:249-263`) | Clamped OFF | Clamped OFF | Yes (opt-in `providers.antigravity.wrap_up_steering`) | Yes | Yes |
-| **Antigravity (`native`)** | Clamped OFF (until upstream ships `promptRequired`) | Clamped OFF | N/A | Yes | Yes |
-
-#### Scenario-by-Scenario Delivery Decisions
-
-| Scenario | Direction | Decided Mode | Fallback & Watch Rule | Reasoning |
-|---|---|---|---|---|
-| **1. Initial task** (`sessions.delegate`) | Planner → new Executor | **`next_turn` (`initial_prompt`) + forced `notify: true` + optional `wait_ms_before_async`** | If task completes inside `wait_ms_before_async` (Protocol 63, up to server `peer_wait_limit_ms`), returns `delivered_inline`; otherwise returns async so planner ends its turn. | New sessions have no active turn to steer; ending the planner's turn protects prompt cache during multi-minute coding runs, while inline wait catches fast tasks without a wake-up turn. |
-| **2. Planner answers executor question** (`STATUS: needs_context` / `blocked`) | Planner → idle Executor | **`next_turn` (`front: true`, `notify: true`)** | Never steer; if executor somehow started another turn, stays at front of queue for the next turn with its own watch. | When an executor stops with `needs_context`, its turn has already ended (`promptRequired` would reject steer). `front: true` + `notify: true` resumes immediately and arms a completion watch for the unblocked work. (Native tool-approval/interactive questions continue routing to the human owner per `docs/sessions-delegate.md` v1 §3.) |
-| **3. Planner mid-run correction / redirect** ("Stop doing X, switch to Y") | Planner → busy Executor | **New logical `delivery: "steer"` on `queue.submit`**: resolves to `next_checkpoint` (Claude) → `current_turn` (Codex) → `wrap_up` + `front: true` (Antigravity remote) → `next_turn` (`front: true`). Reserve **`interrupt`** strictly for explicit hard abort/destructive-work stop. | **Atomic auto-fallback inside the same operation**: if the target turn ended (`promptRequired` / `noRunningTurn`) or the provider lacks native steer, automatically enqueue as `next_turn` (`front: true`) and arm a `notify: true` watch (when `notify: true` was passed). If steer **succeeds** into an active turn, return `{status: "injected", delivery: "steer", watch: "existing_turn"}` without creating a duplicate watch (the original turn's watch already reports completion). | Mid-run corrections prevent wasted tool calls and keep the executor's KV cache hot. `next_checkpoint` on Claude avoids disrupting an in-flight tool call. Auto-fallback eliminates the planner round trip wasted when a target finishes 100 ms before steer arrives. |
-| **4. Scope addition / follow-up task** ("Also do task B") | Planner → busy or idle Executor | **`next_turn` (FIFO tail, `front: false`, `notify: true`)** | Always `next_turn`. | Injecting new scope mid-turn corrupts the executor's active commit boundary and `STATUS`/`EVIDENCE` reporting. FIFO queueing finishes task 1 cleanly and tracks task 2 with its own completion watch. |
-| **5. Completion / failure notices** (executors, calls, bg commands, subagents) | Worker → Planner (busy or idle) | **Coalesced `next_turn` batching (NEVER steer into a busy planner!) + 2 s multi-watch debounce + stale-notice suppression** | See D21–D22 below. | Steering completion notices into a busy planner interrupts coherent reasoning; uncoalesced single-row draining (`src/core/hub_queue.rs:396`) caused 3 consecutive ~200k-context wake-up turns for 3 queued notices. |
-
-- **D21 — Bounded drain-time notice coalescing (`src/core/hub_queue.rs` + Phase 2A ledger preservation)**:
-  - Define closed predicate `is_coalesceable_notice(row: &QueuedMessage)`: true **only** for automatic Cowboy notices whose `cmid` starts with `call-notice:`, `bg-command-notice:`, `subagent-notice:`, or `session-notice:` (`components/store/src/agent_model.rs:88-172`), with no rich `content`/attachments, not `explicit`, not scheduled, not editing, and not withdrawing. Never coalesces human messages or drafts.
-  - When `drain_head_inner` pops a coalesceable head, scan contiguous following coalesceable rows up to `MAX_COALESCED_NOTICES = 8` and `MAX_COALESCED_BYTES = 16 KiB` and format one combined turn:
-    `[Cowboy] N notices arrived:\n1. <notice 1>\n2. <notice 2>...`
-  - **Durable ledger invariant (HIGH-RISK)**: Carry `coalesced_cmids: Vec<String>` on the dispatched prompt and echoed `Event::User` metadata. `before_notice_dispatch` claims every tracked `cmid` (`is_tracked_notice_cmid`) in the batch (dropping `DropDuplicate` members silently; stopping the batch before any `Requeue` member). On worker rejection/non-delivery, release all claimed tokens and requeue constituent rows individually. In `upsert_event_batch_with_anchors` (`components/store/src/store/managed_calls/notice_delivery/projection.rs`), atomically mark **all** `coalesced_cmids` as `Accepted`/`Consumed` in one SQL transaction (SQLite + Postgres parity).
-  - **Multi-watch idle debounce**: When an idle session has **>1** active async waits (open peer watches + running calls + running bg commands + running subagents), delay auto-drain of a newly queued coalesceable notice by `notifications.notice_coalesce_window` (default `2s`). When only 1 async wait is open (or a manual send arrives), drain immediately (`0 ms` delay — zero added latency).
-  - *Reason:* Collapses burst completions (e.g., 3 parallel executors or 3 background commands) into ONE ~200k-context wake-up turn without losing Phase 2A crash/restart delivery guarantees.
-- **D22 — Stale-notice suppression**:
-  - Reading a terminal background command via `commands.read` withdraws any queued `bg-command-notice:<command_id>` (mirroring `calls.result` withdrawing `call-notice:<call_id>`).
-  - Reading a terminal subagent via `subagents.read` withdraws any queued `subagent-notice:<id>:<turn_seq>`.
-  - Enqueuing a terminal `session-notice:<watch_key>` automatically removes any queued advisory peer reminders (`session-notice:<watch_key>:r1|r2|r3`) for that same watch.
-  - *Reason:* Prevents stale notices for already-read or superseded events from re-waking idle sessions.
+- **D20 — No new delivery mode.** The table ships as documentation
+  (`docs/sessions-delegate.md` "Delivery modes") and one sentence in the
+  `queue.submit` catalog entry.
+- **D21 — Drain metric (T3).** When `hub_queue` dispatches a queue head that
+  is an automatic notice (`call-notice:`, `bg-command-notice:`,
+  `subagent-notice:`, `swarm-notice:`, `workflow-notice:`, `session-notice:`),
+  emit `cowboy.notice.drain {session_id, kind, coalescable_behind}` where
+  `coalescable_behind` counts the contiguous automatic-notice rows queued right
+  behind it. Computed in a new `src/core/hub_queue/drain_metrics.rs` under the
+  existing lock; record only.
 
 ---
 
-## 4. Migration, Rollback, and Mixed-Version Compatibility
+## 5. Compatibility, Rollback and Mixed Versions
 
-1. **Existing sessions & live queues**:
-   - No SQL schema migration is required for `t1`–`t7` (`cowboy-service.toml` keys default to the new policy; `SessionTools.capabilities` defaults to `None`; `Record.repair_attempts` uses `#[serde(default, skip_serializing_if = "is_zero")]`).
-   - Existing Antigravity remote sessions keep `commands.*` and `subagents.*` ON automatically (`execution_binding.is_some()`). Existing Codex and Claude sessions immediately see `commands.*`, `subagents.*`, `swarm.*`, `workflows.*`, and `code_extras` silenced on their next `cowboy_status` / `help()` / action call without restarting workers.
-   - Any already-running Swarm or Workflow started before rollout: `swarm.read`/`swarm.close`/`workflows.get`/`workflows.stop` remain permitted for an already-existing active record owned by the session (or operator override) while `swarm.add`/`workflows.start` fail closed with `capability_disabled` when off — avoiding orphaned live workers on upgrade.
-2. **Older `cowboy mcp` shims & older `antigravity-acp` proxies**:
-   - Verified in `src/agent_mcp.rs:233-238` and `antigravity-acp/extensions.mjs:160-175`: omitting disabled keys from `cowboy_status` evaluates cleanly to `false`.
-   - Older `antigravity-acp` proxies keep working until the Antigravity Plugin updates `postEditInlineWaitMs: 0` and stops workflow refresh polling; Controller `post_edit_inspect` immediately returns `deliver: false` in `shadow` mode even for older proxies.
-3. **Older Target Machines (`t7` `PreflightManagedRound`)**:
-   - Controller checks `machine_control.machine_supports(target, MANAGED_PREFLIGHT_PROTOCOL_VERSION)` before sending `Action::PreflightManagedRound`. Older Machines skip preflight and use existing `PrepareManagedRound`, so Controller can safely deploy before or after Machine upgrades.
-4. **Rollback safety**:
-   - `cowboy-service.toml`: Per `docs/configuration.md#rolling-back-a-binary`, if an operator explicitly wrote new `capabilities.*` keys to `cowboy-service.toml`, validate with `<predecessor>/bin/cowboy config check` and remove new keys (or restore from `config/history/`) before rolling back the Controller binary. Leaving defaults unconfigured in `cowboy-service.toml` requires zero rollback steps.
-   - `Record.repair_attempts`: `skip_serializing_if = "is_zero"` guarantees un-repaired call records stay byte-compatible with predecessor Controllers (`#[serde(deny_unknown_fields)]`). Note that any call record persisted with `repair_attempts == 1` cannot be decoded by a predecessor Controller until rolled forward; document this in the release note.
-   - `coalesced_cmids` (`t8`): Stored additively on `Event::User` metadata (ignored by older readers); if `t8` requires a SQL column/index for batched echo projection, follow the immutable-migration rule (new migration file, SQLite + Postgres parity, fold only unreleased migrations before deploy).
-5. **Structure & Module-Layering Ratchets**:
-   - `agent_api.rs` (1,495 lines) and `actions.rs` (1,943 lines) sit at/near the 1,500-line Rust structure baseline (`tools/structure-baseline.json`). New logic **must** live in new sibling modules (`capability_exposure.rs`, `code_reads/effectiveness.rs`, `managed_calls/runner/repair.rs`, `hub_queue/coalesce.rs`) and extract rather than grow offenders. Never raise `tools/structure-baseline.json` or add cycle edges to `tools/module-edges-baseline.json`.
-
----
-
-## 5. Telemetry Inventory
-
-| Event / Metric | Producer File | Fields (zero raw source/prompts/paths) | Purpose |
-|---|---|---|---|
-| `cowboy.code.post_edit_observation` | `code_reads/effectiveness.rs` | `provider`, `run_mode`, `mode` (`shadow`/`inject`), `file_ext`, `introduced_errors`, `introduced_warnings`, `escalated`, `suppressed`, `compute_ms`, `injected` | Measure post-edit trigger rate and LSP cost across providers. |
-| `cowboy.code.post_edit_followup` | `code_reads/effectiveness.rs` | `provider`, `run_mode`, `mode`, `resolved_count`, `persisted_count`, `edits_until_resolved`, `elapsed_ms` | Prove whether injection actually raises fix rate vs shadow baseline. |
-| `cowboy.mcp.call` (`inner_op`, `help_topic`) | `store/experiments/telemetry_types.rs` | Expanded closed enum covering `code.*`, `sessions.delegate`, `commands.*`, `subagents.*` | Stop bucketing `code.*` and `sessions.delegate` into `"other"`. |
-| `cowboy.call.finished` | `managed_calls/runner/outcome.rs` | `call_id`, `parent_session_id`, `provider`, `purpose`, `preset`, `model`, `effort`, `state`, `error`, `error_detail`, `reused`, `repair_attempts`, `repaired`, `partial_findings`, `queue_wait_ms`, `duration_ms`, token counts | Per-call cost/duration visibility across all purposes & presets (record-only). |
-| `cowboy.notice.coalesced` | `src/core/hub_queue/coalesce.rs` | `session_id`, `batch_size`, `notice_kinds`, `debounced_ms`, `bytes` | Measure eliminated redundant wake-up turns. |
-
----
-
-## 6. High-Risk Design Review Gates (Before Coding)
-
-Per `AGENTS.md` ("Review risk"), run `review.start` with `design: true`, `risk: "high"`, and a concrete `reason` **before** dispatching the high-risk tasks below:
-
-1. **Gate DR-1 (gates `t1` and `t7`)**:
-   - *Scope*: `CapabilityExposure` + `SessionCapabilitiesOverride` widening guard (`override_widens`), `cowboy-service.toml` schema & rollback behavior, and `PreflightManagedRound` Machine protocol + symlink/root containment security.
-   - *Reason (`high`)*: Touches permission/capability widening boundaries, Service config schema compatibility, and target-side filesystem/symlink containment checks.
-2. **Gate DR-2 (gates `t8`)**:
-   - *Scope*: Auto-fallback `delivery: "steer"` idempotency/watch fencing, drain-time notice coalescing (`coalesced_cmids`), multi-claim `before_notice_dispatch` / non-delivery release, and atomic SQL echo projection across SQLite + PostgreSQL (`managed_call_notices`, `background_command_notices`, `subagent_notices`).
-   - *Reason (`high`)*: Touches durable notice ledger CAS, crash-recovery echo projection, and concurrent queue draining where bugs can lose or duplicate completion wake-ups.
-
-`t2`, `t3`, `t4`, `t5`, and `t6` are routine implementation/verification tasks (scoped to probes, adapter fixes, telemetry, prompt convergence, and single-retry managed-call state handling without durable permission or SQL ledger schema changes).
+1. **No durable schema change.** No migration, no `Record` field, no
+   `SessionTools` change. New state is one settings key per overridden session.
+2. **Controller-only surfaces (T1–T4)** work with every deployed Machine and
+   worker generation. Existing sessions see silence on their next status, help
+   or action call; resident prompt text changes reach a session when its
+   worker next launches with the new review Plugin.
+3. **Existing records** of a capability that is now off stay readable and
+   stoppable (D7). E5: none are live today.
+4. **Older proxies and shims** already read absent status keys as false.
+5. **Dormant Machine features.** T5's Controller path runs only against
+   Machines advertising Protocol 64; T6's codex-acp emission is ignored by older
+   workers (verified by T6's test that an unknown `_meta` key in
+   `session_info_update` is ignored).
+6. **Rollback.**
+   - Service config: an operator who wrote `capabilities.*` keys removes them
+     (or restores from `config/history/`) and validates with
+     `<predecessor>/bin/cowboy config check` before rolling the Controller back
+     (`docs/configuration.md#rolling-back-a-binary`). Unwritten defaults need
+     nothing.
+   - `session_capabilities:*` keys are ignored by a predecessor (and may be
+     dropped by it); after rolling forward again the Service defaults apply.
+   - Calls admitted with the v2 contract and dispatched by a predecessor get the
+     v1 contract appended after it (both readable; v1 is stricter). Review
+     requests built by older CLIs (worker generation) keep v1 and are
+     recognised by D15. Telemetry events are additive. `refusal` is an existing
+     error code.
+7. **Ratchets.** New logic lives in new modules (`capability_exposure.rs`,
+   `code_reads/effectiveness.rs`, `hub_queue/drain_metrics.rs`). Never raise
+   `tools/structure-baseline.json` or add cycle edges to
+   `tools/module-edges-baseline.json`; extract first when an offender would
+   grow.
 
 ---
 
-## 7. Implementation Tasks
+## 6. Telemetry Inventory (record only; no raw text, paths or prompts)
 
-### Execution Waves (Dependency Graph)
-
-- **Wave 1 (parallel, after DR-1 for `t1`)**: `t1`, `t2`, `t3`, `t6` (completely disjoint file ownership).
-- **Wave 2 (parallel, after merging Wave 1 SHAs)**:
-  - `t4` (depends on `t1`)
-  - `t5` (depends on `t1`)
-  - `t8` (depends on `t1`; gated by DR-2)
-- **Wave 3 (after merging `t5` and `t6` SHAs)**:
-  - `t7` (depends on `t5`, `t6`; gated by DR-1 — serialized after `t5` on `coordinator.rs` and `t6` on `notice.rs`)
-- **Release Phase (after all tasks merge to `main` and pass full `just check-compact`)**: Package & sign updated Plugins (`review`, `codex`, `claude-code`, `antigravity`), build `.#cowboy-controller-release` and `.#cowboy-machine-release`, activate in order (Machine → Controller → Plugins), and verify live receipts. Executors **never** sign plugins or deploy.
+| Event | Producer | Fields |
+|---|---|---|
+| `cowboy.capability.refused` | T1 `capability_exposure.rs` | capability, code, provider, run_mode |
+| `cowboy.code.post_edit_observation` | T2 `effectiveness.rs` | provider, run_mode, mode, files, introduced_errors, introduced_warnings, escalated, compute_ms, delivered |
+| `cowboy.code.post_edit_followup` | T2 `effectiveness.rs` | provider, run_mode, mode, resolved, persisted, edits_between, elapsed_ms |
+| `cowboy.mcp.call` buckets | T2 `telemetry_types.rs` | extended closed vocabularies (D13) |
+| `cowboy.notice.drain` | T3 `drain_metrics.rs` | session_id, kind, coalescable_behind |
+| `cowboy.call.finished` | T4 `runner/outcome.rs` | D19 fields |
+| `cowboy.call.preflight` | T5 `coordinator.rs` | outcome, detail |
 
 ---
+
+## 7. Release Plan (not done by executors)
+
+- **R1 — standing authorization (routine merge/deploy).**
+  1. After T1–T4 are integrated, merged with the latest `origin/main`, and
+     `nix develop -c just check-compact` passes on that exact commit: push to
+     `origin/main`, build `.#cowboy-controller-release` from the clean commit,
+     activate it through the machine-owned Cowboy component activator, and
+     verify the component receipt, `/healthz`, `/version` and Machine presence.
+     Then verify from sessions: `cowboy_status` omits
+     `commands`/`subagents`/`swarm`/`workflows` for a Codex and a Claude
+     session and keeps `commands`/`subagents` for an Antigravity remote
+     session; `help("index")` no longer lists the disabled operations; a Codex
+     `commands.start` returns `native_background_preferred`.
+  2. After T7 is integrated (same gate rule): publish and install the `review`
+     and `antigravity` Plugin versions T7 prepared, following
+     `.agents/skills/release-cowboy-plugin/` and
+     `docs/agent-driven-plugin-release.md`; report the Catalog and installation
+     receipts.
+  3. T5's Controller half may ship in any later Controller release; it stays
+     dormant until R2.
+- **R2 — owner confirmation required before starting.** The Machine release
+  that advances the `cowboy-workers` pin (a worker generation change) on the
+  owner's chosen Machines, following
+  `docs/machine-worker-pin-advance-runbook.md`; it activates T5's target handler
+  and T6's worker mapping. Then the `codex` Plugin release T6 prepared.
+- **Shadow window.** After R1, collect `cowboy.code.post_edit_*`,
+  `cowboy.call.*`, `cowboy.notice.drain` and `cowboy.capability.refused` for
+  7 days; decide post-edit injection (per selector) and coalescing from data.
+
+---
+
+## 8. Tasks
+
+Executors start in their own worktree from `origin/main`; each first merges the
+commit its brief names (`sessions.delegate` `base:{commit}`), which always
+contains this plan. Executors never review their own work and never sign,
+publish, install, release or deploy. Only T6 and T7 change Plugin sources and
+versions (F22).
 
 ```text
-id: t1
-goal: Implement unified CapabilityExposure (Provider x RunMode + Service config + per-session override), wire status/help/actions/read gating with silent defaults and native-pointer refusals, and record the Antigravity remote freeze.
+id: T1
+goal: One capability policy (Provider × run-mode Service selectors + per-session override + hard invariants) decides the defaults for commands, subagents, swarm, workflows, code reads/extras and post-edit; cowboy_status omits what is off; creation verbs are refused with fixed native pointers; the owner can override per session; the Antigravity remote freeze is documented.
 owns:
-  - components/server-runtime/src/server/capability_exposure.rs (new)
-  - components/server-runtime/src/server.rs (register module)
-  - src/config/schema.rs (capabilities.* keys)
-  - config/cowboy-service.example.toml (regenerated)
-  - components/server-runtime/src/server/agent_tools.rs (SessionCapabilitiesOverride + override_widens)
-  - components/server-runtime/src/agent_api.rs (exposure-filtered help_for_session & split CODE_DIAGNOSTICS_SDK/CODE_EXTRAS_SDK)
-  - components/server-agent-api/src/server/agent_api.rs (status omission, filtered help(), SessionHost gating)
-  - components/server-agent-api/src/server/agent_api/command_actions.rs
-  - components/server-agent-api/src/server/agent_api/subagent_actions.rs
-  - components/server-agent-api/src/server/agent_api/swarm_actions.rs
-  - components/server-agent-api/src/server/agent_api/workflow_actions.rs
-  - components/server-runtime/src/server/swarms.rs (session_supports_swarm delegates to capability_exposure; active swarm read/close preservation)
-  - components/server-runtime/src/server/workflows.rs (session_supports_workflows delegates to capability_exposure; active workflow get/stop preservation)
-  - src/agent_mcp.rs (omit disabled experimental flags on initialize; verify omitted status keys)
-  - docs/antigravity-remote-freeze.md (new)
-  - docs/INDEX.md (add antigravity-remote-freeze.md)
-depends_on: [] (requires DR-1 design review approval before dispatch)
+  - src/config.rs (PatternSyntax::CapabilitySelector)
+  - src/config/schema.rs, src/config/tests.rs, config/cowboy-service.example.toml (regenerated)
+  - components/server-runtime/src/server/capability_exposure.rs (new; may become capability_exposure/ with tests.rs) and its `mod` line in components/server-runtime/src/server.rs
+  - components/store/src/model/settings_keys.rs (SESSION_CAPABILITIES_PREFIX)
+  - components/server-runtime/src/server/session_context/inheritance.rs (copy the override)
+  - components/server-runtime/src/agent_api/control.rs (catalog entries tools.capabilities, tools.capabilities_set)
+  - components/server-agent-api/src/server/agent_api/control.rs (op → route mapping, tools_widening case)
+  - components/server-agent-api/src/server/agent_api.rs (status() only)
+  - components/server-agent-api/src/server/agent_api/command_actions.rs, subagent_actions.rs, swarm_actions.rs, workflow_actions.rs
+  - components/server-runtime/src/server/swarms.rs, components/server-runtime/src/server/workflows.rs (creation gates only)
+  - components/server-routes/src/lib.rs (session_tool_routes: add `/api/sessions/{id}/capabilities` GET/PUT beside `/api/sessions/{id}/tools`)
+  - docs/antigravity-remote-freeze.md (new), docs/configuration.md (new section + "Current settings" rows), docs/INDEX.md
+depends_on: []
 context:
-  - Read docs/design/native-first-capability-exposure-plan.md (§2, §3.1 D1-D8, §4)
-  - Read docs/configuration.md and src/config/schema.rs
-  - Read components/server-agent-api/src/server/agent_api.rs, command_actions.rs, subagent_actions.rs, swarms.rs, workflows.rs
+  - First step: git merge --no-edit <plan commit>.
+  - Read docs/design/native-first-capability-exposure-plan.md §0, §1, §3, §4.1 (D1–D8), §5.
+  - Read docs/configuration.md "Adding a setting"; src/config.rs Kind/PatternSyntax; src/config/schema.rs; components/server-runtime/src/server/agent_tools.rs (session/configure_session handlers, override_widens); send_delivery.rs set_policy (CAS pattern); components/server-agent-api/src/server/agent_api.rs status(); command_actions.rs (commit 1f2ab4890's native refusal); subagent_actions.rs; swarm_actions.rs; workflow_actions.rs; swarms.rs:400-415; workflows.rs:340-350; components/store/src/model/settings_keys.rs.
 decided:
-  - RunMode::Remote iff meta.execution_binding.is_some(); RunMode::Native iff None.
-  - Default Service keys: capabilities.commands="auto", capabilities.subagents="auto", capabilities.swarm="off", capabilities.workflows="off", capabilities.code_post_edit="shadow", capabilities.code_diagnostics="auto", capabilities.code_extras=false (all Reload::Live).
-  - Regenerate config/cowboy-service.example.toml with `cowboy config init --scope service --print`.
-  - Omit disabled optional sections (commands, subagents, swarm, workflows, orchestrator_accepted) from cowboy_status JSON and capabilities.experimental.
-  - Refusal codes: native_background_preferred, native_subagents_preferred, native_search_preferred, capability_disabled (fixed provider-specific native pointers; never echo caller input).
-  - Existing active Swarm/Workflow sessions keep read/get/stop/close access even when creation (swarm.add/workflows.start) is disabled.
-  - Keep agent_api.rs under its structure baseline (extract exposure/gating helpers into capability_exposure.rs; never raise tools/structure-baseline.json or add module cycle edges).
-  - Leave plugin packaging and production deployment for the release phase.
+  - D1–D5, D7, D8 and the status bullet of D6 exactly as written (key names, defaults, selector grammar, document shape, CAS, widening rule, refusal codes and messages, creation-verb list).
+  - capability_exposure.rs imports none of swarms, workflows, subagents, background_commands, agent_api; callers AND the policy with their existing readiness checks.
+  - Regenerate the example with: "$(nix develop -c just test-graph-bin cowboy)" config init --scope service --print > config/cowboy-service.example.toml (after a test-rust-filter build), and add the keys to the typed-key test.
+  - HTTP handlers for tools.capabilities(_set) live in capability_exposure.rs, authenticated like agent_tools::session/configure_session (404 for an invisible session).
+  - Help/SDK filtering, the help revision and Antigravity proxy behaviour are NOT in this task (T3; proxy unchanged). Do not touch src/agent_mcp.rs, SessionTools, managed-call records or any file under plugins/, components/provider-runtime/ or third_party/.
+  - Tests to add or update: selector parsing and matching; defaults for codex native/remote, claude-code remote, antigravity remote/native, grok; hard invariants; override precedence and `null` clearing; CAS conflict; Agent API widening refused for any target; owner HTTP widening allowed; status omission (absent keys, subagents.worktrees kept when on); creation-verb refusals with existing-record read/stop still working; inheritance copy with revision 0; the existing command_actions test updated for the new grok/xai default.
 verify:
   - nix develop -c just test-rust-filter capability_exposure
   - nix develop -c just test-rust-filter agent_api
   - nix develop -c just test-rust-filter agent_tools
-  - nix develop -c just test-rust-filter agent_mcp
+  - nix develop -c just test-rust-filter command_actions
   - nix develop -c just test-rust-filter config
-  - nix develop -c just structure-check docs-index-check
+  - nix develop -c just structure-check
+  - nix develop -c just docs-index-check
   - nix develop -c just check-compact
 stop_only_if:
-  - A module-layering cycle prevents server-runtime::capability_exposure from reading a prerequisite owned by server-agent-api (extract the prerequisite trait/snapshot into a contract module instead; stop only if that forces breaking crate boundaries).
-  - Existing integration tests assert explicit `"enabled": false` keys in cowboy_status for a downstream protocol client that cannot tolerate omitted keys.
-executor: codex/sol-6-2-max — spans Service config schema, security override_widens guard, dynamic SDK help filtering, 5 domain action dispatchers, and structure/module-layering ratchets where subtle cross-crate coupling could trip medium.
+  - Avoiding a module cycle would require moving types across crates (not just into a new contract module).
+  - An existing test pins an explicit `"enabled": false` status key for a consumer outside this repository.
+executor: codex/sol-6-2-max — Service schema, permission widening, settings registry and four action domains across three crates.
 ```
 
----
-
 ```text
-id: t2
-goal: Verify Codex 0.172 unified_exec hibernation survival and remote multi_agent v2 exec-server execution via an automated probe, and block Cowboy hibernation whenever a Codex session holds live unified_exec processes.
-owns:
-  - tools/codex_native_capabilities_probe.py (new)
-  - third_party/codex-acp/patches/* (only if an upstream adapter delta is needed, managed strictly via tools/third-party.ts)
-  - plugins/codex/runtime/execution-mcp.mjs
-  - plugins/codex/runtime/execution-mcp.test.mjs
-  - components/provider-runtime/packages/codex-acp/launch.mjs
-  - src/acp.rs (map Codex live background-exec count to AgentSink::set_background_tasks)
-  - src/acp_session_conformance_tests.rs (Codex background_tasks conformance tests)
-depends_on: []
-context:
-  - Read docs/design/native-first-capability-exposure-plan.md (§3.2 D9-D10)
-  - Read docs/claude-autonomous-activity.md (proven cowboy_background_tasks contract)
-  - Read docs/third-party.md before touching third_party/codex-acp
-  - Read plugins/codex/runtime/execution-mcp.mjs, components/provider-runtime/packages/codex-acp/launch.mjs, src/acp.rs:3840-3870, src/supervisor.rs:1143-1163
-decided:
-  - Probe 1 (hibernation): run pinned codex 0.172 + exec-server, start a long-running unified_exec process, confirm session_id loss on worker stop and verify whether codex app-server emits an active-exec notification.
-  - Probe 2 (remote multi-agent): run bound remote session with COWBOY_EXECUTION_DESCRIPTOR targeting a temp exec-server directory holding a sentinel file not present in runtime cwd; verify whether native multi_agent v2 subagent reads the target sentinel via exec-server. Also ensure bindExecutionRequest in components/provider-runtime/packages/codex-acp/launch.mjs binds `environments` on thread/resume and thread/fork (matching line 221 readiness checks) if upstream accepts it.
-  - Hibernation guard: emit live non-MCP unified_exec count into AgentSink::set_background_tasks -> existing cowboy_background_tasks update (zero new RuntimeEvent variants), so supervisor::hibernate_session (409), session_reclaim::choose, memory_reclaim, and machine_broker::account_unit::hibernation_refusal automatically refuse hibernation while Codex background exec sessions are running.
-  - Prefer adapter-level observation in third_party/codex-acp (covers native + remote); use execution-mcp.mjs non-MCP process/start..process/exited tracking as remote backup if app-server emits no idle count.
-  - Do NOT build/sign the Codex Plugin or update provider.json payload digests; leave plugin packaging/signing for the release phase.
-verify:
-  - python3 tools/codex_native_capabilities_probe.py (using pinned codex from installed plugin or nix shell; record exact JSON receipt in commit message/evidence)
-  - node --test plugins/codex/runtime/execution-mcp.test.mjs
-  - nix develop -c just test-rust-filter acp_session_conformance
-  - nix develop -c just test-rust-filter session_reclaim
-  - nix develop -c just check-compact
-stop_only_if:
-  - Probe 2 proves Codex 0.172 native multi_agent v2 subagents do NOT inherit `environments` over exec-server in remote mode and cannot be configured to do so cleanly (return exact trace as needs_context so owner decides whether to enable Cowboy subagents.* for codex x remote temporarily or direct Codex to sessions.delegate).
-  - Pinned codex 0.172 binary is unavailable in the test environment to run the live probe.
-executor: codex/sol-6-2-max — crosses third_party/codex-acp delta workflow, Node exec-server WebSocket proxy, and Rust ACP event loop concurrency.
-```
-
----
-
-```text
-id: t3
-goal: Align Antigravity proxy with native-first defaults: remove the 350 ms synchronous post-edit inline wait, handle omitted cowboy_status capability keys silently, and stop periodic workflow capability polling when disabled.
-owns:
-  - components/provider-runtime/packages/antigravity-acp/launch.mjs
-  - components/provider-runtime/packages/antigravity-acp/extensions.mjs
-  - components/provider-runtime/packages/antigravity-acp/facade.mjs
-  - components/provider-runtime/packages/antigravity-acp/post-edit.test.mjs
-  - components/provider-runtime/packages/antigravity-acp/stage3-swarm.test.mjs
-  - components/provider-runtime/packages/antigravity-acp/stage4-run-workflow.test.mjs
-  - components/provider-runtime/packages/antigravity-acp/m3-complete-subagents.test.mjs
-  - components/provider-runtime/packages/antigravity-acp/extensions.test.mjs
-depends_on: []
-context:
-  - Read docs/design/native-first-capability-exposure-plan.md (§2, §3.1 D5, §3.3 D12)
-  - Read components/provider-runtime/packages/antigravity-acp/{launch.mjs,extensions.mjs,facade.mjs}
-decided:
-  - Set default `postEditInlineWaitMs` in launch.mjs:776 from `350` to `0` (preserving explicit test override parameter so post-edit.test.mjs can test both 0 and >0).
-  - In extensions.mjs::syncCapabilities, treat omitted `commands`/`subagents`/`swarm`/`workflows`/`orchestrator_accepted` keys in cowboy_status cleanly as `false`.
-  - In extensions.mjs::needsWorkflowCapabilityRefresh, once live cowboy_status has confirmed `workflows` is disabled (absent or enabled:false), stop re-polling every 5 minutes (only refresh when force:true or not yet synced).
-  - Verify facade.mjs never exposes Swarm/SwarmBoard or RunWorkflow/StopWorkflow when disabled, and respects `post_edit` shadow replies (`deliver: false`) without injecting tool notes.
-  - Leave Antigravity Plugin packaging/signing and deployment for the release phase.
-verify:
-  - node --test components/provider-runtime/packages/antigravity-acp/*.test.mjs
-  - nix develop -c just check-compact
-stop_only_if:
-  - A test in antigravity-acp relies on an undocumented runtime-Machine protocol assumption that conflicts with stopping periodic workflow polling.
-executor: codex/sol-6-2-medium — cleanly scoped JS/MJS changes and unit tests inside one package with complete spec.
-```
-
----
-
-```text
-id: t4
-goal: Implement code.* shadow mode across Codex/Claude/Antigravity, add the post-edit effectiveness tracker, gate redundant/unused code operations on CapabilityExposure, and fix mcp.call inner_op telemetry bucketing.
+id: T2
+goal: code.* reads and extras obey the policy; post-edit diagnostics run in Off/Shadow/Inject modes with Shadow (observe, never deliver) as the default on every path; effectiveness and mcp.call telemetry are recorded.
 owns:
   - components/server-agent-api/src/server/agent_api/code_reads.rs
-  - components/server-agent-api/src/server/agent_api/code_reads/codex_push.rs
-  - components/server-agent-api/src/server/agent_api/code_reads/post_edit_inspect.rs
+  - components/server-agent-api/src/server/agent_api/code_reads/codex_push.rs, post_edit.rs, post_edit_inspect.rs, deliveries.rs
   - components/server-agent-api/src/server/agent_api/code_reads/effectiveness.rs (new)
-  - components/store/src/store/experiments/telemetry_types.rs
-  - components/store/src/store/experiments/tests.rs
-depends_on: [t1]
+  - components/store/src/store/experiments/telemetry_types.rs, components/store/src/store/experiments/tests.rs
+depends_on: [T1]
 context:
-  - First step: `git merge --no-edit <t1-SHA>` to obtain CapabilityExposure and CodePostEditMode.
-  - Read docs/design/native-first-capability-exposure-plan.md (§2, §3.3 D11-D14, §5)
-  - Read components/server-agent-api/src/server/agent_api/code_reads.rs, code_reads/codex_push.rs, code_reads/post_edit.rs, code_reads/post_edit_inspect.rs
-  - Read components/store/src/store/experiments/telemetry_types.rs:190-260
+  - First step: git merge --no-edit <integration commit containing T1>.
+  - Read plan §3, §4.2 (D9, D10, D12, D13), §6.
+  - Read code_reads.rs read()/check()/post_edit()/post_edit_value(); code_reads/post_edit.rs; post_edit_inspect.rs; codex_push.rs (note(), deliver()); deliveries.rs; telemetry_types.rs:190-290; plugins/claude-code/runtime/mod-bridge.mjs /post-edit handling (read only, to confirm deliver:false yields no note).
 decided:
-  - Enforce exposure.code in code_reads.rs: code.search/outline/symbols refuse with `native_search_preferred` when !code.extras; code.checks/check refuse with `capability_disabled` when !code.extras; code.diagnostics/hover/summary refuse with `capability_disabled` when !code.diagnostics_pull.
-  - Post-edit modes:
-    - Off: short-circuit before Zed/target work, return `{"deliver":false,"files":[],"truncated":false}`.
-    - Shadow (default): compute diagnostics & update baselines, record effectiveness telemetry in effectiveness.rs, skip Codex send_delivery::begin, return `deliver: false` (+ `"shadow": true`) on code.post_edit and post_edit_inspect.
-    - Inject: preserve existing delivery behavior + record effectiveness telemetry with `mode="inject"`.
-  - PostEditTracker in effectiveness.rs: bounded in-memory map (max 64 sessions x 32 fingerprints `{path_hash, severity, code, source}` — zero raw paths or message strings in telemetry); emit `cowboy.code.post_edit_observation` and `cowboy.code.post_edit_followup` (resolved vs persisted counts, edits_until_resolved, elapsed_ms).
-  - Add code.diagnostics, code.hover, code.summary, code.post_edit, code.search, code.outline, code.symbols, code.checks, code.check, sessions.delegate, commands.start, commands.read, subagents.start to normalize_inner_op, and "code" to normalize_help_topic.
-  - Keep post_edit_inspect.rs and code_reads.rs under structure baselines.
+  - D9, D10, D12, D13 exactly as written; capability_exposure::policy(state, meta) is the only source of the post-edit mode and the code switches.
+  - Shadow computes the same value (baseline commit included), forces deliver=false, never calls deliveries::begin or send_delivery, and keeps today's reply shape (no new fields).
+  - Off: post_edit_inspect replies Refused{reason:"disabled"}; code.post_edit returns {"deliver":false,"files":[],"truncated":false}; codex_push skips observation.
+  - effectiveness.rs is called synchronously from each observation site with the computed value and never awaits or blocks.
+  - Do not touch plugins/, components/provider-runtime/ or third_party/.
 verify:
   - nix develop -c just test-rust-filter code_reads
-  - nix develop -c just test-rust-filter codex_push
   - nix develop -c just test-rust-filter post_edit
+  - nix develop -c just test-rust-filter codex_push
   - nix develop -c just test-rust-filter telemetry_types
   - nix develop -c just structure-check
   - nix develop -c just check-compact
 stop_only_if:
-  - Claude plugin context-mod.js or an older proxy rejects the additive `"shadow": true` field beside `"deliver": false` (verified in context-mod.js:1551 it checks only `value?.deliver !== true`; omit `"shadow"` from wire reply if any strict schema check exists).
-executor: codex/sol-6-2-medium — localized module changes with clear telemetry schema and deterministic unit tests.
+  - A Claude bridge or worker path treats a Projected payload with deliver:false as an error (would need a worker change).
+executor: codex/sol-6-2-medium — localized to the code_reads module and one telemetry file, with a complete specification and deterministic tests.
 ```
 
----
-
 ```text
-id: t5
-goal: Replace ~1 KB resident review instructions with a one-line pointer (empty when calls disabled), compress calls.capabilities().review_selection, converge model-facing help to two verbs (calls.start + sessions.delegate), and remove commands.read from EXECUTOR_CONTRACT_V1.
+id: T3
+goal: Every help and SDK surface is filtered by the session's exposure and carries an exposure-aware revision; model-facing help presents exactly two delegation verbs; calls.start accepts review scope; the review policy is compact and on demand; executors are no longer pointed at commands.read; the delivery-mode decision is documented; notice drains are measured.
 owns:
-  - plugins/review/contract.json
-  - plugins/codex/runtime/launch.mjs
-  - plugins/codex/runtime/launch.test.mjs
-  - plugins/claude-code/runtime/agent-calls.mjs
-  - plugins/claude-code/runtime/agent-calls.test.mjs
-  - components/server-runtime/src/server/managed_calls/selection.rs
-  - components/server-runtime/src/server/managed_calls/coordinator.rs (add structured round_budgets / fable_requires_user_request to capabilities JSON)
-  - components/server-agent-api/src/server/agent_api/actions.rs (allow focus/design/task/base/fresh on calls.start for review/design_review)
-  - components/server-agent-api/src/server/agent_api/control/delegate.rs (provider-agnostic EXECUTOR_CONTRACT_V1)
-  - components/server-runtime/src/agent_api.rs (two-verb help("actions")/help("calls") copy + full on-demand help("review"))
-depends_on: [t1]
+  - components/server-runtime/src/agent_api.rs (HelpExposure, filtered help/help_for_profile/index/read/actions/exact cards, SDK_PARTS, CODE_* split, revision_for, two-verb ACTION_SDK/CALLS_SDK/REVIEW_COMPACT_SDK copy)
+  - components/server-agent-api/src/server/agent_api.rs (pass exposure into help, status_view revision, call_error invalid_help hint)
+  - components/server-agent-api/src/server/agent_api/manifest.rs (filtered Blitz help)
+  - components/server-agent-api/src/server/agent_api/actions.rs
+  - components/server-agent-api/src/server/agent_api/control/delegate.rs
+  - components/server-runtime/src/agent_api/control.rs (queue.submit description sentence)
+  - components/server-runtime/src/server/managed_calls/selection.rs (GUIDANCE and its test)
+  - components/server-runtime/src/server/managed_calls/coordinator.rs (calls.capabilities JSON only)
+  - src/core/hub_queue.rs (one call site), src/core/hub_queue/drain_metrics.rs (new)
+  - docs/sessions-delegate.md, docs/review-routing.md, docs/agent-api.md (only where they restate the changed help or verbs; docs/managed-agent-calls.md belongs to T4)
+depends_on: [T1]
 context:
-  - First step: `git merge --no-edit <t1-SHA>` so edits to components/server-runtime/src/agent_api.rs build cleanly on t1's filtered help.
-  - Read docs/design/native-first-capability-exposure-plan.md (§3.4 D18-D19)
-  - Read plugins/review/contract.json, plugins/codex/runtime/launch.mjs:36-68, plugins/claude-code/runtime/agent-calls.mjs, selection.rs:1-40, actions.rs:305-360, control/delegate.rs:1-20
+  - First step: git merge --no-edit <integration commit containing T1>.
+  - Read plan §4.1 D6, §4.3 D16–D17, §4.5 (D20, D21).
+  - Read components/server-runtime/src/agent_api.rs whole SDK section (help, help_for_profile, exact_operation_help, sdk!, revision, ACTION_SDK, CALLS_SDK, REVIEW_COMPACT_SDK, tests incl. the_resident_surface_stays_small); components/server-agent-api/src/server/agent_api.rs help()/status_view()/call_error() and SessionHost discovery (~840-880); manifest.rs build_manifest/blitz_help; actions.rs call_action_from_input (~306-450); components/wire/src/managed_calls.rs review_instruction; selection.rs GUIDANCE and selection/rounds.rs constants; coordinator.rs:800-820; src/core/hub_queue.rs drain_head_inner (~370-430).
 decided:
-  - Resident guidance text (~130 B): `"For cross-provider asks/reviews or delegating code edits to another session, use Cowboy MCP (help:'calls' or calls.capabilities); never run hidden codex exec/codex review/claude -p."`
-  - When calls.enabled == false for a session, emit empty guidance string (`""`).
-  - Compress selection::GUIDANCE to <=500 B summarizing routing + explicit Fable rule; add structured `round_budgets: {routine_task:1, routine_turn:2, high_task:3, high_turn:6}` and `fable_requires_user_request: true` to calls.capabilities().
-  - Permit `focus`, `design`, `task`, `base`, `fresh` on `calls.start` when `purpose` is `"review" | "design_review"` (when both `focus` and `instruction` are absent, keep existing default/validation; if both present, refuse with invalid_argument). Keep `review.start` working identically as an alias, omitted from primary help("actions").
-  - Primary model-facing help("actions") and help("calls") show ONLY `calls.start` (ask) and `control.apply sessions.delegate` (delegate). Keep `sessions.create`, `queue.submit`, and CLI untouched for compatibility.
-  - Update EXECUTOR_CONTRACT_V1 line 9 to: `"Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified."`
-  - Update existing unit tests asserting old resident guidance text (`launch.test.mjs`, `agent-calls.test.mjs`, `actions.rs` tests) to assert the new compact pointer and two-verb contract.
-  - Do NOT bump plugin versions or sign plugin archives; leave plugin releases for the release phase.
+  - D6 (all bullets except status omission), D17, D20, D21 exactly as written. HelpExposure is computed once per SessionHost from capability_exposure::policy AND readiness (the same booleans status() uses for commands/subagents/swarm/workflows; policy only for code_reads/code_extras).
+  - selection::GUIDANCE ≤ 1,024 bytes, asserted by a test; calls.capabilities() gains round_budgets (values read from the enforcing constants) and fable_requires_user_request:true.
+  - calls.start with purpose review/design_review plus any of focus/task/base/fresh builds a Request identical to review.start's for the same arguments except request_id (test compares them); calls.start keeps its own operation-id derivation.
+  - Two verbs only in help; review.start appears only in help("review") as an alias line; sessions.create/queue.submit/CLI stay documented in control.describe and CLI help.
+  - drain_metrics.rs takes the queue slice and returns the count; hub_queue.rs gains only the call and the tracing event.
+  - Do not touch plugins/, components/provider-runtime/ or third_party/.
 verify:
-  - node --test plugins/codex/runtime/launch.test.mjs plugins/claude-code/runtime/agent-calls.test.mjs
   - nix develop -c just test-rust-filter agent_api
-  - nix develop -c just test-rust-filter managed_calls::selection
-  - nix develop -c just test-rust-filter control::delegate
+  - nix develop -c just test-rust-filter manifest
+  - nix develop -c just test-rust-filter actions
+  - nix develop -c just test-rust-filter selection
+  - nix develop -c just test-rust-filter hub_queue
   - nix develop -c just structure-check
   - nix develop -c just check-compact
 stop_only_if:
-  - Changing `calls.start` to accept review fields breaks a persisted replay digest invariant in `managed_calls/actions.rs` or `managed_calls/review.rs` (canonical Request serialization must stay identical for equivalent review.start vs calls.start inputs).
-executor: codex/sol-6-2-medium — straightforward prompt/schema convergence and test updates with complete specification.
+  - Making calls.start build the review.start request would change the canonical digest of an existing review.start request (it must not).
+executor: codex/sol-6-2-medium — broad but mechanical once D6/D17 fix every text and rule; the subtle parts (request equivalence, filtered manifest) have explicit tests.
 ```
 
----
-
 ```text
-id: t6
-goal: Eliminate token-wasting managed call failures via structured-output fence-stripping + single cached repair turn, tighten review_incomplete contract while preserving/surfacing partial findings, and add record-only all-purpose call telemetry.
+id: T4
+goal: Managed calls stop misreporting provider safety refusals, base-bound reviews stop discarding completed findings as incomplete, partial findings are surfaced, and every terminal call is recorded with cost and duration.
 owns:
-  - components/wire/src/managed_calls/lifecycle.rs (Record.repair_attempts)
-  - components/wire/src/managed_calls/review.rs (tightened input_contract + schema validation helper)
-  - components/store/src/managed_calls/notice.rs (partial_findings count helper + call_notice formatting)
-  - components/server-runtime/src/server/managed_calls/runner.rs
-  - components/server-runtime/src/server/managed_calls/runner/repair.rs (new — keeps runner.rs under structure baseline)
-  - components/server-runtime/src/server/managed_calls/runner/outcome.rs (cowboy.call.finished for all purposes)
-  - components/server-agent-api/src/server/agent_api/result_window.rs (ensure structured findings preserved on review_incomplete Failed results)
+  - components/server-runtime/src/server/managed_calls/runner.rs (classification hook only)
+  - components/server-runtime/src/server/managed_calls/runner/outcome.rs
+  - components/wire/src/managed_calls/review.rs
+  - components/store/src/managed_calls/notice.rs (call_notice only)
+  - docs/managed-agent-calls.md (refusal and contract v2 sections)
 depends_on: []
 context:
-  - Read docs/design/native-first-capability-exposure-plan.md (§3.4 D15-D16, D20, §4)
-  - Read components/wire/src/managed_calls/{lifecycle.rs,review.rs}, components/store/src/managed_calls/notice.rs
-  - Read components/server-runtime/src/server/managed_calls/runner.rs:1198-1360 and runner/outcome.rs
+  - First step: git merge --no-edit <plan commit>.
+  - Read plan §0 F1/F2/F11, §1 E1/E2, §4.3 D14, D15, D19.
+  - Read runner.rs:1238-1340 (completion classification); runner/outcome.rs; review.rs prompt()/input_contract(); components/wire/src/managed_calls.rs review_instruction; notice.rs call_notice/input_hint; result_window.rs (already keeps structured results for failed calls).
 decided:
-  - Do NOT edit components/server-agent-api/src/server/agent_api.rs in Wave 1 (owned by t1); expose `pub fn partial_findings(record: &Record) -> Option<u64>` in `managed_calls/notice.rs` and include `partial_findings` inside `result_window` / `call_notice` (and let Wave 2 or a 2-line post-t1 integration add `partial_findings` to `CallSummary` if projected in `agent_api.rs`).
-  - JSON extraction in runner/repair.rs: strip leading/trailing whitespace and optional ```json ... ``` / ``` ... ``` fence before parsing, then validate against output_schema() returning a fixed field-only error string (no raw text echoed).
-  - Add `#[serde(default, skip_serializing_if = "is_zero")] pub repair_attempts: u8` to Record. On first schema failure (`wants_schema && code == "completed" && record.repair_attempts == 0 && !stopping && !cancel_requested`), keep child alive, CAS `repair_attempts = 1` + advance `child_cursor`, send ONE cached repair prompt forbidding tool calls/file re-reads. On second failure, transition to State::Failed (`structured_output_invalid`) and preserve raw text.
-  - On `review_incomplete`: keep State::Failed + error `review_incomplete` + `review::complete() == false`, retain full `structured` (findings + summary) in `record.result`, and include `(N partial findings preserved; inspect with calls.result before deciding whether to continue child_session_id)` in `call_notice` when N > 0.
-  - Emit `cowboy.call.finished` in outcome.rs for EVERY terminal call across all purposes (`review`, `design_review`, `analysis`, `image_generate`, `image_edit`, context asks) with token breakdown, duration_ms, queue_wait_ms, repair_attempts, repaired, partial_findings. Keep `cowboy.review.finished` unchanged.
+  - D14, D15, D19 exactly as written. No Record field, no repair turn, no new error code (refusal + detail cyber_flag).
+  - The refusal check precedes review_output_truncated, image, structured_output_invalid and review_incomplete classification.
+  - runner.rs gains only the call into outcome.rs; logic and tests live in outcome.rs, review.rs and notice.rs.
+  - Tests: flagged text → Failed refusal/cyber_flag for analysis, review and design_review; non-flag invalid JSON stays structured_output_invalid; prompt() leaves v1- and v2-suffixed instructions unchanged and appends v2 otherwise; review_instruction appends v2; notice texts; cowboy.call.finished emitted once per terminal call.
+  - Do not touch input_hint (T5 extends it).
 verify:
-  - nix develop -c just test-rust-filter managed_calls::runner
-  - nix develop -c just test-rust-filter managed_calls::review
-  - nix develop -c just test-rust-filter managed_calls::notice
-  - nix develop -c just test-rust-filter result_window
+  - nix develop -c just test-rust-filter managed_calls
+  - nix develop -c just test-rust-filter review
+  - nix develop -c just test-rust-filter notice
   - nix develop -c just structure-check
   - nix develop -c just check-compact
 stop_only_if:
-  - Persisting `repair_attempts = 1` triggers a strict checksum/identity check in `store/managed_calls.rs::matches_request` that rejects mutable fields on `Record` (verify `matches_request` checks only immutable request fields; verified at lines 61-74).
-executor: codex/sol-6-2-max — touches managed-call state machine transitions, child turn cursor recovery across restarts, and Record serde backward/rollback compatibility.
+  - The cyber flag reaches the runner through a field other than the final text (report where it arrives).
+executor: codex/sol-6-2-medium — localized classification and text changes with exact strings.
 ```
 
----
-
 ```text
-id: t7
-goal: Add fast submit-time managed-call input preflight (PreflightManagedRound) to reject missing base SHAs, nonexistent/non-regular context files, and escaping symlinks before creating a Queued call or charging turn budget.
+id: T5
+goal: calls.start refuses missing bases, unusable context files and empty review snapshots before admission when the target Machine supports Protocol 64, without changing behaviour for older Machines.
 owns:
-  - components/wire/src/machine_protocol/execution.rs (Action::PreflightManagedRound, Response::ManagedRoundPreflight)
-  - components/wire/src/machine_protocol.rs (protocol version bump + contract tests)
-  - components/wire/src/machine_command_protocol.rs
-  - components/store/src/managed_calls/snapshot.rs (read-only preflight() validator)
-  - components/store/src/managed_calls/notice.rs (add base_not_found to input_hint)
-  - components/machine/src/machine_cli/execution.rs (handle PreflightManagedRound)
-  - components/server-runtime/src/server/managed_calls/coordinator.rs (invoke preflight with <=3s timeout before admission when target Machine supports protocol)
-  - src/protocol_contract.rs (protocol contract fixtures)
-depends_on: [t5, t6] (requires DR-1 design review approval before dispatch)
+  - components/wire/src/machine_protocol/execution.rs, components/wire/src/machine_protocol.rs
+  - components/wire/src/machine_command_protocol.rs (only if actions are enumerated there)
+  - components/store/src/managed_calls/snapshot.rs (preflight fn + tests)
+  - components/machine/src/machine_cli/execution.rs (handler)
+  - components/server-runtime/src/server/managed_calls/coordinator.rs (start path) and the coordinator/ submodules it needs
+  - components/store/src/managed_calls/notice.rs (input_hint only)
+  - protocol fixtures regenerated by tools/generate-protocol-fixtures.ts
+depends_on: [T3, T4]
 context:
-  - First step: `git merge --no-edit <t5-SHA> <t6-SHA>` so coordinator.rs and notice.rs are cleanly serialized.
-  - Read docs/design/native-first-capability-exposure-plan.md (§3.4 D17, §4)
-  - Read components/store/src/managed_calls/snapshot.rs, components/wire/src/machine_protocol/execution.rs, components/machine/src/machine_cli/execution.rs:545-580
+  - First step: git merge --no-edit <integration commit containing T3 and T4>.
+  - Read plan §4.3 D18, §5 item 5, §7 R2.
+  - Read snapshot.rs (capture and its refusal codes); execution.rs Action/Response; machine_cli/execution.rs:540-600; runner.rs child_round() and PrepareManagedRound handling (~500-570); coordinator.rs start path around turn_budget::admit (~1030) and the Queued insert.
 decided:
-  - Preflight checks (read-only, zero repo cloning, zero worktree writes):
-    1. `root` exists, is a directory inside an allowed workspace, and equals `git rev-parse --show-toplevel` (`source_unavailable` / `not_a_repository` / `subdirectory_unsupported`).
-    2. `HEAD` resolves (`unborn_head`).
-    3. If `base` is present: `git cat-file -e <base>^{commit}` succeeds (`base_not_found`).
-    4. Every entry in `files[]` resolves inside `root` without escaping symlinks and is a regular file (`context_unreadable` / `context_unsupported` / `symlink_unsupported`).
-    5. Dirty/untracked entries in `root` contain no escaping symlinks (`symlink_unsupported`).
-  - Timeout: 3 seconds in coordinator::start. If the target Machine is below the new protocol version, or preflight times out/disconnects transiently, fall back to existing async PrepareManagedRound rather than falsely blocking valid calls.
-  - Refusal response on definite preflight failure: code `invalid_input`, `detail: <code_str>`, `message: input_hint(detail)` — no Queued record written, no turn budget consumed.
-  - Leave Machine/Controller deployment for the release phase.
+  - D18 exactly as written: Protocol 64, action/response shapes, check order and codes, 3 s deadline, proceed on timeout/old Machine, no row on refusal, cowboy.call.preflight event.
+  - Skip the preflight for context-only asks (sessions context, no worktree) and image calls.
+  - The target handler runs the checks on a blocking thread and never writes to the repository.
 verify:
   - nix develop -c just protocol-contract-check
-  - nix develop -c just test-rust-filter managed_calls::snapshot
-  - nix develop -c just test-rust-filter managed_calls::coordinator
+  - nix develop -c just test-rust-filter snapshot
+  - nix develop -c just test-rust-filter coordinator
   - nix develop -c just test-rust-filter execution
-  - nix develop -c just check-compact
-stop_only_if:
-  - Bumping MACHINE_PROTOCOL_VERSION affects an unrelated golden test outside owned paths that requires architectural discussion (ordinary protocol-contract fixture updates are in scope).
-executor: codex/sol-6-2-max — Machine protocol bump, protocol-contract-check, and security-critical symlink/root containment validation across Machine and Controller.
-```
-
----
-
-```text
-id: t8
-goal: Implement delegation delivery semantics: auto-fallback `delivery: "steer"` on queue.submit, bounded drain-time notice coalescing preserving Phase 2A durable ledger CAS + atomic SQL echo projection, 2 s multi-watch debounce, and stale-notice withdrawal.
-owns:
-  - src/core/hub_queue.rs
-  - src/core/hub_queue/coalesce.rs (new — keeps hub_queue.rs under structure baseline)
-  - src/core/hub_queue/submit.rs
-  - src/core/hub_peer_notice.rs
-  - src/core/hub_managed_calls/withdrawals.rs
-  - components/store/src/store/managed_calls/notice_delivery.rs
-  - components/store/src/store/managed_calls/notice_delivery/projection.rs
-  - components/server-runtime/src/server/managed_calls/notice_delivery.rs
-  - components/server-runtime/src/server/send_delivery.rs
-  - components/server-runtime/src/server/peer_notices.rs
-  - components/server-agent-api/src/server/agent_api/control/apply.rs
-  - components/server-runtime/src/agent_api/control.rs (document delivery:'steer' in queue.submit schema)
-  - components/server-agent-api/src/server/agent_api/command_actions.rs (withdraw bg-command-notice on terminal commands.read)
-  - components/server-agent-api/src/server/agent_api/subagent_actions.rs (withdraw subagent-notice on terminal subagents.read)
-  - src/config/schema.rs (add notifications.notice_coalesce_window)
-  - config/cowboy-service.example.toml (regenerated)
-depends_on: [t1] (requires DR-2 design review approval before dispatch)
-context:
-  - First step: `git merge --no-edit <t1-SHA>` so schema.rs, command_actions.rs, and subagent_actions.rs are cleanly serialized.
-  - Read docs/design/native-first-capability-exposure-plan.md (§3.5, D21-D22, §4, §5)
-  - Read src/core/hub_queue.rs:320-450, components/store/src/agent_model.rs:85-185, components/server-runtime/src/server/managed_calls/notice_delivery.rs, components/server-runtime/src/server/send_delivery.rs, components/server-runtime/src/server/peer_notices.rs
-decided:
-  - Logical `delivery: "steer"` on `queue.submit`:
-    - Check target live capabilities (`next_checkpoint` -> `current_turn` -> Antigravity `wrap_up` front-of-queue).
-    - If target is busy and supports native steer, inject via next_checkpoint (Claude) or current_turn (Codex). If injection succeeds into an active turn, do NOT create a duplicate peer watch (return `watch: "existing_turn"`).
-    - If target is idle (`promptRequired`/`noRunningTurn`) or lacks native steer (Antigravity without wrap-up), atomically fall back inside the same operation id to `next_turn` (`front: true`) and arm a `notify: true` peer watch if requested.
-  - Notice coalescing in hub_queue/coalesce.rs:
-    - Coalesce ONLY contiguous automatic Cowboy notices (`call-notice:`, `bg-command-notice:`, `subagent-notice:`, `session-notice:`) with no rich content, not explicit, not scheduled, not editing, not withdrawing. Cap at MAX_COALESCED_NOTICES=8 and MAX_COALESCED_BYTES=16 KiB.
-    - Carry `coalesced_cmids: Vec<String>` through multi-claim `before_notice_dispatch`, non-delivery release (requeue constituent rows intact on failure), and atomic SQL echo projection in `projection.rs` (both SQLite and PostgreSQL) so one echoed batched turn settles every tracked notice in the batch.
-    - Add live Service setting `notifications.notice_coalesce_window` (Duration 0s..=15s, default 2s); apply debounce ONLY when an idle session has >1 open async waits (0 ms when <=1). Emit `cowboy.notice.coalesced`.
-  - Stale-notice withdrawal:
-    - Terminal `commands.read` withdraws queued `bg-command-notice:<command_id>`.
-    - Terminal `subagents.read` withdraws queued `subagent-notice:<id>:<turn_seq>`.
-    - Terminal `session-notice:<watch_key>` removes queued reminders `session-notice:<watch_key>:r1|r2|r3` for the same watch.
-  - Verify both SQLite AND PostgreSQL notice projection conformance tests pass.
-verify:
-  - nix develop -c just test-rust-filter hub_queue
-  - nix develop -c just test-rust-filter notice_delivery
-  - nix develop -c just test-rust-filter send_delivery
-  - nix develop -c just test-rust-filter peer_notices
-  - nix develop -c just test-postgres
   - nix develop -c just structure-check
   - nix develop -c just check-compact
 stop_only_if:
-  - Atomic multi-cmid echo projection in SQLite/Postgres requires a schema migration rather than extending event metadata JSON (stop and confirm migration layout before adding a new numbered migration pair).
-executor: codex/sol-6-2-max — highest-risk concurrency and durable-ledger task (multi-claim CAS, non-delivery requeue, SQLite + Postgres echo projection parity).
+  - Bumping MACHINE_PROTOCOL_VERSION breaks a golden test outside the owned paths that is not a regenerated protocol fixture.
+executor: codex/sol-6-2-max — Machine protocol bump plus filesystem and symlink containment across target and Controller.
+```
+
+```text
+id: T6
+goal: A Codex session with a live native background (unified-exec) process reports it as background work, so Cowboy refuses to hibernate or reclaim it, in native and remote mode; the Codex Plugin version and component release record the delta.
+owns:
+  - third_party/codex-acp/patches/ (new delta, exported only through tools/third-party.ts, with its upstream-style test)
+  - plugins/codex/ version fields (plugin.json and provider.json) and any file the Codex Plugin version rule requires
+  - components/registry.json (append exactly one component release), components/worker-registry-input.json
+  - src/acp.rs (Codex session_info_update _meta.cowboyBackgroundTasks → native_background_tasks), src/acp_session_conformance_tests.rs
+  - docs/claude-autonomous-activity.md (add a Codex section) and plugins/codex/runtime/README.md if it lists deltas
+depends_on: []
+context:
+  - First step: git merge --no-edit <plan commit>.
+  - Read plan §1 E3, §4.4 D22, §0 F22, §5 item 5; docs/third-party.md; docs/claude-autonomous-activity.md; docs/plugin-components.md (component registry rules).
+  - Use commit dd22b0197 as the template for a Plugin version bump plus one appended component release (bun tools/check-plugin-components.ts --print-closure prints the candidate closure).
+  - Read src/acp.rs handle_native_background_tasks/report_background_tasks (~3840-3870) and how session_info_update _meta is parsed (third_party/codex-acp/patches/0008-cowboy-prompt-suggestions.patch is the model); src/supervisor.rs:1150-1165; components/server-runtime/src/server/session_reclaim.rs choose().
+  - Inspect the codex app-server protocol used by codex-acp 2.13.0 / codex 0.172 (nix develop -c bun tools/third-party.ts checkout codex-acp) for background process lifecycle notifications or a list request.
+decided:
+  - D22 exactly as written: tracking source (a) else (b); count only unified-exec processes, never MCP servers; publish only on change and 0 at close.
+  - The worker accepts the field only for providers `codex` and `codex-*`, clamps to u32, and the existing worker-restart reset sets it to 0.
+  - A conformance test shows a session_info_update carrying an unknown _meta key is ignored without error.
+  - Bump only the Codex Plugin patch version; codex-deepseek is untouched. Do not sign, publish or install.
+verify:
+  - cd dist/third-party/codex-acp && npm ci && npm test (inside nix develop; record the command and result)
+  - nix develop -c bun tools/third-party.ts check
+  - nix develop -c just plugin-check
+  - nix develop -c just test-rust-filter acp_session_conformance
+  - nix develop -c just test-rust-filter session_reclaim
+  - nix develop -c just check-compact
+stop_only_if:
+  - codex app-server offers neither (a) nor (b); report the exact protocol evidence.
+executor: codex/sol-6-2-max — third-party delta workflow, external protocol investigation, worker event mapping on the hibernation path and a component release record.
+```
+
+```text
+id: T7
+goal: The review Plugin carries the one-line resident pointer and Antigravity stops waiting inline after edits, with the Plugin versions and component release recorded for publication.
+owns:
+  - plugins/review/contract.json, plugins/review/plugin.json
+  - components/provider-runtime/packages/antigravity-acp/launch.mjs and its package.json, plus the test that covers the default inline wait (add one if none exists)
+  - components/provider-runtime/package.json, components/provider-runtime/lock.json
+  - plugins/antigravity/ version and integrity fields (plugin.json, provider.json)
+  - components/registry.json (append exactly one component release on top of T6's), components/worker-registry-input.json
+depends_on: [T6]
+context:
+  - First step: git merge --no-edit <integration commit containing T6>.
+  - Read plan §0 F9/F17/F22, §4.2 D11, §4.3 D16.
+  - Use commit dd22b0197 as the template (it bumped cowboy.provider-runtime, cowboy-antigravity-acp and antigravity and appended one component release).
+decided:
+  - D11 and D16 exactly as written (guidance text byte-for-byte).
+  - Patch bumps: review 1.0.21 → 1.0.22; cowboy-antigravity-acp, cowboy.provider-runtime and antigravity one patch each above their current values; every other Plugin keeps its version and closure.
+  - Do not sign, publish or install.
+verify:
+  - nix develop -c node --import ./tools/register-memory-client.mjs --test components/provider-runtime/packages/antigravity-acp/post-edit.test.mjs
+  - nix develop -c just plugin-check
+  - nix develop -c just check-compact
+stop_only_if:
+  - The component rules force a version bump of a Plugin other than review and antigravity.
+executor: codex/sol-6-2-medium — two exact text changes plus mechanical version and registry bookkeeping with a template commit.
 ```
 
 ---
 
-## 8. Release and Rollout Sequence (Post-Implementation, Not Done by Task Executors)
+## 9. Dispatch Order
 
-After all approved tasks merge onto `main` and `nix develop -c just check-compact` passes on the merged commit:
-
-1. **Machine release** (`.#cowboy-machine-release` — required because `t2` updates worker ACP `cowboy_background_tasks` and `t7` bumps `MACHINE_PROTOCOL_VERSION` for `PreflightManagedRound`): activate on Hawk and OVH per `AGENTS.md` maintenance boundaries.
-2. **Controller release** (`.#cowboy-controller-release`): preflight existing `/var/lib/cowboy/config/cowboy-service.toml` with `<candidate>/bin/cowboy config check --scope service`, activate via the machine-owned Cowboy component activator, and verify `/healthz`, `/version`, and Machine presence.
-3. **Signed Provider Plugins** (follow `.agents/skills/release-cowboy-plugin/`):
-   - `review` plugin (1-line resident guidance).
-   - `codex` plugin (updated fallback guidance + `unified_exec` tracking + `launch.mjs` bridge).
-   - `claude-code` plugin (updated fallback guidance).
-   - `antigravity` plugin (`postEditInlineWaitMs: 0`, omitted-capability sync, stop disabled workflow polling).
-4. **Shadow-mode evaluation window (2–7 days)**: Query VictoriaLogs/Clio for `cowboy.code.post_edit_observation`, `cowboy.code.post_edit_followup`, `cowboy.call.finished`, `cowboy.notice.coalesced`, and `cowboy.mcp.call` (`inner_op`). Decide via `cowboy-experiments` A/B (`shadow` vs `inject`) whether post-edit injection merits default-on for any provider.
+- **Wave 1 (parallel):** T1, T4, T6 (disjoint ownership).
+- **Wave 2 (after T1 is integrated):** T2 and T3 in parallel (disjoint).
+- **Wave 3:** T5 after T3 and T4 are integrated; T7 after T6 is integrated
+  (T5 and T7 are disjoint and may run in parallel).
+- Integration happens on the planner's branch in dependency order; each
+  dependent brief names the integration commit to merge first. Before every
+  release in §7, the integrated commit is merged with the latest `origin/main`
+  and passes `nix develop -c just check-compact`.
+- Post-implementation review: one code review of T1 (risk high: permission
+  widening and configuration schema) by a model family different from the
+  executor, before R1. The other tasks rely on their deterministic gates.
