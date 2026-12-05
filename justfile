@@ -1332,11 +1332,14 @@ compact RECIPE:
     set -euo pipefail
     # Full gates from parallel task worktrees share one host. Unbounded, they
     # drove Hawk's load past 400 and timed out worker heartbeats, so a gate
-    # takes one of COWBOY_GATE_SLOTS host-wide slots (default 2; 0 disables)
+    # takes one of COWBOY_GATE_SLOTS host-wide slots (default 1 on fast0, otherwise 2; 0 disables)
     # and waits for a free one. Hold the lock on FD 8 and close 8>&- on every
     # child (especially daemonized sccache) so orphaned children can never pin
     # a slot after this script exits.
-    slots="${COWBOY_GATE_SLOTS:-2}"
+    root="$(pwd -P)"
+    default_slots=2
+    if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
+    slots="${COWBOY_GATE_SLOTS:-$default_slots}"
     if [[ "$slots" =~ ^[1-9][0-9]*$ ]] && command -v flock >/dev/null; then
       slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
       mkdir -p "$slot_dir"
@@ -1355,17 +1358,26 @@ compact RECIPE:
       done
     fi
     # Acquire disk capacity only after the gate slot, and before warm installs.
-    root="$(pwd -P)"
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
       if [[ "{{RECIPE}}" == "warm-lanes" ]]; then admission+=(--speculative); fi
-      columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
-      status=$?
-      if [[ "$status" == 75 && "{{RECIPE}}" == "warm-lanes" ]]; then
-        echo "warm: deferred by PM1735 build admission" >&2
-        exit 0
-      fi
-      exit "$status"
+      deadline=$((SECONDS + ${COWBOY_ADMISSION_WAIT_SECS:-1800}))
+      announced=""
+      while :; do
+        columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
+        status=$?
+        if [[ "$status" != 75 ]]; then exit "$status"; fi
+        if [[ "{{RECIPE}}" == "warm-lanes" ]]; then
+          echo "warm: deferred by PM1735 build admission" >&2
+          exit 0
+        fi
+        if (( SECONDS + 15 > deadline )); then exit 75; fi
+        if [[ -z "$announced" ]]; then
+          echo "{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..." >&2
+          announced=1
+        fi
+        sleep 15
+      done
     fi
     just compact-run {{RECIPE}} 8>&-
 
