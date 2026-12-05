@@ -207,7 +207,7 @@ returns its persisted receipt instead of re-checking live quota.
    observation; any account-level window (bucket without `limitName`,
    identified by `windowDurationMins`) has `100 - usedPercent` at or below
    `delegation.codex_min_remaining_percent` (Service key, default 1, range
-   0–50); or a raw
+   0–100); or a raw
    guard is present and negative (`ordinaryUsageAllowed == false`,
    `rateLimitReachedType` non-null, `spendControlReached == true`). Absent
    raw fields are ignored.
@@ -253,38 +253,43 @@ the delegation and of the turn that consumed its notice.
 - Older Web clients do not send `sol_delegation` on create; `None` uses the
   owner default.
 
-### D11. Executor approvals: fewer prompts, shown and answered in the parent
+### D11. No approvals for delegation; human approvals answered in the parent
 
-Goal: executors finish without asking anyone; when a request is unavoidable
-it is visible and answerable from the parent session.
+Goal: delegating needs no approval, and executors finish without stopping.
+Two different kinds of stop are handled differently:
 
-1. Prevention. Executors already inherit the parent's Tools policy. In
-   addition, edits and local commands inside the executor's own managed
+- An executor that needs a decision or information stops with
+  `needs_context`; the parent agent handles it (existing executor contract).
+  The owner is not involved.
+- A human-in-the-loop request (a tool permission prompt the policy requires
+  the owner to answer) cannot go to the parent agent; it must reach the
+  owner, and the owner must be able to answer it from the parent session.
+
+1. No approval to delegate. Under this policy the parent delegates without
+   asking the owner to approve the split or the spawn (the guidance says so;
+   `prepare-delegation`'s "dispatch only after approval" applies only when
+   the owner asked for a plan first). Logins, authorizations and other human
+   steps are still arranged by the parent with the owner before dispatch, as
+   today.
+2. Fewer permission prompts. Executors inherit the parent's Tools policy.
+   In addition, edits and local commands inside the executor's own managed
    worktree are allowed without a prompt (the worktree is isolated and owned
-   by the task). Requests remain for anything outside it: other paths,
-   remote or production mutations, network access the policy gates, logins.
-2. Linked display (owner). A pending request of an executor appears in its
-   parent:
-   - on the delegated-task card in the parent transcript: status "Waiting for
+   by the task). Prompts remain for anything outside it: other paths, remote
+   or production mutations, gated network access.
+3. Owner answers from the parent. A pending permission request of an
+   executor appears in its parent:
+   - on the delegated-task card in the parent transcript: "Waiting for your
      approval", a two-line summary (tool and command or path), and
      **Allow once**, **Allow for this task**, **Deny**, **Open task**;
    - in a strip above the parent's composer (like Queued Messages):
-     "N sub-tasks need approval", expandable to the same rows, so it is seen
-     even when the card has scrolled away;
+     "N sub-tasks need your approval", expandable to the same rows, so it is
+     seen even when the card has scrolled away;
    - on the parent's row in the Sessions list as a count badge;
    - a push notification opens the parent with the request focused.
    "Allow for this task" adds a rule to that executor only and never changes
-   the parent.
-3. Planner approval (per-session option "Planner answers its executors'
-   requests", default on while Sol delegation is on). The request is
-   delivered to the parent as a notice (coalesced; next checkpoint if the
-   parent is busy). The parent answers with a new action
-   `sessions.permission_respond {session_id, request_id, option}`, accepted
-   only for its own executors and only for options the parent could take
-   itself without asking the owner. Logins, credentials, payments and
-   anything the parent would need the owner for escalate to the owner
-   (display above). Unanswered after 10 minutes, the request escalates to the
-   owner. Every planner decision shows on the card ("Allowed by planner").
+   the parent. Answering uses the existing owner permission response for the
+   child session; the parent agent is not woken and spends no tokens.
+   The parent agent never answers permission prompts.
 
 ## 5. Decided by the owner (revision 3)
 
@@ -293,5 +298,7 @@ it is visible and answerable from the parent session.
 2. Quota: delegate while more than 1% remains in every account-level Codex
    window; configurable (`delegation.codex_min_remaining_percent`).
 3. Explicit owner requests bypass the quota gate (`owner_requested`).
-4. Executors should not need confirmation; when they do, the parent shows it
-   and can answer it (D11).
+4. Delegation needs no owner approval; executors' permission prompts are
+   shown in the parent and answered there by the owner, without waking the
+   parent agent; executor questions that are not human-in-the-loop go to the
+   parent agent (D11).
