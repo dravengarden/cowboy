@@ -41,14 +41,6 @@ own output tokens). This action makes those steps deterministic.
    `sessions.create`); `task_id` and `base` formats; `share_calls` ownership
    and terminal state (`call_not_shareable`).
 2. **Compose `initial_prompt`** deterministically:
-   - a header: `[Cowboy delegation] task <task_id> from <planner session id>
-     ("<planner title>"); owned paths: <owns or "as stated below">`;
-   - if `base`: `First, before anything else: git merge --no-edit <sha>` (or
-     `git fetch origin <branch> && git merge --no-edit origin/<branch>`), and
-     report a merge conflict as `blocked` without resolving unrelated code;
-   - if `share_calls`: one line per call naming how to read it
-     (`cowboy.calls.result("<id>",{offset:0,chars:12000})`);
-   - the planner's `brief`;
    - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V2`
      since 2026-12-05) with the contract block of the `dispatch-plan` skill
      (STATUS / QUESTION / EVIDENCE lines, stop only for listed cases, finish
@@ -56,12 +48,35 @@ own output tokens). This action makes those steps deterministic.
      re-verify, commit, report once). Version 2 tells executors to wait for
      background commands they started with their own tools; version 1 named
      Cowboy's `commands.read`, which native-first defaults no longer offer to
-     Codex and Claude executors.
+     Codex and Claude executors. The constant comes first so executors on
+     the same Provider and model share an identical prompt prefix;
+   - a header: `[Cowboy delegation] task <task_id> from <planner session id>
+     ("<planner title>"); owned paths: <owns or "as stated below">`;
+   - if `base`: `First, before anything else: git merge --no-edit <sha>` (or
+     `git fetch origin <branch> && git merge --no-edit FETCH_HEAD`), and
+     report a merge conflict as `blocked` without resolving unrelated code;
+   - if `share_calls`: one line per call naming how to read it
+     (`cowboy.calls.result("<id>",{offset:0,chars:12000})`);
+   - the planner's `brief`.
 3. **Create** through the existing `sessions.create` path with `notify:true`
    (forced) and the composed prompt, inheriting all its authorization, the
    creator link, placement and the `wait_ms_before_async` behaviour.
+   If the planner is filed in a folder, creation uses that folder's defaults.
+   Before preparing the workspace or starting the worker, the Controller
+   copies the planner's effective memory and call switches, calls-per-turn
+   budget, compatible call targets and review preferences, and capability
+   flags. Enabled and disabled switches both survive a change of Provider
+   defaults. An existing folder MCP binding takes precedence; otherwise
+   current or pending session bindings are prepared in the executor's own
+   scope (requiring split execution). When the planner has bindings, the
+   executor waits for its selected MCP policy to be prepared instead of
+   launching without it. The planner's binding epoch and app view grants
+   are not copied. A delegated Codex session disables prompt
+   suggestions only when its pinned Provider package declares support.
+   The chosen executor preset stays intact and paid cache keepalive consent
+   is never inherited.
 4. **Record** a session setting `delegation_task:<child>` =
-   `{task_id, owns, planner, base, contract: "v1", shared_calls}` written with
+   `{task_id, owns, planner, base, contract: "v2", shared_calls}` written with
    the creator link, readable through `sessions.info` (`delegation` field) and
    shown as the task id in the Tasks pane watch row.
 5. **Shared call reads.** `calls.result` / `calls.inspect` from the child
@@ -81,7 +96,9 @@ v1 mechanism), any new delegation state or lifecycle, executor reviews.
 Validation refusals (each case, nothing created); prompt composition (with and
 without base/share_calls; contract constant included verbatim); creation
 through the same path (notify forced, wait passthrough); setting recorded and
-exposed; shared reads allowed only for listed ids, creator's calls, same
+exposed; effective settings applied before preparation across Provider
+defaults, with the existing widening check retained for ordinary creation;
+shared reads allowed only for listed ids, creator's calls, same
 owner, terminal state; denied for other sessions and after deletion; receipt
 replay.
 

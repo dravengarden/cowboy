@@ -19,7 +19,7 @@ pub mod config_revert;
 pub mod experiments_api;
 pub mod model_catalog;
 pub use agent_tools::launch_extensions;
-pub use mcp_bindings::launch_mcp;
+pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;
 pub mod folder_defaults;
 pub mod mcp_bindings;

@@ -24,7 +24,9 @@ pub(in crate::server::agent_api) async fn apply(
     }
     let auth = identity(state, parent, true).await?;
     let delegation = if input.name == "sessions.delegate" {
-        let (create, delegation) = delegate::Delegate::prepare(parent, input.input)?;
+        let actor = web::folder_actor(state, &auth.principal);
+        let (create, delegation) =
+            delegate::Delegate::prepare(&state.hub, &actor, parent, input.input)?;
         input.name = "sessions.create".into();
         input.input = create;
         Some(delegation)
@@ -32,7 +34,13 @@ pub(in crate::server::agent_api) async fn apply(
         None
     };
     scoped_targets(&state.hub, parent, &input.name, &input.input)?;
-    write_gate(state, parent, &input.name, &input.input)?;
+    write_gate(
+        state,
+        parent,
+        &input.name,
+        &input.input,
+        delegation.is_some(),
+    )?;
     if input.name == "sessions.create" {
         spawn::Spawn::check(&input.input)?;
     }
