@@ -77,6 +77,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L36 | Hit targets: rows/headers ≥ 32px with the whole row clickable; icon buttons ≥ 28px (folder header, Focus). Disclosure uses the dropdown chevron. | Decided | 2026-12-05 |
 
+| L37 | Sidebar row layout: line 1 = title + right-aligned quiet meta (meta truncates first); line 2 = glyph badges only when there are facts; quiet rows are one line. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

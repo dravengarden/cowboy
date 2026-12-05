@@ -868,42 +868,51 @@ export function DesktopWorkspaceSidebar({
                             >
                               {itemKindGlyph(item.kind, item.running, item.tone)}
                             </Box>
-                            <Box sx={{ flex: 1, minWidth: 0 }}>
-                              <Text
-                                role="caption"
-                                weight={isSelected ? 660 : isCursor ? 580 : 520}
-                                as="div"
-                                truncate
-                              >
-                                {item.title}
-                              </Text>
-                              {/* Line 2: meta, then the row's facts as coloured glyphs at its
-                                  end (FOCUS.md "Row badges") — no words, tooltips carry meaning. */}
+                            <Box
+                              sx={{ flex: 1, minWidth: 0 }}
+                              title={`${item.title} — ${item.subtitle}`}
+                            >
+                              {/* Line 1: title, then meta in quiet small type on the same line.
+                                  Meta yields first (shrinks/truncates) so the title stays readable. */}
                               <Box
                                 sx={{
                                   display: "flex",
-                                  alignItems: "center",
+                                  alignItems: "baseline",
                                   gap: "6px",
                                   minWidth: 0,
                                 }}
                               >
                                 <Text
+                                  role="caption"
+                                  weight={isSelected ? 660 : isCursor ? 580 : 520}
+                                  as="div"
+                                  truncate
+                                  sx={{ flex: "0 1 auto", minWidth: "40%" }}
+                                >
+                                  {item.title}
+                                </Text>
+                                <Text
                                   role="micro"
                                   tone="muted"
                                   truncate
-                                  sx={{ flex: 1, minWidth: 0 }}
+                                  sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}
                                 >
                                   {item.subtitle}
                                 </Text>
-                                {item.badges && item.badges.length > 0 ? (
+                              </Box>
+                              {/* Line 2 (only when there are facts): glyph badges, no words
+                                  (FOCUS.md "Row badges"); quiet rows stay one line. */}
+                              {item.badges && item.badges.length > 0 ? (
+                                <Box sx={{ mt: "3px" }}>
                                   <MicroBadgeLine
+                                    max={8}
                                     badges={item.badges.map((b) => ({
                                       ...b,
                                       icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
                                     }))}
                                   />
-                                ) : null}
-                              </Box>
+                                </Box>
+                              ) : null}
                             </Box>
                             {isCursor && !isSelected ? (
                               <Keycap keys="↵" size="xs" state="active" />

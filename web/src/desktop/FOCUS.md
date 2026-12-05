@@ -1232,10 +1232,14 @@ number only when the number is the data (`↳2` workers, `⑂1` forks, `📝3`
 notes, `✋1` approvals). Its meaning — a short title and one sentence — lives
 in the tooltip and the accessible name ("Queue paused — queued prompts will
 not send until resumed"). Colour carries severity (warning = needs you,
-accent = available action, info/neutral = context, success = live). In
-dense lists they sit right-aligned at the end of the meta line, so rows stay
-two lines; attention badges come first, at most five show and the rest fold
-into `+n`. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
+accent = available action, info/neutral = context, success = live).
+
+Dense-list row layout: **line 1** is the title, then the meta (machine ·
+model · account, or kind · detail) on the same line in quiet small type,
+right-aligned into a column; the meta yields first (the title keeps at least
+40%), and the full text is the row tooltip. **Line 2** exists only when the
+row has facts and holds just the glyph badges, attention first (up to eight,
+then `+n`). Quiet rows are a single line. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
 carries them. Version numbers, times and states are tooltip text, never
 badge text.
 
