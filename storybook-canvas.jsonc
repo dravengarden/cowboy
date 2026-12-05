@@ -1,0 +1,21 @@
+// Storybook Canvas review: Cowboy new design (Cockpit v4 + UI system).
+{
+  "$schema": "/run/current-system/sw/share/storybook-canvas/review.schema.json",
+  "id": "cowboy-new-design",
+  "title": "Cowboy · new design (Cockpit v4)",
+  "storybook": "https://storybook-cowboy-new-design-f318c0bc3a.columbus.stormbird.xyz",
+  "description": "Keyboard-first tiling desktop cockpit and the adaptive iPhone/iPad cockpit, built on the new Cowboy UI primitives.",
+  "boards": [
+    {
+      "title": "Drafts/Desktop Cockpit v4 (Extensible Engine)",
+      "question": "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Mobile Cockpit v4 (Adaptive iPhone & iPad)",
+      "question": "Does one adaptive cockpit hold up across iPhone and iPad orientations?",
+    },
+    { "title": "Foundations/UI Primitives System" },
+    { "title": "Foundations/Design Tokens" },
+  ],
+}
