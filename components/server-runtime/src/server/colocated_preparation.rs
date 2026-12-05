@@ -13,6 +13,123 @@ use anyhow::Result;
 
 use super::AppState;
 
+/// Placement is derived from the selected Machines, never from an untrusted
+/// mode flag or the presence/absence of an execution descriptor.
+pub(super) fn direct_native(provider: &str, runtime: &str, development: &str) -> bool {
+    provider == "antigravity" && runtime == development && runtime != "local" && !runtime.is_empty()
+}
+
+pub(super) fn supports_generation(
+    state: &AppState,
+    machine: &str,
+    version: &str,
+    digest: &str,
+) -> bool {
+    state.machine_control.machine_supports(
+        machine,
+        crate::machine_protocol::COLOCATED_WORKSPACE_PROTOCOL_VERSION,
+    ) && state
+        .provider_catalog
+        .package("antigravity", version, digest)
+        .is_some_and(|package| {
+            crate::execution_environment::supports_direct_native(&package.manifest.runtime)
+        })
+}
+
+fn new_intent(
+    session_id: &str,
+    machine_id: &str,
+    workspace: &crate::machine_protocol::MachineWorkspace,
+    account: &crate::provider_account::ProviderAccountId,
+) -> Result<ExecutionBinding, String> {
+    let pending = ColocatedPendingV1 {
+        schema: 1,
+        phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+        preparation_id: uuid::Uuid::new_v4().to_string(),
+        session_id: session_id.into(),
+        machine_id: machine_id.into(),
+        workspace_id: workspace.id.clone(),
+        source_path: workspace.canonical_path.clone(),
+        account_id: account.clone(),
+    };
+    pending.validate()?;
+    Ok(ExecutionBinding::from_record(
+        serde_json::to_value(pending).map_err(|error| error.to_string())?,
+    ))
+}
+
+/// Register the stable source path as a durable intent only after the owning
+/// Machine has resolved any alias. Never canonicalize a remote Machine path
+/// on the Controller. Other Providers keep the ordinary workspace path.
+pub(super) async fn registration(
+    state: &AppState,
+    req: &super::NewSessionRequest,
+    session_id: &str,
+    mut workspace: crate::machine_protocol::MachineWorkspace,
+    account: &crate::provider_account::ProviderAccountId,
+    generation: &super::ResolvedProviderGeneration,
+    principal: &crate::product_auth::ProductPrincipal,
+) -> Result<crate::core::SessionRegistration, String> {
+    let binding = if direct_native(&req.provider, &req.machine_id, &req.machine_id) {
+        if req.system || crate::session_context::workspace_base(&state.hub, session_id).is_some() {
+            return Err("colocated_preparation_requires_fresh_interactive_workspace".into());
+        }
+        if !supports_generation(
+            state,
+            &req.machine_id,
+            &generation.version,
+            &generation.digest,
+        ) {
+            return Err(
+                "colocated_admission_unavailable: update the Machine and its Antigravity Provider"
+                    .into(),
+            );
+        }
+        let discovered = state
+            .machine_control
+            .project_request(
+                &req.machine_id,
+                crate::machine_protocol::projects::Request::Discover {
+                    root: workspace.canonical_path.clone(),
+                },
+            )
+            .await?;
+        workspace.canonical_path = discovered
+            .get("root")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Machine returned no canonical source path")?
+            .to_owned();
+        Some(new_intent(
+            session_id,
+            &req.machine_id,
+            &workspace,
+            account,
+        )?)
+    } else {
+        None
+    };
+    state.supervisor.prepare_session_on_with_id(
+        session_id,
+        &req.provider,
+        Some(workspace.canonical_path.clone()),
+        req.origin,
+        req.system,
+        crate::supervisor::SessionPlacement {
+            machine_id: &req.machine_id,
+            workspace: Some(&workspace),
+            execution_binding: binding.as_ref(),
+        },
+        crate::supervisor::ProviderGeneration {
+            account_id: Some(account),
+            version: &generation.version,
+            digest: &generation.digest,
+            auth_generation: generation.auth_generation,
+            behavior: Some(&generation.behavior),
+        },
+        super::product_session_owner(state.product_auth_enabled, principal),
+    )
+}
+
 pub fn start_recovery(state: &Arc<AppState>) {
     recover(state, None);
 }
@@ -59,7 +176,7 @@ pub(super) fn pending(hub: &Hub, session_id: &str) -> Option<ColocatedPendingV1>
         .colocated_pending()
 }
 
-fn schedule(state: &Arc<AppState>, pending: ColocatedPendingV1) {
+pub(super) fn schedule(state: &Arc<AppState>, pending: ColocatedPendingV1) {
     let state = state.clone();
     tokio::spawn(async move {
         if let Err(error) = drive(&state, pending).await {
@@ -285,29 +402,37 @@ async fn advance(state: &AppState, store: &Store, pending: &ColocatedPendingV1) 
             let closures = state.execution_closures.lock();
             if !closures.contains_key(&pending.session_id)
                 && !state.hub.session_is_trashed(&pending.session_id)
-                && state.hub.session_info(&pending.session_id).is_some()
+                && self::pending(&state.hub, &pending.session_id).as_ref() == Some(pending)
             {
                 state
-                    .hub
-                    .publish_colocated_workspace(&binding)
+                    .supervisor
+                    .finish_session_preparation(&pending.session_id, |hub| {
+                        hub.publish_colocated_workspace(&binding)
+                    })
                     .map_err(anyhow::Error::msg)?;
             }
         }
         GenerationChanged => {
             store
                 .set_colocated_failure(pending, &request_id, FailureCode::GenerationChanged)
-                .await?
+                .await?;
+            return Ok(false);
+        }
+        Failed => {
+            let closures = state.execution_closures.lock();
+            if !closures.contains_key(&pending.session_id)
+                && !state.hub.session_is_trashed(&pending.session_id)
+                && self::pending(&state.hub, &pending.session_id).as_ref() == Some(pending)
+            {
+                super::session_maintenance::clear_wait(&state.hub, &pending.session_id);
+                state.hub.set_status(&pending.session_id, crate::agent_model::Status::Crashed,
+                    Some("Colocated workspace preparation failed; Retry, Reload or Send to try again.".into()));
+            }
         }
         Pending(_) => return Ok(false),
-        Failed | Trashed | Gone | Conflict => {}
+        Trashed | Gone | Conflict => {}
     }
     Ok(true)
-}
-
-pub(super) fn is_colocated(hub: &Hub, session_id: &str) -> bool {
-    hub.session_info(session_id)
-        .and_then(|info| info.meta.execution_binding)
-        .is_some_and(|binding: ExecutionBinding| binding.is_colocated())
 }
 
 #[cfg(test)]
@@ -409,4 +534,29 @@ fn colocated_rejected_prompt_cannot_schedule_retry() {
     assert!(trashed.project_persisted_session(meta));
     assert!(retry_target(&trashed, "pending").is_none());
     assert!(!retry_prompt_allowed(&trashed, "pending", "hello", &[]));
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_registration_uses_only_equal_antigravity_machines() {
+    assert!(direct_native("antigravity", "hawk", "hawk"));
+    assert!(!direct_native("antigravity", "ovh", "hawk"));
+    assert!(!direct_native("claude-code", "hawk", "hawk"));
+    assert!(!direct_native("codex", "hawk", "hawk"));
+    assert!(!direct_native("antigravity", "local", "local"));
+    let account =
+        serde_json::from_value(serde_json::json!("86d71674-0063-4bb1-ada9-396e0c55bc7e")).unwrap();
+    let workspace = crate::machine_protocol::MachineWorkspace {
+        id: "repo".into(),
+        display_name: "repo".into(),
+        canonical_path: "/real/repo".into(),
+    };
+    let binding = new_intent("session", "hawk", &workspace, &account).unwrap();
+    let pending = binding.colocated_pending().expect("durable pending intent");
+    assert_eq!(pending.source_path, "/real/repo");
+    assert_eq!(pending.machine_id, "hawk");
+    assert_eq!(pending.account_id, account);
+    assert_eq!(pending.session_id, "session");
+    assert!(binding.colocated().is_none());
+    assert!(new_intent("session", "hawk", &workspace, &Default::default()).is_err());
 }

@@ -196,7 +196,9 @@ async fn fetch_default_branch(repository: &Path, base_ref: &str) -> Result<(Stri
     Ok((revision, head_ref))
 }
 
-use cowboy_wire::execution_environment::{ColocatedPendingV1, WorkspaceLocation};
+use cowboy_wire::execution_environment::{
+    ColocatedBindingV1, ColocatedPendingV1, WorkspaceLocation,
+};
 use cowboy_wire::machine_protocol::{
     MachineWorkspace,
     colocated::{Outcome, Refusal},
@@ -237,7 +239,13 @@ async fn prepare_attested(
         .find(|workspace| workspace.id == pending.workspace_id)
         .ok_or(WorkspaceNotConfigured)?;
     let canonical = source.canonicalize().map_err(|_| SourceNotCanonical)?;
-    if !canonical.is_dir() || canonical.as_os_str() != workspace.canonical_path.as_str() {
+    if !canonical.is_dir()
+        || Path::new(&workspace.canonical_path)
+            .canonicalize()
+            .ok()
+            .as_ref()
+            != Some(&canonical)
+    {
         return Err(WorkspaceNotConfigured);
     }
     if canonical.as_os_str() != source.as_os_str() {
@@ -358,6 +366,58 @@ async fn prepare_attested(
         workspace,
         worktree_incarnation: marker.worktree_incarnation,
     })
+}
+
+/// Read-only validation of the exact attestation before every fresh worker
+/// spawn, including replacement after a reset or a Machine restart.
+/// A missing/replaced worktree is not permission to create a new one.
+pub async fn verify_colocated_launch(
+    binding: &ColocatedBindingV1,
+    roots: &WorktreeRoots,
+) -> Result<()> {
+    binding.validate().map_err(anyhow::Error::msg)?;
+    let pending = &binding.pending;
+    validate_session_id(&pending.session_id)?;
+    let source = PathBuf::from(&pending.source_path);
+    let cwd = PathBuf::from(&binding.workspace.cwd);
+    let root = roots
+        .existing_session(&pending.session_id)
+        .context("colocated worktree is missing")?;
+    let checkout = root.canonicalize()?.join(&pending.session_id);
+    anyhow::ensure!(
+        source.canonicalize()? == source
+            && checkout.symlink_metadata()?.is_dir()
+            && checkout.canonicalize()? == checkout
+            && cwd.is_dir()
+            && cwd.canonicalize()? == cwd
+            && cwd.starts_with(&checkout),
+        "colocated worktree was replaced"
+    );
+    let repository = PathBuf::from(git_output(&source, ["rev-parse", "--show-toplevel"]).await?)
+        .canonicalize()?;
+    let relative = source.strip_prefix(&repository)?;
+    anyhow::ensure!(
+        checkout.join(relative).canonicalize()? == cwd,
+        "colocated worktree cwd differs from its attestation"
+    );
+    let gitdir = private_gitdir(&checkout, &repository)
+        .await
+        .context("colocated worktree registration differs from its attestation")?;
+    let marker = gitdir.join("cowboy-colocated.json");
+    let metadata = marker.symlink_metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() <= 8192,
+        "invalid colocated worktree marker"
+    );
+    let observed: Marker = serde_json::from_slice(&std::fs::read(marker)?)?;
+    anyhow::ensure!(
+        observed.schema == 1
+            && observed.session_id == pending.session_id
+            && observed.preparation_id == pending.preparation_id
+            && observed.worktree_incarnation == binding.worktree_incarnation,
+        "colocated worktree incarnation differs from its attestation"
+    );
+    Ok(())
 }
 
 async fn private_gitdir(checkout: &Path, repository: &Path) -> Option<PathBuf> {
@@ -508,20 +568,53 @@ async fn colocated_attestation_replays_under_the_worktree_lock() {
         }
     );
     let mut alias = configured.clone();
-    alias[0].canonical_path = source.join(".").display().to_string();
+    let alias_path = temp.path().join("source-alias");
+    std::os::unix::fs::symlink(&source, &alias_path).unwrap();
+    alias[0].canonical_path = alias_path.display().to_string();
+    let mut unresolved = pending.clone();
+    unresolved.source_path = alias[0].canonical_path.clone();
     assert_eq!(
-        prepare_colocated(&pending, &roots, &alias).await,
+        prepare_colocated(&unresolved, &roots, &alias).await,
         Outcome::Refused {
-            code: Refusal::WorkspaceNotConfigured
+            code: Refusal::SourceNotCanonical
         }
     );
 
     let (first, replay) = tokio::join!(
         prepare_colocated(&pending, &roots, &configured),
-        prepare_colocated(&pending, &roots, &configured),
+        prepare_colocated(&pending, &roots, &alias),
     );
-    assert!(matches!(first, Outcome::Prepared { .. }), "{first:?}");
     assert_eq!(first, replay);
+    let Outcome::Prepared {
+        workspace,
+        worktree_incarnation,
+    } = first
+    else {
+        panic!("expected prepared worktree");
+    };
+    let binding = pending.finalize(workspace, worktree_incarnation).unwrap();
+    verify_colocated_launch(&binding, &roots).await.unwrap();
+    // Normal native edits do not invalidate an attested worktree.
+    std::fs::write(
+        Path::new(&binding.workspace.cwd).join("modified"),
+        "local edit",
+    )
+    .unwrap();
+    verify_colocated_launch(&binding, &roots).await.unwrap();
+    let mut stale = binding.clone();
+    stale.worktree_incarnation = "wrong-incarnation".into();
+    assert!(verify_colocated_launch(&stale, &roots).await.is_err());
+    let mut other = binding.clone();
+    other.workspace.cwd = source.display().to_string();
+    assert!(verify_colocated_launch(&other, &roots).await.is_err());
+    let gitdir = git_output(
+        Path::new(&binding.workspace.cwd),
+        ["rev-parse", "--absolute-git-dir"],
+    )
+    .await
+    .unwrap();
+    std::fs::remove_file(Path::new(&gitdir).join("cowboy-colocated.json")).unwrap();
+    assert!(verify_colocated_launch(&binding, &roots).await.is_err());
     pending.preparation_id = "second".into();
     assert_eq!(
         prepare_colocated(&pending, &roots, &configured).await,

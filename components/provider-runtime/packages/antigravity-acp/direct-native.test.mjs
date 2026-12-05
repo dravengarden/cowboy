@@ -213,6 +213,10 @@ test("direct-native proxy fences permissions by generation and pins execution ou
   assert.deepEqual(wire.at(-1).slice(0, 1), ["agent"]);
   assert.equal(wire.at(-1)[1].method, "session/prompt");
   assert.equal(wire.at(-2)[1].method, "_cowboy/direct_native_activity");
+  proxy.hostSupportsCleanRecycle = true;
+  proxy.staleModelCatalog = true;
+  assert.equal(proxy.canRecycleWorker(proxy.pending.get("prompt")), false);
+  proxy.staleModelCatalog = false;
   const promptPinCount = pins().length;
   await update("agent_message_chunk", { content: { type: "text", text: "active" } });
   assert.equal(pins().length, promptPinCount);

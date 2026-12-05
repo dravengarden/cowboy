@@ -1,5 +1,29 @@
 # cowboy-antigravity-acp
 
+## Colocated direct-native sessions
+
+For an ordinary Antigravity session whose runtime and project Machine are
+identical, Cowboy validates the finalized colocated worktree binding and the
+signed alternate launch argument before passing
+`--cowboy-execution-mode=direct-native`. The installed launcher then runs
+this same ACP proxy with no execution descriptor, and the proxy starts the
+bundled `agy` in the real, canonical session cwd with the Machine's command
+PATH. New, load and resume must name that cwd. There is no facade, empty
+mirror, remote projection, keeper or target-effect ledger in this mode.
+
+The account HOME remains the Machine's authenticated projection. The
+direct-native mode file starts in plan and the real hook is probed before
+agy starts. Its native write/edit/run permission requests go to the owner
+without argument overwrite or standing approval, and writable-to-plan is
+refused. Built-in orchestration and native task mutation remain denied; native
+background activity pins the worker until stop/reap rather than treating a
+turn end as task exit. The normal account admission remains concurrent.
+
+This is the owner's 2026-12-05 same-user development Machine trust decision,
+not a new OS isolation boundary. OVH's existing split and managed profiles
+still require their descriptor, facade and original policies; their account
+home is on OVH. The remainder of this README describes those remote modes.
+
 `agy-proxy`, the ACP entry of an Antigravity account unit, with the Cowboy
 tool facade, its stdio relay and the `PreToolUse` hook. Design:
 [`docs/antigravity-real-accounts-design.md`](../../../../docs/antigravity-real-accounts-design.md)

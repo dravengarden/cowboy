@@ -28,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
 import { DIRECT_NATIVE, DIRECT_NATIVE_PROFILE_ENV } from "./direct-native-policy.mjs";
 import { DirectNativeModeFile, DIRECT_NATIVE_MODE_FILE_ENV } from "./direct-native-mode-file.mjs";
+import { nativeRuntime, nativeWorktree, nativeSettingsBytes } from "./direct-native-runtime.mjs";
 import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
@@ -320,7 +321,7 @@ async function atomicInstallPolicy(target, bytes) {
  * atomically installed (0600) into `$HOME`, with `read_url(*)` and
  * `download_url(*)` added to `settings.json` as Layer 2 SSRF defense.
  */
-export async function checkPolicy(home, paths) {
+export async function checkPolicy(home, paths, mode) {
   // `agy` silently runs without hooks when hooks.json does not parse, so the
   // gate's exact shape is checked before anything runs.
   const hooksBytes = await readFile(paths.hooks);
@@ -337,7 +338,11 @@ export async function checkPolicy(home, paths) {
   ];
   if (paths.direct) {
     await atomicInstallPolicy(installed[0][0], hooksBytes);
-    await atomicInstallPolicy(installed[1][0], directSettingsBytes(settingsBytes));
+    const directSettings = directSettingsBytes(settingsBytes);
+    await atomicInstallPolicy(
+      installed[1][0],
+      mode === DIRECT_NATIVE ? nativeSettingsBytes(directSettings) : directSettings,
+    );
     await access(paths.hook, constants.R_OK);
     return;
   }
@@ -1011,11 +1016,11 @@ function frames(stream, onMessage, onEnd) {
 export function agyEnvironment(
   environment,
   archive,
-  { managed = false, pathPrefix, direct = false } = {},
+  { managed = false, pathPrefix, direct = false, native = false } = {},
 ) {
   const closed = {
     HOME: environment.HOME,
-    PATH: `${pathPrefix ?? join(archive, "bin")}:/usr/bin:/bin`,
+    PATH: `${pathPrefix ?? join(archive, "bin")}:${native ? (environment.PATH ?? "/usr/bin:/bin") : "/usr/bin:/bin"}`,
     LANG: environment.LANG ?? "C.UTF-8",
     TZ: environment.TZ ?? "UTC",
     TMPDIR: environment.TMPDIR ?? "/tmp",
@@ -1023,6 +1028,23 @@ export function agyEnvironment(
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
   };
   if (!closed.HOME || !isAbsolute(closed.HOME)) throw new Error("HOME is required");
+  if (native) {
+    // Native tools use the development Machine's normal command environment.
+    // Do not forward the worker's execution descriptor or authentication env.
+    for (const name of [
+      "SHELL",
+      "USER",
+      "LOGNAME",
+      "NIX_PATH",
+      "NIX_PROFILES",
+      "CARGO_BUILD_BUILD_DIR",
+      "GOCACHE",
+      "BUN_INSTALL_CACHE_DIR",
+      "COWBOY_CALL_CONTEXT",
+    ]) {
+      if (typeof environment[name] === "string") closed[name] = environment[name];
+    }
+  }
   Object.assign(closed, hookEnvironment(managed));
   if (!direct && !managed) {
     closed[URL_FETCH_CONFINED_ENV] = "1";
@@ -1043,7 +1065,7 @@ function executionMode(args) {
     case "--cowboy-execution-mode=managed-read-only":
       return "managed-read-only";
     case "--cowboy-execution-mode=direct-native":
-      throw new Error("Antigravity direct-native execution is unavailable");
+      return DIRECT_NATIVE;
     default:
       throw new Error("Unsupported Antigravity execution mode");
   }
@@ -1073,6 +1095,7 @@ export async function runProxy({
   output = process.stdout,
   connect = (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" }),
   args = [],
+  cwd = process.cwd(),
 } = {}) {
   // `agy` starts before the runtime is ready, so its hook policy comes from
   // the validated binding; `prepareRuntime` refuses if the binding and its
@@ -1083,19 +1106,38 @@ export async function runProxy({
   let mode;
   let launchManaged;
   let hookManaged;
+  let worktree;
   try {
     mode = executionMode(args);
     launchManaged = managedArguments(args).managed;
-    if (paths.direct && !environment.COWBOY_EXECUTION_DESCRIPTOR) {
-      throw new Error("Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR");
-    }
-    descriptor = await readDescriptor(
-      environment.CREDENTIALS_DIRECTORY,
-      environment.COWBOY_EXECUTION_DESCRIPTOR,
-    );
-    hookManaged = launchManagedMode(descriptor.binding, launchManaged);
-    if ((mode === "managed-read-only") !== hookManaged || launchManaged !== hookManaged) {
-      throw new Error("Antigravity execution mode disagrees with its managed profile or binding");
+    if (mode === DIRECT_NATIVE) {
+      const legacyDescriptor =
+        environment.CREDENTIALS_DIRECTORY &&
+        existsSync(join(environment.CREDENTIALS_DIRECTORY, "descriptor"));
+      if (
+        !paths.direct ||
+        launchManaged ||
+        legacyDescriptor ||
+        environment.COWBOY_EXECUTION_DESCRIPTOR
+      ) {
+        throw new Error(
+          "direct-native execution cannot carry a remote execution descriptor or managed profile",
+        );
+      }
+      worktree = nativeWorktree(cwd);
+      hookManaged = false;
+    } else {
+      if (paths.direct && !environment.COWBOY_EXECUTION_DESCRIPTOR) {
+        throw new Error("Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR");
+      }
+      descriptor = await readDescriptor(
+        environment.CREDENTIALS_DIRECTORY,
+        environment.COWBOY_EXECUTION_DESCRIPTOR,
+      );
+      hookManaged = launchManagedMode(descriptor.binding, launchManaged);
+      if ((mode === "managed-read-only") !== hookManaged || launchManaged !== hookManaged) {
+        throw new Error("Antigravity execution mode disagrees with its managed profile or binding");
+      }
     }
   } catch (error) {
     return await refuseAll({ input, output, error, status: 64 });
@@ -1105,7 +1147,7 @@ export async function runProxy({
       if (!environment.HOME || !isAbsolute(environment.HOME)) {
         throw new Error("HOME is required");
       }
-      await checkPolicy(environment.HOME, paths);
+      await checkPolicy(environment.HOME, paths, mode);
     } catch (error) {
       if (mode === DIRECT_NATIVE) {
         return await refuseAll({
@@ -1143,6 +1185,7 @@ export async function runProxy({
       managed: hookManaged,
       pathPrefix: hookBin,
       direct: paths.direct,
+      native: mode === DIRECT_NATIVE,
     });
     let directNativeModeFile;
     if (mode === DIRECT_NATIVE) {
@@ -1159,9 +1202,11 @@ export async function runProxy({
         return await refuseAll({ input, output, error, status: 64 });
       }
     }
-    const workspaceDir = join(temporary, "workspace");
-    await mkdir(workspaceDir, { mode: 0o700 });
-    await chmod(workspaceDir, 0o700);
+    const workspaceDir = worktree ?? join(temporary, "workspace");
+    if (!worktree) {
+      await mkdir(workspaceDir, { mode: 0o700 });
+      await chmod(workspaceDir, 0o700);
+    }
     const agy = spawn(paths.agy, AGY_ARGUMENTS, {
       cwd: workspaceDir,
       env,
@@ -1195,22 +1240,24 @@ export async function runProxy({
       }
     }
     const canaryNonce = canaryTraceFile ? rawCanaryNonce : undefined;
-    const runtime = prepareRuntime({
-      paths,
-      home: env.HOME,
-      temporary,
-      workspaceDir,
-      credentials: environment.CREDENTIALS_DIRECTORY,
-      descriptorPath: environment.COWBOY_EXECUTION_DESCRIPTOR,
-      connect,
-      agyPid: agy.pid,
-      node: process.execPath,
-      hookManaged,
-      launchManaged,
-      descriptor,
-      canaryTraceFile,
-      canaryNonce,
-    });
+    const runtime = worktree
+      ? Promise.resolve(nativeRuntime({ cwd: worktree, home: env.HOME, agyPid: agy.pid }))
+      : prepareRuntime({
+          paths,
+          home: env.HOME,
+          temporary,
+          workspaceDir,
+          credentials: environment.CREDENTIALS_DIRECTORY,
+          descriptorPath: environment.COWBOY_EXECUTION_DESCRIPTOR,
+          connect,
+          agyPid: agy.pid,
+          node: process.execPath,
+          hookManaged,
+          launchManaged,
+          descriptor,
+          canaryTraceFile,
+          canaryNonce,
+        });
     runtime.catch((error) =>
       process.stderr.write(`cowboy: Antigravity unavailable: ${error.message}\n`),
     );
@@ -1271,7 +1318,7 @@ export async function runProxy({
         readyRuntime = ready;
         ready.attach(proxy);
         if (proxy.closing) {
-          ready.server.close();
+          ready.server?.close();
           ready.facade.quiesce();
         }
       },
@@ -1282,7 +1329,7 @@ export async function runProxy({
     agy.once("exit", () => {
       proxy.beginShutdown();
       readyRuntime?.evidence?.markExited?.();
-      readyRuntime?.server.close();
+      readyRuntime?.server?.close();
       readyRuntime?.facade.quiesce();
     });
     frames(
@@ -1319,7 +1366,7 @@ export async function runProxy({
     });
     proxy.beginShutdown();
     const ready = await runtime.catch(() => undefined);
-    ready?.server.close();
+    ready?.server?.close();
     // Drain in-flight facade work and execution replies BEFORE publishing exit
     // replies so any uncertainty from `attemptCleanup` settles ahead of TurnEnd.
     ready?.evidence?.markExited?.();
@@ -1328,7 +1375,7 @@ export async function runProxy({
     if (ready && !settledOk) {
       await ready.facade.reportUnsettledOnTimeout(2000);
     }
-    if (ready) {
+    if (ready?.connection) {
       const flushBudgetMs = settledOk
         ? Math.max(DRAIN_MS, ready.facade.remainingRootStopMs())
         : Math.min(DRAIN_MS, 3000);
@@ -1361,7 +1408,7 @@ export async function runProxy({
         output.once?.("error", done);
       });
     }
-    ready?.connection.close();
+    ready?.connection?.close();
     if (proxy.recycleRequested && !proxy.hasOpenPrompts()) return 0;
     return signal ? 1 : (code ?? 1);
   } finally {

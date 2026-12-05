@@ -65,7 +65,11 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
         );
         return;
     }
-    if super::super::colocated_preparation::is_colocated(&state.hub, &req.session_id) {
+    if state
+        .hub
+        .session_info(&req.session_id)
+        .is_some_and(|info| info.meta.require_colocated_admission().is_err())
+    {
         retain_failed_dispatch(
             &state.hub,
             req.session_id,

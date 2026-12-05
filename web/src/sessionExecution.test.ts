@@ -1,9 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import {
-  sessionExecution,
-  sessionMachinePresentation,
-} from "./sessionExecution.ts";
+import { sessionExecution, sessionMachinePresentation } from "./sessionExecution.ts";
 import type { SessionMeta } from "./protocol.ts";
 
 const session: SessionMeta = {
@@ -43,12 +40,14 @@ test("execution details keep runtime and target distinct through preparation and
     }).state,
     "preparing",
   );
-  for (
-    const value of [null, { ...binding, schema: 2 }, {
+  for (const value of [
+    null,
+    { ...binding, schema: 2 },
+    {
       ...binding,
       runtime: { machine_id: "other", cwd: "/runtime" },
-    }]
-  ) {
+    },
+  ]) {
     assertEquals(sessionExecution({ ...session, execution_binding: value }), {
       state: "unavailable",
       cwd: "Execution environment unavailable",
@@ -69,10 +68,7 @@ test("machine badges distinguish native remote targets without guessing legacy p
   });
   assertEquals(remote.label, "OVH → Hawk");
   assertEquals(remote.remote, true);
-  assertEquals(
-    remote.description,
-    "Remote · AI runtime: OVH · Files and commands: Hawk",
-  );
+  assertEquals(remote.description, "Remote · AI runtime: OVH · Files and commands: Hawk");
   assertEquals(
     sessionMachinePresentation({
       ...session,
@@ -92,10 +88,7 @@ test("machine badges distinguish native remote targets without guessing legacy p
     }).label,
     "ovh",
   );
-  assertEquals(
-    sessionMachinePresentation({ ...session, execution_binding: null }).remote,
-    false,
-  );
+  assertEquals(sessionMachinePresentation({ ...session, execution_binding: null }).remote, false);
   assertEquals(
     sessionMachinePresentation({
       ...session,
@@ -107,10 +100,7 @@ test("machine badges distinguish native remote targets without guessing legacy p
     }).label,
     "hawk",
   );
-  assertEquals(
-    sessionMachinePresentation({ ...session, machine_id: "local" }).visible,
-    false,
-  );
+  assertEquals(sessionMachinePresentation({ ...session, machine_id: "local" }).visible, false);
 });
 
 test("remote route remains visible when executor validation fails", () => {
@@ -132,18 +122,66 @@ test("remote route remains visible when executor validation fails", () => {
       "Remote · AI runtime: OVH · Files and commands: Hawk · Execution environment unavailable",
     );
   }
-  for (
-    const invalid of [
-      { ...binding, schema: 2 },
-      { ...binding, runtime: { machine_id: "other", cwd: session.cwd } },
-      { ...binding, environment: { machine_id: "", protocol: 1 } },
-      null,
-    ]
-  ) {
+  for (const invalid of [
+    { ...binding, schema: 2 },
+    { ...binding, runtime: { machine_id: "other", cwd: session.cwd } },
+    { ...binding, environment: { machine_id: "", protocol: 1 } },
+    null,
+  ]) {
     assertEquals(
-      sessionMachinePresentation({ ...session, execution_binding: invalid })
-        .remote,
+      sessionMachinePresentation({ ...session, execution_binding: invalid }).remote,
       false,
     );
+  }
+});
+
+test("colocated Antigravity exposes only the finalized local worktree", () => {
+  const pending = {
+    schema: 1,
+    phase: "colocated_pending_v1",
+    preparation_id: "prepare",
+    session_id: "s",
+    machine_id: "hawk",
+    workspace_id: "repo",
+    source_path: "/src/repo",
+    account_id: "account",
+  };
+  const native = {
+    ...session,
+    provider: "antigravity",
+    provider_account_id: "account",
+    machine_id: "hawk",
+    workspace_id: "repo",
+    workspace_source_path: "/src/repo",
+    cwd: "/src/repo",
+    execution_binding: pending,
+  };
+  assertEquals(sessionExecution(native), {
+    state: "preparing",
+    machineId: "hawk",
+    cwd: "Preparing workspace…",
+  });
+  const binding = {
+    schema: 1,
+    phase: "colocated_v1",
+    pending,
+    worktree_incarnation: "incarnation",
+    workspace: { id: "repo", worktree_id: "s", source_path: "/src/repo", cwd: "/worktrees/s" },
+  };
+  const ready = { ...native, cwd: "/worktrees/s", execution_binding: binding };
+  assertEquals(sessionExecution(ready), { state: "local", machineId: "hawk", cwd: "/worktrees/s" });
+  assertEquals(sessionMachinePresentation(ready).unavailable, false);
+  assertEquals(sessionMachinePresentation(ready).remote, false);
+  for (const invalid of [
+    { ...ready, cwd: "/src/repo" },
+    { ...ready, machine_id: "ovh" },
+    { ...ready, provider_account_id: "other" },
+    { ...ready, provider: "claude-code" },
+    {
+      ...ready,
+      execution_binding: { ...binding, workspace: { ...binding.workspace, worktree_id: "other" } },
+    },
+  ]) {
+    assertEquals(sessionExecution(invalid).state, "unavailable");
   }
 });

@@ -912,6 +912,20 @@ async fn preflight(
     if !state.runtime_router.connected(&info.meta.machine_id) {
         return Err("runtime is not connected".into());
     }
+    if record.is_colocated() {
+        info.meta.require_runtime_launch()?;
+        if !state
+            .project_placement
+            .snapshot()
+            .allows(&info.meta.machine_id, &info.meta.machine_id)
+            || !state
+                .supervisor
+                .runtime_allowed(&info.meta.provider, &info.meta.machine_id)
+        {
+            return Err("Machine policy does not permit colocated execution".into());
+        }
+        return Ok(None);
+    }
     preparation_wait(record)?;
     let target = record
         .decode()

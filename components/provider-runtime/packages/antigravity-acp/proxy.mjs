@@ -1990,6 +1990,7 @@ export class AcpProxy {
     return (
       this.hostSupportsCleanRecycle === true &&
       this.staleModelCatalog === true &&
+      !this.directNativePinned &&
       !this.closing &&
       !this.recycleRequested &&
       !this.hasOtherOpenWork(currentRecord)
@@ -2698,14 +2699,20 @@ export class AcpProxy {
             : (runtime.checkMirror(targetCwd), targetCwd);
         params.cwd = agentCwd;
         record.cwd = agentCwd;
-        const projection = await runtime.projection(targetCwd);
-        record.projection = projection;
-        this.skills = runtime.skills ?? [];
-        record.channel = runtime.newChannel();
         record.session = params.sessionId;
-        delete params.additionalDirectories;
-        params.mcpServers = [runtime.mcpServer(record.channel)];
-        params._meta = { antigravity: { systemPrompt: { append: projection } } };
+        if (this.directNative) {
+          // agy's native tools already run here. Do not replace its cwd with
+          // an empty mirror or inject Cowboy's remote file/process facade.
+          params.mcpServers ??= [];
+        } else {
+          const projection = await runtime.projection(targetCwd);
+          record.projection = projection;
+          this.skills = runtime.skills ?? [];
+          record.channel = runtime.newChannel();
+          delete params.additionalDirectories;
+          params.mcpServers = [runtime.mcpServer(record.channel)];
+          params._meta = { antigravity: { systemPrompt: { append: projection } } };
+        }
         forwarded.params = params;
       } catch (error) {
         if (record.channel) runtime.unbindChannel?.(record.channel);

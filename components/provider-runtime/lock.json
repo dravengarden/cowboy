@@ -191,7 +191,7 @@
     },
     "cowboy-antigravity-launch": {
       "kind": "owned_archive",
-      "version": "1.1.5",
+      "version": "1.1.6",
       "package_dir": "packages/antigravity-launch",
       "launcher": "launch.sh",
       "files": [
@@ -203,7 +203,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.54",
+      "version": "1.0.55",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -214,6 +214,7 @@
         "direct-native-mode-file.mjs",
         "direct-native-pins.mjs",
         "direct-native-policy.mjs",
+        "direct-native-runtime.mjs",
         "evidence.mjs",
         "extensions.mjs",
         "facade.mjs",

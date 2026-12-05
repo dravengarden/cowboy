@@ -39,7 +39,13 @@ if [ "${1-}" = "acp" ]; then
   if [ "$sandboxed" = true ]; then
     proxy="$cowboy_root/bin/agy-proxy"
   else
-    if [ -z "${COWBOY_EXECUTION_DESCRIPTOR-}" ]; then
+    # Only the worker-selected direct-native argument is descriptorless.
+    # The proxy still validates its mode and rejects conflicting arguments.
+    native=false
+    for argument in "$@"; do
+      [ "$argument" != "--cowboy-execution-mode=direct-native" ] || native=true
+    done
+    if [ "$native" = false ] && [ -z "${COWBOY_EXECUTION_DESCRIPTOR-}" ]; then
       echo "cowboy: Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR; refusing unbound launch" >&2
       exit 64
     fi
