@@ -451,6 +451,15 @@ async fn recovery_failure_is_fenced_by_the_durable_intent(url: &str) {
         std::slice::from_ref(&pending.session_id)
     );
     let (_, request_id) = store.inspect_colocated_preparation(&pending).await.unwrap();
+    store.clear_colocated_failure(&pending).await.unwrap();
+    assert_eq!(
+        store
+            .inspect_colocated_preparation(&pending)
+            .await
+            .unwrap()
+            .1,
+        request_id
+    );
     let mut stale = pending.clone();
     stale.preparation_id = "old".into();
     store

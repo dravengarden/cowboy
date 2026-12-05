@@ -232,22 +232,23 @@ async fn prepare_attested(
     pending.validate().map_err(|_| WorktreeConflict)?;
     validate_session_id(&pending.session_id).map_err(io)?;
     let source = PathBuf::from(&pending.source_path);
-    let root = roots.for_source(&pending.session_id, &source).map_err(io)?;
-    let _lock = acquire_session_lock(root, &pending.session_id)
-        .await
-        .map_err(io)?;
+    let workspace = configured
+        .iter()
+        .find(|workspace| workspace.id == pending.workspace_id)
+        .ok_or(WorkspaceNotConfigured)?;
     let canonical = source.canonicalize().map_err(|_| SourceNotCanonical)?;
-    if !configured.iter().any(|workspace| {
-        workspace.id == pending.workspace_id
-            && Path::new(&workspace.canonical_path)
-                .canonicalize()
-                .is_ok_and(|path| path == canonical)
-    }) {
+    if !canonical.is_dir() || canonical.as_os_str() != workspace.canonical_path.as_str() {
         return Err(WorkspaceNotConfigured);
     }
     if canonical.as_os_str() != source.as_os_str() {
         return Err(SourceNotCanonical);
     }
+    let root = roots.for_source(&pending.session_id, &source).map_err(io)?;
+    let _lock = acquire_session_lock(root, &pending.session_id)
+        .await
+        .map_err(io)?;
+    let root = root.canonicalize().map_err(|_| IoError)?;
+    let root = root.as_path();
     match root
         .join(".forks")
         .join(&pending.session_id)
@@ -270,10 +271,21 @@ async fn prepare_attested(
         .to_owned();
     let destination = root.join(&pending.session_id);
     let branch = format!("cowboy/{}", pending.session_id);
+    let branch_ref = format!("refs/heads/{branch}");
+    let candidate = destination.join(&relative);
+    if candidate.starts_with(&source)
+        || source.starts_with(&candidate)
+        || destination.starts_with(&repository)
+    {
+        return Err(CwdOverlapsSource);
+    }
+    let mut created = false;
+    let mut branch_existed = false;
     match destination.symlink_metadata() {
         Ok(metadata) if !metadata.is_dir() => return Err(ForeignWorktree),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            branch_existed = git_ref_exists(&repository, &branch_ref).await.map_err(io)?;
             let prepared = create_worktree(
                 PrepareWorkspaceRequest {
                     root: pending.source_path.clone(),
@@ -289,30 +301,52 @@ async fn prepare_attested(
                 relative.clone(),
                 destination.clone(),
                 branch.clone(),
-                format!("refs/heads/{branch}"),
+                branch_ref.clone(),
             )
             .await
             .map_err(io)?;
+            created = prepared.created;
             if !prepared.isolated {
                 return Err(SharedRoot);
             }
         }
         Err(_) => return Err(IoError),
     }
-    let checkout = destination.canonicalize().map_err(|_| IoError)?;
-    let gitdir = private_gitdir(&checkout, &repository)
-        .await
-        .ok_or(ForeignWorktree)?;
-    let cwd = checkout
-        .join(relative)
-        .canonicalize()
-        .map_err(|_| IoError)?;
-    if !cwd.starts_with(&checkout) || !cwd.is_dir() {
-        return Err(ForeignWorktree);
+    let checked = async {
+        let checkout = destination.canonicalize().map_err(|_| IoError)?;
+        let gitdir = private_gitdir(&checkout, &repository)
+            .await
+            .ok_or(ForeignWorktree)?;
+        let cwd = checkout
+            .join(relative)
+            .canonicalize()
+            .map_err(|_| IoError)?;
+        if !cwd.starts_with(&checkout) || !cwd.is_dir() {
+            return Err(ForeignWorktree);
+        }
+        if cwd.starts_with(&source) || source.starts_with(&cwd) {
+            return Err(CwdOverlapsSource);
+        }
+        Ok((checkout, gitdir, cwd))
     }
-    if cwd.starts_with(&source) || source.starts_with(&cwd) {
-        return Err(CwdOverlapsSource);
-    }
+    .await;
+    let (checkout, gitdir, cwd) = match checked {
+        Ok(paths) => paths,
+        Err(code) => {
+            if created {
+                cleanup_failed_creation(
+                    &repository,
+                    &destination,
+                    &format!("refs/cowboy/session-bases/{}", pending.session_id),
+                    &branch_ref,
+                    !branch_existed,
+                    !branch_existed,
+                )
+                .await;
+            }
+            return Err(code);
+        }
+    };
     let marker = attest_marker(&gitdir, &checkout, &branch, pending).await?;
     let workspace = WorkspaceLocation {
         id: pending.workspace_id.clone(),
@@ -450,6 +484,38 @@ async fn colocated_attestation_replays_under_the_worktree_lock() {
         "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
     }))
     .unwrap();
+    let nested = WorktreeRoots::single(source.join("worktrees"));
+    assert_eq!(
+        prepare_colocated(&pending, &nested, &configured).await,
+        Outcome::Refused {
+            code: Refusal::CwdOverlapsSource
+        }
+    );
+    assert!(!nested.primary().join(&pending.session_id).exists());
+    assert!(
+        !git_ref_exists(&source, "refs/heads/cowboy/session")
+            .await
+            .unwrap()
+    );
+
+    let mut missing = pending.clone();
+    missing.workspace_id = "missing".into();
+    missing.source_path = source.join("absent").display().to_string();
+    assert_eq!(
+        prepare_colocated(&missing, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorkspaceNotConfigured
+        }
+    );
+    let mut alias = configured.clone();
+    alias[0].canonical_path = source.join(".").display().to_string();
+    assert_eq!(
+        prepare_colocated(&pending, &roots, &alias).await,
+        Outcome::Refused {
+            code: Refusal::WorkspaceNotConfigured
+        }
+    );
+
     let (first, replay) = tokio::join!(
         prepare_colocated(&pending, &roots, &configured),
         prepare_colocated(&pending, &roots, &configured),

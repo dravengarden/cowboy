@@ -321,8 +321,12 @@ fn submit_wrap_up_command(
         ),
         crate::core::FrontSubmitOutcome::Duplicate => ControlFlow::Break(true),
         crate::core::FrontSubmitOutcome::DispatchedImmediately
-        | crate::core::FrontSubmitOutcome::QueuedFallback => ControlFlow::Continue(Ok(())),
+        | crate::core::FrontSubmitOutcome::QueuedFallback => {
+            super::colocated_preparation::retry_admitted(state, session_id);
+            ControlFlow::Continue(Ok(()))
+        }
         crate::core::FrontSubmitOutcome::QueuedFront => {
+            super::colocated_preparation::retry_admitted(state, session_id);
             let _ = send_delivery::try_wrap_up_hint(state, session_id, wrap_up_target);
             ControlFlow::Continue(Ok(()))
         }
@@ -384,6 +388,7 @@ pub fn submit_command(
             // Nothing queued, nothing cancelled: a retired session only parks.
             return ControlFlow::Continue(Err(refusal.to_owned()));
         }
+        super::colocated_preparation::retry_prompt_admitted(state, &session_id, &text, &content);
         if force {
             // Long-press send: jump to the front of the queue and interrupt the
             // running turn so it runs next (same end-state as a queued row's
@@ -618,6 +623,7 @@ pub fn prompt_command(
             );
             return ControlFlow::Break(false);
         }
+        super::colocated_preparation::retry_prompt_admitted(state, &session_id, &text, &content);
         if state.hub.has_dispatch_tx() {
             // Route through Hub's single-in-flight queue guard so a legacy
             // WebSocket `Prompt` can never race with a draining completion notice.
@@ -848,9 +854,13 @@ pub fn request_send_queued(
         })
     });
     let Some(reason) = held else {
-        return !state
+        let accepted = state
             .hub
             .request_send_queued_as(session_id, id, caller, cmid);
+        if accepted {
+            super::colocated_preparation::retry_queued_admitted(state, session_id);
+        }
+        return !accepted;
     };
     // The wait, the row's position and its intent are installed in one
     // serialized section: an automatic drain that sees the held row already
@@ -859,6 +869,7 @@ pub fn request_send_queued(
     // for a row another terminal removed leaves the previous wait as it was.
     match state.hub.hold_queued(session_id, id, caller, cmid, &reason) {
         crate::core::HoldOutcome::Held => {
+            super::colocated_preparation::retry_queued_admitted(state, session_id);
             // Command results reach every socket: the wait reason stays in
             // the session's own state, which only its viewers receive.
             if let Some(cmid) = cmid {
@@ -1020,15 +1031,6 @@ pub async fn prehandle_command(
         && let Some(done) = check_durably_retired_submit(state, session_id, cmid.as_deref()).await
     {
         return Some(done);
-    }
-    if let Inbound::RetryTurn { session_id }
-    | Inbound::Prompt { session_id, .. }
-    | Inbound::RequestSendQueued { session_id, .. }
-    | Inbound::Submit { session_id, .. } = cmd
-        && let Err(error) = super::colocated_preparation::retry(state, session_id).await
-    {
-        state.hub.broadcast_error(Some(session_id.clone()), error);
-        return Some(false);
     }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {
         return Some(done);
@@ -1484,11 +1486,15 @@ pub(crate) async fn resolve_retry_original_in(
 /// Retry the last prompt using its proven original dispatch origin (if
 /// recorded) and the retrying caller as trigger.
 pub fn retry_turn_command(
-    state: &AppState,
+    state: &Arc<AppState>,
     caller: &crate::prompt_origin::RequestCaller,
     session_id: &str,
     resolved_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
 ) -> Result<(), String> {
+    if super::colocated_preparation::pending(&state.hub, session_id).is_some() {
+        super::colocated_preparation::retry_admitted(state, session_id);
+        return Ok(());
+    }
     state.supervisor.prepare_session(session_id).map(|_| {
         state.hub.retry_turn(session_id, caller, resolved_original);
     })

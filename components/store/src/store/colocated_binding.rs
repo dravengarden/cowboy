@@ -182,7 +182,7 @@ macro_rules! queries {
                     let update = match update {
                         FailureUpdate::Set(failure, expected) if active && request_id == expected =>
                             Some((Some(sqlx::types::Json(failure)), request_id.clone())),
-                        FailureUpdate::Clear(next) if active || current == ColocatedPreparation::Failed =>
+                        FailureUpdate::Clear(next) if current == ColocatedPreparation::Failed =>
                             Some((None, next)),
                         _ => None,
                     };

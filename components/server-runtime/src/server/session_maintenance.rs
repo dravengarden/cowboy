@@ -253,13 +253,18 @@ pub(crate) fn execution_target_connected(
     state.machine_control.operation_connection(&target).is_ok()
 }
 
+fn workspace_ready_for_slot(hub: &Hub, session: &str) -> bool {
+    super::colocated_preparation::pending(hub, session).is_none()
+}
+
 /// Whether a waiting session's retry would only find its head blocked. Skips
 /// popping and re-persisting the entire message on every blocked tick (the
 /// dispatcher still atomically rechecks), and an explicit retry waiting for
 /// the edit of its row leaves the Machine's one wake this tick to another
 /// waiting session.
 fn retry_blocked(state: &Arc<AppState>, meta: &crate::core::SessionMeta, explicit: bool) -> bool {
-    !execution_target_connected(state, meta)
+    !workspace_ready_for_slot(&state.hub, &meta.id)
+        || !execution_target_connected(state, meta)
         || account_parked(state, meta)
         || provider_fenced(state, &meta.id)
         // A held send waits for a running workspace preparation; retrying it
@@ -298,6 +303,7 @@ pub fn clear_wait(hub: &Hub, session: &str) {
 pub fn has_waiters(state: &AppState, machine: &str) -> bool {
     state.hub.session_list().iter().any(|s| {
         s.machine_id == machine
+            && workspace_ready_for_slot(&state.hub, &s.id)
             // Waiting for an execution Machine needs no runtime worker slot.
             && waiting(&state.hub, &s.id).is_some_and(|(_, reason)| reason != TARGET_WAIT_REASON)
             && state.hub.session_info(&s.id).is_some_and(|i| {
@@ -613,6 +619,32 @@ pub async fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colocated_pending_is_not_a_worker_slot_waiter() {
+        let hub = Hub::new();
+        let meta = serde_json::from_value(serde_json::json!({
+            "id": "pending", "provider": "antigravity", "machine_id": "machine",
+            "cwd": "/src/repo", "title": "test", "origin": "web", "status": "exited",
+            "execution_binding": {
+                "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "first",
+                "session_id": "pending", "machine_id": "machine", "workspace_id": "repo",
+                "source_path": "/src/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+            }
+        }))
+        .unwrap();
+        assert!(hub.project_persisted_session(meta));
+        hub.create_local_session(
+            "ready".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        assert!(!workspace_ready_for_slot(&hub, "pending"));
+        assert!(workspace_ready_for_slot(&hub, "ready"));
+    }
 
     #[test]
     fn per_machine_overrides_preserve_defaults_and_other_machines() {

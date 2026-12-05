@@ -76,9 +76,20 @@ pub(super) async fn resume_restored(state: &AppState, session_id: &str) -> Resul
 }
 
 pub(super) async fn retry(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
-    if let Some(pending) = pending(&state.hub, session_id)
+    if let Some(pending) = retry_target(&state.hub, session_id)
         && let Some(store) = &state.store
     {
+        // A terminal driver can still be unwinding after persisting failure.
+        while state.workspace_preparations.lock().contains(session_id) {
+            let (current, _) = store
+                .inspect_colocated_preparation(&pending)
+                .await
+                .map_err(|error| error.to_string())?;
+            if current != ColocatedPreparation::Failed {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         store
             .clear_colocated_failure(&pending)
             .await
@@ -88,8 +99,97 @@ pub(super) async fn retry(state: &Arc<AppState>, session_id: &str) -> Result<(),
     Ok(())
 }
 
+fn retry_target(hub: &Hub, session: &str) -> Option<ColocatedPendingV1> {
+    if hub.session_is_trashed(session)
+        || hub.is_managed_child(session)
+        || hub.is_orchestrated_child(session)
+    {
+        return None;
+    }
+    pending(hub, session)
+}
+
+/// Called only after synchronous input admission, while the Provider fence is held.
+pub(super) fn retry_admitted(state: &Arc<AppState>, session: &str) {
+    if retry_target(&state.hub, session).is_none() {
+        return;
+    }
+    let state = state.clone();
+    let session = session.to_owned();
+    tokio::spawn(async move {
+        if let Err(error) = retry(&state, &session).await {
+            state.hub.broadcast_error(Some(session), error);
+        }
+    });
+}
+
+pub(super) fn retry_prompt_admitted(
+    state: &Arc<AppState>,
+    session: &str,
+    text: &str,
+    content: &[serde_json::Value],
+) {
+    if retry_prompt_allowed(&state.hub, session, text, content) {
+        retry_admitted(state, session);
+    }
+}
+
+fn retry_prompt_allowed(
+    hub: &Hub,
+    session: &str,
+    text: &str,
+    content: &[serde_json::Value],
+) -> bool {
+    retry_target(hub, session).is_some()
+        && super::client_commands::build_prompt_blocks(text, content).is_some()
+}
+
+// Send-now does not otherwise take the runtime fence at this call site.
+pub(super) fn retry_queued_admitted(state: &Arc<AppState>, session: &str) {
+    if pending(&state.hub, session).is_none() {
+        return;
+    }
+    let key = super::provider_fence_key_for_session(&state.hub, session);
+    let fences = state.plugin_lifecycle_fences.read();
+    if key
+        .as_ref()
+        .and_then(|key| fences.get(key))
+        .copied()
+        .and_then(super::provider_fence_refusal)
+        .is_none()
+    {
+        retry_admitted(state, session);
+    }
+}
+
+struct DriverGuard<'a> {
+    set: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+    session: &'a str,
+}
+
+impl<'a> DriverGuard<'a> {
+    fn acquire(
+        set: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+        session: &'a str,
+    ) -> Option<Self> {
+        set.lock()
+            .insert(session.to_owned())
+            .then(|| Self { set, session })
+    }
+}
+
+impl Drop for DriverGuard<'_> {
+    fn drop(&mut self) {
+        self.set.lock().remove(self.session);
+    }
+}
+
 async fn drive(state: &AppState, pending: ColocatedPendingV1) -> Result<()> {
     let Some(store) = &state.store else {
+        return Ok(());
+    };
+    let Some(_guard) = DriverGuard::acquire(&state.workspace_preparations, &pending.session_id)
+    else {
         return Ok(());
     };
     let mut shutdown = state.shutdown.clone();
@@ -110,6 +210,30 @@ async fn drive(state: &AppState, pending: ColocatedPendingV1) -> Result<()> {
     }
 }
 
+async fn finish_prepared(
+    store: &Store,
+    pending: &ColocatedPendingV1,
+    request_id: &str,
+    generation: &crate::store::colocated_binding::ColocatedGeneration,
+    workspace: crate::execution_environment::WorkspaceLocation,
+    worktree_incarnation: String,
+) -> Result<ColocatedPreparation> {
+    match pending.finalize(workspace, worktree_incarnation) {
+        Ok(binding) => {
+            store
+                .prepare_colocated_binding(pending, Some((&binding, generation)))
+                .await
+        }
+        Err(error) => {
+            tracing::warn!(%error, "invalid colocated preparation reply");
+            store
+                .set_colocated_failure(pending, request_id, FailureCode::WorktreeConflict)
+                .await?;
+            store.prepare_colocated_binding(pending, None).await
+        }
+    }
+}
+
 async fn advance(state: &AppState, store: &Store, pending: &ColocatedPendingV1) -> Result<bool> {
     use ColocatedPreparation::*;
     let (outcome, request_id) = store.inspect_colocated_preparation(pending).await?;
@@ -124,12 +248,15 @@ async fn advance(state: &AppState, store: &Store, pending: &ColocatedPendingV1) 
                     workspace,
                     worktree_incarnation,
                 }) => {
-                    let binding = pending
-                        .finalize(workspace, worktree_incarnation)
-                        .map_err(anyhow::Error::msg)?;
-                    store
-                        .prepare_colocated_binding(pending, Some((&binding, &generation)))
-                        .await?
+                    finish_prepared(
+                        store,
+                        pending,
+                        &request_id,
+                        &generation,
+                        workspace,
+                        worktree_incarnation,
+                    )
+                    .await?
                 }
                 Ok(Outcome::Refused { code }) => {
                     store
@@ -181,4 +308,105 @@ pub(super) fn is_colocated(hub: &Hub, session_id: &str) -> bool {
     hub.session_info(session_id)
         .and_then(|info| info.meta.execution_binding)
         .is_some_and(|binding: ExecutionBinding| binding.is_colocated())
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_driver_guard_excludes_duplicate_and_releases_on_drop() {
+    let set = Default::default();
+    let guard = DriverGuard::acquire(&set, "a").unwrap();
+    assert!(DriverGuard::acquire(&set, "a").is_none());
+    assert!(DriverGuard::acquire(&set, "a").is_none());
+    assert!(DriverGuard::acquire(&set, "b").is_some());
+    drop(guard);
+    assert!(DriverGuard::acquire(&set, "a").is_some());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_invalid_prepared_reply_is_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", temp.path().join("store.db").display());
+    let store = Store::connect(&url, temp.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "first",
+        "session_id": "session", "machine_id": "hawk", "workspace_id": "repo",
+        "source_path": "/src/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+    }))
+    .unwrap();
+    let meta = serde_json::from_value(serde_json::json!({
+        "id": pending.session_id, "provider": "antigravity", "machine_id": pending.machine_id,
+        "workspace_id": pending.workspace_id, "workspace_source_path": pending.source_path,
+        "provider_account_id": pending.account_id, "provider_auth_generation": 1,
+        "provider_generation_digest": "digest", "cwd": pending.source_path,
+        "title": "test", "origin": "web", "status": "exited", "execution_binding": pending
+    }))
+    .unwrap();
+    store.insert_session(&meta).await.unwrap();
+    let (ColocatedPreparation::Pending(generation), request) =
+        store.inspect_colocated_preparation(&pending).await.unwrap()
+    else {
+        panic!("expected pending");
+    };
+    let workspace = crate::execution_environment::WorkspaceLocation {
+        id: pending.workspace_id.clone(),
+        worktree_id: pending.session_id.clone(),
+        source_path: pending.source_path.clone(),
+        cwd: pending.source_path.clone(),
+    };
+    assert_eq!(
+        finish_prepared(
+            &store,
+            &pending,
+            &request,
+            &generation,
+            workspace,
+            "incarnation".into()
+        )
+        .await
+        .unwrap(),
+        ColocatedPreparation::Failed
+    );
+    assert_eq!(
+        store
+            .inspect_colocated_preparation(&pending)
+            .await
+            .unwrap()
+            .0,
+        ColocatedPreparation::Failed
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_rejected_prompt_cannot_schedule_retry() {
+    let hub = Hub::new();
+    let mut meta: crate::core::SessionMeta = serde_json::from_value(serde_json::json!({
+        "id": "pending", "provider": "antigravity", "machine_id": "hawk",
+        "cwd": "/src/repo", "title": "test", "origin": "web", "status": "exited",
+        "execution_binding": {
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "first",
+            "session_id": "pending", "machine_id": "hawk", "workspace_id": "repo",
+            "source_path": "/src/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }
+    }))
+    .unwrap();
+    assert!(hub.project_persisted_session(meta.clone()));
+    assert!(!retry_prompt_allowed(&hub, "pending", "", &[]));
+    assert!(!retry_prompt_allowed(
+        &hub,
+        "pending",
+        "",
+        &[serde_json::Value::Null]
+    ));
+    assert!(retry_prompt_allowed(&hub, "pending", "hello", &[]));
+
+    let trashed = Hub::new();
+    meta.trashed_at_ms = Some(1);
+    assert!(trashed.project_persisted_session(meta));
+    assert!(retry_target(&trashed, "pending").is_none());
+    assert!(!retry_prompt_allowed(&trashed, "pending", "hello", &[]));
 }
