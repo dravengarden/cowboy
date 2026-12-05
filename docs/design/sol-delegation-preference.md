@@ -1,4 +1,4 @@
-# Prefer Sol delegation for Opus and Neon sessions
+# Prefer Sol delegation for Opus, Fable, Neon and Astra sessions
 
 Status: design, revision 3 (2026-12-05). Not implemented.
 
@@ -116,8 +116,16 @@ eligible model makes the effective value false and keeps the stored field.
   prompt only for owner (non-agent) root creations whose resolved model is
   eligible. Agent-created sessions and executors get nothing.
 - Changing the owner default never touches existing sessions.
-- Continuations, duplicates and native forks (`sessions.fork`) copy the
-  source document (revision 0) and its delivery state (D4).
+- Native forks (`sessions.fork`), continuations (`sessions.context_send`)
+  and duplicates (`sessions.duplicate` with `inherit_settings`) pass the
+  source's stored value explicitly as `sol_delegation: Some(x)` (absent
+  source = `Some(false)`), so the owner default never overrides a source
+  that is off. A duplicate without `inherit_settings` is a new owner
+  creation and uses the owner default.
+- Only native forks copy the delivery state (D4), with `claimed` cleared,
+  because they keep the source's native history. Continuations and
+  duplicates start a fresh context and get no delivery state, so their
+  first prompt carries the guidance.
 - The create form shows the toggle preselected from the owner default.
 
 ### D4. Delivery to the model without cache misses
@@ -134,12 +142,16 @@ Key `session_sol_delegation_delivery:<id>`:
   - effective off and `delivered == true`: attach a one-line off notice.
   - otherwise nothing.
 - The text is claimed with CAS as `claimed {cmid, target, text}` before
-  sending, appended after the prompt text (after any linked-context or
-  renewal preamble). When the turn's echo confirms delivery, `delivered`
+  sending and appended as a separate trailing text block
+  `<system-reminder>\nCowboy delegation: …</system-reminder>` (works for
+  image-only prompts; the Web hides it like the linked-context reminder).
+  Delivery is confirmed like the context-renewal preamble: once agent output
+  (message, thought or tool call) follows the carrying prompt, `delivered`
   becomes `target` and `claimed` is cleared.
-- A requeue or a Controller restart strips exactly `claimed.text` (persisted,
-  not in-memory) and re-attaches it on the next dispatch, so the block is
-  never doubled or lost.
+- A requeue (including `finish_deferred_dispatch`) or a Controller restart
+  strips exactly the trailing block equal to `claimed.text` (persisted, not
+  in-memory); a retry with the same `cmid` re-attaches the same text, so the
+  block is never doubled or lost.
 - Skipped for slash commands, compaction prompts and steering (`Steer`
   bypasses prompt content); the next ordinary prompt carries it.
 - Clear and context renewal bump `epoch` and reset `delivered` to `null`; the
@@ -151,7 +163,10 @@ Key `session_sol_delegation_delivery:<id>`:
   never restarts the worker. New text sits after the cached prefix, so a
   toggle costs only its own tokens.
 - `cowboy_status` adds `sol_delegation:{available, reason}` only while
-  effective; it reads only in-memory state (quota cache, pause record).
+  effective. It is synchronous and reads only an in-memory per-owner gate
+  snapshot (last resolved Codex account and its last gate result, updated by
+  gate checks and usage updates) and the pause record; with no snapshot yet
+  it reports `available: null, reason: "unknown"`.
 
 ### D5. Routing rules (guidance only)
 
@@ -209,16 +224,23 @@ returns its persisted receipt instead of re-checking live quota.
 
 1. Resolve the target account (the one `delegate.rs` would bind) and read
    `provider_accounts::usage::read_one`.
-2. If the observation is missing or stale, run one bounded `refresh_one`
-   (5 s timeout, within the existing per-account usage rate limits).
+2. The observation is stale when usage is missing, `refresh.stale` is true,
+   or `now_ms - observed_at_ms > refresh_interval_ms`. If stale, run one
+   bounded `refresh_one` (5 s timeout, within the existing per-account usage
+   rate limits) and read again. If `refresh_one` is rate-limited or not due
+   and the observation is still missing or stale by error, refuse.
 3. Refuse with `codex_quota_unavailable` and a reason when: there is still no
    observation; any account-level window (bucket without `limitName`,
-   identified by `windowDurationMins`) has `100 - usedPercent` at or below
+   identified by `windowDurationMins`; traverse `rateLimitsByLimitId`
+   ignoring buckets with a non-empty `limitName`, falling back to
+   `rateLimits` when that map is absent; no account-level window at all is a
+   refusal) has `100 - usedPercent` at or below
    `delegation.codex_min_remaining_percent` (Service key, default 1, range
    0–100); or a raw
    guard is present and negative (`ordinaryUsageAllowed == false`,
-   `rateLimitReachedType` non-null, `spendControlReached == true`). Absent
-   raw fields are ignored.
+   `rateLimitReachedType` non-null, `spendControlReached == true`, checked
+   on the top level and on each account-level bucket). Absent raw fields are
+   ignored.
 4. Also refuse with `sol_delegation_paused` during a D6 pause.
 
 `sessions.delegate` gains `owner_requested: bool` (default false). When the
@@ -241,8 +263,9 @@ same gated path as D7, including owner-requested delegations.
 - Session Settings → Delegation: "Prefer Sol for delegated work" (eligible
   sessions only), with the gate state: available, Codex quota low (with
   percentage), paused after safety refusals (until when), executors busy.
-- Settings → Delegation: "New Opus and Neon sessions prefer Sol", with the
-  note "Existing sessions keep their own setting."
+- Settings → Delegation: "New planning sessions prefer Sol", captioned
+  "Applies to new Opus, Fable, Neon and Astra sessions. Existing sessions
+  keep their own setting."
 - Create form: the toggle, preselected from the owner default.
 
 ### D10. Observability
@@ -250,8 +273,8 @@ same gated path as D7, including owner-requested delegations.
 Counts only (no prompts or paths): policy delegations by preset; refusals by
 reason (`codex_quota_unavailable`, `sol_executors_busy`,
 `sol_delegation_paused`, `cyber_flag`); owner-requested bypasses; executor
-outcomes and executor tokens per task; parent tokens of the turn that issued
-the delegation and of the turn that consumed its notice.
+outcomes and executor tokens per task. Parent-token attribution is out of
+scope for the first implementation (follow-up).
 
 ## 4. Compatibility and rollback
 
