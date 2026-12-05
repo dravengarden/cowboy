@@ -53,6 +53,32 @@ pub async fn dispatch_preflight<T>(
 }
 
 pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
+    if super::super::colocated_preparation::pending(&state.hub, &req.session_id).is_some() {
+        state.hub.requeue_dispatch(
+            &req.session_id,
+            req.text,
+            req.content,
+            req.cmid,
+            req.origin,
+            req.initiator,
+            req.explicit,
+        );
+        return;
+    }
+    if super::super::colocated_preparation::is_colocated(&state.hub, &req.session_id) {
+        retain_failed_dispatch(
+            &state.hub,
+            req.session_id,
+            req.text,
+            req.content,
+            req.cmid,
+            req.origin,
+            req.initiator,
+            crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE,
+            req.explicit,
+        );
+        return;
+    }
     if req.ownership.supervision().is_some() {
         superagent::dispatch(state, req).await;
         return;

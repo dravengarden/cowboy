@@ -66,7 +66,13 @@ async fn durable_cas(url: &str) {
     let mut record = serde_json::to_value(&pending).unwrap();
     let phase = record.as_object_mut().unwrap().remove("phase").unwrap();
     record["phase"] = phase;
-    seed(&store, &pending, &pending.source_path, Some(record)).await;
+    let mut meta = seed(&store, &pending, &pending.source_path, Some(record)).await;
+    meta.status = crate::agent_model::Status::Starting;
+    assert!(!meta.awaits_workspace_preparation());
+    assert_eq!(
+        meta.require_colocated_admission().unwrap_err(),
+        "colocated_admission_unavailable",
+    );
 
     // Restore a pending intent before any Machine result arrives.
     drop(store);
@@ -416,6 +422,7 @@ async fn sqlite_colocated_binding_cas() {
     cas_refuses_unprepared_rows(&url).await;
     concurrent_cas_keeps_first_result(&url).await;
     reload_and_replay_keep_colocated_identity(&url).await;
+    recovery_failure_is_fenced_by_the_durable_intent(&url).await;
 }
 
 #[tokio::test]
@@ -426,4 +433,82 @@ async fn postgres_colocated_binding_cas() {
     cas_refuses_unprepared_rows(&url).await;
     concurrent_cas_keeps_first_result(&url).await;
     reload_and_replay_keep_colocated_identity(&url).await;
+    recovery_failure_is_fenced_by_the_durable_intent(&url).await;
+}
+
+async fn recovery_failure_is_fenced_by_the_durable_intent(url: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, temp.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let pending = intent("zz-colocated-failure");
+    seed(&store, &pending, &pending.source_path, Some(json!(pending))).await;
+
+    let scan = || store.pending_colocated_sessions(Some("hawk"), Some("zz-colocated-failur"), 1);
+    assert_eq!(
+        scan().await.unwrap(),
+        std::slice::from_ref(&pending.session_id)
+    );
+    let (_, request_id) = store.inspect_colocated_preparation(&pending).await.unwrap();
+    let mut stale = pending.clone();
+    stale.preparation_id = "old".into();
+    store
+        .set_colocated_failure(&stale, &request_id, FailureCode::IoError)
+        .await
+        .unwrap();
+    assert_eq!(
+        scan().await.unwrap(),
+        std::slice::from_ref(&pending.session_id)
+    );
+    store
+        .set_colocated_failure(&pending, &request_id, FailureCode::IoError)
+        .await
+        .unwrap();
+    assert!(scan().await.unwrap().is_empty());
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, None)
+            .await
+            .unwrap(),
+        ColocatedPreparation::Failed,
+    );
+    store.clear_colocated_failure(&pending).await.unwrap();
+    assert_eq!(
+        scan().await.unwrap(),
+        std::slice::from_ref(&pending.session_id)
+    );
+
+    store
+        .set_colocated_failure(&pending, &request_id, FailureCode::IoError)
+        .await
+        .unwrap();
+    let (current, next_id) = store.inspect_colocated_preparation(&pending).await.unwrap();
+    assert!(matches!(current, ColocatedPreparation::Pending(_)));
+    assert_ne!(next_id, request_id);
+    let request_id = next_id;
+    let ready = pending
+        .finalize(
+            workspace(&pending, "/worktrees/colocated-failure"),
+            "first".into(),
+        )
+        .unwrap();
+    let generation = fixture_generation();
+    let (failure, commit) = tokio::join!(
+        store.set_colocated_failure(&pending, &request_id, FailureCode::IoError),
+        store.prepare_colocated_binding(&pending, Some((&ready, &generation))),
+    );
+    failure.unwrap();
+    assert_eq!(
+        commit.unwrap(),
+        ColocatedPreparation::Finalized(Box::new(ready.clone()))
+    );
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, None)
+            .await
+            .unwrap(),
+        ColocatedPreparation::Finalized(Box::new(ready))
+    );
+    assert!(scan().await.unwrap().is_empty());
 }

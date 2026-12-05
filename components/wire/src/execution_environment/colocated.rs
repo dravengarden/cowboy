@@ -110,3 +110,14 @@ impl ExecutionBinding {
         Some(binding)
     }
 }
+
+impl ExecutionBinding {
+    pub fn is_colocated(&self) -> bool {
+        matches!(
+            self.record()
+                .get("phase")
+                .and_then(serde_json::Value::as_str),
+            Some(COLOCATED_PENDING_PHASE | COLOCATED_PHASE)
+        )
+    }
+}

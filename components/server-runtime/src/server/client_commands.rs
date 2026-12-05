@@ -1021,6 +1021,15 @@ pub async fn prehandle_command(
     {
         return Some(done);
     }
+    if let Inbound::RetryTurn { session_id }
+    | Inbound::Prompt { session_id, .. }
+    | Inbound::RequestSendQueued { session_id, .. }
+    | Inbound::Submit { session_id, .. } = cmd
+        && let Err(error) = super::colocated_preparation::retry(state, session_id).await
+    {
+        state.hub.broadcast_error(Some(session_id.clone()), error);
+        return Some(false);
+    }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {
         return Some(done);
     }

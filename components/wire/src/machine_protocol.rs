@@ -79,7 +79,9 @@ pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
 pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
 pub use crate::experiment_wire::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
 pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 64;
-pub const MACHINE_PROTOCOL_VERSION: u16 = BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION;
+pub const COLOCATED_WORKSPACE_PROTOCOL_VERSION: u16 = 65;
+pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_WORKSPACE_PROTOCOL_VERSION;
+pub mod colocated;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -895,6 +897,10 @@ pub enum MachineCommand {
         request_id: String,
         purge: crate::provider_account::NativeConversationPurgeRequest,
     },
+    PrepareColocatedWorkspace {
+        request_id: String,
+        pending: crate::execution_environment::ColocatedPendingV1,
+    },
     /// Controller-owned Target Machine background command RPC (Machine 57+).
     BackgroundCommand {
         request_id: String,
@@ -1340,6 +1346,12 @@ pub enum MachineEvent {
         observation: Option<crate::provider_account::AccountRemoveObservation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    ColocatedWorkspacePrepared {
+        request_id: String,
+        preparation_id: String,
+        session_id: String,
+        outcome: colocated::Outcome,
     },
     /// Receipt for `MachineCommand::PurgeNativeConversation`.
     NativeConversationPurged {

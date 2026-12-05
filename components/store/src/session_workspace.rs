@@ -280,188 +280,21 @@ pub async fn prepare(
         .await;
     }
 
-    let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
-    let branch_existed = git_ref_exists(&repository, &session_branch_ref).await?;
-    let fork_base = resolve_fork_base(&repository, &request, branch_existed).await?;
-    let (revision, head_ref, base_ref_created) = if branch_existed {
-        (
-            git_output(
-                &repository,
-                ["rev-parse", &format!("{session_branch_ref}^{{commit}}")],
-            )
-            .await
-            .context("resolving existing session branch")?,
-            None,
-            false,
-        )
-    } else if let Some(base) = &fork_base {
-        (base.revision.clone(), None, false)
-    } else if git_output(&repository, ["remote"]).await?.is_empty() {
-        (
-            git_output(&repository, ["rev-parse", "--verify", "HEAD^{commit}"])
-                .await
-                .context("local workspace needs an initial commit before it can be isolated")?,
-            None,
-            false,
-        )
-    } else {
-        let remote_head =
-            git_remote_output(&repository, ["ls-remote", "--symref", "origin", "HEAD"])
-                .await
-                .context("resolving origin default branch")?;
-        let head_ref = parse_remote_head(&remote_head)?;
-        let remote_branch = head_ref
-            .strip_prefix("refs/heads/")
-            .context("origin HEAD is not a branch")?;
-        git_output(&repository, ["check-ref-format", "--branch", remote_branch])
-            .await
-            .context("validating origin default branch")?;
-        let refspec = format!("+{head_ref}:{base_ref}");
-        // A plain fetch also refreshes `refs/remotes/origin/*`, which Review
-        // compares against. When another fetch holds that ref (two sessions
-        // prepared at once from one checkout, or the user's own fetch), it
-        // fails with "cannot lock ref"; the competing fetch refreshes the
-        // tracking ref anyway, so retry writing only this session's base.
-        let fetched = git_remote_output(&repository, ["fetch", "origin", refspec.as_str()]).await;
-        match fetched {
-            Err(error) if format!("{error:#}").contains("cannot lock ref") => {
-                tracing::warn!(
-                    repository = %repository.display(),
-                    error = %format!("{error:#}"),
-                    "remote-tracking ref busy; fetching only the session base"
-                );
-                git_remote_output(
-                    &repository,
-                    [
-                        "fetch",
-                        "--no-write-fetch-head",
-                        "--refmap=",
-                        "origin",
-                        refspec.as_str(),
-                    ],
-                )
-                .await
-                .map(|_| ())
-            }
-            other => other.map(|_| ()),
-        }
-        .context("fetching origin default branch for isolated session")?;
-        let revision_spec = format!("{base_ref}^{{commit}}");
-        (
-            git_output(&repository, ["rev-parse", revision_spec.as_str()])
-                .await
-                .context("resolving fetched session base")?,
-            Some(head_ref),
-            true,
-        )
-    };
-
-    tokio::fs::create_dir_all(worktree_root)
-        .await
-        .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
-    if fork_base.is_some() {
-        tokio::fs::create_dir_all(fork_marker.parent().expect("marker has a parent"))
-            .await
-            .context("creating fork marker directory")?;
-        tokio::fs::write(&fork_marker, b"")
-            .await
-            .context("recording fork preparation")?;
-    }
-    if branch_existed {
-        remove_stale_destination_registration(&repository, &destination).await?;
-    }
-    let added = if branch_existed {
-        git_output(
-            &repository,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                destination.as_os_str(),
-                OsStr::new(&session_branch_ref),
-            ],
-        )
-        .await
-    } else {
-        git_output(
-            &repository,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                OsStr::new("-b"),
-                OsStr::new(&session_branch),
-                destination.as_os_str(),
-                OsStr::new(&revision),
-            ],
-        )
-        .await
-    };
-    if let Err(error) = added.with_context(|| {
-        format!(
-            "creating isolated session worktree {}",
-            destination.display()
-        )
-    }) {
-        // The command may have created a branch or a recoverable partial
-        // worktree before failing. Preserve both; a retry can prove and reuse
-        // them. Only the internal fetched-base ref is disposable here.
-        if base_ref_created {
-            let _ = git_command(&repository, ["update-ref", "-d", &base_ref]).await;
-        }
-        return Err(error);
-    }
-    let validated = async {
-        if let Some(base) = &fork_base {
-            copy_fork_state(base, &destination).await?;
-            tokio::fs::remove_file(&fork_marker)
-                .await
-                .context("completing fork preparation")?;
-        }
-        let checkout = destination
-            .canonicalize()
-            .with_context(|| format!("canonicalizing new worktree {}", destination.display()))?;
-        let path = checkout
-            .join(&relative_path)
-            .canonicalize()
-            .with_context(|| {
-                format!(
-                    "canonicalizing selected workspace {} in new worktree {}",
-                    relative_path.display(),
-                    checkout.display()
-                )
-            })?;
-        if !path.starts_with(&checkout) {
-            bail!(
-                "selected workspace escapes new session worktree {}",
-                checkout.display()
-            );
-        }
-        Ok::<_, anyhow::Error>(path)
-    }
-    .await;
-    let path = match validated {
-        Ok(value) => value,
-        Err(error) => {
-            cleanup_failed_creation(
-                &repository,
-                &destination,
-                &base_ref,
-                &session_branch_ref,
-                base_ref_created,
-                !branch_existed,
-            )
-            .await;
-            return Err(error);
-        }
-    };
-    Ok(PreparedWorkspace {
-        path: path.display().to_string(),
-        source_path: source.display().to_string(),
-        revision: Some(revision),
-        upstream_ref: head_ref,
-        isolated: true,
-        created: true,
-    })
+    colocated::create_worktree(
+        request,
+        worktree_root,
+        fork_marker,
+        source,
+        repository,
+        relative_path,
+        destination,
+        session_branch,
+        session_branch_ref,
+    )
+    .await
 }
+
+pub mod colocated;
 
 async fn acquire_session_lock(worktree_root: &Path, session_id: &str) -> Result<File> {
     let lock_path = worktree_root.join(".locks").join(session_id);

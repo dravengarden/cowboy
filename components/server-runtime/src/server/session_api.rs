@@ -93,6 +93,16 @@ pub async fn api_session_reload(
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
+    if super::colocated_preparation::is_colocated(&state.hub, &session_id) {
+        let result = super::colocated_preparation::retry(&state, &session_id).await;
+        return (
+            StatusCode::CONFLICT,
+            result.err().unwrap_or_else(|| {
+                crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE.into()
+            }),
+        )
+            .into_response();
+    }
     let maintenance = match session_maintenance::reload_lease(&state, &session_id) {
         Ok(lease) => lease,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
@@ -442,6 +452,9 @@ pub async fn api_session_prompt(
                 .into_response();
         }
         return (StatusCode::ACCEPTED, "already accepted").into_response();
+    }
+    if let Err(error) = super::colocated_preparation::retry(&state, &session_id).await {
+        return (StatusCode::SERVICE_UNAVAILABLE, error).into_response();
     }
     // Keep the read guard through dispatch. Provider uninstall acquires the
     // write guard before it snapshots active turns, so a prompt can never slip

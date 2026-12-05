@@ -6,6 +6,13 @@ use super::{
 use crate::workspace::{current_project_checkout, session_belongs_to_project};
 
 impl Supervisor {
+    pub(super) fn refuse_colocated_launch(&self, session_id: &str) -> Result<(), String> {
+        if let Some(info) = self.hub.session_info(session_id) {
+            info.meta.require_colocated_admission()?;
+        }
+        Ok(())
+    }
+
     /// Validate a session's persisted cwd before any operation that may reuse a
     /// worker. A migrated cwd or crashed worker fences and replaces exactly that
     /// session's worker; the Cowboy id and native agent session id remain
@@ -20,17 +27,16 @@ impl Supervisor {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
         refuse_trashed(&self.hub, session_id)?;
-        if self
-            .hub
-            .session_info(session_id)
-            .is_some_and(|info| info.meta.execution_binding.is_some())
-        {
-            // Retry must enqueue before launching a split-runtime worker. The
-            // dispatch preflight first asks the target whether its lifetime
-            // survived; only target-proven loss permits a new incarnation.
-            // Eagerly recycling here launches against the stale binding and
-            // can crash before dispatch gets a chance to recover it.
-            return Ok(false);
+        if let Some(info) = self.hub.session_info(session_id) {
+            info.meta.require_colocated_admission()?;
+            if info.meta.execution_binding.is_some() {
+                // Retry must enqueue before launching a split-runtime worker. The
+                // dispatch preflight first asks the target whether its lifetime
+                // survived; only target-proven loss permits a new incarnation.
+                // Eagerly recycling here launches against the stale binding and
+                // can crash before dispatch gets a chance to recover it.
+                return Ok(false);
+            }
         }
         self.prepare_session_inner(session_id)
     }
@@ -84,6 +90,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
         // Remote paths belong to the selected Machine and are validated by
         // its trusted-workspace boundary. Never reinterpret them against the

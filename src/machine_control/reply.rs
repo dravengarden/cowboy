@@ -17,6 +17,7 @@ pub enum ReplyKind {
     AccountFence,
     AccountRemove,
     NativeConversationPurge,
+    ColocatedWorkspace,
     BackgroundCommand,
     Workflow,
     NativeProfile,
@@ -47,6 +48,11 @@ pub enum Reply {
     AccountFence(Result<crate::provider_account::AccountFenceObservation, String>),
     /// The daemon's removal receipt, or the Machine's refusal detail.
     AccountRemove(Result<crate::provider_account::AccountRemoveObservation, String>),
+    ColocatedWorkspace {
+        preparation_id: String,
+        session_id: String,
+        outcome: crate::machine_protocol::colocated::Outcome,
+    },
     NativeConversationPurge(
         Result<crate::provider_account::NativeConversationPurgeObservation, String>,
     ),
@@ -89,6 +95,7 @@ impl Reply {
             Self::WorkerExit(_) => ReplyKind::WorkerExit,
             Self::AccountFence(_) => ReplyKind::AccountFence,
             Self::AccountRemove(_) => ReplyKind::AccountRemove,
+            Self::ColocatedWorkspace { .. } => ReplyKind::ColocatedWorkspace,
             Self::NativeConversationPurge(_) => ReplyKind::NativeConversationPurge,
             Self::BackgroundCommand(_) => ReplyKind::BackgroundCommand,
             Self::Workflow(_) => ReplyKind::Workflow,
@@ -142,6 +149,19 @@ impl Reply {
                 request_id,
                 Self::AccountRemove(observation.ok_or_else(|| detail.unwrap_or_default())),
             ),
+            MachineEvent::ColocatedWorkspacePrepared {
+                request_id,
+                preparation_id,
+                session_id,
+                outcome,
+            } => (
+                request_id,
+                Self::ColocatedWorkspace {
+                    preparation_id,
+                    session_id,
+                    outcome,
+                },
+            ),
             MachineEvent::NativeConversationPurged {
                 request_id,
                 observation,
@@ -172,6 +192,28 @@ impl Reply {
                 request_id,
                 profile,
             } => (request_id, Self::NativeProfile(profile)),
+            MachineEvent::PluginUninstallRecovery {
+                request_id,
+                observation,
+            } => (request_id, Self::PluginRecovery(observation)),
+            MachineEvent::PluginInstallationTarget {
+                request_id,
+                observation,
+            } => (request_id, Self::InstallationTarget(observation)),
+            MachineEvent::PluginInstallationStep {
+                request_id,
+                observation,
+            } => (request_id, Self::InstallationStep(observation)),
+            MachineEvent::PluginUninstallStep {
+                request_id,
+                observation,
+            } => (request_id, Self::PluginStep(observation)),
+            event => return Self::from_telemetry_observation(event),
+        })
+    }
+    #[allow(clippy::result_large_err)] // The unmatched event returns to its caller unchanged.
+    fn from_telemetry_observation(event: MachineEvent) -> Result<(String, Self), MachineEvent> {
+        Ok(match event {
             MachineEvent::TelemetryRecoveryAuditObservation {
                 request_id,
                 observation,
@@ -194,22 +236,6 @@ impl Reply {
                 request_id,
                 observation,
             } => (request_id, Self::TelemetryBinding(observation)),
-            MachineEvent::PluginUninstallRecovery {
-                request_id,
-                observation,
-            } => (request_id, Self::PluginRecovery(observation)),
-            MachineEvent::PluginInstallationTarget {
-                request_id,
-                observation,
-            } => (request_id, Self::InstallationTarget(observation)),
-            MachineEvent::PluginInstallationStep {
-                request_id,
-                observation,
-            } => (request_id, Self::InstallationStep(observation)),
-            MachineEvent::PluginUninstallStep {
-                request_id,
-                observation,
-            } => (request_id, Self::PluginStep(observation)),
             event => return Err(event),
         })
     }

@@ -424,6 +424,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
         self.check_registered_launch(&meta)?;
         let resume = self.hub.agent_session_id_for_resume(session_id);
@@ -488,14 +489,15 @@ impl Supervisor {
         cwd: &std::path::Path,
         resume: Option<String>,
     ) -> Result<(), String> {
-        let runtime = self.runtime_for_session(session_id)?;
         let meta = self
             .hub
             .session_list()
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
+        let runtime = self.runtime_for_session(session_id)?;
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
         let mcp_plan = crate::controller_hooks::launch_mcp(&self.hub, &meta)
@@ -745,6 +747,7 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.refuse_colocated_launch(session_id)?;
         self.authorize_prompt_delivery(session_id, &command)?;
         if matches!(command, AgentCommand::Prompt(..))
             && self
@@ -854,6 +857,7 @@ impl Supervisor {
         if self.should_hold_native_restore_failure(session_id) {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.refuse_colocated_launch(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         if runtime.hibernation_pending(session_id) {
             return Err("Waiting for resources: session is finishing hibernation".into());
@@ -940,6 +944,7 @@ impl Supervisor {
 
     fn ensure_alive_inner(&self, session_id: &str) -> Result<bool, String> {
         refuse_trashed(&self.hub, session_id)?;
+        self.refuse_colocated_launch(session_id)?;
         // Native restore timeouts are session-local hydrate failures. Open,
         // reconnect, send, and Retry must not recycle the worker and pay the
         // same unbounded resume again. Reload remains the explicit retry.
@@ -1007,6 +1012,7 @@ impl Supervisor {
         // Every launch, revive, reset, reload and Provider upgrade builds its
         // declaration here, so this is the one boundary Trash must hold.
         refuse_trashed(&self.hub, session_id)?;
+        self.refuse_colocated_launch(session_id)?;
         self.check_launch_gate(session_id)?;
         if self.hub.execution_lifetime_lost(session_id) {
             return Err(
@@ -1044,6 +1050,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         if let Some(target) = readmission {
             meta.require_native_readmission(target)?;
         } else {
@@ -1257,6 +1264,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
         if meta.awaits_workspace_preparation() && !self.has_worker(session_id) {
@@ -1369,6 +1377,7 @@ impl Supervisor {
         carry: Option<&crate::core::NamedReleaseCarry>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        self.refuse_colocated_launch(&expected.id)?;
         let runtime = self.runtime_for_session(&expected.id)?;
         if !runtime.connected() {
             return Err("session Machine is not connected".to_owned());

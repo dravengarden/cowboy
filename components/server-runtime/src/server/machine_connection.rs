@@ -1282,6 +1282,7 @@ fn spawn_machine_reconnect_sync(
     ));
     background_commands::reconcile::on_machine_connected(state, hello.machine_id.clone());
     state.automations.on_machine_connected(&hello.machine_id);
+    super::colocated_preparation::recover(state, Some(hello.machine_id.clone()));
     let sync_state = Arc::clone(state);
     let machine_id = hello.machine_id.clone();
     tokio::spawn(async move {
