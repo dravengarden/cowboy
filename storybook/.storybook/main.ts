@@ -107,6 +107,17 @@ export default defineMain({
       server: {
         ...config.server,
         allowedHosts: [".columbus.stormbird.xyz"],
+        // Behind `hawk route` the browser reaches the dev server on HTTPS 443,
+        // but Storybook pins the HMR socket to the local port; let the caller
+        // point it at the public port (STORYBOOK_HMR_CLIENT_PORT=443).
+        ...(process.env.STORYBOOK_HMR_CLIENT_PORT
+          ? {
+              hmr: {
+                ...(typeof config.server?.hmr === "object" ? config.server.hmr : {}),
+                clientPort: Number(process.env.STORYBOOK_HMR_CLIENT_PORT),
+              },
+            }
+          : {}),
         fs: {
           ...config.server?.fs,
           allow: [
