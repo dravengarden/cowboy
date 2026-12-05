@@ -307,6 +307,295 @@ fn fixture(hub: &crate::core::Hub, id: &str, owner: Option<&str>, system: bool) 
     hub.session_info(id).unwrap().meta
 }
 
+fn delegation_session(
+    hub: &crate::core::Hub,
+    id: &str,
+    provider: &str,
+    binding: crate::execution_environment::ExecutionBinding,
+) -> SessionMeta {
+    let runtime = binding
+        .preparation()
+        .map(|intent| intent.runtime)
+        .unwrap_or_else(|| binding.decode().unwrap().runtime);
+    hub.create_session(crate::core::SessionRegistration {
+        id: id.into(),
+        provider: provider.into(),
+        provider_account_id: Default::default(),
+        provider_version: "1".into(),
+        provider_generation_digest: "generation".into(),
+        provider_auth_generation: None,
+        provider_behavior: None,
+        machine_id: runtime.machine_id,
+        workspace_id: Some("cowboy".into()),
+        workspace_name: Some("Cowboy".into()),
+        workspace_source_path: Some("/sources/cowboy".into()),
+        execution_binding: Some(binding),
+        cwd: runtime.cwd,
+        title: id.into(),
+        origin: crate::core::SessionOrigin::Web,
+        system: false,
+        owner_user_id: Some(web::capability_exposure::test_support::OWNER_ID.into()),
+        owner_username: None,
+    });
+    hub.session_info(id).unwrap().meta
+}
+
+#[tokio::test]
+async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_preparation() {
+    use crate::core::settings_keys::{AGENT_TOOLS_PREFIX, SESSION_CAPABILITIES_PREFIX};
+    use crate::execution_environment::{ExecutionBinding, PreparationV1, RuntimeLocation};
+    use web::agent_tools::{self, AgentTools};
+    use web::capability_exposure::{
+        self,
+        test_support::{Fixture, OWNER_ID},
+    };
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let parent = delegation_session(
+        hub,
+        "planner",
+        "claude-code",
+        crate::execution_environment::fixture(),
+    );
+    let principal = crate::product_auth::ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: AdminRole::Owner,
+    };
+    let mut auth = web::AuthenticatedProductRequest {
+        principal,
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let actor = web::folder_actor(state, &auth.principal);
+    hub.sync_apply_as(
+        &actor,
+        "folders",
+        "create-f".into(),
+        "create",
+        &json!({"id":"work","name":"Work"}),
+    )
+    .unwrap();
+    hub.sync_apply_as(
+        &actor,
+        "folders",
+        "place-f".into(),
+        "place",
+        &json!({"session_ids":[parent.id],"folder":"work"}),
+    )
+    .unwrap();
+    // Both enabled switches and denials must survive a change of defaults.
+    let mut codex = AgentTools::builtin("codex");
+    codex.memory.tools = false;
+    codex.calls.enabled = false;
+    codex.calls.images = false;
+    hub.set_setting(format!("{AGENT_TOOLS_PREFIX}codex"), json!(codex));
+    agent_tools::store_session(
+        hub,
+        &parent.id,
+        Some(json!({
+            "schema":1, "matrix":{"recall":false}, "calls":{
+                "self_images":true,"max_per_turn":9,"targets":[{"agent":"codex"},{"agent":"antigravity"}],
+                "default":"codex","review":{"gpt":["sol"],"claude_effort":"standard"}
+            }
+        })),
+    );
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        r#"
+        schema = 1
+        [capabilities]
+        commands = ["claude-code:remote"]
+        subagents = ["codex:remote"]
+        swarm = ["claude-code:remote"]
+        workflows = ["codex:remote"]
+        code_extras = ["claude-code:*"]
+    "#,
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    hub.set_setting(
+        format!("{SESSION_CAPABILITIES_PREFIX}{}", parent.id),
+        json!({
+            "schema":1,"revision":4,"code_reads":false,"post_edit":"off","workflows":false
+        }),
+    );
+    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    // Use the normal owner writer to establish an explicit, scoped policy.
+    let response = web::mcp_bindings::configure(
+        web::State(state.clone()),
+        web::Extension(auth.clone()),
+        web::Path(parent.id.clone()),
+        web::Json(
+            serde_json::from_value(json!({"expected_epoch":null,"bindings":bindings})).unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    auth.caller = crate::prompt_origin::RequestCaller::agent(&parent.id);
+    let (create, delegation) = delegate::Delegate::prepare(hub, &actor, &parent, json!({
+        "preset":"codex/sol-max", "title":"Execute", "task_id":"t2", "brief":"Implement the change."
+    })).unwrap();
+    assert_eq!(
+        write_gate(state, &parent, "sessions.create", &create, false),
+        Err("tools_widening_denied")
+    );
+    assert_eq!(
+        write_gate(state, &parent, "sessions.create", &create, true),
+        Ok(())
+    );
+    assert!(web::mcp_bindings::defaults::requires_bound_execution(hub, &parent).unwrap());
+    assert_eq!(delegation["contract"], "v3");
+    assert!(
+        product_request(
+            "POST",
+            "/api/sessions",
+            "sessions.create",
+            &create,
+            &auth,
+            None
+        )
+        .unwrap()
+        .extensions()
+        .get::<web::SessionCreationInheritance>()
+        .is_none()
+    );
+    let request = product_request(
+        "POST",
+        "/api/sessions",
+        "sessions.create",
+        &create,
+        &auth,
+        Some(&parent),
+    )
+    .unwrap();
+    let inheritance = request
+        .extensions()
+        .get::<web::SessionCreationInheritance>()
+        .unwrap();
+    assert_eq!(inheritance.source_session_id, parent.id);
+    assert!(inheritance.delegated);
+
+    let target = delegation_session(
+        hub,
+        "executor",
+        "codex",
+        ExecutionBinding::from_record(json!(PreparationV1 {
+            schema: 1,
+            phase: "preparing".into(),
+            runtime: RuntimeLocation {
+                machine_id: "ovh".into(),
+                cwd: "/runtime/executor".into()
+            },
+            machine_id: "hawk".into(),
+            workspace_id: "cowboy".into(),
+            source_path: "/sources/cowboy".into(),
+            executor_digest: format!("sha256:{}", "ab".repeat(32)),
+        })),
+    );
+    hub.set_config_preference(&parent.id, "model".into(), json!("planner-model"))
+        .unwrap();
+    web::apply_creation_settings(
+        state,
+        &auth.principal,
+        &target.id,
+        create["body"]["folder_id"].as_str(),
+        std::collections::BTreeMap::from([
+            ("model".into(), "executor-model".into()),
+            ("reasoning_effort".into(), "max".into()),
+        ]),
+        Some(inheritance),
+    )
+    .await
+    .unwrap();
+    let expected = agent_tools::effective(state, &parent).for_caller(&target.provider);
+    assert_eq!(agent_tools::effective(state, &target), expected);
+    assert!(
+        expected.calls.enabled
+            && expected.calls.images
+            && expected.calls.self_images
+            && expected.memory.tools
+    );
+    assert!(!expected.memory.recall);
+    assert_eq!(expected.calls.default, "auto");
+    assert_eq!(expected.calls.targets.len(), 1);
+    assert_eq!(expected.calls.targets[0].agent, "antigravity");
+    let expected = capability_exposure::policy(state, &parent);
+    assert_eq!(capability_exposure::policy(state, &target), expected);
+    assert!(expected.commands && expected.swarm && expected.code_extras);
+    assert!(!expected.subagents && !expected.workflows && !expected.code_reads);
+    assert_eq!(
+        hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))
+            .unwrap()["revision"],
+        0
+    );
+    assert_eq!(
+        web::mcp_bindings::defaults::observation(hub, &target.id),
+        json!({"state":"pending","bindings":bindings,"required":true})
+    );
+    assert_eq!(
+        hub.session_folder_placement(&target.id).as_deref(),
+        Some("work")
+    );
+    let preferences = hub.config_preferences(&target.id).unwrap();
+    assert_eq!(preferences["model"], "executor-model");
+    assert_eq!(preferences["reasoning_effort"], "max");
+    assert!(
+        preferences.get("prompt-suggestions").is_none(),
+        "unknown pinned generation"
+    );
+    assert!(!state.supervisor.has_live_worker(&target.id));
+    assert_eq!(hub.status(&target.id), Some(crate::core::Status::Starting));
+    assert!(
+        state.execution_preparations.lock().is_empty(),
+        "settings were applied before scheduling"
+    );
+}
+
+#[tokio::test]
+async fn delegate_keeps_required_mcp_policy_when_launch_preparation_fails() {
+    use crate::core::settings_keys::{SESSION_MCP_BINDINGS_PREFIX, SESSION_MCP_DEFAULT_PREFIX};
+    use web::capability_exposure::test_support::Fixture;
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let target = delegation_session(
+        hub,
+        "executor",
+        "codex",
+        crate::execution_environment::fixture(),
+    );
+    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    hub.set_setting(
+        format!("{SESSION_MCP_DEFAULT_PREFIX}{}", target.id),
+        json!({"state":"pending","required":true,"bindings":bindings}),
+    );
+    let policy_key = format!("{SESSION_MCP_BINDINGS_PREFIX}{}", target.id);
+    // Neither Machine is connected. No launch should proceed without the
+    // inherited MCP policy, and retrying must not replace its epoch.
+    let mut epoch = None;
+    for _ in 0..2 {
+        web::mcp_bindings::defaults::apply(state, &target.id).await;
+        let pending = web::mcp_bindings::defaults::observation(hub, &target.id);
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["required"], true);
+        assert_eq!(pending["bindings"], bindings);
+        assert!(pending["reason"].is_string());
+        let policy = hub.setting(&policy_key).unwrap();
+        assert_eq!(policy["bindings"], bindings);
+        assert!(policy.get("apps").is_none());
+        if let Some(previous) = epoch.replace(policy["epoch"].clone()) {
+            assert_eq!(policy["epoch"], previous);
+        }
+        assert!(web::launch_mcp(hub, &target).is_err());
+    }
+}
+
 #[test]
 fn sync_and_direct_commands_cannot_target_foreign_system_or_missing_sessions() {
     let hub = crate::core::Hub::new();
@@ -903,4 +1192,240 @@ fn agent_api_rejects_wrap_up_delivery_for_peer_and_automation_callers() {
 
     assert!(crate::wrap_up::is_antigravity_provider("antigravity"));
     assert!(!crate::wrap_up::is_antigravity_provider("codex"));
+}
+
+#[tokio::test]
+async fn experiments_anti_self_promotion_blocks_direct_and_transitive_lineage_and_respects_route_auth()
+ {
+    use crate::store::experiments::{
+        ArmOverrides, ArmRole, ArmSpec, CommitProposalInput, CowboyMcpOverride,
+        CreateProposalInput, EndpointReadiness, ExperimentActorKind, ExperimentLayer,
+        ExperimentPolicyFloors, ExperimentSpec, GuardrailsSpec, PlannedCell, PreregistrationSpec,
+        ProposalAction, SessionEnrollmentInput, TargetingSpec,
+    };
+
+    // Route classification: reads are Product, writes require ProductOperator.
+    assert!(
+        route_permission(
+            "experiments.list",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Viewer,
+            },
+            &Method::GET,
+            "/api/experiments",
+        )
+        .is_ok()
+    );
+    assert!(
+        route_permission(
+            "experiments.pause",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Viewer,
+            },
+            &Method::POST,
+            "/api/experiments/exp-1/pause",
+        )
+        .is_err()
+    );
+    assert!(
+        route_permission(
+            "experiments.pause",
+            &crate::product_auth::ProductPrincipal {
+                user_id: "u".into(),
+                username: "u".into(),
+                role: AdminRole::Operator,
+            },
+            &Method::POST,
+            "/api/experiments/exp-1/pause",
+        )
+        .is_ok()
+    );
+
+    // Transitive anti-self-promotion check across parent -> forked child -> grandchild.
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let owner = "0123456789abcdef0123456789abcdef";
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: owner.into(),
+            username: "owner".into(),
+            password_algo: "fixture".into(),
+            password_hash: "unused".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let floors = ExperimentPolicyFloors::default();
+    let spec = ExperimentSpec {
+        schema: 1,
+        id: "anti-self-promo-test".into(),
+        name: "Anti self promo".into(),
+        description: String::new(),
+        layer: ExperimentLayer::CowboyMcp,
+        seed: "seed".into(),
+        allocation_mode: Default::default(),
+        targeting: TargetingSpec::default(),
+        preregistration: PreregistrationSpec {
+            primary_metric: "mcp_calls_per_session".into(),
+            primary_direction: Default::default(),
+            min_relative_gain: 0.10,
+            planned_cells: vec![PlannedCell {
+                provider: "codex".into(),
+                model: "*".into(),
+            }],
+            horizon_days: 7,
+            min_sessions_per_arm: 20,
+            min_sessions_per_cell_arm: 10,
+            non_inferiority_margin: 0.05,
+            monitoring_mode: Default::default(),
+        },
+        arms: vec![
+            ArmSpec {
+                id: "control".into(),
+                role: ArmRole::Control,
+                weight_bps: 5_000,
+                overrides: ArmOverrides {
+                    cowboy_mcp: Some(CowboyMcpOverride {
+                        profile: "v1_current".into(),
+                        features: Default::default(),
+                        min_shim_version: None,
+                    }),
+                    ..Default::default()
+                },
+            },
+            ArmSpec {
+                id: "v2_compact".into(),
+                role: ArmRole::Treatment,
+                weight_bps: 5_000,
+                overrides: ArmOverrides {
+                    cowboy_mcp: Some(CowboyMcpOverride {
+                        profile: "v2_compact".into(),
+                        features: Default::default(),
+                        min_shim_version: None,
+                    }),
+                    ..Default::default()
+                },
+            },
+        ],
+        guardrails: GuardrailsSpec::default(),
+    };
+    let created = store
+        .create_experiment(
+            owner,
+            &spec,
+            floors,
+            ExperimentActorKind::Cli,
+            None,
+            r#"{"user":"owner"}"#,
+            None,
+            "init",
+        )
+        .await
+        .unwrap();
+    let prop = store
+        .create_experiment_proposal(&CreateProposalInput {
+            proposal_id: "prop-start-anti".into(),
+            experiment_id: created.id.clone(),
+            owner_user_id: owner.into(),
+            expected_revision: created.revision,
+            spec_sha256: created.spec_sha256.clone(),
+            transition_action: ProposalAction::Start,
+            payload_json: "{}".into(),
+            proposer_kind: ExperimentActorKind::HumanUi,
+            proposer_session_id: None,
+            origin_principal_json: r#"{"user":"owner"}"#.into(),
+        })
+        .await
+        .unwrap();
+    store
+        .commit_experiment_proposal(&CommitProposalInput {
+            proposal_id: prop.proposal_id,
+            owner_user_id: owner.into(),
+            approver_kind: ExperimentActorKind::HumanUi,
+            operation_id: "op-start-anti".into(),
+            reason: "start".into(),
+            floors,
+        })
+        .await
+        .unwrap();
+
+    let hub = crate::core::Hub::new();
+    let mut enrolled_parent = fixture(&hub, "enrolled-parent", Some(owner), false);
+    enrolled_parent.machine_id = "hawk".into();
+    let _child = fixture(&hub, "child-of-enrolled", Some(owner), false);
+    let _grandchild = fixture(&hub, "grandchild-of-enrolled", Some(owner), false);
+    let _unrelated = fixture(&hub, "unrelated-sess", Some(owner), false);
+    hub.record_auth_parent("child-of-enrolled", "enrolled-parent", true);
+    hub.record_auth_parent("grandchild-of-enrolled", "child-of-enrolled", false);
+
+    let mut readiness = std::collections::BTreeMap::new();
+    readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+    readiness.insert("cowboy_mcp:v2_compact".into(), EndpointReadiness::ready());
+    let enrollment = SessionEnrollmentInput {
+        enabled: true,
+        endpoint_readiness: readiness,
+        ..Default::default()
+    };
+    let rows = store
+        .insert_session_with_enrollment(&enrolled_parent, Some(&enrollment))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    // Direct enrolled session is blocked.
+    let direct_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "enrolled-parent").unwrap();
+    assert!(
+        store
+            .any_session_enrolled_in_layer(&direct_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    // Transitive grandchild of enrolled session is ALSO blocked!
+    let grandchild_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "grandchild-of-enrolled").unwrap();
+    assert!(
+        store
+            .any_session_enrolled_in_layer(&grandchild_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    // Unrelated session is not blocked in CowboyMcp; enrolled session is not blocked in MatrixMcp.
+    let unrelated_lineage =
+        web::experiments_api::resolve_lineage_session_ids(&hub, "unrelated-sess").unwrap();
+    assert!(
+        !store
+            .any_session_enrolled_in_layer(&unrelated_lineage, ExperimentLayer::CowboyMcp)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .any_session_enrolled_in_layer(&grandchild_lineage, ExperimentLayer::MatrixMcp)
+            .await
+            .unwrap()
+    );
+}
+
+#[test]
+fn peer_wait_replay_keeps_legacy_operation_identity() {
+    let legacy =
+        json!({"name":"queue.submit","input":{"session_id":"peer","text":"task","notify":true}});
+    let mut opted_in = legacy.clone();
+    opted_in["input"]["wait_ms_before_async"] = json!(10_000);
+    assert_eq!(
+        operation_digest(legacy.clone()),
+        operation_digest(opted_in.clone())
+    );
+    opted_in["input"]["text"] = json!("different task");
+    assert_ne!(operation_digest(legacy), operation_digest(opted_in));
 }

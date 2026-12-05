@@ -68,7 +68,12 @@ See also [context renewal](context-rollover.md) and
   after the clock entries expire or the rollup retires their cohort.
   Explicitly attributed DeepSeek requests use a source-scoped fingerprint
   and an inferred start. Codex reconstructs the start from the
-  native transport timestamp and duration. Keepalives, subagents and unknown
+  native transport timestamp and duration. Codex 0.172.0 OTLP/JSON logs
+  set `timeUnixNano` to zero; the observer uses a positive source timestamp,
+  otherwise a positive `observedTimeUnixNano`, otherwise the receiver clock
+  with a monotonic sub-millisecond arrival offset. Only records with a native
+  timestamp are eligible for stale-batch rejection; timestamp-less retries
+  cannot be reliably deduplicated. Keepalives, subagents and unknown
   roles never update that clock. The rollover hint uses the reserved renewal
   block delivered to a fresh worker. Compaction observes a successful typed
   ACP boundary. Unsupported fields and cross-host gaps stay unknown.
@@ -107,6 +112,16 @@ cowboy logs --directory "$LOG_DIRECTORY" query --from 7d --event cowboy.provider
 cowboy logs --directory "$LOG_DIRECTORY" wait-cache-daily --from 30d
 cowboy logs --directory "$LOG_DIRECTORY" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
 ```
+
+For per-delegation attribution, join each request_usage event's
+`cowboy.session.id` to the existing settings key
+`delegation_task:<session_id>` and group by the settings value's `task_id`.
+For example, the join predicate is
+`settings.key = 'delegation_task:' || request_usage.session_id`
+(where `session_id` is the projected log attribute). Retain the session ID
+when grouping to distinguish separate attempts at the same task; unmatched
+sessions are not attributed to a delegation. No telemetry schema change is
+needed, and missing usage coverage is not evidence of zero tokens.
 
 The daily report reads compact UTC cohorts recorded with tracked detail
 before time or capacity eviction. The rollup and its recovery files share
@@ -232,3 +247,28 @@ paired with the shared Columbus harness contract in `conventions/review.md`.
 
 See [component builds and activation](architecture/10-deploy-build.md) and
 the [worker pin advance runbook](machine-worker-pin-advance-runbook.md).
+
+## Planner heartbeat shadow projection
+
+Claude's worker projects its existing native attempt evidence into the
+Controller's shadow cache collector. The worker joins attempt-start spans and
+matching `api_request` logs, then binds the start to a worker-observed Cowboy
+turn interval when possible. The Controller checks the admitted epoch,
+provider generation and account. The persisted projection keeps the native
+conversation and interaction identifiers, timestamps, cache reads, cache
+creation at 5 minutes and 1 hour, new uncached input and output. A positive
+cache-write total with zeros in both split fields leaves retention unknown.
+Turn-only records keep the reported aggregate and leave per-request evidence
+unknown.
+
+Only a complete, single-tier write of a cacheable prefix establishes nominal
+retention. A subsequent full prefix read can link back to that evidence when
+every incremental write has a complete split at the anchor's retention tier.
+Model, worker epoch, generation, route, launch signature, known effort,
+compaction and worker-local date are invalidation signals. The launch signature
+does not include the rendered system prompt, effective tool schemas or per-turn
+injections. Phase A records the missing evidence as uncertainty.
+
+The owner-scoped `cache.heartbeat_report` accepts `query.days` from 1 to 30,
+defaults to 7 and reports truncation when its input or group cap is reached.
+Cache events expire after 30 days and survive transcript Clear.

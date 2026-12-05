@@ -64,6 +64,35 @@ fn session_filters_combine_exact_identity_with_unicode_metadata_search() {
 }
 
 #[test]
+fn delegate_info_exposes_only_authorized_task_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
+    let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
+    let hub = Hub::new();
+    session(&hub, "planner", Some("owner"), false);
+    session(&hub, "executor", Some("owner"), false);
+    session(&hub, "foreign", Some("other"), false);
+    let delegation =
+        json!({"task_id":"t3","owns":["src"],"planner":"planner","base":null,"contract":"v1"});
+    let key = format!(
+        "{}executor",
+        crate::core::settings_keys::DELEGATION_TASK_PREFIX
+    );
+    hub.set_setting(key, delegation.clone());
+    let info = |caller| {
+        read(
+            &hub,
+            &catalog,
+            &hub.session_info(caller).unwrap().meta,
+            "sessions.info",
+            json!({"id":"executor"}),
+        )
+    };
+    assert_eq!(info("planner").unwrap()["delegation"], delegation);
+    assert_eq!(info("foreign"), Err("not_found".into()));
+}
+
+#[test]
 fn content_reads_share_owner_visibility_and_never_wake_a_target() {
     let root = tempfile::tempdir().unwrap();
     let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());

@@ -18,6 +18,7 @@ enum Event {
 
 struct Record {
     timestamp_ns: u64,
+    synthesized_time: bool,
     thread: String,
     model: Option<String>,
     release: Option<String>,
@@ -38,20 +39,28 @@ pub(super) struct Pending {
     // Transport logs have source timestamps; an OTLP retry can re-send an
     // entire batch. Older records cannot reopen an already reconciled stream.
     through_ms: i64,
+    last_synthetic_ns: u64,
 }
 
 impl Pending {
-    pub(super) fn ingest(&mut self, record: &Value, _now: i64) -> u64 {
-        let Some(record) = decode(record) else {
+    pub(super) fn ingest(&mut self, record: &Value, now: i64) -> u64 {
+        let Some(mut record) = decode(record, now) else {
             return 0;
         };
-        if record.time() <= self.through_ms {
+        if !record.synthesized_time && self.through_ms > 0 && record.time() <= self.through_ms {
             // Old native records may arrive after exporter backpressure.
             // Treat as coverage loss rather than consuming a later stream.
             return 1;
         }
         if self.records.len() >= MAX_PENDING {
             return 1;
+        }
+        if record.synthesized_time {
+            // Preserve arrival order within a millisecond, even across drains
+            // and if the receiver clock moves backwards.
+            let base = receive_ns(self.through_ms.max(now));
+            record.timestamp_ns = base.max(self.last_synthetic_ns.saturating_add(1));
+            self.last_synthetic_ns = record.timestamp_ns;
         }
         let order = match record.event {
             Event::Turn => 0,
@@ -245,7 +254,13 @@ impl Record {
     }
 }
 
-fn decode(value: &Value) -> Option<Record> {
+fn receive_ns(now: i64) -> u64 {
+    u64::try_from(now.max(1))
+        .unwrap_or(1)
+        .saturating_mul(1_000_000)
+}
+
+fn decode(value: &Value, now: i64) -> Option<Record> {
     let attrs = Attrs::of(value);
     let event = match attrs.text("event.name")? {
         "codex.user_prompt" => Event::Turn,
@@ -295,8 +310,12 @@ fn decode(value: &Value) -> Option<Record> {
         }
         _ => return None,
     };
+    let timestamp = integer(&value["timeUnixNano"])
+        .filter(|&ns| ns > 0)
+        .or_else(|| integer(&value["observedTimeUnixNano"]).filter(|&ns| ns > 0));
     Some(Record {
-        timestamp_ns: integer(&value["timeUnixNano"])?,
+        timestamp_ns: timestamp.unwrap_or_else(|| receive_ns(now)),
+        synthesized_time: timestamp.is_none(),
         thread: bounded(attrs.text("conversation.id"))?,
         model: bounded(attrs.text("model")),
         release: bounded(attrs.text("app.version")),
@@ -316,8 +335,11 @@ mod tests {
         attributes.push(
             serde_json::json!({"key": "conversation.id", "value": {"stringValue": "native-root"}}),
         );
-        decode(&serde_json::json!({"timeUnixNano":time * 1_000_000,"attributes":attributes}))
-            .unwrap()
+        decode(
+            &serde_json::json!({"timeUnixNano":time * 1_000_000,"attributes":attributes}),
+            time as i64,
+        )
+        .unwrap()
     }
 
     #[test]

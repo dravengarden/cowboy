@@ -13,6 +13,7 @@ use super::super::background_commands::{
     CommandError, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, ReadResult, StartOutcome,
     StartParams, read_command, start_command, stop_command,
 };
+use super::super::capability_exposure::{self, Capability};
 use super::{arg_str, only_keys};
 use crate::core::{Hub, SessionMeta};
 use crate::machine_protocol::background_command::{MAX_READ_BYTES, MAX_READ_WAIT_MS};
@@ -37,7 +38,7 @@ fn refused(code: &str, message: &str) -> Value {
 }
 
 fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
-    if meta.system || meta.closing || meta.subagent_parent_id.is_some() {
+    if meta.system || meta.closing || meta.is_orchestrated_child() {
         return Err("permission_denied");
     }
     if let Some(binding) = meta.execution_binding.as_ref() {
@@ -127,7 +128,7 @@ pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(
 /// Checked at session/facade initialization so `antigravity-acp` only exposes
 /// `RunCommand`'s `background` parameter when Controller and Target Machine 57
 /// are both ready.
-pub(super) fn commands_enabled(state: &AppState, meta: &SessionMeta) -> bool {
+pub(super) fn commands_ready(state: &AppState, meta: &SessionMeta) -> bool {
     if state.store.is_none() || !provider_supports_commands(meta) {
         return false;
     }
@@ -205,6 +206,10 @@ pub(super) async fn execute_start(
     operation: &str,
     invocation: &Invocation,
 ) -> Result<Value, &'static str> {
+    if !capability_exposure::policy(state, meta).commands {
+        let (code, message) = capability_exposure::refusal(Capability::Commands, meta);
+        return Ok(refused(code, message));
+    }
     let input: StartInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     if input.command.trim().is_empty() || input.command.len() > MAX_COMMAND_BYTES {
         return Ok(refused(
@@ -642,6 +647,21 @@ mod tests {
             Err("permission_mode_denied")
         );
 
+        // Provider support is independent of exposure. A permitted override
+        // still needs the Provider's confirmed permission contract.
+        let claude_code = register(
+            &hub,
+            "s-claude-code",
+            "claude-code",
+            Some(PermissionBehavior::AcpSessionModeBypassPermissionsV1),
+            false,
+        );
+        assert!(provider_supports_commands(&codex));
+        assert!(provider_supports_commands(&claude_code));
+        assert!(provider_supports_commands(&ag));
+        assert!(provider_supports_commands(&xai));
+        assert!(!provider_supports_commands(&other));
+
         // Managed children are refused even with Antigravity default mode.
         let child = register(
             &hub,
@@ -658,5 +678,175 @@ mod tests {
             permission_mode_allowed(&hub, &child),
             Err("permission_denied")
         );
+    }
+
+    #[tokio::test]
+    async fn capability_exposure_command_defaults_and_existing_records() {
+        use crate::server::capability_exposure::test_support::Fixture;
+        use crate::store::background_commands::{
+            AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
+            SettleBackgroundCommand,
+        };
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        for provider in ["grok", "xai"] {
+            let meta = register(
+                &state.hub,
+                provider,
+                provider,
+                Some(PermissionBehavior::XaiSessionV1),
+                false,
+            );
+            assert!(provider_supports_commands(&meta));
+            assert!(!capability_exposure::policy(state, &meta).commands);
+        }
+        let meta = fixture.add("commands-parent", "codex", false).await;
+        let invocation = Invocation {
+            clear_epoch: None,
+            grant_id: "grant".into(),
+            worker_epoch: None,
+            peer_wait_ms: 0,
+            peer_wait_supported: false,
+        };
+        let start = execute_start(
+            state,
+            &meta,
+            json!({"command":"echo hello"}),
+            "new",
+            &invocation,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            start,
+            refused(
+                "native_background_preferred",
+                "Use your native exec_command tool (poll it with write_stdin) for background shell commands."
+            )
+        );
+
+        let store = state.store.as_ref().unwrap();
+        assert!(matches!(
+            store
+                .admit_background_command(AdmitBackgroundCommand {
+                    command_id: "bg-existing".into(),
+                    session_id: meta.id.clone(),
+                    owner_user_id: meta.owner_user_id.clone().unwrap(),
+                    provider_account_id: String::new(),
+                    target_machine_id: "hawk".into(),
+                    operation_id: "old".into(),
+                    args_hash: "hash".into(),
+                    expected_clear_generation: Some(0),
+                    command_preview: "echo hello".into(),
+                    cwd: meta.cwd.clone(),
+                    deadline_ms: 2_000_000,
+                    now_ms: 1_000_000,
+                })
+                .await
+                .unwrap(),
+            AdmitBackgroundCommandOutcome::Admitted(_)
+        ));
+        store
+            .settle_background_command(SettleBackgroundCommand {
+                command_id: "bg-existing".into(),
+                state: BackgroundCommandState::Completed,
+                cleanup_state: BackgroundCleanupState::Confirmed,
+                exit_code: Some(0),
+                reason: None,
+                output_preview: Some("hello".into()),
+                output_total_bytes: 5,
+                output_truncated: false,
+                finished_at_ms: 1_001_000,
+                now_ms: 1_001_000,
+                enqueue_notice: false,
+                notice_text: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let list = read_list(state, &meta, &json!({})).await.unwrap();
+        assert_eq!(list["commands"][0]["command_id"], "bg-existing");
+        let read = read_one(state, &meta, &json!({"command_id":"bg-existing"}))
+            .await
+            .unwrap();
+        assert_eq!(read["output"], "hello");
+        let stop = execute_stop(state, &meta, json!({"command_id":"bg-existing"}))
+            .await
+            .unwrap();
+        assert_eq!(stop["state"], "ok");
+        assert_eq!(stop["value"]["status"], "completed");
+    }
+
+    #[tokio::test]
+    async fn capability_exposure_status_omits_disabled_and_unready_capabilities() {
+        use crate::machine_protocol::background_command::Capability as CommandCapability;
+        use crate::server::capability_exposure::test_support::Fixture;
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let ag = fixture.add("ag-remote", "antigravity", true).await;
+        let native = fixture.add("codex-native", "codex", false).await;
+        let grant = crate::managed_calls::protocol::Grant {
+            grant_id: "grant".into(),
+            parent_session_id: ag.id.clone(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let status = |meta| crate::server::agent_api::status(state, meta, &grant);
+        let unavailable = status(&ag);
+        for absent in ["commands", "swarm", "workflows", "orchestrator_accepted"] {
+            assert!(unavailable.get(absent).is_none(), "{absent}");
+        }
+        assert_eq!(
+            unavailable["subagents"],
+            json!({"enabled":true,"worktrees":false})
+        );
+        let (hawk_tx, _hawk_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ovh_tx, _ovh_rx) = tokio::sync::mpsc::unbounded_channel();
+        let hawk =
+            state
+                .machine_control
+                .install("hawk".into(), "hawk-epoch".into(), true, 63, hawk_tx);
+        state
+            .machine_control
+            .install("ovh".into(), "ovh-epoch".into(), false, 63, ovh_tx);
+        state.machine_control.set_background_commands_capability(
+            &hawk,
+            Some(CommandCapability {
+                ready: true,
+                max_concurrent: 2,
+                detail: None,
+            }),
+        );
+        let remote = status(&ag);
+        assert_eq!(remote["commands"], json!({"enabled":true}));
+        assert_eq!(
+            remote["subagents"],
+            json!({"enabled":true,"worktrees":true})
+        );
+        assert!(remote.get("swarm").is_none());
+        assert!(remote.get("workflows").is_none());
+        let codex = status(&native);
+        for absent in [
+            "commands",
+            "subagents",
+            "swarm",
+            "workflows",
+            "orchestrator_accepted",
+        ] {
+            assert!(codex.get(absent).is_none(), "{absent}");
+        }
+        state.hub.set_setting(
+            format!(
+                "{}{}",
+                crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX,
+                ag.id
+            ),
+            json!({"schema":1,"revision":1,"commands":false,"subagents":false,"swarm":true}),
+        );
+        let overridden = status(&ag);
+        assert!(overridden.get("commands").is_none());
+        assert!(overridden.get("subagents").is_none());
+        assert_eq!(overridden["swarm"], json!({"enabled":true}));
     }
 }

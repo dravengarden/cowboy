@@ -33,6 +33,10 @@ pub struct Report {
     background_commands_stopped: bool,
     #[serde(skip)]
     subagents_stopped: bool,
+    #[serde(skip)]
+    swarms_stopped: bool,
+    #[serde(skip)]
+    workflows_stopped: bool,
     local_grants: Vec<Target>,
     native_logout: State,
 }
@@ -51,13 +55,21 @@ impl Report {
     pub fn subagents_stopped(&self) -> bool {
         self.subagents_stopped
     }
+
+    pub fn swarms_stopped(&self) -> bool {
+        self.swarms_stopped
+    }
+
+    pub fn workflows_stopped(&self) -> bool {
+        self.workflows_stopped
+    }
 }
 
-/// The caller supplies its owner-authorized login canceller and subagent
-/// stopper. Each stage still performs its own admission checks; this initial
-/// snapshot is not authority.
+/// The caller supplies its owner-authorized login canceller, subagent stopper,
+/// swarm stopper, and workflow stopper. Each stage still performs its own
+/// admission checks; this initial snapshot is not authority.
 #[allow(clippy::too_many_arguments)]
-pub async fn run<F, Fut, S, SubFut>(
+pub async fn run<F, Fut, S, SubFut, W, SwarmFut, WF, WfFut>(
     store: &Store,
     router: &RuntimeRouter,
     machine_control: &crate::machine_control::MachineControl,
@@ -66,12 +78,18 @@ pub async fn run<F, Fut, S, SubFut>(
     operation: &str,
     cancel_login: F,
     stop_subagents: S,
+    stop_swarms: W,
+    stop_workflows: WF,
 ) -> Result<Report>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<()>>,
     S: FnOnce(String) -> SubFut,
     SubFut: Future<Output = bool>,
+    W: FnOnce(String) -> SwarmFut,
+    SwarmFut: Future<Output = bool>,
+    WF: FnOnce(String) -> WfFut,
+    WfFut: Future<Output = bool>,
 {
     let receipt = store
         .provider_account_receipt(owner, operation)
@@ -123,7 +141,7 @@ where
             },
         }
     });
-    let (logins, sessions, bg_stopped, subagents_stopped) = tokio::join!(
+    let (logins, sessions, bg_stopped, subagents_stopped, swarms_stopped, workflows_stopped) = tokio::join!(
         logins,
         batch::stop_sessions(store, router, owner, operation),
         crate::machine_control::background_command::stop_account_background_commands(
@@ -132,7 +150,9 @@ where
             receipt.account_id.as_str(),
             "account_revoking",
         ),
-        stop_subagents(receipt.account_id.as_str().to_owned())
+        stop_subagents(receipt.account_id.as_str().to_owned()),
+        stop_swarms(receipt.account_id.as_str().to_owned()),
+        stop_workflows(receipt.account_id.as_str().to_owned())
     );
     let sessions: Vec<_> = sessions?
         .into_iter()
@@ -147,52 +167,67 @@ where
         })
         .collect();
     // Do not erase central grant material while a planned session, any Target
-    // Machine background command, or any durable subagent for this account may
+    // Machine background command, any durable subagent, any Swarm worker, or
+    // any Target-hosted workflow / workflow child agent for this account may
     // still be active or unconfirmed.
-    let local_grants = if sessions.iter().all(|target| target.state == State::Stopped)
+    let ready = sessions.iter().all(|target| target.state == State::Stopped)
         && bg_stopped
         && subagents_stopped
-    {
-        grants::revoke_local_grants(store, vault, owner, operation)
-            .await?
-            .into_iter()
-            .map(|target| Target {
-                id: target.operation_id,
-                state: match target.outcome {
-                    Ok(grants::LocalCleanup::Committed(
-                        Revocation::Applied { .. } | Revocation::AlreadySignedOut { .. },
-                    )) => State::LocalWipeRecorded,
-                    Ok(grants::LocalCleanup::Committed(Revocation::Superseded)) => {
-                        State::Superseded
-                    }
-                    Ok(grants::LocalCleanup::Cancelled {
-                        cleanup_applied: true,
-                    }) => State::LocalWipeRecorded,
-                    Ok(grants::LocalCleanup::Cancelled {
-                        cleanup_applied: false,
-                    }) => State::Pending,
-                    Err(error) => cleanup_error_state(&error),
-                },
-            })
-            .collect()
-    } else {
-        plan.grants
-            .iter()
-            .map(|target| Target {
-                id: target.operation_id.clone(),
-                state: State::Pending,
-            })
-            .collect()
-    };
+        && swarms_stopped
+        && workflows_stopped;
+    let local_grants =
+        revoke_local_grants_step(store, vault, owner, operation, plan, ready).await?;
     Ok(Report {
         status: "revoking",
         logins,
         sessions,
         background_commands_stopped: bg_stopped,
         subagents_stopped,
+        swarms_stopped,
+        workflows_stopped,
         local_grants,
         native_logout: State::Pending,
     })
+}
+
+async fn revoke_local_grants_step(
+    store: &Store,
+    vault: &ProviderAuthService,
+    owner: &str,
+    operation: &str,
+    plan: &crate::store::provider_accounts::revocation::Plan,
+    ready: bool,
+) -> Result<Vec<Target>> {
+    if !ready {
+        return Ok(plan
+            .grants
+            .iter()
+            .map(|target| Target {
+                id: target.operation_id.clone(),
+                state: State::Pending,
+            })
+            .collect());
+    }
+    Ok(grants::revoke_local_grants(store, vault, owner, operation)
+        .await?
+        .into_iter()
+        .map(|target| Target {
+            id: target.operation_id,
+            state: match target.outcome {
+                Ok(grants::LocalCleanup::Committed(
+                    Revocation::Applied { .. } | Revocation::AlreadySignedOut { .. },
+                )) => State::LocalWipeRecorded,
+                Ok(grants::LocalCleanup::Committed(Revocation::Superseded)) => State::Superseded,
+                Ok(grants::LocalCleanup::Cancelled {
+                    cleanup_applied: true,
+                }) => State::LocalWipeRecorded,
+                Ok(grants::LocalCleanup::Cancelled {
+                    cleanup_applied: false,
+                }) => State::Pending,
+                Err(error) => cleanup_error_state(&error),
+            },
+        })
+        .collect())
 }
 
 fn recorded_login_cleanup(

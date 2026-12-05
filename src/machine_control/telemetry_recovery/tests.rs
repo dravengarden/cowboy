@@ -211,6 +211,7 @@ async fn recovery_reply_kind_and_complete_digest_are_distinct_and_not_in_event_h
             control.record_remote(
                 &connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: request_id.clone(),
                     accepted: true,
                     detail: None,

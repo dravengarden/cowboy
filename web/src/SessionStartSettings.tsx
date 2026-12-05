@@ -24,6 +24,7 @@ import {
 } from "./providerConfigOptions";
 import {
   activeRunConfigPreset,
+  isReasoningOptionId,
   runConfigPresetChanges,
   runConfigPresets,
 } from "./runConfigPresets";
@@ -34,6 +35,24 @@ import { setSessionConfigOptions, useSessionStartStore } from "./useSessionStart
 function isCoreOption(option: ConfigOption): boolean {
   return option.category === "model" || option.category === "thought_level" ||
     ["model", "effort", "reasoning_effort"].includes(option.id);
+}
+
+function isPresetDisabled(
+  preset: ReturnType<typeof runConfigPresets>[number],
+  options: readonly ConfigOption[],
+  unavailable: boolean,
+  optionDisabled: (option: ConfigOption) => boolean,
+): boolean {
+  if (unavailable) return true;
+  const changes = runConfigPresetChanges(preset, options);
+  const changingModel = changes.some((change) => {
+    const option = options.find((item) => item.id === change.configId);
+    return option?.category === "model" || option?.id === "model";
+  });
+  return changes.some((change) => {
+    const option = options.find((item) => item.id === change.configId);
+    return option ? optionDisabled(option) : !(changingModel && isReasoningOptionId(change.configId));
+  });
 }
 
 const compactSelect = {
@@ -98,10 +117,7 @@ export function SessionStartSettings(
     unavailable ||
     providerConfigOptionDisabled(session!.status, presentations.get(option.id));
   const presetDisabled = (preset: (typeof presets)[number]): boolean =>
-    unavailable || runConfigPresetChanges(preset, options).some((change) => {
-      const option = options.find((item) => item.id === change.configId);
-      return !option || optionDisabled(option);
-    });
+    isPresetDisabled(preset, options, unavailable, optionDisabled);
   const renderOption = (
     option: ConfigOption,
     compact: boolean,

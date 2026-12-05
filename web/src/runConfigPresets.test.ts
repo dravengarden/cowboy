@@ -94,7 +94,7 @@ test("Codex recommends generation 6 models and defaults to Sol 6.2 Medium", asyn
   );
 });
 
-test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon High", async () => {
+test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon High with Orchestrator Neon opt-in", async () => {
   for (const [plugin, expected] of [
     ["claude-code", "opus-default"],
     ["antigravity", "gemini-neon-high"],
@@ -113,6 +113,11 @@ test("Claude Code defaults to Opus Recommended and Antigravity to Gemini 4 Neon 
       Object.fromEntries(Object.keys(values).map((key) => [key, defaults[key]])),
       values,
     );
+    if (plugin === "antigravity") {
+      const orch = presets.find((preset) => preset.id === "orchestrator-neon");
+      assertEquals(orch?.is_default, false);
+      assertEquals(orch?.values, { model: "gemini-pro-orchestrator-neon" });
+    }
   }
 });
 
@@ -434,4 +439,86 @@ test("A preset's detail drops the words its name already says", () => {
   );
   // Only whole words: "Highest" is not "High".
   assertEquals(presetDetail({ name: "Fast · High", detail: "Highest quality" }), "Highest quality");
+});
+
+test("switching away from a model with no thought_level keeps model+reasoning presets visible and applicable", () => {
+  const agyDeclared: DeclaredPreset[] = [
+    {
+      id: "gemini-neon-high",
+      name: "Gemini 4 Neon · High",
+      detail: "Gemini 4 Neon · High thinking · strongest",
+      is_default: true,
+      values: { model: "gemini-4-neon", thought_level: "high" },
+    },
+    {
+      id: "gemini-neon-xhigh",
+      name: "Gemini 4 Neon · Extra",
+      detail: "Gemini 4 Neon · Extra thinking",
+      is_default: false,
+      values: { model: "gemini-4-neon", thought_level: "xhigh" },
+    },
+    {
+      id: "orchestrator-neon",
+      name: "Orchestrator · Neon",
+      detail: "Gemini Pro Orchestrator (Neon)",
+      is_default: false,
+      values: { model: "gemini-pro-orchestrator-neon" },
+    },
+  ];
+  const liveOrch: ConfigOption[] = [
+    {
+      ...selectOption("model", "gemini-pro-orchestrator-neon", [
+        "gemini-4-neon",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+      ]),
+      category: "model",
+    },
+    {
+      ...selectOption("mode", "default", ["default", "plan"]),
+      category: "mode",
+    },
+  ];
+  const presets = supportedRunConfigPresets(agyDeclared, liveOrch);
+  assertEquals(
+    presets.map((preset) => preset.id),
+    ["gemini-neon-high", "gemini-neon-xhigh", "orchestrator-neon"],
+  );
+  assertEquals(activeRunConfigPreset(presets, liveOrch)?.id, "orchestrator-neon");
+  assertEquals(runConfigPresetChanges(presets[0]!, liveOrch), [
+    { configId: "model", value: "gemini-4-neon" },
+    { configId: "thought_level", value: "high" },
+  ]);
+
+  // Desktop draft flow: selecting Gemini 4 Neon High, switching to Extra, then back to Orchestrator.
+  let draft: RunConfigDraft = {};
+  for (const change of runConfigPresetChanges(presets[0]!, withRunConfigDraft(liveOrch, draft))) {
+    draft = runConfigDraftEdit(draft, liveOrch, change.configId, change.value);
+  }
+  assertEquals(draft, { model: "gemini-4-neon", thought_level: "high" });
+  assertEquals(activeRunConfigPreset(presets, withRunConfigDraft(liveOrch, draft), draft)?.id, "gemini-neon-high");
+  assertEquals(runConfigDraftChanges(liveOrch, draft), [
+    { configId: "model", value: "gemini-4-neon" },
+    { configId: "thought_level", value: "high" },
+  ]);
+
+  for (const change of runConfigPresetChanges(presets[1]!, withRunConfigDraft(liveOrch, draft))) {
+    draft = runConfigDraftEdit(draft, liveOrch, change.configId, change.value);
+  }
+  assertEquals(draft, { model: "gemini-4-neon", thought_level: "xhigh" });
+  assertEquals(activeRunConfigPreset(presets, withRunConfigDraft(liveOrch, draft), draft)?.id, "gemini-neon-xhigh");
+
+  // Manual model switch to another orchestrator prunes stale deferred thought_level.
+  const carbonDraft = runConfigDraftEdit(draft, liveOrch, "model", "gemini-pro-orchestrator");
+  assertEquals(carbonDraft, { model: "gemini-pro-orchestrator" });
+  assertEquals(runConfigDraftChanges(liveOrch, carbonDraft), [
+    { configId: "model", value: "gemini-pro-orchestrator" },
+  ]);
+
+  // Returning to the live Orchestrator model empties the draft cleanly.
+  for (const change of runConfigPresetChanges(presets[2]!, withRunConfigDraft(liveOrch, draft))) {
+    draft = runConfigDraftEdit(draft, liveOrch, change.configId, change.value);
+  }
+  assertEquals(draft, {});
+  assertEquals(runConfigDraftChanges(liveOrch, draft), []);
 });

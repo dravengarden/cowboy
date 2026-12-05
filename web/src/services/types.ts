@@ -1,3 +1,5 @@
+import type { PerformanceMonitor } from "./performanceMonitor";
+
 /** Wall-clock reads for relative ages and timestamps shown in Views. */
 export interface Clock {
   /** Milliseconds since the epoch, like `Date.now()`. */
@@ -34,4 +36,5 @@ export interface Services {
   clipboard: ClipboardService;
   haptics: HapticsService;
   notifications: NotificationService;
+  performanceMonitor: PerformanceMonitor;
 }

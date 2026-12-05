@@ -55,6 +55,7 @@ async fn query_replies_use_exact_kind_and_never_enter_event_history() {
         control.record_remote(
             &token,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: request_id.clone(),
                 accepted: true,
                 detail: None,

@@ -3,6 +3,184 @@
 Client integration on top of the local-first telemetry Plugin pipeline.
 This is not a publication, activation, or physical-device acceptance receipt.
 
+## Frontend performance monitor
+
+Product interaction measurements use the shared `PerformanceMonitor` Services
+port. Define the operation's start, terminal outcomes and milestones before
+instrumenting it. Use the same semantics on Desktop and Mobile.
+
+| Operation | Boundary and milestones | Browser fixture |
+| --- | --- | --- |
+| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`. | `desktop-performance-ab` |
+| `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` in a WebKit lab, and window duration `end`. | `desktop-performance-ab` |
+
+Session switches distinguish history already in memory at selection, the
+first IndexedDB replica restore and a network snapshot. Unresolved operations
+keep the `unknown` source. Nothing in a sample identifies a session or prompt.
+React commit markers describe application work. Composited frames and native
+gestures require separate lab measurements.
+
+Prompt sampling uses one in twenty trusted edits with a minimum one-second
+interval. Event Timing thresholded events have their own operation, so slow
+examples cannot skew the uniformly sampled distribution. A render opportunity
+is a browser timing observation. Use device instrumentation for physical key-to-display latency.
+Transcript stream observations belong to the active session's live output;
+they contain no text, script names, source URLs or stack traces. Browser
+engines have distinct peak measurements, and their results are not merged.
+
+### Admission and rollback
+
+The Service starts with the switch off and the scope `off`.
+`telemetry.frontend_performance_pilot = true` and
+`telemetry.frontend_performance_scope = "desktop-blink"` enable Desktop
+Chromium. The live authenticated status uses a new scope field. Older
+cached bundles stay inert. The Controller independently rejects all other
+populations and pilot payloads without the delivery schema. The browser
+stops capture on a 403. Mobile, tablet and non-Blink Desktop remain off.
+Browsers without idle scheduling keep the no-op port.
+
+Disable the master switch in the Service configuration to stop new
+admission without a restart. If reverting to a release that predates a key,
+remove that key with the current Controller's configuration writer, then
+run the exact predecessor's `cowboy config check --scope service` before
+component activation. Keep the master switch off when rolling back to a
+Controller that predates scoped admission. See [binary rollback](configuration.md#rolling-back-a-binary).
+
+### Capture, retention and authorized aggregates
+
+The collector uses a memory-only buffer, capped separately for each
+operation. It checks every five minutes and consumes up to 16 samples per
+idle callback, with at most four callbacks per check. It yields to an
+active scroll, IME, hidden document or offline browser. It has a separate
+HTTP queue with no page-exit send. A retry retains the same bytes and
+transport identity. No DOM or storage reads happen on the measurement path.
+
+The Controller admits a single operation per OTLP request. Closed labels
+include surface, platform, engine, milestone, outcome and session-switch
+source. The Web build stamp in the loaded HTML carries the same generation
+as the shipped worker. Missing or invalid build labels become `unknown`.
+Page and sequence metadata are private implementation details used only
+to merge retries and detect gaps. The Controller stores performance
+histograms in its dedicated `frontend-performance` SQLite log directory
+and keeps them out of Plugin/OTLP export. A request mixing the two families
+is rejected. The separate store defaults to 30 days, 1 MiB segments and
+16 MiB, so its rotation cannot evict core incident evidence. Use
+`cowboy logs --directory /var/lib/cowboy/frontend-performance configure`
+to set the retention and byte budget, with 128 MiB as the host ceiling
+for this pilot.
+
+The only performance data approved for manual AI analysis are the
+closed-label aggregate report and observation receipts documented here.
+They contain time windows, build and other closed dimensions, bucket and
+sample counts, percentile bounds, coverage, limits, and aggregate store
+and Controller health. Keep raw log results, page identities, sequences,
+principal hashes and OTLP payloads on Hawk. Loopback
+`/metrics` carries only three allow-listed unlabeled health counters for
+the pilot (accepted, refused, error).
+
+### Local Clio report
+
+`cowboy-frontend-performance-report --directory /var/lib/cowboy/frontend-performance --all`
+emits one closed UTC day. The report is also available from the source
+checkout using `bun tools/frontend-performance-report.ts`. Use
+`--operation transcript.scrollback` or a closed Unix-millisecond range
+with `--from-ms` and `--to-ms` to narrow the query. An operation reads
+at most 8,192 records or spends 20 seconds on queries. It exposes exhausted
+budgets, incompatible input and omitted groups. Output includes up to
+eight recent build groups.
+
+A report sums available delta buckets, ignoring repeats of the same
+scoped page sequence and phase. It uses cumulative begun, ended, dropped
+and pending counts for the observed intervals and identifies sequence
+gaps. A page can be killed before its final batch, so the unobserved tail
+remains unknown even when observed coverage is 100%. A percentile is the
+upper bound of its containing bucket. Percentiles require a complete local
+query, at least 20 samples per group and at least 80% observed delivery.
+Compare like-for-like stable operation, milestone, build, engine, platform,
+surface, outcome and source cohorts. Keep changes in workload, measurement
+semantics and sample coverage separate in the analysis.
+
+The Hawk daily timer writes closed days to
+`/var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl`. The archive limits
+are 90 days and 32 MiB. The host's
+`/etc/cowboy/frontend-performance-clio.json` is the live command source.
+An example query is:
+
+```sh
+clio query --file /var/lib/cowboy-frontend-performance/2026-12-03.jsonl \
+  --service cowboy-frontend-performance --from 7d --limit 512 --json
+```
+
+Clio may mark a command/file source coverage as unverified. Use the
+instrument's `local_query_complete`, `issues` and `client_coverage` fields.
+The observation timer stores fixed-offset checkpoint receipts alongside the
+daily reports. AI triage is launched manually.
+
+### Same-build desktop acceptance
+
+Run the 250-session trusted-input fixture through Hawk Chrome in the
+anonymous disposable context:
+
+```sh
+nix develop -c bun tools/desktop-performance-ab.ts http://127.0.0.1:9222 /var/tmp/frontend-performance-ab.json
+```
+
+The fixture enables or disables the real collector through simulated live
+status and exercises real idle flushes against an intercepted same-origin
+endpoint. The Rust intake and evidence tests independently verify real
+Controller validation and storage without a production account. Let
+compiles and other browser tests finish before timing. Use sixteen off/off
+pairs to measure the noise of the paired median estimator and twenty-four
+alternating off/on pairs. Each arm switches eight times. Use no CPU
+profiler. Each enabled run needs a real idle upload, and at least half of
+the enabled runs must upload during the switch measurement. Each arm also
+types in the Prompt while a visible session streams for 4.4 seconds.
+Compare the median of paired trial differences and its 95% bootstrap interval.
+Take the larger absolute off/off interval bound as the noise estimate.
+Keep the same fixed limits in both comparisons.
+
+| Measurement | Maximum off/off noise and upper bound on added latency |
+| --- | --- |
+| Session switch median | 12 ms |
+| Frame gap p95 | 17 ms |
+| Long tasks per trial | 1 task |
+| Trusted Prompt input dispatch delay median | 4 ms |
+| Streaming frame gap p95 | 17 ms |
+| Long tasks per streaming trial | 1 task |
+
+The receipt retains trial data, the observed noise and uncertainty. Keep
+the flag off if the baseline is too noisy or the added cost crosses a
+limit. The input metric measures dispatch delay, and frame timing in
+Hawk Chrome is browser lab evidence.
+
+The Desktop pilot at `11fbd3845` passed in Chrome 151 with 22 of 24
+enabled arms uploading within the switch measurement. The upper bounds of
+the paired 95% intervals were 3.25 ms for switch median, 3.14 ms for
+frame gap p95, 0 additional long tasks, and 0.075 ms for input delay.
+
+### Physical iPhone acceptance
+
+Mobile remains gated pending real device evidence. Use an isolated
+Controller and one Web build for both arms of the PWA and native shell
+tests. Record iPhone model, iOS version, Web build stamp, shell version,
+`typeof requestIdleCallback`, `PerformanceObserver.supportedEntryTypes`
+and the availability/result of `navigator.storage.estimate()` through Mac
+Web Inspector. The native shell bundles the connection loader and loads
+the product SPA from the Controller. A web-only release changes neither
+native code nor the App Store build.
+
+Repeat the same XCUITest sequence for both arms after warm-up: switch into
+a long session, scroll and page back, open and close the drawer, swipe
+Agent to Review and back, then type and commit an IME composition in the
+Prompt. Record Instruments hitches and compositor timings alongside
+keyboard, focus and scroll continuity. If idle scheduling is unavailable,
+validate a bounded no-interaction fallback in this same sequence before
+expanding admission. A Chromium mobile fixture gives coverage of shared
+logic while leaving native WKWebView acceptance pending.
+
 ## Design
 
 - Use pinned OpenTelemetry JavaScript APIs/SDKs and official OTLP serializers.

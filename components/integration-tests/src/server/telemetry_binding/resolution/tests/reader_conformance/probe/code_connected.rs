@@ -295,6 +295,7 @@ async fn immutable_connected_code_buffers() -> Result<()> {
     receipt.accepted = result.is_ok()
         && receipt.cleanup
         && receipt.checks.len() == 38
+        && receipt.wire.background_reconcile_requests == receipt.wire.background_reconcile_replies
         && !receipt.wire.protocols.is_empty()
         && receipt
             .wire

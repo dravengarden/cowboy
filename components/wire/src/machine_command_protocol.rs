@@ -10,8 +10,15 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
-            Self::McpTransport { .. } | Self::Browser { .. } => self.relay_protocol(),
+            Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
+                SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+            }
+            Self::McpTransport { .. }
+            | Self::Browser { .. }
+            | Self::MemoryRelay { .. }
+            | Self::MemoryRelayReply { .. } => self.relay_protocol(),
             Self::BackgroundCommand { .. } => BACKGROUND_COMMANDS_PROTOCOL_VERSION,
+            Self::Workflow { .. } => WORKFLOWS_PROTOCOL_VERSION,
             Self::CollectNativeUsage { .. }
             | Self::ConsumeNativeReset { .. }
             | Self::CollectPortableUsage { .. }
@@ -19,6 +26,7 @@ impl MachineCommand {
             | Self::RenewPortableCredential { .. }
             | Self::AccountSandboxFence { .. }
             | Self::AccountSandboxRemove { .. }
+            | Self::PrepareColocatedWorkspace { .. }
             | Self::PurgeNativeConversation { .. }
             | Self::BeginNativeLogin { .. }
             | Self::QueryNativeProfile { .. }
@@ -38,21 +46,7 @@ impl MachineCommand {
             {
                 PROVIDER_ACCOUNT_PROTOCOL_VERSION
             }
-            Self::Execution { request, .. }
-                if matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if !round.documents.is_empty()) =>
-            {
-                MANAGED_CONTEXT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    &request.action,
-                    execution::Action::DeliverManagedArtifact { .. }
-                ) || matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1) =>
-            {
-                MANAGED_IMAGE_PROTOCOL_VERSION
-            }
+            Self::Execution { request, .. } => execution_protocol(&request.action),
             Self::AdapterRequest { adapter, .. } if adapter == session_code::ADAPTER => {
                 session_code::PROTOCOL_VERSION
             }
@@ -60,33 +54,7 @@ impl MachineCommand {
                 code_observer::PROTOCOL_VERSION
             }
             Self::Projects { .. } => PROJECT_REGISTRY_PROTOCOL_VERSION,
-            Self::Execution { request, .. }
-                if matches!(request.action, execution::Action::Recover { .. }) =>
-            {
-                EXECUTION_RECOVERY_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    request.action,
-                    execution::Action::PrepareManagedEnvironment { .. }
-                ) =>
-            {
-                MANAGED_ENVIRONMENT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(&request.action,
-                execution::Action::InstallCallGateway { grant } | execution::Action::RevokeCallGateway { grant } if grant.mcp) =>
-            {
-                MCP_TRANSPORT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. } if request.action.managed_call() => {
-                MANAGED_CALL_PROTOCOL_VERSION
-            }
             Self::ManagedCallReply { .. } => MANAGED_CALL_PROTOCOL_VERSION,
-            Self::MemoryRelay { .. } | Self::MemoryRelayReply { .. } => {
-                MEMORY_RELAY_PROTOCOL_VERSION
-            }
-            Self::Execution { .. } => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
             // Only a carried root identity needs the newer Machine. Ordinary
             // adapter traffic keeps its original floor below.
             Self::AdapterRequest {
@@ -154,7 +122,7 @@ impl MachineCommand {
         }
     }
 
-    /// MCP transport and Machine Browser relays.
+    /// MCP transport, memory, and Machine Browser relays.
     fn relay_protocol(&self) -> u16 {
         match self {
             Self::McpTransport {
@@ -164,6 +132,14 @@ impl MachineCommand {
                 ..
             } => MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
             Self::McpTransport { .. } => MCP_TRANSPORT_PROTOCOL_VERSION,
+            Self::MemoryRelay {
+                identity, request, ..
+            } if identity.surface_id.is_some() || request.path == "/mcp/direct" => {
+                EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+            }
+            Self::MemoryRelay { .. } | Self::MemoryRelayReply { .. } => {
+                MEMORY_RELAY_PROTOCOL_VERSION
+            }
             Self::Browser {
                 browser:
                     machine_browser::Command::Open {
@@ -191,9 +167,58 @@ impl MachineCommand {
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION
             }
+            Self::PrepareColocatedWorkspace { .. } => COLOCATED_WORKSPACE_PROTOCOL_VERSION,
             Self::PurgeNativeConversation { .. } => NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION,
             // Native login lifecycle (the caller routes nothing else here).
             _ => PROVIDER_ACCOUNT_PROTOCOL_VERSION,
         }
+    }
+
+    /// Minimum negotiated protocol required for an upgraded Machine to accept
+    /// `self` from a Controller.
+    ///
+    /// Matches [`Self::minimum_protocol`] except for `MemoryRelay`: pre-62
+    /// Controllers (protocols 60/61, before protocol 62 existed) emitted
+    /// `MemoryRelay` carrying `surface_id` or `/mcp/direct` under the original
+    /// `MEMORY_RELAY_PROTOCOL_VERSION` floor. Keeping the receive floor at
+    /// `MEMORY_RELAY_PROTOCOL_VERSION` lets an upgraded protocol-62 Machine
+    /// connect to an older Controller without closing the WebSocket, while the
+    /// upgraded Controller still enforces `minimum_protocol() == 62` outbound
+    /// toward pre-62 Machines.
+    #[must_use]
+    pub fn minimum_receive_protocol(&self) -> u16 {
+        match self {
+            Self::MemoryRelay { .. } | Self::MemoryRelayReply { .. } => {
+                MEMORY_RELAY_PROTOCOL_VERSION
+            }
+            _ => self.minimum_protocol(),
+        }
+    }
+}
+
+/// Execution actions have their own floors inside the shared envelope.
+fn execution_protocol(action: &execution::Action) -> u16 {
+    match action {
+        execution::Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
+            MANAGED_CONTEXT_PROTOCOL_VERSION
+        }
+        execution::Action::DeliverManagedArtifact { .. } => MANAGED_IMAGE_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedRound { round }
+            if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
+        {
+            MANAGED_IMAGE_PROTOCOL_VERSION
+        }
+        execution::Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
+        execution::Action::InstallCallGateway { grant }
+        | execution::Action::RevokeCallGateway { grant }
+            if grant.mcp =>
+        {
+            MCP_TRANSPORT_PROTOCOL_VERSION
+        }
+        execution::Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
+        _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+        _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
+        _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
     }
 }

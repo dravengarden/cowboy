@@ -190,6 +190,7 @@ async fn take_back(
         &[],
         std::slice::from_ref(&id),
     )
+    .await
     .err()
     .map(|reason| {
         tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");

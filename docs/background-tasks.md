@@ -41,6 +41,12 @@ snapshot; delivery to the client failed:
 - One idempotent transcript anchor per accepted Call.
 - "Needs you" only for a currently actionable human request.
 
+Desktop and Mobile Tasks also list active [session completion watches](agent-api.md#session-completion-notices)
+under the session that delegated the work. Each row names the destination,
+shows whether Cowboy is watching its brief or a later message, and opens the
+destination. Pending executor approvals and questions appear under Needs you.
+Rows leave the pane when their watches end.
+
 | Phase | Content | Components | State |
 |---|---|---|---|
 | 1 | Terminal-state reconciliation, compact rows + inspector, unified list and bar, Call anchors, approval binding, diagnostics | Web + Controller (one new durable table); no Machine release | **implemented** |
@@ -432,6 +438,20 @@ the table is ignored. No Machine release.
 | **P5 Trust and injection rules** | Application-owned pointer; descriptions are data; reserved core ids and namespaced third-party ids; explicit trust for capability/authority changes; independent enforcement of filesystem, network, credential, context and artifact access. |
 | **P6 Resource control** | Atomic reservation at admission, rechecked after approval; idempotent retries; account/provider concurrency; unit budgets; recursion limits; advisory budgets labelled. |
 | **P7 Discovery** | Small stable pointer; `calls.capabilities({query?, cursor?})` with bounded search and explicit truncation; separate catalog and availability revisions; invalidation signal; task-level measurements. |
+
+### Antigravity direct-native activity
+
+The ACP v1 worker accepts `_cowboy/direct_native_activity` with
+`state: "active"` from Antigravity launched with
+`--cowboy-execution-mode=direct-native`. The notification marks the worker's
+background pin count unknown and blocks hibernation after the foreground turn
+ends. Delayed activity still pins the worker. Prompt completion, idle signals,
+and zero counts from other sources leave the pin in place. Stopping and
+reaping the worker retires the pin. Direct-native launch remains refused.
+
+Activity notifications produce no task rows. Stored `direct_native_observed`
+rows offer neither Stop nor output. A settled row without task-specific exit
+evidence reports `ended (exit status unknown)` with freshness `unreported`.
 
 ## 9. Decisions on the v1 open questions
 

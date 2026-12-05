@@ -53,9 +53,6 @@ const KNOWN = new Set([
   "gallery",
   "button",
   "choice",
-  "app",
-  "dom_app",
-  "mcp_app",
 ]);
 const TONES = new Set(["neutral", "info", "success", "warning", "error", "running"]);
 const STEP_STATES = new Set(["pending", "active", "done", "failed", "skipped"]);
@@ -127,69 +124,6 @@ function listItems(value: unknown, path: string, depth: number): number {
       count += listItems(item["children"], `${at}.children`, depth + 1);
   });
   return count;
-}
-
-/** An agent-written app (docs/widget-apps.md §8): bounds only; `props`
- *  stays opaque and every image is a source the Controller verified. */
-function app(node: Record<string, unknown>, path: string, budget: Budget): void {
-    if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
-    line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
-    text(node["fallback"], `${path}.fallback`, 2048);
-    if (
-      typeof node["code"] !== "string" ||
-      JSON.stringify(node["code"]).length > WIDGET_LIMITS.appCodeBytes
-    ) {
-      fail(`${path}.code`, `expected TSX of at most ${WIDGET_LIMITS.appCodeBytes} bytes`);
-    }
-    if (node["props"] !== undefined) {
-      if (
-        !isObject(node["props"]) ||
-        JSON.stringify(node["props"]).length > WIDGET_LIMITS.appPropsBytes
-      ) {
-        fail(
-          `${path}.props`,
-          `expected an object of at most ${WIDGET_LIMITS.appPropsBytes} bytes`,
-        );
-      }
-    }
-    if (node["images"] !== undefined) {
-      if (!isObject(node["images"])) fail(`${path}.images`, "expected an object");
-      const entries = Object.entries(node["images"] as Record<string, unknown>);
-      if (entries.length > WIDGET_LIMITS.appImages) fail(`${path}.images`, "at most 8 images");
-      for (const [key, source] of entries) {
-        if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(`${path}.images.${key}`, "expected an id");
-        if (!isObject(source)) fail(`${path}.images.${key}`, "expected an image source");
-      }
-      budget.images += entries.length;
-    }
-}
-
-// Written only by the Controller (docs/widget-apps-mcp.md §8); an inline
-// fence carrying one is never verified, so it shows its fallback.
-function mcpApp(node: Record<string, unknown>, path: string): void {
-  if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
-  line(node["title"], `${path}.title`, WIDGET_LIMITS.titleChars);
-  text(node["fallback"], `${path}.fallback`, 2048);
-  for (const key of ["binding", "tool"]) {
-    if (typeof node[key] !== "string" || !WIDGET_ID_PATTERN.test(node[key] as string))
-      fail(`${path}.${key}`, "expected a name");
-  }
-  // The signed-contract rule: `ui://` and lowercase path segments, ≤ 256 bytes.
-  const uri = node["uri"];
-  if (
-    typeof uri !== "string" ||
-    uri.length > 256 ||
-    !/^ui:\/\/[a-z0-9._-]+(\/[a-z0-9._-]+)*$/.test(uri) ||
-    uri.slice(5).split("/").some((segment) => segment === "." || segment === "..")
-  ) {
-    fail(`${path}.uri`, "expected a ui:// resource URI");
-  }
-  if (typeof node["sha256"] !== "string" || !/^[0-9a-f]{64}$/.test(node["sha256"]))
-    fail(`${path}.sha256`, "expected a digest");
-  if (typeof node["epoch"] !== "string" || !/^[0-9a-f]{32}$/.test(node["epoch"]))
-    fail(`${path}.epoch`, "expected a policy epoch");
-  text(node["input"], `${path}.input`, 8 * 1024);
-  if (node["result"] !== null) text(node["result"], `${path}.result`, 12 * 1024);
 }
 
 function leaf(node: Record<string, unknown>, type: string, path: string, budget: Budget): void {
@@ -277,13 +211,6 @@ function leaf(node: Record<string, unknown>, type: string, path: string, budget:
       budget.images += images.length;
       return;
     }
-    case "app":
-    case "dom_app":
-      app(node, path, budget);
-      return;
-    case "mcp_app":
-      mcpApp(node, path);
-      return;
     case "button":
       if (typeof node["id"] !== "string") fail(`${path}.id`, "required");
       line(node["label"], `${path}.label`, WIDGET_LIMITS.labelChars);
@@ -343,6 +270,7 @@ function parseNode(value: unknown, path: string, depth: number, budget: Budget):
   if (typeof type !== "string") fail(`${path}.type`, "required");
   if (!KNOWN.has(type)) {
     const unsupported: UnsupportedNode = { type: "unsupported", original: type };
+    if (typeof id === "string") unsupported.id = id;
     if (typeof value["fallback"] === "string") unsupported.fallback = value["fallback"];
     return unsupported;
   }

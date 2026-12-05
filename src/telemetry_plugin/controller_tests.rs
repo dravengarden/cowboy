@@ -275,6 +275,7 @@ async fn deliver(
         control.record_remote(
             connection,
             MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,

@@ -3,6 +3,7 @@
 //! ("Session completion notices").
 
 use super::*;
+use crate::store::agent_api_operations::prompt_evidence::FinalAssistantText;
 
 /// Where one queued prompt stands in its target session. A result is bound
 /// to the prompt's own turn: the first `TurnEnd` after its echoed user
@@ -27,6 +28,13 @@ pub enum PromptProgress {
     Unknown,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct HotTurnSummary {
+    pub stop_reason: String,
+    pub final_text: String,
+    pub tool_calls: u32,
+}
+
 impl PromptProgress {
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -47,7 +55,90 @@ impl PromptProgress {
     }
 }
 
+/// Whether a user-message echo is a block steered into a running turn.
+fn is_steering_echo(entry: &Envelope) -> bool {
+    matches!(
+        &entry.event,
+        Event::Update { update }
+            if update
+                .pointer("/_meta/cowboyDelivery")
+                .and_then(serde_json::Value::as_str)
+                == Some("current_turn")
+    )
+}
+
+/// The receipt for a store write containing the exact peer notice queue row.
+pub struct PeerNoticeQueueWrite {
+    pub row_id: String,
+    pub ack: StoreAckRx,
+}
+
 impl Hub {
+    #[must_use]
+    pub fn is_delegated_executor(&self, session_id: &str) -> bool {
+        self.setting(&format!(
+            "{}{session_id}",
+            settings_keys::DELEGATION_TASK_PREFIX
+        ))
+        .is_some()
+    }
+
+    pub fn broadcast_peer_watches_updated(&self, session_id: &str) {
+        self.fanout(Outbound::PeerWatchesUpdated {
+            session_id: session_id.to_owned(),
+        });
+    }
+
+    /// Publish the current watch projection without persisting it as session state.
+    pub fn set_peer_awaiting(
+        &self,
+        session_id: &str,
+        awaiting: Option<crate::model::SessionAwaiting>,
+    ) {
+        let mut sessions = self.inner.sessions.lock();
+        if let Some(session) = sessions.get_mut(session_id)
+            && session.meta.awaiting != awaiting
+        {
+            session.meta.awaiting = awaiting;
+            self.broadcast_session_locked(&sessions, session_id);
+        }
+    }
+
+    #[must_use]
+    pub fn pending_scheduled_drafts(&self, session_id: &str) -> usize {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)
+            .map_or(0, |session| {
+                session
+                    .drafts
+                    .iter()
+                    .filter(|draft| draft.schedule.is_some())
+                    .count()
+            })
+    }
+
+    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
+    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
+        self.admit_automatic(session_id, text, cmid, source);
+    }
+
+    /// Whether this automatic prompt was newly admitted to the Hub.
+    fn admit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) -> bool {
+        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
+        self.submit_inner(
+            session_id,
+            text,
+            Vec::new(),
+            Some(cmid),
+            false,
+            false,
+            Some(origin.clone()),
+            origin,
+        )
+    }
+
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
     /// in-memory queue, dispatch window and hot transcript; never wakes a worker.
     /// A closing session stays observable: a failed close keeps it.
@@ -68,8 +159,19 @@ impl Hub {
         let Some(echo) = echo else {
             // Dispatched but not echoed: still starting, or the dispatch
             // never reached the worker (a preflight requeue or failure).
-            let dispatched = s.dispatched_cmids.iter().any(|p| p.cmid == cmid);
-            return if dispatched && busy {
+            let dispatched = s.dispatched_cmids.iter().any(|p| p.cmid == cmid)
+                || s.dispatched_origins
+                    .get(cmid)
+                    .is_some_and(|record| !record.undelivered_retired);
+            // With a cut hot prefix, provenance alone cannot tell whether
+            // this prompt already echoed and finished before a later Busy
+            // turn. Only an un-echoed dispatch in this process's current
+            // epoch is conclusive; otherwise let the durable reader decide.
+            let echo_absent = s.reached_start
+                || s.dispatched_cmids
+                    .iter()
+                    .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch && !p.echoed);
+            return if dispatched && busy && echo_absent {
                 PromptProgress::Running
             } else {
                 PromptProgress::Unknown
@@ -84,7 +186,11 @@ impl Hub {
                         echo_seq,
                     };
                 }
+                // A block steered into this running turn (`current_turn`
+                // delivery) belongs to the same turn, as in the durable notice
+                // turn-boundary predicate; only a later prompt starts another.
                 _ if is_user_message_chunk(entry)
+                    && !is_steering_echo(entry)
                     && entry.cmid.as_deref().is_some_and(|other| other != cmid) =>
                 {
                     return PromptProgress::Stopped(Status::Interrupted);
@@ -99,11 +205,149 @@ impl Hub {
         }
     }
 
+    /// Summarize the prompt's own completed turn, but only when its entire
+    /// interval is still in the hot log. Never count a trimmed tool prefix
+    /// as a zero-work turn.
+    #[must_use]
+    pub fn hot_turn_summary(&self, session_id: &str, echo_seq: u64) -> Option<HotTurnSummary> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        if !s.reached_start && s.log.first().is_none_or(|entry| entry.seq > echo_seq) {
+            return None;
+        }
+        let echo = s
+            .log
+            .binary_search_by_key(&echo_seq, |entry| entry.seq)
+            .ok()?;
+        if !is_user_message_chunk(&s.log[echo]) {
+            return None;
+        }
+        let cmid = s.log[echo].cmid.as_deref();
+        let turn = &s.log[echo + 1..];
+        let end = turn
+            .iter()
+            .position(|entry| matches!(entry.event, Event::TurnEnd { .. }))?;
+        if turn[..end].iter().any(|entry| {
+            is_user_message_chunk(entry)
+                && !is_steering_echo(entry)
+                && entry.cmid.is_some()
+                && entry.cmid.as_deref() != cmid
+        }) {
+            return None;
+        }
+        let Event::TurnEnd { stop_reason, .. } = &turn[end].event else {
+            return None;
+        };
+        let updates = turn[..end].iter().filter_map(|entry| match &entry.event {
+            Event::Update { update } => Some(update),
+            _ => None,
+        });
+        let mut tool_ids = HashSet::new();
+        let mut anonymous = 0_u32;
+        for update in updates.clone() {
+            let kind = update["sessionUpdate"].as_str();
+            if matches!(kind, Some("tool_call" | "tool_call_update")) {
+                if let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) {
+                    tool_ids.insert(id);
+                } else if kind == Some("tool_call") {
+                    anonymous = anonymous.saturating_add(1);
+                }
+            }
+        }
+        let mut answer = FinalAssistantText::new(&s.meta.provider, &s.meta.provider_version);
+        for update in updates.rev() {
+            if !answer.push(update) {
+                break;
+            }
+        }
+        Some(HotTurnSummary {
+            stop_reason: stop_reason.clone(),
+            final_text: answer.finish(),
+            tool_calls: anonymous.saturating_add(u32::try_from(tool_ids.len()).unwrap_or(u32::MAX)),
+        })
+    }
+
+    /// Admit an exact queue snapshot under the pending-commit ordering fence.
+    /// Restored dispatch provenance cannot prove that a worker received a prompt.
+    /// The caller holds the per-session pending commit lock through the ack.
+    pub fn queue_durable_peer_notice(
+        &self,
+        sender: &str,
+        owner: Option<&str>,
+        cmid: &str,
+        text: &str,
+    ) -> Option<PeerNoticeQueueWrite> {
+        let mut sessions = self.inner.sessions.lock();
+        let session = sessions.get_mut(sender)?;
+        if session.meta.closing || session.meta.owner_user_id.as_deref() != owner {
+            return None;
+        }
+        let claims = self.inner.notice_claims.lock();
+        if claims.in_flight_pending_commits.contains_key(sender)
+            || session
+                .log
+                .iter()
+                .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+        {
+            return None;
+        }
+
+        let mut queue = Self::durable_queue_snapshot(session);
+        let existing = queue.iter().find(|row| row.cmid.as_deref() == Some(cmid));
+        let added = if existing.is_none() {
+            // An actual dispatch by this process may still be on its way to the
+            // worker. Wait for its result without trusting hydrated provenance.
+            if session.in_flight
+                && session
+                    .dispatched_cmids
+                    .iter()
+                    .any(|entry| entry.epoch == session.in_flight_epoch && entry.cmid == cmid)
+            {
+                return None;
+            }
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("session_notice");
+            Some(QueuedMessage {
+                id: self.next_qid(),
+                text: text.to_owned(),
+                content: Vec::new(),
+                cmid: Some(cmid.to_owned()),
+                schedule: None,
+                origin: Some(origin.clone()),
+                initiator: Some(origin),
+                explicit: None,
+            })
+        } else {
+            None
+        };
+        let row_id = existing.or(added.as_ref())?.id.clone();
+        queue.extend(added.iter().cloned());
+        let ack = self.send_acked_update_pending(
+            sender,
+            queue,
+            session.drafts.clone(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        )?;
+        if let Some(row) = added {
+            session.queue.push(row);
+        }
+        drop(claims);
+        drop(sessions);
+        self.publish_pending_snapshot(sender, &[]);
+        Some(PeerNoticeQueueWrite { row_id, ack })
+    }
+
+    /// Wake the exact durable notice if it is at the head and can run.
+    pub fn drain_peer_notice(&self, sender: &str, row_id: &str) {
+        self.drain_specific_head(sender, row_id, true, None);
+    }
+
     /// Queue the sender's notice that the turn of a prompt it sent ended.
     /// The id makes a repeat a no-op.
-    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) {
+    pub fn submit_peer_notice(&self, session_id: &str, key: &str, text: String) -> bool {
         let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
-        self.submit_automatic(session_id, text, cmid, "session_notice");
+        self.admit_automatic(session_id, text, cmid, "session_notice")
     }
 }
 
@@ -145,6 +389,86 @@ mod tests {
                 usage: None,
             },
         );
+    }
+
+    #[test]
+    fn prompt_progress_observes_restored_unretired_dispatch_without_arming_local_epoch() {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime(vec![
+            crate::core::runtime_reconciliation_tests::restored_busy("peer"),
+        ]);
+        let origin = DeliveryOrigin::peer("planner");
+        hub.hydrate_prompt_dispatches(
+            [("active", false, 2), ("retired", true, 1)]
+                .into_iter()
+                .map(|(cmid, retired, seq)| PromptDispatchRecord {
+                    session_id: "peer".into(),
+                    cmid: cmid.into(),
+                    origin: origin.clone(),
+                    trigger: origin.clone(),
+                    dispatched_at_ms: 100,
+                    undelivered_retired: retired,
+                    dispatch_seq: seq,
+                })
+                .collect(),
+        );
+        assert_eq!(
+            hub.prompt_progress("peer", "active"),
+            PromptProgress::Running
+        );
+        assert_eq!(
+            hub.prompt_progress("peer", "retired"),
+            PromptProgress::Unknown
+        );
+        assert!(
+            hub.inner.sessions.lock()["peer"]
+                .dispatched_cmids
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn prompt_progress_hot_summary_requires_a_complete_turn_and_counts_distinct_tools() {
+        use serde_json::json;
+
+        let hub = hub_with("peer", "codex");
+        echo(&hub, "peer", "op");
+        let seq = hub.last_event_seq("peer").unwrap();
+        assert!(hub.hot_turn_summary("peer", seq).is_none());
+        for update in [
+            json!({"sessionUpdate":"tool_call", "toolCallId":"one"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"one", "status":"completed"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"two"}),
+            json!({"sessionUpdate":"tool_call"}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":""}),
+            json!({"sessionUpdate":"tool_call_update"}),
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"earlier","content":{"text":"not this"}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"or this"}}),
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"last","content":{"text":"final "}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"reply"}}),
+            json!({"sessionUpdate":"notice","title":"advisory"}),
+        ] {
+            hub.push("peer", Event::Update { update });
+        }
+        turn_end(&hub, "peer", "end_turn");
+        echo(&hub, "peer", "next");
+        turn_end(&hub, "peer", "cancelled");
+        let summary = hub.hot_turn_summary("peer", seq).unwrap();
+        assert_eq!(summary.stop_reason, "end_turn");
+        assert_eq!(summary.tool_calls, 4);
+        assert_eq!(summary.final_text, "final reply");
+        assert_eq!(
+            summary.final_text,
+            hub.managed_turn("peer", seq).unwrap().final_text
+        );
+        let mut sessions = hub.inner.sessions.lock();
+        let session = sessions.get_mut("peer").unwrap();
+        session.log.retain(|entry| entry.seq > seq);
+        session.reached_start = false;
+        drop(sessions);
+        assert!(hub.hot_turn_summary("peer", seq).is_none());
     }
 
     #[tokio::test]
@@ -203,6 +527,39 @@ mod tests {
     }
 
     #[test]
+    fn a_block_steered_into_the_turn_does_not_end_it() {
+        let hub = hub_with("peer", "codex");
+        hub.set_status("peer", Status::Busy, None);
+        echo(&hub, "peer", "op-a");
+        hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "also check the tests"},
+                    "_meta": {"cowboyDelivery": "current_turn"}
+                }),
+            },
+            Some("op-steer".to_owned()),
+        );
+        assert_eq!(hub.prompt_progress("peer", "op-a"), PromptProgress::Running);
+        turn_end(&hub, "peer", "end_turn");
+        hub.set_status("peer", Status::Running, None);
+        assert!(matches!(
+            hub.prompt_progress("peer", "op-a"),
+            PromptProgress::Finished { .. }
+        ));
+        // A later prompt (not steered) still marks an unfinished turn interrupted.
+        hub.set_status("peer", Status::Busy, None);
+        echo(&hub, "peer", "op-b");
+        echo(&hub, "peer", "op-c");
+        assert_eq!(
+            hub.prompt_progress("peer", "op-b"),
+            PromptProgress::Stopped(Status::Interrupted)
+        );
+    }
+
+    #[test]
     fn a_withdrawn_prompt_is_unknown() {
         let hub = hub_with("peer", "codex");
         hub.set_status("peer", Status::Busy, None);
@@ -218,12 +575,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn durable_peer_notice_acks_its_queue_row_even_after_a_bare_dispatch_record() {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+
+        let (sink, mut writes) =
+            StoreSink::channel(64, std::sync::Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink));
+        hub.create_local_session(
+            "sender".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "Sender".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        hub.set_status("sender", Status::Running, None);
+        let (dispatch, mut dispatched) = tokio::sync::mpsc::channel(4);
+        hub.set_dispatch_tx(dispatch);
+        let cmid = "session-notice:executor:brief";
+        let origin = DeliveryOrigin::cowboy("session_notice");
+        hub.hydrate_prompt_dispatches(vec![PromptDispatchRecord {
+            session_id: "sender".into(),
+            cmid: cmid.into(),
+            origin: origin.clone(),
+            trigger: origin,
+            dispatched_at_ms: 100,
+            undelivered_retired: false,
+            dispatch_seq: 1,
+        }]);
+
+        let _lock = hub.pending_commit_lock("sender").await;
+        hub.inner
+            .notice_claims
+            .lock()
+            .in_flight_pending_commits
+            .insert(
+                "sender".into(),
+                super::super::hub_managed_calls::DeferredPendingFlush::default(),
+            );
+        assert!(
+            hub.queue_durable_peer_notice("sender", None, cmid, "done")
+                .is_none()
+        );
+        assert!(
+            hub.queue_and_drafts("sender", |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        hub.inner
+            .notice_claims
+            .lock()
+            .in_flight_pending_commits
+            .remove("sender");
+
+        for accepted in [false, true] {
+            let mut write = hub
+                .queue_durable_peer_notice("sender", None, cmid, "done")
+                .unwrap();
+            assert!(dispatched.try_recv().is_err());
+            assert!(matches!(
+                write.ack.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            let (queue, ack_id) = loop {
+                let message = writes.recv().await.unwrap();
+                if let StoreWrite::UpdatePending {
+                    queue,
+                    ack_id: Some(ack_id),
+                    ..
+                } = message
+                {
+                    break (queue, ack_id);
+                }
+            };
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0].cmid.as_deref(), Some(cmid));
+            assert_eq!(queue[0].id, write.row_id);
+            hub.store_ack_sink().complete(ack_id, Ok(accepted));
+            assert_eq!(write.ack.await.unwrap().unwrap(), accepted);
+        }
+        assert_eq!(hub.queue_and_drafts("sender", |_| true).unwrap().0.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_peer_notice_queues_once_for_every_provider() {
         for provider in ["codex", "antigravity"] {
             let hub = hub_with("sender", provider);
             hub.set_status("sender", Status::Busy, None);
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
-            hub.submit_peer_notice("sender", "peer:op-1", "done".into());
+            assert!(hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("sender", "peer:op-1", "done".into()));
+            assert!(!hub.submit_peer_notice("missing", "peer:op-1", "done".into()));
             let (queue, drafts) = hub.queue_and_drafts("sender", |_| true).unwrap();
             assert_eq!(queue.len(), 1, "{provider}");
             assert!(drafts.is_empty(), "{provider}");

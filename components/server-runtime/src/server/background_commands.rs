@@ -530,7 +530,45 @@ pub async fn read_command(
             message: "durable store unavailable".into(),
         });
     };
-    let Some(mut rec) = store
+    let wait_ms = if withdraw_notice {
+        wait_ms.min(MAX_READ_WAIT_MS)
+    } else {
+        0
+    };
+    let (mut view, terminal) = fetch_command_output(
+        store,
+        &state.machine_control,
+        session_id,
+        command_id,
+        offset,
+        max_bytes,
+        wait_ms,
+    )
+    .await?;
+    if withdraw_notice {
+        if let Some(report) = terminal
+            && let Some(settled) =
+                handle_terminal_report(state, &view.record.target_machine_id, *report, false).await
+        {
+            view.record = settled;
+        }
+        if view.record.state.is_terminal() {
+            withdraw_notice_for_result_read(state, session_id, command_id).await;
+        }
+    }
+    Ok(view)
+}
+
+async fn fetch_command_output(
+    store: &crate::store::Store,
+    machine_control: &crate::machine_control::MachineControl,
+    session_id: &str,
+    command_id: &str,
+    offset: u64,
+    max_bytes: usize,
+    wait_ms: u64,
+) -> Result<(ReadResult, Option<Box<TerminalReport>>), CommandError> {
+    let Some(rec) = store
         .background_command(session_id, command_id)
         .await
         .map_err(|e| CommandError::Internal(format!("{e:#}")))?
@@ -542,43 +580,33 @@ pub async fn read_command(
     };
 
     let clamped_bytes = max_bytes.clamp(1, MAX_READ_BYTES);
-    let clamped_wait = if withdraw_notice {
-        wait_ms.min(MAX_READ_WAIT_MS)
-    } else {
-        0
-    };
-    let rpc_timeout = Duration::from_millis(clamped_wait + 10_000);
-    let rpc = state
-        .machine_control
+    let rpc_timeout = Duration::from_millis(wait_ms + 10_000);
+    let rpc = machine_control
         .background_command(
             &rec.target_machine_id,
             Command::Read {
                 command_id: command_id.to_owned(),
                 offset,
                 max_bytes: clamped_bytes,
-                wait_ms: clamped_wait,
+                wait_ms,
             },
             rpc_timeout,
         )
         .await;
 
-    let (output, next_offset, total_bytes, truncated, output_evicted) = match rpc {
+    let (output, next_offset, total_bytes, truncated, output_evicted, terminal) = match rpc {
         Ok(Response::Read {
             output,
-            offset: next_offset,
+            next_offset,
+            offset: base_offset,
             total_bytes,
             truncated,
             terminal,
             ..
         }) => {
-            if let Some(report) = terminal
-                && withdraw_notice
-                && let Some(settled) =
-                    handle_terminal_report(state, &rec.target_machine_id, *report, false).await
-            {
-                rec = settled;
-            }
-            (output, next_offset, total_bytes, truncated, false)
+            let next_offset =
+                next_offset.unwrap_or_else(|| base_offset.saturating_add(output.len() as u64));
+            (output, next_offset, total_bytes, truncated, false, terminal)
         }
         _ if rec.state.is_terminal() => {
             let preview = rec.output_preview.clone().unwrap_or_default();
@@ -592,7 +620,7 @@ pub async fn read_command(
             let slice = sanitize_store_text(&preview[slice_start..], clamped_bytes);
             let next = u64::try_from(slice_start + slice.len()).unwrap_or(u64::MAX);
             let total = u64::try_from(rec.output_total_bytes.max(0)).unwrap_or(0);
-            (slice, next, total, rec.output_truncated, true)
+            (slice, next, total, rec.output_truncated, true, None)
         }
         Ok(Response::Refused { code, message }) => {
             return Err(CommandError::Refused { code, message });
@@ -610,18 +638,17 @@ pub async fn read_command(
         }
     };
 
-    if withdraw_notice && rec.state.is_terminal() {
-        withdraw_notice_for_result_read(state, session_id, command_id).await;
-    }
-
-    Ok(ReadResult {
-        record: rec,
-        output,
-        next_offset,
-        total_bytes,
-        truncated,
-        output_evicted,
-    })
+    Ok((
+        ReadResult {
+            record: rec,
+            output,
+            next_offset,
+            total_bytes,
+            truncated,
+            output_evicted,
+        },
+        terminal,
+    ))
 }
 
 /// Handle an unsolicited `MachineEvent::BackgroundCommandTerminal` or a
@@ -830,3 +857,6 @@ pub fn delete_local_session_async(state: &Arc<AppState>, session_id: &str) -> Re
     });
     Ok(())
 }
+
+#[cfg(test)]
+mod passive_read_tests;

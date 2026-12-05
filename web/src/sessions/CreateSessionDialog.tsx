@@ -38,7 +38,7 @@ import { Kbd, useConfirmEnter } from "../Kbd";
 import { useKeyboardOpen } from "../keyboardInset";
 import { MobileDecisionActions } from "../MobileDecisionActions";
 import { useNavbarAtBottom } from "../navbarSettings";
-import { resolveCreateSessionPreset } from "../newSessionPreset";
+import { installationPresetsForAccount, resolveCreateSessionPreset } from "../newSessionPreset";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { SessionMeta } from "../protocol";
 import { useProviderCatalog } from "../providerCatalog";
@@ -156,8 +156,9 @@ export function CreateDialog({
         active_work_items: [],
     } : undefined;
     const selectedProviderEntry = placement.installation?.entry;
-    const presetState = resolveCreateSessionPreset(provider, selectedProviderEntry?.manifest.configuration.presets ?? [], directoryDefaults.values, placement.installationChosen, presetOverride);
     const selectedInstalledProvider = placement.installation?.installed;
+    const availablePresets = installationPresetsForAccount(provider, placement.installation, subscription.data, subscription.value);
+    const presetState = resolveCreateSessionPreset(provider, availablePresets, directoryDefaults.values, placement.installationChosen, presetOverride);
     const { inherited: inheritedPreset, override: effectivePresetOverride, selected: selectedPreset, available: presetAvailable } = presetState;
     const providerAvailable = (candidate: string): boolean => Boolean(candidate && placement.ready && candidate === provider);
     const selectedWorkItem = selectedWorkspace?.active_work_items.find((item) => item.id === workItemId);
@@ -637,7 +638,7 @@ export function CreateDialog({
                                         : "No ready AI installation can use this project. Check Machines in Settings."}
                                 />
                                 <SessionSubscription state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
-                                <SessionPresetPicker provider={provider} presets={selectedProviderEntry?.manifest.configuration.presets ?? []} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
+                                <SessionPresetPicker provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
                                 <SessionContextPicker value={contextSources} onChange={setContextSources} disabled={creating} />
                                 <Typography variant="caption" color="text.secondary">
                                     Git projects open in a session worktree. Other directories are shared in place.

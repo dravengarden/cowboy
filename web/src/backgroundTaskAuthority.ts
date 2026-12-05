@@ -396,12 +396,14 @@ export function authoritativeSubagent(
     };
     reconciledBy = entry.reconciledBy;
   }
-  if (!subagent.reporting && isWorking(chosen) && chosen.incarnation === subagent.incarnation) {
+  const durable = chosen.incarnation === "durable-subagent-v1";
+  if (!durable && !subagent.reporting && isWorking(chosen) && chosen.incarnation === subagent.incarnation) {
     // The timeline saw this worker stop; an older reconciled copy of its
     // snapshot does not bring it back.
     chosen = orphanedSubagent(chosen);
   }
   if (
+    !durable &&
     authority.incarnation !== null &&
     chosen.incarnation !== null &&
     chosen.incarnation !== authority.incarnation &&

@@ -47,6 +47,11 @@ pub(super) fn overflow_refusal(command: &CoreCommand) -> Option<(String, String)
             command_id,
             ..
         }
+        | CoreCommand::CancelAcpTerminal {
+            session_id,
+            command_id,
+            ..
+        }
         | CoreCommand::Permission {
             session_id,
             command_id,

@@ -6,11 +6,29 @@
 //! Decide the scope with docs/configuration.md: a setting lives with the
 //! process that enforces it. Keep the fields of one section adjacent.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
-use super::{Field, Key, Kind, Reload, Scope, Value};
+use super::{Field, Key, Kind, PatternSyntax, Patterns, Reload, Scope, Value};
 
 // ---- Service (Controller) -------------------------------------------------
+
+pub const TELEMETRY_FRONTEND_PERFORMANCE_PILOT: Key<bool> =
+    Key::new(Scope::Service, "telemetry.frontend_performance_pilot");
+pub const TELEMETRY_FRONTEND_PERFORMANCE_SCOPE: Key<String> =
+    Key::new(Scope::Service, "telemetry.frontend_performance_scope");
+
+/// The status and intake paths read the same live policy. Keep the population
+/// closed so a new engine or surface requires its own device acceptance.
+pub fn frontend_performance_scope(config: &super::Handle) -> &'static str {
+    let config = config.current();
+    if config.get(&TELEMETRY_FRONTEND_PERFORMANCE_PILOT)
+        && config.get(&TELEMETRY_FRONTEND_PERFORMANCE_SCOPE) == "desktop-blink"
+    {
+        "desktop-blink"
+    } else {
+        "off"
+    }
+}
 
 pub const ACCOUNT_REVOCATION_RETRY_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "accounts.revocation_retry_interval");
@@ -64,6 +82,89 @@ pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
     Key::new(Scope::Service, "sessions.memory_reclaim_min_idle");
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
+pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
+    Key::new(Scope::Service, "projects.picker_hidden");
+
+pub const CAPABILITIES_COMMANDS: Key<Patterns> = Key::new(Scope::Service, "capabilities.commands");
+pub const CAPABILITIES_SUBAGENTS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.subagents");
+pub const CAPABILITIES_SWARM: Key<Patterns> = Key::new(Scope::Service, "capabilities.swarm");
+pub const CAPABILITIES_WORKFLOWS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.workflows");
+pub const CAPABILITIES_CODE_READS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.code_reads");
+pub const CAPABILITIES_CODE_EXTRAS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.code_extras");
+pub const CAPABILITIES_POST_EDIT_OBSERVE: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.post_edit_observe");
+pub const CAPABILITIES_POST_EDIT_INJECT: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.post_edit_inject");
+
+const ANTIGRAVITY_REMOTE: &[Cow<'static, str>] = &[Cow::Borrowed("antigravity:remote")];
+const EVERY_SESSION: &[Cow<'static, str>] = &[Cow::Borrowed("*:*")];
+
+const fn capability_field(key: &Key<Patterns>, default: Patterns, doc: &'static str) -> Field {
+    Field {
+        key: key.path,
+        kind: Kind::Patterns {
+            max_items: 32,
+            syntax: PatternSyntax::CapabilitySelector,
+        },
+        default: Value::Patterns(default),
+        reload: Reload::Live,
+        doc,
+    }
+}
+
+pub const AUTOMATIONS_ENABLED: Key<bool> = Key::new(Scope::Service, "automations.enabled");
+pub const AUTOMATIONS_MIN_INTERVAL: Key<Duration> =
+    Key::new(Scope::Service, "automations.min_interval");
+pub const AUTOMATIONS_MANUAL_RUN_MIN_INTERVAL: Key<Duration> =
+    Key::new(Scope::Service, "automations.manual_run_min_interval");
+pub const AUTOMATIONS_MAX_PER_OWNER: Key<i64> =
+    Key::new(Scope::Service, "automations.max_automations_per_owner");
+pub const AUTOMATIONS_MAX_CONCURRENT_RUNS: Key<i64> =
+    Key::new(Scope::Service, "automations.max_concurrent_runs");
+pub const AUTOMATIONS_MAX_CONCURRENT_PER_ACCOUNT: Key<i64> =
+    Key::new(Scope::Service, "automations.max_concurrent_per_account");
+pub const AUTOMATIONS_DEFAULT_TIMEOUT: Key<Duration> =
+    Key::new(Scope::Service, "automations.default_timeout");
+pub const AUTOMATIONS_MAX_TIMEOUT: Key<Duration> =
+    Key::new(Scope::Service, "automations.max_timeout");
+pub const AUTOMATIONS_MAX_CONSECUTIVE_FAILURES: Key<i64> =
+    Key::new(Scope::Service, "automations.max_consecutive_failures");
+pub const AUTOMATIONS_RUN_LEDGER_RETENTION: Key<Duration> =
+    Key::new(Scope::Service, "automations.run_ledger_retention");
+pub const AUTOMATIONS_MAX_PENDING_REVISIONS: Key<i64> = Key::new(
+    Scope::Service,
+    "automations.max_pending_revisions_per_automation",
+);
+pub const AUTOMATIONS_MAX_RETAINED_REVISIONS: Key<i64> = Key::new(
+    Scope::Service,
+    "automations.max_retained_revisions_per_automation",
+);
+pub const AUTOMATIONS_MAX_REVISION_STORAGE_BYTES: Key<u64> = Key::new(
+    Scope::Service,
+    "automations.max_revision_storage_bytes_per_owner",
+);
+pub const AUTOMATIONS_MAX_ARTIFACT_STORAGE_BYTES: Key<u64> = Key::new(
+    Scope::Service,
+    "automations.max_artifact_storage_bytes_per_owner",
+);
+
+pub const EXPERIMENTS_ENABLED: Key<bool> = Key::new(Scope::Service, "experiments.enabled");
+pub const EXPERIMENTS_MAX_ACTIVE: Key<i64> =
+    Key::new(Scope::Service, "experiments.max_active_experiments");
+pub const EXPERIMENTS_AI_CONTROL_POLICY: Key<String> =
+    Key::new(Scope::Service, "experiments.ai_control_policy");
+pub const EXPERIMENTS_FACTS_RETENTION_DAYS: Key<i64> =
+    Key::new(Scope::Service, "experiments.facts_retention_days");
+pub const EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM: Key<i64> =
+    Key::new(Scope::Service, "experiments.hard_min_sessions_per_arm");
+pub const EXPERIMENTS_HARD_MIN_DAYS: Key<i64> =
+    Key::new(Scope::Service, "experiments.hard_min_days");
+pub const EXPERIMENTS_HARD_SRM_ALPHA: Key<String> =
+    Key::new(Scope::Service, "experiments.hard_srm_alpha");
 
 pub static SERVICE_FIELDS: &[Field] = &[
     Field {
@@ -72,6 +173,72 @@ pub static SERVICE_FIELDS: &[Field] = &[
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "The Machine that hosts the memory backend. Sessions on every other Machine\nreach it over their Machine connection, with no network path or credential\nof their own. Empty: those sessions run without memory.",
+    },
+    Field {
+        key: "projects.picker_hidden",
+        kind: Kind::Patterns {
+            max_items: 64,
+            syntax: PatternSyntax::ProjectId,
+        },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Keep matching project IDs out of default project picker lists. Use exact IDs\nor prefixes ending in a single *, for example [\"od-*\"]. Matching is case-sensitive.\nSearch and the picker toggle reveal hidden projects. Sessions and admission are unaffected.",
+    },
+    capability_field(
+        &CAPABILITIES_COMMANDS,
+        Cow::Borrowed(ANTIGRAVITY_REMOTE),
+        "Sessions that can start Cowboy background commands.",
+    ),
+    capability_field(
+        &CAPABILITIES_SUBAGENTS,
+        Cow::Borrowed(ANTIGRAVITY_REMOTE),
+        "Sessions that can define, start or send to Cowboy subagents.",
+    ),
+    capability_field(
+        &CAPABILITIES_SWARM,
+        Cow::Borrowed(&[]),
+        "Sessions that can create Swarms or add Swarm workers.",
+    ),
+    capability_field(
+        &CAPABILITIES_WORKFLOWS,
+        Cow::Borrowed(&[]),
+        "Sessions that can start Workflows.",
+    ),
+    capability_field(
+        &CAPABILITIES_CODE_READS,
+        Cow::Borrowed(EVERY_SESSION),
+        "Sessions that can request Cowboy diagnostics, hover and code summaries.",
+    ),
+    capability_field(
+        &CAPABILITIES_CODE_EXTRAS,
+        Cow::Borrowed(&[]),
+        "Sessions that can request Cowboy code search, outlines, symbols and checks.",
+    ),
+    capability_field(
+        &CAPABILITIES_POST_EDIT_OBSERVE,
+        Cow::Borrowed(EVERY_SESSION),
+        "Sessions that measure post-edit diagnostics in shadow mode.",
+    ),
+    capability_field(
+        &CAPABILITIES_POST_EDIT_INJECT,
+        Cow::Borrowed(&[]),
+        "Sessions that receive Cowboy post-edit diagnostics. Implies observation.",
+    ),
+    Field {
+        key: "telemetry.frontend_performance_pilot",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Allow the opted-in browser frontend performance pilot.
+The Controller stores these histograms locally and never exports them.",
+    },
+    Field {
+        key: "telemetry.frontend_performance_scope",
+        kind: Kind::Choice(&["off", "desktop-blink"]),
+        default: Value::Choice("off"),
+        reload: Reload::Live,
+        doc: "Population allowed to collect and send local frontend performance data.
+Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.",
     },
     Field {
         key: "usage.provider_window",
@@ -133,7 +300,10 @@ pub static SERVICE_FIELDS: &[Field] = &[
     },
     Field {
         key: "accounts.antigravity_orchestrator_grants",
-        kind: Kind::Patterns { max_items: 64 },
+        kind: Kind::Patterns {
+            max_items: 64,
+            syntax: PatternSyntax::Glob,
+        },
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity\nOrchestrator models on Provider releases >= 0.2.54. Without a matching grant\nfor the pinned release's bundled agy build, Orchestrator fails closed.",
@@ -308,6 +478,174 @@ pub static SERVICE_FIELDS: &[Field] = &[
         reload: Reload::Live,
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
     },
+    Field {
+        key: "automations.enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Enable scheduled and manual Cowboy Automations dispatch (docs/automations.md).\nDisabling pauses scheduled dispatch immediately while keeping history, pending\napprovals, and active runs intact for clean settlement.",
+    },
+    Field {
+        key: "automations.min_interval",
+        kind: Kind::Duration {
+            min: Duration::from_mins(1),
+            max: Duration::from_hours(24),
+        },
+        default: Value::Duration(Duration::from_mins(5)),
+        reload: Reload::Live,
+        doc: "Minimum interval allowed between consecutive scheduled runs of one Automation.",
+    },
+    Field {
+        key: "automations.manual_run_min_interval",
+        kind: Kind::Duration {
+            min: Duration::from_secs(5),
+            max: Duration::from_hours(24),
+        },
+        default: Value::Duration(Duration::from_mins(1)),
+        reload: Reload::Live,
+        doc: "Minimum interval between manual `run_now` triggers for the same Automation.",
+    },
+    Field {
+        key: "automations.max_automations_per_owner",
+        kind: Kind::Integer { min: 1, max: 512 },
+        default: Value::Integer(64),
+        reload: Reload::Live,
+        doc: "Maximum non-archived Automations owned by one Cowboy user.",
+    },
+    Field {
+        key: "automations.max_concurrent_runs",
+        kind: Kind::Integer { min: 1, max: 64 },
+        default: Value::Integer(4),
+        reload: Reload::Live,
+        doc: "Maximum concurrent active Automation runs across the entire Controller.",
+    },
+    Field {
+        key: "automations.max_concurrent_per_account",
+        kind: Kind::Integer { min: 1, max: 16 },
+        default: Value::Integer(2),
+        reload: Reload::Live,
+        doc: "Maximum concurrent active Automation runs billed to one Provider account.",
+    },
+    Field {
+        key: "automations.default_timeout",
+        kind: Kind::Duration {
+            min: Duration::from_mins(1),
+            max: Duration::from_hours(1),
+        },
+        default: Value::Duration(Duration::from_mins(15)),
+        reload: Reload::Live,
+        doc: "Default run timeout when an Automation omits `budget.timeout`.\nClamped at runtime to `automations.max_timeout`.",
+    },
+    Field {
+        key: "automations.max_timeout",
+        kind: Kind::Duration {
+            min: Duration::from_mins(1),
+            max: Duration::from_hours(4),
+        },
+        default: Value::Duration(Duration::from_hours(1)),
+        reload: Reload::Live,
+        doc: "Upper bound on per-run timeout declared in `automation.jsonc`.",
+    },
+    Field {
+        key: "automations.max_consecutive_failures",
+        kind: Kind::Integer { min: 1, max: 50 },
+        default: Value::Integer(5),
+        reload: Reload::Live,
+        doc: "Consecutive terminal failures before an Automation opens its circuit breaker\nand requires human browser Resume.",
+    },
+    Field {
+        key: "automations.run_ledger_retention",
+        kind: Kind::Duration {
+            min: Duration::from_hours(7 * 24),
+            max: Duration::from_hours(365 * 24),
+        },
+        default: Value::Duration(Duration::from_hours(90 * 24)),
+        reload: Reload::Live,
+        doc: "How long terminal Automation run ledger records are retained before GC.",
+    },
+    Field {
+        key: "automations.max_pending_revisions_per_automation",
+        kind: Kind::Integer { min: 1, max: 32 },
+        default: Value::Integer(5),
+        reload: Reload::Live,
+        doc: "Maximum unapproved pending revisions retained per Automation before older\npending revisions are rejected or superseded.",
+    },
+    Field {
+        key: "automations.max_retained_revisions_per_automation",
+        kind: Kind::Integer { min: 1, max: 128 },
+        default: Value::Integer(20),
+        reload: Reload::Live,
+        doc: "Maximum historical revisions retained per Automation (never pruning active,\npending, or recovery-pinned revisions).",
+    },
+    Field {
+        key: "automations.max_revision_storage_bytes_per_owner",
+        kind: Kind::Bytes {
+            min: 1 << 20,
+            max: 1 << 30,
+        },
+        default: Value::Bytes(32 << 20),
+        reload: Reload::Live,
+        doc: "Maximum total stored revision bundle bytes across all Automations for one owner.",
+    },
+    Field {
+        key: "automations.max_artifact_storage_bytes_per_owner",
+        kind: Kind::Bytes {
+            min: 16 << 20,
+            max: 16 << 30,
+        },
+        default: Value::Bytes(256 << 20),
+        reload: Reload::Live,
+        doc: "Maximum total Automation run artifact bytes stored for one owner.",
+    },
+    Field {
+        key: "experiments.enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Enable session-open A/B experiment enrollment on the Controller.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.max_active_experiments",
+        kind: Kind::Integer { min: 0, max: 32 },
+        default: Value::Integer(8),
+        reload: Reload::Live,
+        doc: "Maximum concurrent running experiments allowed across all layers for one owner.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.ai_control_policy",
+        kind: Kind::Choice(&["read_only", "draft_and_pause"]),
+        default: Value::Choice("draft_and_pause"),
+        reload: Reload::Live,
+        doc: "AI control-plane authority over experiments: read_only permits reads only;\ndraft_and_pause also allows creating/updating drafts, proposing transitions,\ncreating debug sessions, and pausing active experiments. Live activations\nalways require explicit human operator approval.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.facts_retention_days",
+        kind: Kind::Integer { min: 1, max: 365 },
+        default: Value::Integer(90),
+        reload: Reload::Live,
+        doc: "Retention window in days for raw deduplicated experiment_mcp_call_facts rows.\nImmutable aggregate decision snapshots are retained independently.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_min_sessions_per_arm",
+        kind: Kind::Integer { min: 10, max: 1000 },
+        default: Value::Integer(20),
+        reload: Reload::Live,
+        doc: "Hard lower bound on randomized sessions per arm before decision_rule_insitu_v1\ncan emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_min_days",
+        kind: Kind::Integer { min: 1, max: 90 },
+        default: Value::Integer(3),
+        reload: Reload::Live,
+        doc: "Hard lower bound on experiment horizon days before decision_rule_insitu_v1\ncan emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "experiments.hard_srm_alpha",
+        kind: Kind::Choice(&["0.0001", "0.0005", "0.001", "0.005", "0.01"]),
+        default: Value::Choice("0.001"),
+        reload: Reload::Live,
+        doc: "Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
 ];
 
 // ---- Device (Machine) -----------------------------------------------------
@@ -364,6 +702,21 @@ pub const DEVICE_FILE_BUFFERS_TARGET_TEMP_MAX_AGE: Key<Duration> =
 pub const DEVICE_EXECUTION_USER_MCP: Key<bool> = Key::new(Scope::Device, "execution.user_mcp");
 pub const DEVICE_EXECUTION_USER_MCP_ALLOWLIST: Key<Vec<String>> =
     Key::new(Scope::Device, "execution.user_mcp_allowlist");
+pub const DEVICE_AUTOMATIONS_ENABLED: Key<bool> = Key::new(Scope::Device, "automations.enabled");
+pub const DEVICE_AUTOMATIONS_MAX_CONCURRENT_RUNS: Key<i64> =
+    Key::new(Scope::Device, "automations.max_concurrent_runs");
+pub const DEVICE_AUTOMATIONS_MEMORY_RESERVE: Key<u64> =
+    Key::new(Scope::Device, "automations.memory_reserve");
+pub const DEVICE_AUTOMATIONS_PREFLIGHT_MEMORY_MAX: Key<u64> =
+    Key::new(Scope::Device, "automations.preflight_memory_max");
+pub const DEVICE_AUTOMATIONS_PREFLIGHT_CPU_QUOTA: Key<i64> =
+    Key::new(Scope::Device, "automations.preflight_cpu_quota_percent");
+pub const DEVICE_AUTOMATIONS_PREFLIGHT_TASKS_MAX: Key<i64> =
+    Key::new(Scope::Device, "automations.preflight_tasks_max");
+pub const DEVICE_AUTOMATIONS_MAX_STORAGE_BYTES: Key<u64> =
+    Key::new(Scope::Device, "automations.max_storage_bytes");
+pub const DEVICE_AUTOMATIONS_MAX_STORAGE_INODES: Key<i64> =
+    Key::new(Scope::Device, "automations.max_storage_inodes");
 
 /// Secrets, binary media and live databases never get a local buffer copy.
 const FILE_BUFFERS_EXCLUDED: &[std::borrow::Cow<'static, str>] = &[
@@ -496,7 +849,10 @@ pub static DEVICE_FIELDS: &[Field] = &[
     },
     Field {
         key: "file_buffers.excluded",
-        kind: Kind::Patterns { max_items: 256 },
+        kind: Kind::Patterns {
+            max_items: 256,
+            syntax: PatternSyntax::Glob,
+        },
         default: Value::Patterns(std::borrow::Cow::Borrowed(FILE_BUFFERS_EXCLUDED)),
         reload: Reload::Live,
         doc: "Files matching any glob are read and written whole and never copied to\nthis Device. A pattern without `/` matches the file name; one with `/`\nmatches the absolute target path, where `**` spans directories. Matching\nignores ASCII case. Replacing the list drops the defaults.",
@@ -688,6 +1044,74 @@ pub static DEVICE_FIELDS: &[Field] = &[
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
         doc: "Optional allowlist of ~/.claude.json MCP server names permitted on this\nDevice. Empty allows all valid stdio servers; non-empty restricts discovery,\nstart, and running user MCP servers to the listed names. Host-owner\ndevice.toml only (no AI Cowboy MCP write action).",
+    },
+    Field {
+        key: "automations.enabled",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Allow Cowboy Automations to run on this Device (docs/automations.md).\nDisabling refuses new Automation admission while allowing active runs to settle.",
+    },
+    Field {
+        key: "automations.max_concurrent_runs",
+        kind: Kind::Integer { min: 0, max: 32 },
+        default: Value::Integer(2),
+        reload: Reload::Live,
+        doc: "Maximum concurrent Automation runs admitted on this Device. Zero refuses\nnew Automation runs.",
+    },
+    Field {
+        key: "automations.memory_reserve",
+        kind: Kind::Bytes {
+            min: 256 << 20,
+            max: 32 << 30,
+        },
+        default: Value::Bytes(2 << 30),
+        reload: Reload::Live,
+        doc: "Minimum Device memory headroom reserved beside interactive workers before\nadmitting an Automation run.",
+    },
+    Field {
+        key: "automations.preflight_memory_max",
+        kind: Kind::Bytes {
+            min: 256 << 20,
+            max: 16 << 30,
+        },
+        default: Value::Bytes(2 << 30),
+        reload: Reload::Live,
+        doc: "Upper bound MemoryMax for one Automation preflight unit.",
+    },
+    Field {
+        key: "automations.preflight_cpu_quota_percent",
+        kind: Kind::Integer { min: 10, max: 400 },
+        default: Value::Integer(100),
+        reload: Reload::Live,
+        doc: "CPUQuota for one Automation preflight unit in percent of one CPU.",
+    },
+    Field {
+        key: "automations.preflight_tasks_max",
+        kind: Kind::Integer { min: 32, max: 4096 },
+        default: Value::Integer(512),
+        reload: Reload::Live,
+        doc: "TasksMax for one Automation preflight unit.",
+    },
+    Field {
+        key: "automations.max_storage_bytes",
+        kind: Kind::Bytes {
+            min: 64 << 20,
+            max: 64 << 30,
+        },
+        default: Value::Bytes(4 << 30),
+        reload: Reload::Live,
+        doc: "Device-wide byte cap across Automation staged revisions and versioned state.",
+    },
+    Field {
+        key: "automations.max_storage_inodes",
+        kind: Kind::Integer {
+            min: 1_000,
+            max: 10_000_000,
+        },
+        default: Value::Integer(100_000),
+        reload: Reload::Live,
+        doc: "Device-wide inode cap across Automation staged revisions and versioned state.",
     },
 ];
 

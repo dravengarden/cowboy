@@ -1654,3 +1654,53 @@ test("RunCommand persists cwd for foreground root session only, isolates subagen
     `throttled chatty stream should take <= 10 process/read calls, got ${afterReads - beforeReads}`,
   );
 });
+
+test("unconfirmed child stop joins single active cleanup without overlapping terminates or duplicate uncertainty reports", async () => {
+  let terminateCalls = 0;
+  let uncertainCalls = 0;
+  let reentrantCleanup;
+  const connection = {
+    call: async (method) => {
+      if (method === "process/stop") {
+        terminateCalls += 1;
+        return { stopped: false };
+      }
+      if (method === "cowboy/uncertainEffect") {
+        uncertainCalls += 1;
+        return { recorded: true };
+      }
+      return {};
+    },
+    onNotification: () => {},
+  };
+  let facade;
+  facade = new Facade(connection, {
+    root: "/work",
+    now: () => Date.now(),
+    stopConfirmMs: 20,
+    onLost: (sessionId) => {
+      // Simulate subagents.halt() -> cancelChild() re-entering endTurn on the same child.
+      if (sessionId === "child-1" && reentrantCleanup === undefined) {
+        reentrantCleanup = facade.endTurn("child-1", { cancelled: true });
+      }
+    },
+    onUncertain: () => {},
+  });
+  facade.beginTurn("parent-1");
+  facade.link("child-1", "parent-1");
+  facade.beginTurn("child-1");
+  const childSession = facade.session("child-1");
+  childSession.commands.set("proc-1", { processId: "proc-1", running: true, cleaning: 0 });
+  facade.terminate = async () => {
+    terminateCalls += 1;
+    return false;
+  };
+  const first = await facade.endTurn("child-1");
+  assert.equal(first.ok, false);
+  assert.equal(first.unresolved, "process/terminate");
+  assert.ok(reentrantCleanup, "onLost callback should have re-entered endTurn");
+  const second = await reentrantCleanup;
+  assert.deepEqual(second, first);
+  assert.equal(terminateCalls, 1, "re-entrant endTurn must join active cleanup, not re-terminate");
+  assert.equal(uncertainCalls, 1, "unresolved effect must be reported at most once per attempt");
+});

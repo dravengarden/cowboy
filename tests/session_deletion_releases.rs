@@ -207,6 +207,7 @@ async fn peer(
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         },
     )
     .await

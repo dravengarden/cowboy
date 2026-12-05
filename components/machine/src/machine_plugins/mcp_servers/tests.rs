@@ -135,6 +135,7 @@ async fn signed_mcp_installation_resolves_only_the_exact_verified_generation() {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: true,
             memory_recall: true,
+            experiment: None,
         })
         .unwrap();
     assert!(descriptor.get("mcp").is_none());

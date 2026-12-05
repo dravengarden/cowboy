@@ -45,6 +45,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         })
         .collect();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
+    withdraw_restored_peer_reminders(store, &mut restored).await;
     let restored_count = restored.len();
     // Load required lineage edges with retry before admitting requests or event
     // writes (fail-closed on persistent failure).
@@ -79,6 +80,38 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     hub.restore_forks();
     hub.restore_triggers();
     hub.restore_subagent_identities();
+    hub.restore_swarm_identities();
+    let swarm_policies = store
+        .all_swarm_member_policies()
+        .await
+        .context("loading durable swarm member launch policies")?;
+    hub.reconcile_swarm_identities(&swarm_policies);
+    hub.restore_workflow_agent_identities();
+    let workflow_agents = store
+        .non_confirmed_workflow_agents()
+        .await
+        .context("loading durable workflow agent launch policies")?;
+    let workflow_policies: Vec<(String, crate::runtime_wire::WorkflowAgentLaunchPolicy)> =
+        workflow_agents
+            .into_iter()
+            .map(|a| {
+                (
+                    a.session_id,
+                    crate::runtime_wire::WorkflowAgentLaunchPolicy {
+                        workflow_id: a.workflow_id,
+                        agent_id: a.agent_id,
+                        parent_session_id: a.parent_session_id,
+                        role: a.role,
+                        type_name: a.type_name,
+                        enable_write_tools: a.enable_write_tools,
+                        enable_mcp_tools: a.enable_mcp_tools,
+                        system_prompt: a.system_prompt,
+                    },
+                )
+            })
+            .collect();
+    hub.reconcile_workflow_agent_identities(&workflow_policies);
+    hydrate_session_experiment_overrides(store, hub).await?;
     hub.warm_lineage_edges(&lineage_edges);
     for meta in hub.session_list() {
         if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {
@@ -99,6 +132,52 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     }
     hub.set_artifacts(store.artifacts());
     tracing::info!(restored = restored_count, "persistence wired",);
+    Ok(())
+}
+
+/// A reminder's waiting condition was observed by the previous Controller.
+/// Withdraw saved queue copies before the Hub can dispatch them. Their watch
+/// records retain the reminder history for the resumed observer.
+async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [RestoredSession]) {
+    for session in restored {
+        let before = session.queue.len();
+        session.queue.retain(|row| !is_peer_reminder(row));
+        if before != session.queue.len()
+            && let Err(error) = store
+                .update_pending(&session.meta.id, &session.queue, &session.drafts)
+                .await
+        {
+            tracing::warn!(session = %session.meta.id, %error, "could not persist withdrawn peer reminders during restore");
+        }
+    }
+}
+
+fn is_peer_reminder(row: &crate::core::QueuedMessage) -> bool {
+    matches!(&row.origin, Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source }) if source == "session_notice")
+        && row
+            .cmid
+            .as_deref()
+            .is_some_and(crate::agent_model::is_peer_reminder_cmid)
+}
+
+async fn hydrate_session_experiment_overrides(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    let assignments = store
+        .list_active_session_experiment_assignments()
+        .await
+        .context("loading durable session experiment assignments")?;
+    let mut by_session: std::collections::BTreeMap<
+        String,
+        Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
+    > = std::collections::BTreeMap::new();
+    for assignment in assignments {
+        by_session
+            .entry(assignment.session_id.clone())
+            .or_default()
+            .push(assignment);
+    }
+    for (session_id, rows) in by_session {
+        hub.apply_session_experiment_assignments(&session_id, &rows);
+    }
     Ok(())
 }
 
@@ -353,6 +432,11 @@ pub async fn open_persistence(
         // Observed subagent transcripts have their own bounded writer, so
         // they can never delay the session timeline's persistence.
         crate::subagent_transcripts::spawn_writer(store.clone());
+        super::cache_metrics_api::heartbeat::sample_calls(
+            hub.clone(),
+            store.clone(),
+            store_shutdown_rx.clone(),
+        );
         let backfill_store = store.clone();
         let backfill_shutdown = store_shutdown_rx.clone();
         tokio::spawn(async move {
@@ -466,4 +550,279 @@ mod admission_report_tests {
         assert_eq!(report(&unknown, &[]), ("unverified", vec![]));
         assert_eq!(report(&unknown, &["live"]), ("unverified", live));
     }
+
+    async fn assert_restore_hub_hydrates_experiment_overrides(store: &super::Store) {
+        use super::{Hub, restore_hub_from_store};
+        use crate::store::experiments::{
+            CommitProposalInput, CreateProposalInput, EndpointReadiness, ExperimentActorKind,
+            ExperimentPolicyFloors, ExperimentSpec, ProposalAction, SessionEnrollmentInput,
+        };
+
+        let owner = "0123456789abcdef0123456789abcdef";
+        store
+            .insert_user(&crate::store::ProductUser {
+                id: owner.into(),
+                username: "alice".into(),
+                password_algo: "fixture".into(),
+                password_hash: "unused".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            })
+            .await
+            .unwrap();
+        let spec: ExperimentSpec = serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "id": "restore-exp-v1",
+            "name": "Restore Test",
+            "layer": "cowboy_mcp",
+            "seed": "restore-seed",
+            "preregistration": {
+                "primary_metric": "mcp_calls_per_session",
+                "planned_cells": [{ "provider": "codex", "model": "*" }]
+            },
+            "arms": [
+                {
+                    "id": "control",
+                    "role": "control",
+                    "weight_bps": 5000,
+                    "overrides": { "cowboy_mcp": { "profile": "v1_current" } }
+                },
+                {
+                    "id": "treatment",
+                    "role": "treatment",
+                    "weight_bps": 5000,
+                    "overrides": { "cowboy_mcp": { "profile": "v2_compact" } }
+                }
+            ],
+            "targeting": { "providers": ["codex"] }
+        }))
+        .unwrap();
+        let floors = ExperimentPolicyFloors {
+            enabled: true,
+            max_active_experiments: 8,
+            hard_min_sessions_per_arm: 5,
+            hard_min_days: 1,
+            hard_srm_alpha: 0.001,
+        };
+        let created = store
+            .create_experiment(
+                owner,
+                &spec,
+                floors,
+                ExperimentActorKind::HumanUi,
+                None,
+                r#"{"kind":"human"}"#,
+                None,
+                "restore test",
+            )
+            .await
+            .unwrap();
+        let prop = store
+            .create_experiment_proposal(&CreateProposalInput {
+                proposal_id: "prop-restore-1".into(),
+                experiment_id: created.id.clone(),
+                owner_user_id: owner.into(),
+                expected_revision: created.revision,
+                spec_sha256: created.spec_sha256.clone(),
+                transition_action: ProposalAction::Start,
+                payload_json: "{}".into(),
+                proposer_kind: ExperimentActorKind::HumanUi,
+                proposer_session_id: None,
+                origin_principal_json: r#"{"kind":"human"}"#.into(),
+            })
+            .await
+            .unwrap();
+        store
+            .commit_experiment_proposal(&CommitProposalInput {
+                proposal_id: prop.proposal_id,
+                owner_user_id: owner.into(),
+                approver_kind: ExperimentActorKind::HumanUi,
+                operation_id: "op-restore-1".into(),
+                reason: "start".into(),
+                floors,
+            })
+            .await
+            .unwrap();
+
+        let make_meta = |id: &str| {
+            crate::core::Hub::prepare_session(crate::core::SessionRegistration {
+                id: id.into(),
+                provider: "codex".into(),
+                provider_account_id: Default::default(),
+                provider_version: "1".into(),
+                provider_generation_digest: "gen".into(),
+                provider_auth_generation: None,
+                provider_behavior: None,
+                machine_id: "hawk".into(),
+                workspace_id: None,
+                workspace_name: None,
+                workspace_source_path: None,
+                execution_binding: None,
+                cwd: "/tmp".into(),
+                title: id.into(),
+                origin: crate::core::SessionOrigin::Web,
+                system: false,
+                owner_user_id: Some(owner.into()),
+                owner_username: Some("alice".into()),
+            })
+        };
+
+        let mut readiness = std::collections::BTreeMap::new();
+        readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+        readiness.insert("cowboy_mcp:v2_compact".into(), EndpointReadiness::ready());
+        let enrolled = make_meta("sess-restore-enrolled");
+        let assignments = store
+            .insert_session_with_enrollment(
+                &enrolled,
+                Some(&SessionEnrollmentInput {
+                    enabled: true,
+                    endpoint_readiness: readiness,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].assignment_prob_bps, Some(5000));
+        let expected_profile = if assignments[0].arm_id.as_deref() == Some("treatment") {
+            "v2_compact"
+        } else {
+            "v1_current"
+        };
+
+        let mut missing_readiness = std::collections::BTreeMap::new();
+        missing_readiness.insert("cowboy_mcp:v1_current".into(), EndpointReadiness::ready());
+        missing_readiness.insert(
+            "cowboy_mcp:v2_compact".into(),
+            EndpointReadiness::unavailable("machine_protocol_upgrade_required"),
+        );
+        let ineligible = make_meta("sess-restore-ineligible");
+        store
+            .insert_session_with_enrollment(
+                &ineligible,
+                Some(&SessionEnrollmentInput {
+                    enabled: true,
+                    endpoint_readiness: missing_readiness,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+
+        let hub = Hub::new();
+        restore_hub_from_store(store, &hub).await.unwrap();
+        let restored_overrides = hub
+            .session_experiment_overrides("sess-restore-enrolled")
+            .expect("active session experiment overrides must hydrate on startup");
+        assert_eq!(
+            restored_overrides.cowboy_mcp_profile.as_deref(),
+            Some(expected_profile)
+        );
+        assert!(
+            hub.session_experiment_overrides("sess-restore-ineligible")
+                .is_none()
+        );
+
+        // Single-query atomic admission distinguishes unassigned, active, and fenced
+        // rows cleanly across both SQLite and live PostgreSQL (including INT4 safety_fenced).
+        assert_eq!(
+            store
+                .effective_session_experiment_admission(
+                    "sess-restore-ineligible",
+                    crate::store::experiments::ExperimentLayer::CowboyMcp,
+                )
+                .await
+                .unwrap(),
+            crate::store::experiments::SessionExperimentAdmission::Unassigned
+        );
+        assert!(matches!(
+            store
+                .effective_session_experiment_admission(
+                    "sess-restore-enrolled",
+                    crate::store::experiments::ExperimentLayer::CowboyMcp,
+                )
+                .await
+                .unwrap(),
+            crate::store::experiments::SessionExperimentAdmission::Active(rec)
+                if rec.session_id == "sess-restore-enrolled"
+                    && rec.assignment_prob_bps == Some(5000)
+        ));
+        store
+            .halt_experiment_safety(
+                owner,
+                &created.id,
+                &serde_json::json!({"layer": "cowboy_mcp"}),
+                ExperimentActorKind::HumanUi,
+                None,
+                r#"{"kind":"human"}"#,
+                "verify atomic fenced admission",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .effective_session_experiment_admission(
+                    "sess-restore-enrolled",
+                    crate::store::experiments::ExperimentLayer::CowboyMcp,
+                )
+                .await
+                .unwrap(),
+            crate::store::experiments::SessionExperimentAdmission::Fenced
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_hub_hydrates_active_session_experiment_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("restore.sqlite");
+        let url = format!("sqlite:///{}?mode=rwc", db.display());
+        let store = super::Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        assert_restore_hub_hydrates_experiment_overrides(&store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+    async fn postgres_restore_hub_hydrates_randomized_experiment_assignments() {
+        let url = std::env::var("COWBOY_TEST_POSTGRES_URL")
+            .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        assert_restore_hub_hydrates_experiment_overrides(&store).await;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn peer_watch_restore_prunes_only_advisory_queue_rows() {
+    use crate::core::QueuedMessage;
+    use crate::prompt_origin::DeliveryOrigin;
+    let notice = |cmid: &str, source: &str| QueuedMessage {
+        id: "q1".into(),
+        text: "notice".into(),
+        content: vec![],
+        cmid: Some(cmid.into()),
+        schedule: None,
+        origin: Some(DeliveryOrigin::cowboy(source)),
+        initiator: None,
+        explicit: None,
+    };
+    assert!(is_peer_reminder(&notice(
+        "session-notice:target:brief:r1",
+        "session_notice"
+    )));
+    assert!(!is_peer_reminder(&notice(
+        "session-notice:target:brief:restart",
+        "session_notice"
+    )));
+    assert!(!is_peer_reminder(&notice(
+        "session-notice:target:brief:r1",
+        "unknown"
+    )));
 }

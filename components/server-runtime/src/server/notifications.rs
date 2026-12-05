@@ -152,6 +152,20 @@ async fn deliverable(state: &AppState, store: &Store, intent: &Intent) -> anyhow
 
 fn input_still_waits(state: &AppState, intent: &Intent) -> bool {
     let key = &intent.dedupe_key;
+    if key.starts_with("peer-offline:") {
+        return super::peer_notices::machine_offline(state, &intent.session_id);
+    }
+    if let Some(request) = key
+        .strip_prefix("peer-input:")
+        .and_then(|rest| rest.strip_prefix(&format!("{}:", intent.session_id)))
+    {
+        return state
+            .hub
+            .pending_attention_ids(&intent.session_id)
+            .is_some_and(|(approvals, questions)| {
+                approvals.iter().chain(&questions).any(|id| id == request)
+            });
+    }
     if let Some(rest) = key.strip_prefix(PERMISSION_PREFIX) {
         return rest
             .rsplit_once(':')
@@ -261,7 +275,14 @@ fn payload(group: &[Delivery], show_names: bool, session_title: &str) -> (Value,
         ),
     };
     let incident = first.dedupe_key.starts_with("incident:");
-    let (title, generic) = copy(first.category, group.len(), incident);
+    let (title, generic) = if first.dedupe_key.starts_with("peer-offline:") {
+        (
+            "Executor Machine is offline".into(),
+            "Open the session for details.",
+        )
+    } else {
+        copy(first.category, group.len(), incident)
+    };
     let body = if show_names {
         format!(
             "{} — {generic}",
@@ -474,6 +495,7 @@ async fn tick(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()> {
     for ((endpoint, _), group) in grouped(deliveries) {
         send_group(state, store, &endpoint, group).await?;
     }
+    super::automations::push::tick(state, store, now).await?;
     Ok(())
 }
 

@@ -24,6 +24,7 @@ pub mod background_command;
 mod browser;
 mod code_buffer_navigation;
 mod code_buffer_sync;
+pub mod colocated;
 mod execution;
 mod hibernation;
 mod installation;
@@ -32,6 +33,7 @@ mod mcp_transport;
 mod native_mcp;
 mod native_purge;
 mod native_reset;
+pub mod workflow;
 pub use native_mcp::{
     NativeMcpLaunchPlan, NativeMcpLaunchPreparation, NativeMcpPreparation,
     NativeMcpSessionPreparation,
@@ -53,6 +55,7 @@ pub use browser::{BrowserCommandError, BrowserObserver, BrowserResultObserver};
 pub use reply::{Reply, ReplyKind};
 pub use session_reads::SessionReadScope;
 pub use telemetry_resolution::TelemetryInstallationLease;
+pub use workflow::WorkflowRpcError;
 pub use workspace::WorkspaceCodeScope;
 
 use crate::machine_protocol::plugin_recovery::RecoveryObservation;
@@ -114,6 +117,7 @@ pub enum RequestBinding<'a> {
     Plugin(&'a PluginHostBinding),
     Workspace(&'a WorkspaceCodeScope),
     Connection(&'a ConnectionToken),
+    ExecutionConnections(&'a ConnectionToken, &'a ConnectionToken),
     Telemetry(
         &'a ConnectionToken,
         &'a BindingStep,
@@ -222,11 +226,14 @@ struct Connection {
     token: ConnectionToken,
     colocated: bool,
     protocol: u16,
+    account_admission: crate::machine_protocol::account_admission::Capabilities,
     hibernation_epoch: bool,
     managed_resume: bool,
     background_commands: Option<crate::machine_protocol::background_command::Capability>,
     bg_control_lane: Arc<tokio::sync::Semaphore>,
     bg_wait_lane: Arc<tokio::sync::Semaphore>,
+    workflows: Option<crate::machine_protocol::workflow::Capability>,
+    wf_control_lane: Arc<tokio::sync::Semaphore>,
     tx: mpsc::UnboundedSender<MachineCommand>,
     connected_at: std::time::Instant,
 }
@@ -529,29 +536,14 @@ impl MachineControl {
         protocol: u16,
         tx: mpsc::UnboundedSender<MachineCommand>,
     ) -> ConnectionToken {
-        let mut live = self.live.write();
-        let token = ConnectionToken::new(machine_id.clone(), epoch);
-        live.disconnect(&machine_id);
-        live.connections.insert(
+        self.install_with_account_admission(
             machine_id,
-            Connection {
-                token: token.clone(),
-                colocated,
-                protocol,
-                hibernation_epoch: false,
-                managed_resume: false,
-                background_commands: None,
-                bg_control_lane: Arc::new(tokio::sync::Semaphore::new(
-                    background_command::BG_CONTROL_LANE_PERMITS,
-                )),
-                bg_wait_lane: Arc::new(tokio::sync::Semaphore::new(
-                    background_command::BG_WAIT_LANE_PERMITS,
-                )),
-                tx,
-                connected_at: std::time::Instant::now(),
-            },
-        );
-        token
+            epoch,
+            colocated,
+            protocol,
+            tx,
+            crate::machine_protocol::account_admission::Capabilities::default(),
+        )
     }
 
     #[must_use]
@@ -607,21 +599,11 @@ impl MachineControl {
             .map_err(|_| "Machine disconnected".to_owned())
     }
 
-    fn check_protocol(connection: &Connection, command: &MachineCommand) -> Result<(), String> {
-        let required = command.minimum_protocol();
-        if connection.protocol < required {
-            return Err(format!(
-                "Machine negotiated protocol {}, but this command requires {required}",
-                connection.protocol
-            ));
-        }
-        Ok(())
-    }
-
     pub fn record_service_login(&self, machine_id: &str, notice: ServiceLoginNotice) {
         self.live.write().remember(
             machine_id,
             MachineEvent::LoginState {
+                busy: None,
                 request_id: notice.request_id,
                 provider: notice.provider,
                 state: notice.state,
@@ -664,11 +646,13 @@ impl MachineControl {
                 started,
                 payload,
                 detail,
+                busy,
             } => {
                 live.complete(
                     token,
                     &request_id,
                     Reply::PluginHost {
+                        busy,
                         accepted,
                         started,
                         payload,
@@ -697,7 +681,13 @@ impl MachineControl {
                 request_id,
                 accepted,
                 detail,
+                busy,
             } => {
+                let detail = if busy.is_some() {
+                    Some("account_busy".into())
+                } else {
+                    detail
+                };
                 if live.refuse_browser(token, &request_id, detail.as_deref()) {
                     drop(live);
                     let _ = self.notify_browser_result(token, &request_id);
@@ -735,6 +725,7 @@ impl MachineControl {
                 live.remember(
                     machine_id,
                     MachineEvent::CommandResult {
+                        busy,
                         request_id,
                         accepted,
                         detail,
@@ -791,12 +782,21 @@ impl MachineControl {
         }
         if let Some(
             RequestBinding::Connection(token)
+            | RequestBinding::ExecutionConnections(token, _)
             | RequestBinding::Telemetry(token, _, _)
             | RequestBinding::TelemetryExport(token, _, _),
         ) = binding
             && !connection.token.same(token)
         {
             return Err("Machine operation connection is no longer current".to_owned());
+        }
+        if let Some(RequestBinding::ExecutionConnections(_, runtime)) = binding
+            && !live
+                .connections
+                .get(runtime.machine_id())
+                .is_some_and(|active| active.token.same(runtime))
+        {
+            return Err("Runtime Machine connection changed before execution dispatch".to_owned());
         }
         if let Some(RequestBinding::Telemetry(token, step, lease)) = binding
             && !live.telemetry_target_matches(token, step, lease)
@@ -1410,11 +1410,12 @@ impl MachineControl {
                 return Err("authentication_connection_changed".into());
             }
             match result {
-                Ok(Ok(Reply::NativeLogout(Some(observation))))
+                Ok(Ok(Reply::NativeLogout(Some(observation), None)))
                     if observation.request == *logout =>
                 {
                     Ok(observation)
                 }
+                Ok(Ok(Reply::NativeLogout(_, Some(_)))) => Err("account_busy".into()),
                 _ => Err("native_logout_unconfirmed".into()),
             }
         })
@@ -1629,6 +1630,7 @@ impl MachineControl {
                 started,
                 payload,
                 detail,
+                ..
             })) => {
                 if !accepted {
                     return Err(PluginHostRequestError {
@@ -2034,6 +2036,7 @@ mod tests {
                 control.record_remote(
                     &connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id: request_id.clone(),
                         accepted: true,
                         detail: None,
@@ -2124,6 +2127,7 @@ mod tests {
 
     fn command_reply(id: &str) -> MachineEvent {
         MachineEvent::CommandResult {
+            busy: None,
             request_id: id.to_owned(),
             accepted: true,
             detail: None,
@@ -2140,6 +2144,7 @@ mod tests {
             control.record_remote(
                 &old,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: "reject".to_owned(),
                     accepted: false,
                     detail: Some("known failure".to_owned()),
@@ -2250,6 +2255,7 @@ mod tests {
                 refusal: None,
             },
             MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id: "one".to_owned(),
                 accepted: true,
                 started: true,
@@ -2481,6 +2487,7 @@ mod tests {
                         control.record_remote(
                             &connection,
                             MachineEvent::PluginHostResponse {
+                                busy: None,
                                 request_id,
                                 accepted: true,
                                 started: true,
@@ -2600,6 +2607,7 @@ mod tests {
         control.record_remote(
             &connection,
             MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -2651,6 +2659,7 @@ mod tests {
         control.record_remote(
             &connection,
             MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: false,
                 started: false,
@@ -2694,6 +2703,7 @@ mod tests {
             control.record_remote(
                 &connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: format!("unmatched-{index}"),
                     accepted: true,
                     detail: None,
@@ -2785,6 +2795,7 @@ mod tests {
         control.record_remote(
             &connection,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: "refresh-1".to_owned(),
                 accepted: true,
                 detail: None,

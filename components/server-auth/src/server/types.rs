@@ -155,6 +155,7 @@ impl Drop for ActiveCapacityChannel {
 
 #[derive(Clone)]
 pub struct ProductAuthState {
+    pub service_config: cowboy::config::Handle,
     pub hub: Hub,
     pub store: Option<Store>,
     pub rate_limits: Arc<crate::product_auth::AuthRateLimiter>,
@@ -733,6 +734,7 @@ pub fn machine_diagnostic_event_visible(event: &crate::machine_protocol::Machine
         | MachineEvent::NativeProfileCompleted { .. }
         | MachineEvent::NativeProfileObserved { .. }
         | MachineEvent::NativeLogoutObserved { .. }
+        | MachineEvent::AccountAdmissionObserved { .. }
         | MachineEvent::LoginStopObserved { .. }
         | MachineEvent::WorkerExitObserved { .. }
         | MachineEvent::AccountSandboxFenceObserved { .. }

@@ -269,6 +269,28 @@ impl MachineLink<'_> {
                 .set_background_commands_capability(self.connection, Some(capability));
             return;
         }
+        if let MachineEvent::BackgroundCommandProgress {
+            session_id,
+            command_id,
+            total_bytes,
+            output_evicted,
+        } = event
+        {
+            let state = Arc::clone(self.state);
+            let machine = self.connection.machine_id().to_owned();
+            tokio::spawn(async move {
+                crate::server::session_tasks::report_output(
+                    &state,
+                    &machine,
+                    &session_id,
+                    &command_id,
+                    total_bytes,
+                    output_evicted,
+                )
+                .await;
+            });
+            return;
+        }
         if let MachineEvent::BackgroundCommandTerminal { report } = event {
             let bg_state = Arc::clone(self.state);
             let source_machine_id = self.connection.machine_id().to_owned();
@@ -278,6 +300,47 @@ impl MachineLink<'_> {
                     &source_machine_id,
                     *report,
                     true,
+                )
+                .await;
+            });
+            return;
+        }
+        if let MachineEvent::WorkflowCapability { capability, .. } = event {
+            self.state
+                .machine_control
+                .set_workflows_capability(self.connection, Some(capability));
+            return;
+        }
+        if let MachineEvent::WorkflowTerminal { report } = event {
+            let wf_state = Arc::clone(self.state);
+            let source_machine_id = self.connection.machine_id().to_owned();
+            tokio::spawn(async move {
+                crate::server::workflows::handle_terminal_report(
+                    &wf_state,
+                    &source_machine_id,
+                    *report,
+                )
+                .await;
+            });
+            return;
+        }
+        if let MachineEvent::WorkflowRpc {
+            workflow_id,
+            run_incarnation,
+            rpc_id,
+            request,
+        } = event
+        {
+            let wf_state = Arc::clone(self.state);
+            let source_machine_id = self.connection.machine_id().to_owned();
+            tokio::spawn(async move {
+                crate::server::workflows::rpc::handle_workflow_rpc(
+                    wf_state,
+                    source_machine_id,
+                    workflow_id,
+                    run_incarnation,
+                    rpc_id,
+                    *request,
                 )
                 .await;
             });

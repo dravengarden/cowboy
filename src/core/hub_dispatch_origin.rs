@@ -12,6 +12,17 @@ use crate::prompt_origin::{
     is_owner_chunk_with_dispatches, newest_owner_turn_with_dispatches,
 };
 
+/// Up to `max_runs` newest authoritative owner prompt runs in a session's
+/// retained log (returned by [`Hub::recent_owner_prompts_in_retained_log`]).
+#[derive(Clone, Debug)]
+pub struct RetainedOwnerPrompts {
+    /// Newest first: `(start_seq, chunks_in_order, cut_at_log_start)`.
+    pub runs: Vec<(u64, Vec<Envelope>, bool)>,
+    pub first_seq: Option<u64>,
+    /// Nothing older exists: the retained log is the session's whole history.
+    pub whole: bool,
+}
+
 const MAX_SESSION_DISPATCH_ORIGINS: usize = 512;
 const MAX_PENDING_ECHOES: usize = 64;
 /// Upper bound on continuation blocks for a single prompt that was already in
@@ -194,6 +205,38 @@ impl Hub {
             .iter()
             .any(|seen| seen.cmid == cmid && seen.echoed)
             || s.log.iter().any(|env| env.cmid.as_deref() == Some(cmid))
+    }
+
+    /// Non-consuming check mirroring [`Self::take_pending_echo_for_undelivered`]
+    /// so durable salvage can validate eligibility BEFORE committing SQL without
+    /// consuming the one-shot authorization on a failed transaction (R5-H1).
+    #[must_use]
+    pub fn has_pending_echo_for_undelivered(&self, session_id: &str, cmid: &str) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get(session_id) else {
+            return false;
+        };
+        let echoed = s
+            .dispatched_cmids
+            .iter()
+            .any(|seen| seen.cmid == cmid && seen.echoed)
+            || s.log.iter().any(|env| env.cmid.as_deref() == Some(cmid));
+        let retired_exact = s
+            .dispatched_origins
+            .get(cmid)
+            .is_some_and(|rec| rec.undelivered_retired)
+            || s.committed_parked_cmids.iter().any(|c| c == cmid);
+        let parked_in_lifetime = self
+            .inner
+            .notice_claims
+            .lock()
+            .parked_recovery_cmids
+            .get(session_id)
+            .is_some_and(|ids| ids.iter().any(|c| c == cmid));
+        let parked_or_retired = retired_exact
+            || parked_in_lifetime
+            || s.drafts.iter().any(|m| m.cmid.as_deref() == Some(cmid));
+        !echoed && !parked_or_retired && s.pending_echoes.contains_key(cmid)
     }
 
     /// Consume a single-use pending echo authorization when an unverified
@@ -402,6 +445,97 @@ impl Hub {
             first_seq,
             whole: s.reached_start,
         })
+    }
+
+    /// Up to `max_runs` newest contiguous authoritative owner prompt runs in
+    /// the retained log (newest first), using Controller-recorded
+    /// `prompt_dispatches`. Each entry is `(start_seq, chunks_in_order, cut_at_start)`.
+    #[must_use]
+    pub fn recent_owner_prompts_in_retained_log(
+        &self,
+        session_id: &str,
+        max_runs: usize,
+    ) -> Option<RetainedOwnerPrompts> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        let mut runs = Vec::new();
+        let mut idx = s.log.len();
+        while idx > 0 && runs.len() < max_runs {
+            idx -= 1;
+            if !Self::is_owner_envelope_for_session(s, &s.log[idx]) {
+                continue;
+            }
+            let end = idx + 1;
+            let mut start = idx;
+            while start > 0 && Self::is_owner_envelope_for_session(s, &s.log[start - 1]) {
+                start -= 1;
+            }
+            let cut = !s.reached_start && start == 0;
+            runs.push((s.log[start].seq, s.log[start..end].to_vec(), cut));
+            idx = start;
+        }
+        Some(RetainedOwnerPrompts {
+            runs,
+            first_seq: s.log.first().map(|e| e.seq),
+            whole: s.reached_start,
+        })
+    }
+
+    /// Visible root assistant text emitted immediately before `owner_turn_seq`
+    /// (back to the previous owner prompt or the start of retained history).
+    /// Returns `(text, reached_boundary)` where `reached_boundary` is true when
+    /// an earlier owner prompt or the start of the session's history was seen.
+    #[must_use]
+    pub fn assistant_text_before_owner_turn_in_retained_log(
+        &self,
+        session_id: &str,
+        owner_turn_seq: u64,
+    ) -> Option<(String, bool)> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        let mut envs: Vec<&Envelope> = Vec::new();
+        let mut reached_boundary = s.reached_start;
+        for env in s.log.iter().rev() {
+            if env.seq >= owner_turn_seq {
+                continue;
+            }
+            if Self::is_owner_envelope_for_session(s, env) {
+                reached_boundary = true;
+                break;
+            }
+            let Event::Update { update } = &env.event else {
+                continue;
+            };
+            if update
+                .get("sessionUpdate")
+                .and_then(serde_json::Value::as_str)
+                != Some("agent_message_chunk")
+                || update.pointer("/_cowboy/subagent").is_some()
+            {
+                continue;
+            }
+            envs.push(env);
+        }
+        envs.reverse();
+        let mut out = String::new();
+        for env in envs {
+            let Event::Update { update } = &env.event else {
+                continue;
+            };
+            let Some(content) = update.get("content") else {
+                continue;
+            };
+            if let Some(text) = content.get("text").and_then(serde_json::Value::as_str) {
+                out.push_str(text);
+            } else if let Some(blocks) = content.as_array() {
+                for block in blocks {
+                    if let Some(text) = block.get("text").and_then(serde_json::Value::as_str) {
+                        out.push_str(text);
+                    }
+                }
+            }
+        }
+        Some((out, reached_boundary))
     }
 
     /// Authoritatively stamp `promptOrigin` on a `user_message_chunk` from

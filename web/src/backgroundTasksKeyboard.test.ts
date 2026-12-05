@@ -29,8 +29,8 @@ class FakeNode {
     if (this.matches(selector)) return this;
     return this.parent?.closest(selector) ?? null;
   }
-  getAttribute(): string | null {
-    return null;
+  getAttribute(name: string): string | null {
+    return name === "data-task-option" && this.selectors.has("[data-task-option]") ? "watch:1" : null;
   }
   hasAttribute(): boolean {
     return false;
@@ -153,6 +153,21 @@ test("background tasks keyboard handles body focus, leaked background inputs, an
       "locate:call:1",
       "close",
     ]);
+
+    const watch = inspector.append(new FakeNode(["[data-task-option]"]));
+    const focusedContext: BackgroundTasksKeyContext = {
+      ...ctx,
+      rosterTask: (key) => ({ key, source: "watch", anchorSeq: null, canStop: false }),
+      openConversation: (key) => log.push(`open:${key}`),
+    };
+    log.length = 0;
+    const stop = makeEvent(watch, { key: "x", code: "KeyX" });
+    handleBackgroundTasksKeyDown(stop.event, focusedContext);
+    assertEquals(stop.prevented, false);
+    const open = makeEvent(watch, { key: "o", code: "KeyO" });
+    handleBackgroundTasksKeyDown(open.event, focusedContext);
+    assertEquals(log, ["open:watch:1"]);
+    assertEquals(open.prevented, true);
 
     // Idle CJK marker on an underlying background input behind the modal still works.
     log.length = 0;

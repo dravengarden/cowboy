@@ -467,6 +467,27 @@ impl Hub {
             .collect()
     }
 
+    /// Announce an owner-scoped `automation_run_seen` live sync patch.
+    pub fn announce_automation_run_seen(
+        &self,
+        owner_user_id: &str,
+        automation_id: &str,
+        run_id: &str,
+        seen_at_ms: i64,
+    ) {
+        self.sync_emit(
+            "automation_run_seen",
+            serde_json::json!({
+                owner_user_id: {
+                    "automation_id": automation_id,
+                    "run_id": run_id,
+                    "seen_at_ms": seen_at_ms,
+                }
+            }),
+            Vec::new(),
+        );
+    }
+
     /// Bump `state`'s version and broadcast a LIVE (version-gated) SyncPatch with
     /// the given absolute value + confirm set.
     pub(super) fn sync_emit(&self, state: &str, value: serde_json::Value, confirmed: Vec<String>) {

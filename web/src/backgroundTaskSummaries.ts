@@ -1,8 +1,11 @@
+import type { TaskRow } from "./api/sessionTasks";
 // View-model summaries and device-local presentation state for background tasks.
 // Must not import store.ts: the store feeds it.
 
 import { persisted, useStore } from "@cowboy/state-store";
 import { useMemo, useSyncExternalStore } from "react";
+import type { PeerWatch } from "./api/peerWatchesApi";
+import type { ConfigOption, SessionMeta } from "./protocol";
 import type { CallApproval } from "./callApproval";
 import { callApprovalTitle } from "./callApproval";
 import type { PendingPermission, RenderItem } from "./derive";
@@ -22,9 +25,10 @@ import {
   subagentStatus,
   terminalGroup,
 } from "./subagents";
+import { activeRunConfigPreset, runConfigPresets } from "./runConfigPresets";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
 
-export type TaskSource = "subagent" | "call" | "approval";
+export type TaskSource = "subagent" | "call" | "approval" | "observed" | "watch";
 
 export interface TaskDiagnostics {
   source: TaskSource;
@@ -39,7 +43,7 @@ export interface TaskDiagnostics {
 }
 
 export interface TaskSummary {
-  /** "subagent:<child>" | "call:<call_id>" | "approval:<id>" */
+  /** Source-prefixed task identity. */
   key: string;
   source: TaskSource;
   title: string;
@@ -66,6 +70,14 @@ export interface TaskSummary {
   subagent?: Subagent;
   call?: ManagedCallSummary;
   approval?: CallApproval;
+  unified?: TaskRow;
+  watch?: {
+    target: string;
+    provider: string;
+    providerVersion: string | undefined;
+    providerDigest: string | undefined;
+    startedAt: number;
+  };
 }
 
 export function subagentKey(child: string): string {
@@ -325,6 +337,74 @@ export function groupTasks(
     .filter((entry) => entry.tasks.length > 0);
 }
 
+function watchSummary(
+  watch: PeerWatch,
+  target: SessionMeta,
+  options: readonly ConfigOption[] | undefined,
+  unreachable: boolean,
+): TaskSummary {
+  const preset = options
+    ? activeRunConfigPreset(
+        runConfigPresets(
+          target.provider,
+          options,
+          target.provider_version,
+          target.provider_generation_digest,
+        ),
+        options,
+      )?.name
+    : watch.preset;
+  const key = `watch:${JSON.stringify([watch.target, watch.prompt])}`;
+  const attention = watch.attention === "offline" || !unreachable ? watch.attention : null;
+  const stage =
+    attention === "approval"
+      ? "Approval"
+      : attention === "question"
+        ? "Question"
+        : attention === "offline"
+          ? "Machine offline"
+          : watch.state === "queued"
+            ? "Queued"
+            : "Running";
+  return {
+    key,
+    source: "watch",
+    title: target.title || providerLabel(target.provider),
+    subtitle: [watch.task_id, watch.kind === "create" ? "Brief" : "Message", preset, stage]
+      .filter(Boolean)
+      .join(" · "),
+    group: attention ? "needs_you" : unreachable ? "not_reporting" : "active",
+    chip: attention ? "Needs you" : unreachable ? "Not reporting" : stage,
+    attention: attention ? "needs_you" : "none",
+    parentKey: null,
+    childAttention: 0,
+    childCount: 0,
+    canStop: false,
+    anchorSeq: null,
+    health: unreachable ? "Reconnecting" : null,
+    pendingRequests: 0,
+    sortAt: watch.started_at_ms,
+    diag: {
+      source: "watch",
+      entity: key,
+      execution: null,
+      incarnation: null,
+      sourceRevision: null,
+      observedSeq: null,
+      anchorSeq: null,
+      reconciledBy: null,
+      reconciledAt: null,
+    },
+    watch: {
+      target: target.id,
+      provider: target.provider,
+      providerVersion: target.provider_version,
+      providerDigest: target.provider_generation_digest,
+      startedAt: watch.started_at_ms,
+    },
+  };
+}
+
 export interface TaskInputs {
   subagents: readonly {
     subagent: Subagent;
@@ -333,6 +413,9 @@ export interface TaskInputs {
     reconciledAt: number | null;
   }[];
   calls: readonly ManagedCallSummary[];
+  watches?: readonly PeerWatch[];
+  watchTargets?: readonly SessionMeta[];
+  watchTargetConfigs?: ReadonlyMap<string, readonly ConfigOption[]>;
   callAnchors?: ReadonlyMap<string, number>;
   approval: CallApproval | null;
   pending: readonly PendingPermission[];
@@ -376,6 +459,24 @@ export function buildTaskSummaries(inputs: TaskInputs): TaskSummary[] {
     );
   }
   if (inputs.approval) tasks.push(approvalSummary(inputs.approval));
+  if (inputs.watches?.length) {
+    const targets = new Map(inputs.watchTargets?.map((target) => [target.id, target]));
+    for (const watch of inputs.watches) {
+      const target = targets.get(watch.target);
+      if (!target) continue;
+      // Session metadata's Machine runs the agent even when tools run elsewhere.
+      const unreachable =
+        target.machine_id !== undefined && inputs.unreachableMachines?.has(target.machine_id);
+      tasks.push(
+        watchSummary(
+          watch,
+          target,
+          inputs.watchTargetConfigs?.get(target.id),
+          Boolean(unreachable),
+        ),
+      );
+    }
+  }
   return rollUpChildren(tasks);
 }
 
@@ -401,14 +502,6 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
   const working = active.length - notReporting;
   const needsYou = tasks.filter((task) => task.group === "needs_you").length;
   const failed = tasks.filter((task) => task.attention === "failed_unseen").length;
-  const workingSubagents = tasks.filter(
-    (task) =>
-      task.source === "subagent" &&
-      (task.group === "active" ||
-        task.group === "waiting" ||
-        task.group === "needs_you" ||
-        task.group === "stopping"),
-  ).length;
   const lead =
     tasks.find((task) => task.group === "needs_you") ??
     [...tasks]
@@ -416,7 +509,7 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
       .sort((a, b) => b.sortAt - a.sortAt)[0] ??
     tasks.find((task) => task.attention === "failed_unseen") ??
     null;
-  const extraActivity = backgroundTasks > workingSubagents;
+  const extraActivity = backgroundTasks > active.filter((task) => task.source !== "approval").length;
   return {
     working,
     notReporting,

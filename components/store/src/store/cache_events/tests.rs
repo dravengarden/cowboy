@@ -1,0 +1,254 @@
+use super::{Attempt, Binding, DAY_MS, Delegation, RETENTION_MS, Store, model};
+use serde_json::json;
+
+fn request(at: i64, read: u64, write: u64) -> Attempt {
+    Attempt {
+        id: at.to_string(),
+        native: "native".into(),
+        native_turn: Some("native-turn".into()),
+        cowboy_turn: Some("turn".into()),
+        account: "account".into(),
+        effort: Some("high".into()),
+        start_ms: at,
+        end_ms: at + 10,
+        start_source: "native_attempt_span".into(),
+        usage_source: "native_api_log".into(),
+        index: Some(1),
+        success: true,
+        role: "parent".into(),
+        model: Some("model".into()),
+        epoch: "epoch".into(),
+        generation: "generation".into(),
+        route: "messages".into(),
+        prefix: "prefix".into(),
+        compacted: Some(false),
+        date: None,
+        input: Some(32),
+        read: Some(read),
+        write: Some(write),
+        write_5m: Some(0),
+        write_1h: Some(write),
+        output: Some(2),
+    }
+}
+
+#[test]
+fn classifies_evidence_and_preserves_unknown_retention() {
+    let prior = request(100, 0, 100_000);
+    let warm = request(200, 100_000, 50);
+    let cold = request(300, 0, 120_000);
+    assert_eq!(model::classify(&prior, &warm), "warm");
+    assert_eq!(model::classify(&prior, &cold), "cold");
+    assert_eq!(
+        model::classify(&prior, &request(400, 10_000, 90_000)),
+        "ambiguous"
+    );
+    assert_eq!(prior.retention_ms(), Some(3_600_000));
+    assert_eq!(warm.retention_ms(), None);
+    let mut changed = warm;
+    changed.compacted = Some(true);
+    changed.epoch = "new".into();
+    assert_eq!(
+        model::invalidations(&prior, &changed),
+        ["worker_epoch", "compaction"]
+    );
+}
+
+#[test]
+fn shadow_cache_estimates_charge_reads_and_bound_expiry() {
+    let prior = request(100, 0, 100_000);
+    let wake = request(100 + 3_700_000, 0, 100_000);
+    let estimate = model::shadow(
+        &prior,
+        &wake,
+        prior.retention_ms(),
+        |_| Some(Delegation::Progressing),
+        true,
+        "cold",
+    );
+    assert_eq!(estimate["attempts"], 1);
+    assert_eq!(estimate["first_due_ms"], 3_000_100);
+    assert_eq!(estimate["est_read_cost"], 10_000.0);
+    assert_eq!(estimate["est_saving"], 180_000.0);
+    assert!(model::shadow(&prior, &wake, None, |_| None, true, "cold")["would_send"].is_null());
+    let later = request(100 + DAY_MS, 0, 100_000);
+    let estimate = model::shadow(
+        &prior,
+        &later,
+        prior.retention_ms(),
+        |_| Some(Delegation::Progressing),
+        true,
+        "cold",
+    );
+    assert_eq!(estimate["attempts"], 8);
+    assert_eq!(estimate["est_saving"], -80_000.0);
+}
+
+async fn incremental_writes_preserve_only_the_anchored_retention(store: &Store, binding: &Binding) {
+    let anchor = request(200, 0, 100_000);
+    let middle = request(300, 100_000, 500);
+    for attempt in [anchor, middle] {
+        let event = binding.event(
+            &format!("attempt:epoch:{}", attempt.start_ms),
+            "request_observed",
+            attempt.start_ms,
+            &json!(attempt),
+        );
+        store.record_cache_events(&[event]).await.unwrap();
+    }
+
+    let mut tail = request(400, 100_500, 500);
+    for (short, long, expected) in [
+        (Some(0), Some(500), Some(3_600_000)),
+        (None, Some(500), None),
+        (Some(0), Some(0), None),
+        (Some(500), Some(0), None),
+        (Some(250), Some(250), None),
+    ] {
+        tail.write_5m = short;
+        tail.write_1h = long;
+        assert_eq!(tail.retention_ms(), None);
+        assert_eq!(
+            store
+                .cache_retention_for_request(binding, &tail)
+                .await
+                .unwrap(),
+            expected,
+            "tail split {short:?}/{long:?}"
+        );
+    }
+
+    let mut zero_write = request(400, 100_500, 0);
+    zero_write.write_5m = None;
+    zero_write.write_1h = None;
+    assert_eq!(
+        store
+            .cache_retention_for_request(binding, &zero_write)
+            .await
+            .unwrap(),
+        Some(3_600_000)
+    );
+}
+
+async fn retained_cache_history_reserves_session_number(store: &Store, mut binding: Binding) {
+    // This ID exists only in retained telemetry, as after a session purge.
+    let number = store.next_session_number().await.unwrap();
+    binding.session = format!("sess-{number}");
+    let retained = binding.event("turn:purged", "request_observed", 1, &json!(null));
+    binding.session.push_str("-invalid");
+    let invalid = binding.event("turn:invalid", "request_observed", 1, &json!(null));
+    store
+        .record_cache_events(&[retained, invalid])
+        .await
+        .unwrap();
+    assert_eq!(store.next_session_number().await.unwrap(), number + 1);
+    assert_eq!(store.prune_cache_events(2 + RETENTION_MS).await.unwrap(), 2);
+    assert_eq!(store.next_session_number().await.unwrap(), number);
+}
+
+async fn check_backend(url: &str, artifacts: &std::path::Path) {
+    let store = Store::connect(url, artifacts.to_path_buf()).await.unwrap();
+    store.migrate().await.unwrap();
+    let binding = Binding {
+        session: "session".into(),
+        owner: "owner".into(),
+        provider: "claude-code".into(),
+        account: "account".into(),
+        native: Some("native".into()),
+        context: Some(100_000),
+    };
+    let attempt = request(100, 0, 100_000);
+    let mut event = binding.event(
+        "attempt:epoch:100",
+        "request_observed",
+        100,
+        &json!(attempt),
+    );
+    event.turn_id = Some("turn".into());
+    store.record_cache_events(&[event]).await.unwrap();
+    store
+        .record_cache_events(&[binding.event(
+            "attempt:epoch:100",
+            "request_observed",
+            100,
+            &json!(null),
+        )])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .heartbeat_events("owner", None, 1, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .heartbeat_events("another", None, 1, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .heartbeat_events("owner", Some("session"), 1, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .heartbeat_events("owner", Some("other"), 1, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .first_cache_request(&binding, "turn")
+            .await
+            .unwrap()
+            .unwrap()
+            .read,
+        Some(0)
+    );
+    assert_eq!(
+        store
+            .previous_cache_request(&binding, 101)
+            .await
+            .unwrap()
+            .unwrap()
+            .write,
+        Some(100_000)
+    );
+    assert_eq!(
+        store.prune_cache_events(100 + RETENTION_MS).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        store.prune_cache_events(101 + RETENTION_MS).await.unwrap(),
+        1
+    );
+    incremental_writes_preserve_only_the_anchored_retention(&store, &binding).await;
+    retained_cache_history_reserves_session_number(&store, binding).await;
+}
+
+#[tokio::test]
+async fn sqlite_cache_events_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        temp.path().join("cache.sqlite").display()
+    );
+    check_backend(&url, temp.path()).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_cache_events_contract() {
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    check_backend(&url, temp.path()).await;
+}

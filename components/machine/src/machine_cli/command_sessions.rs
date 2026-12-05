@@ -14,6 +14,7 @@ pub(super) fn handle(
         protocol,
         execution_manager,
         background_commands,
+        workflows,
         service_id,
         machine_id,
         events,
@@ -166,6 +167,18 @@ pub(super) fn handle(
             request_id,
             *request,
         ),
+        MachineCommand::Workflow {
+            request_id,
+            request,
+        } => spawn_workflow_command(
+            workflows,
+            execution_manager,
+            workspaces,
+            worktree_roots,
+            events,
+            request_id,
+            *request,
+        ),
         MachineCommand::AdapterRequest {
             request_id,
             adapter,
@@ -178,27 +191,21 @@ pub(super) fn handle(
                 .flatten();
             #[cfg(not(target_os = "linux"))]
             let observer_grant = None;
-            tokio::spawn(run_adapter_request(
-                request_id,
-                adapter,
-                payload,
-                AdapterRequestContext {
-                    observer_grant,
-                    providers,
-                    zed_adapter_socket,
-                    code_adapter_socket,
-                    worktree_roots,
-                    workspaces: workspaces.snapshot().workspaces,
-                    // The live registry, not the advertised snapshot: the root
-                    // may have been replaced since the last advertisement.
-                    root_identities: workspaces.identities(),
-                    session_identities: Arc::clone(&workspaces.session_identities),
-                    session_workspaces: Arc::clone(&workspaces),
-                    workspace_incarnation,
-                    events,
-                    durable_state,
-                },
-            ));
+            let ctx = AdapterRequestContext {
+                observer_grant,
+                providers,
+                zed_adapter_socket,
+                code_adapter_socket,
+                worktree_roots,
+                workspaces: workspaces.snapshot().workspaces,
+                root_identities: workspaces.identities(),
+                session_identities: Arc::clone(&workspaces.session_identities),
+                session_workspaces: Arc::clone(&workspaces),
+                workspace_incarnation,
+                events,
+                durable_state,
+            };
+            tokio::spawn(run_adapter_request(request_id, adapter, payload, ctx));
         }
         MachineCommand::InvokePluginHost {
             request_id,
@@ -210,7 +217,7 @@ pub(super) fn handle(
             payload,
         } => {
             spawn_plugin_host(
-                providers,
+                (protocol, providers),
                 events,
                 execution,
                 request_id,
@@ -354,7 +361,7 @@ fn query_worker_exit(
 }
 
 fn spawn_plugin_host(
-    providers: Arc<MachinePluginStore>,
+    (protocol, providers): (u16, Arc<MachinePluginStore>),
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     execution: &PluginExecutionScope,
     request_id: String,
@@ -363,6 +370,7 @@ fn spawn_plugin_host(
     // Renewal has its own admission (`RenewPortableCredential`).
     if request.operation == crate::machine_protocol::PluginHostOperation::RenewCredential {
         let _ = events.send(MachineEvent::PluginHostResponse {
+            busy: None,
             request_id,
             accepted: false,
             started: false,
@@ -371,11 +379,36 @@ fn spawn_plugin_host(
         });
         return;
     }
+    let lease = if matches!(
+        request.operation,
+        crate::machine_protocol::PluginHostOperation::CollectUsage
+            | crate::machine_protocol::PluginHostOperation::ResetUsage
+    ) {
+        let Some(lease) = super::command_provider_auth::reserve_usage(
+            &providers,
+            protocol,
+            &request.plugin_id,
+            providers.account_id(),
+            &request_id,
+            &events,
+        ) else {
+            return;
+        };
+        lease
+    } else {
+        None
+    };
     let invocation = execution.host(request);
     tokio::spawn(async move {
-        let result = providers.invoke_host(invocation).await;
+        let result = crate::account_admission::finite(
+            lease,
+            &providers,
+            providers.invoke_host_for_protocol(invocation, protocol),
+        )
+        .await;
         let event = match result {
             Ok(payload) => MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -383,6 +416,13 @@ fn spawn_plugin_host(
                 detail: None,
             },
             Err(failure) => MachineEvent::PluginHostResponse {
+                busy: if protocol
+                    >= crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+                {
+                    crate::account_admission::busy(&failure.error)
+                } else {
+                    None
+                },
                 request_id,
                 accepted: false,
                 started: failure.started,
@@ -403,6 +443,7 @@ pub(super) struct ExecutionStartup {
     pub worktree_roots: crate::session_workspace::WorktreeRoots,
     pub execution_env: Vec<String>,
     pub device_config: crate::config::Handle,
+    pub durable_state: crate::machine_broker::DurableStateView,
     pub sockets: [Option<PathBuf>; 4],
 }
 
@@ -411,6 +452,7 @@ pub(super) fn start_execution_and_background(
 ) -> anyhow::Result<(
     Arc<execution::Manager>,
     Arc<crate::background_commands::Manager>,
+    Arc<crate::workflows::Manager>,
 )> {
     let execution_config = startup
         .execution_config_path
@@ -431,7 +473,8 @@ pub(super) fn start_execution_and_background(
         execution_config,
         startup.systemd_user,
     )?
-    .with_placement(startup.worktree_roots, startup.execution_env.clone());
+    .with_placement(startup.worktree_roots, startup.execution_env.clone())
+    .with_broker_state(startup.durable_state);
     if startup.service_id.is_some() {
         match crate::managed_calls::host::CallHost::new(&startup.state_dir) {
             Ok(calls) => execution = execution.with_calls(calls),
@@ -440,13 +483,20 @@ pub(super) fn start_execution_and_background(
     }
     let execution = execution.start_with_device_config(startup.device_config);
     let background_commands = crate::background_commands::Manager::from_machine_cli(
+        startup.state_dir.clone(),
+        startup.service_id.clone(),
+        startup.machine_id.clone(),
+        startup.sockets.clone(),
+        startup.execution_env.clone(),
+    )?;
+    let workflows = crate::workflows::Manager::from_machine_cli(
         startup.state_dir,
         startup.service_id,
         startup.machine_id,
         startup.sockets,
         startup.execution_env,
     )?;
-    Ok((execution, background_commands))
+    Ok((execution, background_commands, workflows))
 }
 
 pub(super) async fn reconcile_welcome_components(
@@ -549,4 +599,84 @@ fn spawn_background_command(
             response: Box::new(response),
         });
     });
+}
+
+fn spawn_workflow_command(
+    workflows: Arc<crate::workflows::Manager>,
+    execution_manager: Arc<execution::Manager>,
+    workspaces: Arc<WorkspaceConfig>,
+    worktree_roots: crate::session_workspace::WorktreeRoots,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    command: crate::machine_protocol::workflow::Command,
+) {
+    let target_ctx = match &command {
+        crate::machine_protocol::workflow::Command::Start {
+            session_id,
+            workspace_root,
+            source_path,
+            ..
+        } => {
+            let (bound, storage_env) = execution_manager.background_session_context(
+                session_id,
+                Path::new(workspace_root),
+                source_path.as_deref().map(Path::new),
+            );
+            let registered = workspaces
+                .snapshot()
+                .workspaces
+                .into_iter()
+                .map(|w| PathBuf::from(w.canonical_path))
+                .collect();
+            let wt_roots = worktree_roots.all().map(Path::to_path_buf).collect();
+            Some(crate::background_commands::TargetContext {
+                bound_workspace: bound,
+                registered_workspaces: registered,
+                worktree_roots: wt_roots,
+                storage_environment: storage_env,
+            })
+        }
+        _ => None,
+    };
+    tokio::spawn(async move {
+        let response = workflows.handle_command(command, target_ctx).await;
+        let _ = events.send(MachineEvent::WorkflowResponse {
+            request_id,
+            response: Box::new(response),
+        });
+    });
+}
+
+pub(super) fn spawn_workflow_worker_policy_watcher(
+    protocol: u16,
+    workflows: &Arc<crate::workflows::Manager>,
+    providers: &Arc<crate::machine_plugins::MachinePluginStore>,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    (protocol >= crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION).then(|| {
+        let wf_mgr = Arc::clone(workflows);
+        let providers = Arc::clone(providers);
+        let conn_events = events.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if conn_events.is_closed() {
+                    return;
+                }
+                let supported = match providers.worker_command() {
+                    Some(worker) => {
+                        crate::machine_broker::mcp_launch::ensure_worker_accepts_workflow_agent_policy(
+                            &worker,
+                        )
+                        .await
+                        .is_ok()
+                    }
+                    None => false,
+                };
+                wf_mgr.set_worker_policy_supported(supported);
+            }
+        })
+    })
 }

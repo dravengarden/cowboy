@@ -192,6 +192,53 @@ retaining the control record's revision high-water mark and removal tombstone
 so delayed admits remain conflicted, completed removals replay idempotently,
 and Plugin maintenance preserves the record.
 
+#### Opt-in serialized account admission
+
+Machine protocol 67 adds a broker-owned, per-`(provider, account_id)`
+reservation independent of the installed Provider generation or run mode.
+The normal policy remains Concurrent: no production caller creates a
+serialized policy. The proposed Serialized policy is discovered from the
+Machine-auth store's `account-admissions/policy/<key>.json` (schema 1,
+`provider`, `account_id`, `serialized: true`), where `key` is the hex
+SHA-256 of the provider, a NUL separator and the account ID. Activate only
+against a quiescent, separately accepted account; a policy file is not an
+admission or direct-native enablement mechanism.
+
+Workers (including managed and Tier B starts), quota collection/reset,
+sign-in and native logout share one durable reservation at
+`account-admissions/<key>.json`. A separate durable fence high-water file
+preserves monotonic fences after release. The broker commits the reservation
+and exact containment/launcher identity before dispatch. Competing operations
+receive `account_busy` with the holder kind and operation ID; a busy reset is
+an unsent refusal, not a possibly-spent reset. Usage never preempts a holder.
+An owner logout or confirmed stop can revoke the exact holder's fence, stop
+its process tree and only then allow another operation. An explicit worker
+reset or rollout inherits the reservation after predecessor exit, without a
+window for a second credential owner.
+
+Serialized collectors use pre-exec cgroup-v2 containment; unavailable
+containment is a pre-start `containment_unavailable` refusal. Concurrent
+collectors retain their original best-effort runner. An identity read followed
+by a reset spend keeps the same reservation across both starts. A surviving
+background descendant, missing systemd/containment evidence, or a disconnected
+worker does not free the account. The resident broker retries reconciliation
+against the exact recorded tree; a different proven kernel boot releases old
+ownership. `QueryAccountAdmission` reports the holder and fence.
+`StopAccountAdmission` addresses the current operation ID and waits for
+confirmed exit, including pinned workers, cancelled logins, collectors and
+logout cleanup.
+
+A protocol-67 Machine hello advertises `serialized_accounts`. The Controller
+latches those accounts in `serialized_account_requirements` before making the
+connection available. It refuses credential-owning work with
+`broker_capability_missing` if that Machine later negotiates an older protocol
+or omits a required account. Nothing automatically clears that requirement.
+Until policy activation is separately accepted, these are internal
+Machine/Controller commands; there is intentionally no MCP or UI policy
+writer.
+This does not alter Antigravity's currently deployed concurrent OVH profile,
+the owner-gated production acceptance, or the direct-native launch refusal.
+
 An Antigravity session's execution binding uses the worker's loopback endpoint
 (`Endpoint::start_with_options`, bearer token, 14 MiB frames, carrying optional
 extension summaries and managed-continuation bindings). The endpoint keeps the

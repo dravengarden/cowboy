@@ -73,6 +73,8 @@ fn a_bound_session_settles_on_its_surviving_workers_release_before_acceptance() 
         mcp_plan: None,
         native_fork: None,
         subagent_policy: None,
+        swarm_policy: None,
+        workflow_agent_policy: None,
     });
     // An owner on another placement is neither adopted nor reconciled.
     hub.reconcile_provider_release(&worker);
@@ -147,6 +149,8 @@ fn an_exited_worker_never_undoes_a_dormant_re_pin() {
         mcp_plan: None,
         native_fork: None,
         subagent_policy: None,
+        swarm_policy: None,
+        workflow_agent_policy: None,
     });
 
     hub.reconcile_provider_release(&worker);
@@ -365,7 +369,7 @@ fn managed_turn_usage_is_scoped_to_the_first_end_after_its_cursor() {
     let hub = Hub::new();
     hub.create_session(child("child"));
     let usage = crate::agent_model::TurnUsage::from_acp(
-        &agent_client_protocol::schema::v1::Usage::new(100, 90, 10),
+        &agent_client_protocol::v1::schema::Usage::new(100, 90, 10),
     )
     .unwrap();
     let end = |usage| Event::TurnEnd {

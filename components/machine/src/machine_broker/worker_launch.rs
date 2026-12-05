@@ -18,6 +18,7 @@ pub(super) fn should_recycle_for_explicit_revive(
             && worker.drain_requested
             && worker.current_turn_id.is_none()
             && worker.pending_permissions.is_empty()
+            && !worker.has_worker_pins()
             && matches!(worker.state, WorkerState::Running | WorkerState::Draining))
 }
 
@@ -44,9 +45,24 @@ impl Broker {
         if session.mcp_plan.is_some() {
             super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
         }
+        let active_policies = usize::from(session.subagent_policy.is_some())
+            + usize::from(session.swarm_policy.is_some())
+            + usize::from(session.workflow_agent_policy.is_some());
+        anyhow::ensure!(
+            active_policies <= 1,
+            "session cannot carry multiple child launch policies"
+        );
         if let Some(policy) = &session.subagent_policy {
             policy.validate().map_err(anyhow::Error::msg)?;
             super::mcp_launch::ensure_worker_accepts_subagent_policy(&worker).await?;
+        }
+        if let Some(policy) = &session.swarm_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            super::mcp_launch::ensure_worker_accepts_swarm_policy(&worker).await?;
+        }
+        if let Some(policy) = &session.workflow_agent_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            super::mcp_launch::ensure_worker_accepts_workflow_agent_policy(&worker).await?;
         }
         if requires_managed_resume_worker(
             session,
@@ -83,6 +99,18 @@ impl Broker {
             policy.validate().map_err(anyhow::Error::msg)?;
             command
                 .arg("--subagent-policy")
+                .arg(serde_json::to_string(policy)?);
+        }
+        if let Some(policy) = &session.swarm_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            command
+                .arg("--swarm-policy")
+                .arg(serde_json::to_string(policy)?);
+        }
+        if let Some(policy) = &session.workflow_agent_policy {
+            policy.validate().map_err(anyhow::Error::msg)?;
+            command
+                .arg("--workflow-agent-policy")
                 .arg(serde_json::to_string(policy)?);
         }
         Ok(())
@@ -310,6 +338,20 @@ pub(super) fn validate_launch_placement(
         .execution_binding
         .as_ref()
         .and_then(|binding| binding.managed_child());
+    let automation_run = session
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.automation_run());
+    if let Some(binding) = &session.execution_binding
+        && binding
+            .record()
+            .get("phase")
+            .and_then(serde_json::Value::as_str)
+            == Some(crate::execution_environment::AUTOMATION_RUN_BINDING_PHASE)
+        && automation_run.is_none()
+    {
+        anyhow::bail!("malformed automation_run execution binding");
+    }
     if let Some(child) = &managed_child {
         ensure!(
             child.session_id == session.session_id && child.cwd == session.cwd,
@@ -325,8 +367,30 @@ pub(super) fn validate_launch_placement(
             .runtime
             .launch_arguments(Some(child.profile))?;
     }
+    if let Some(auto) = &automation_run {
+        auto.validate().map_err(anyhow::Error::msg)?;
+        ensure!(
+            auto.session_id == session.session_id && auto.cwd == session.cwd,
+            "automation run placement mismatch"
+        );
+        ensure!(
+            !session.provider_generation_digest.is_empty()
+                && auto.provider_generation_digest == session.provider_generation_digest,
+            "automation run Provider generation digest mismatch"
+        );
+        let installed = provider
+            .as_ref()
+            .context("automation run requires an exact signed Provider generation")?;
+        let bytes = std::fs::read(&installed.package_path)?;
+        let package = cowboy_provider_sdk::ProviderPackage::from_bytes(&bytes)?;
+        package
+            .manifest
+            .runtime
+            .automation_launch_arguments(auto.profile)?;
+    }
     if let Some(binding) = &session.execution_binding
         && managed_child.is_none()
+        && automation_run.is_none()
     {
         let binding = binding.decode().map_err(anyhow::Error::msg)?;
         if let Some(managed) = &binding.managed {

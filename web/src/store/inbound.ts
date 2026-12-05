@@ -1,3 +1,4 @@
+import { projectConfigOptions } from "../configOptionProjection";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { forgetSessionAuthority } from "../backgroundTasks";
 import { receiveCallApproval } from "../callApproval";
@@ -306,7 +307,7 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       }
       if (env.kind === "update") {
         if (env.update.sessionUpdate === "user_message_chunk") telemetryOperations.userEcho(env.session_id, env.cmid);
-        if (env.update.sessionUpdate === "agent_message_chunk") telemetryOperations.firstOutput(env.session_id);
+        if (env.update.sessionUpdate === "agent_message_chunk") telemetryOperations.firstOutput(env.session_id, env.session_id === rt.openedSessionId);
         if (isTurnActivityUpdate(env.update.sessionUpdate)) {
           markSessionTurnActivity(env.session_id);
         }
@@ -426,6 +427,49 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       } else if (cached) scheduleReplicaTail(env.session_id, env.kind !== "update" || clearsContext);
 }
 
+const SWARM_UPDATE_EVENT_GUARD = true;
+void SWARM_UPDATE_EVENT_GUARD;
+
+function dispatchWindowEvent(name: string, detail: Record<string, unknown>): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+}
+
+function announceTaskUpdate(msg: Extract<Outbound, {
+  type: "session_tasks_updated" | "session_task_output_available";
+}>): void {
+  if (msg.type === "session_tasks_updated") {
+    dispatchWindowEvent("cowboy:session-tasks-updated", {
+      sessionId: msg.session_id, bootEpoch: msg.controller_boot_epoch, watermark: msg.controller_watermark_seq,
+    });
+  } else {
+    dispatchWindowEvent("cowboy:session-task-output-available", {
+      sessionId: msg.session_id, taskId: msg.task_id, totalBytes: msg.total_bytes, outputEvicted: msg.output_evicted,
+    });
+  }
+}
+
+function applyMachineSnapshot(msg: Extract<Outbound, { type: "machines" }>): void {
+  if (!acceptsMachineSnapshot(
+    rt.state.machinesRevision,
+    rt.state.machinesLoaded && rt.machinesSource === "live",
+    msg.revision,
+    msg.resync === true,
+  )) return;
+  rt.machinesSource = "live";
+  setState({
+    ...rt.state,
+    machines: projectMachineOccupancy(msg.machines, rt.state.sessions),
+    machinesLoaded: true,
+    machinesRevision: msg.revision,
+  });
+  replica.recordMachines(msg.revision, msg.machines);
+  // A Provider release installed after this tab read the Catalog would
+  // otherwise vanish from exact-identity joins until a reload.
+  reconcileProviderCatalog(msg.machines.map((machine) => machine.plugins));
+}
+
 export function handle(msg: Outbound): void {
   switch (msg.type) {
     case "connection_probe":
@@ -469,26 +513,9 @@ export function handle(msg: Outbound): void {
       handleSessionsMessage(msg);
       break;
     }
-    case "machines": {
-      if (!acceptsMachineSnapshot(
-        rt.state.machinesRevision,
-        rt.state.machinesLoaded && rt.machinesSource === "live",
-        msg.revision,
-        msg.resync === true,
-      )) break;
-      rt.machinesSource = "live";
-      setState({
-        ...rt.state,
-        machines: projectMachineOccupancy(msg.machines, rt.state.sessions),
-        machinesLoaded: true,
-        machinesRevision: msg.revision,
-      });
-      replica.recordMachines(msg.revision, msg.machines);
-      // A Provider release installed after this tab read the Catalog would
-      // otherwise vanish from exact-identity joins until a reload.
-      reconcileProviderCatalog(msg.machines.map((machine) => machine.plugins));
+    case "machines":
+      applyMachineSnapshot(msg);
       break;
-    }
     case "session_updated":
       applySessionUpdated(msg.session);
       break;
@@ -508,7 +535,7 @@ export function handle(msg: Outbound): void {
         (configOptionsRevisions.get(msg.session_id) ?? 0) + 1,
       );
       const next = new Map(rt.state.configOptions);
-      next.set(msg.session_id, msg.options);
+      next.set(msg.session_id, projectConfigOptions(msg.options));
       setState({ ...rt.state, configOptions: next });
       scheduleReplicaTail(msg.session_id, false);
       break;
@@ -544,6 +571,23 @@ export function handle(msg: Outbound): void {
     }
     case "command_result":
       applyCommandResult(msg);
+      break;
+    case "peer_watches_updated":
+      dispatchWindowEvent("cowboy:peer-watches-updated", { sessionId: msg.session_id });
+      break;
+    case "swarm_updated":
+      dispatchWindowEvent("cowboy:swarm-updated", { sessionId: msg.session_id, swarmId: msg.swarm_id });
+      break;
+    case "session_tasks_updated":
+    case "session_task_output_available":
+      announceTaskUpdate(msg);
+      break;
+    case "workflow_updated":
+      dispatchWindowEvent("cowboy:workflow-updated", {
+        sessionId: msg.session_id,
+        workflowId: msg.workflow_id,
+        state: msg.state,
+      });
       break;
     case "error": {
       rt.errorSeq += 1;

@@ -18,6 +18,7 @@ import {
   pinTranscriptToLatest,
   restoreFreezeAnchor,
   revealLocatedTranscriptRow,
+  scrollTranscriptToOldest,
   shouldTriggerSessionNonce,
 } from "../transcriptScrollAnchor";
 import { trackAnchorRestore, transcriptScrollTracker } from "../transcriptScrollTelemetry";
@@ -34,7 +35,7 @@ import {
   getTranscriptViewport,
   saveTranscriptViewport,
 } from "../transcriptViewportStore";
-import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export function useTranscriptLocateAndReveal(args: {
   sessionId: string;
@@ -124,14 +125,13 @@ export function useTranscriptLocateAndReveal(args: {
     let attempts = 0;
     const seek = (before: number): void => {
       const key = lastRowBefore(revealKeysRef.current, before);
-      const mounted =
-        key !== undefined && parentRef.current?.querySelector(`[data-key="${CSS.escape(key)}"]`);
-      if (key !== undefined && mounted) {
+      // locateTool detaches and opens the window before it seeks the DOM row.
+      if (key !== undefined) {
         locateTool(key);
         return;
       }
       if (attempts++ >= 80) return;
-      if (key === undefined && !pagingRef.current?.reachedStart) {
+      if (!pagingRef.current?.reachedStart) {
         void loadOlder(sessionId);
       }
       timer = setTimeout(() => seek(before), 100);
@@ -165,12 +165,50 @@ export function useTranscriptLocateAndReveal(args: {
   return { locateTask, locateTool };
 }
 
+function positionTranscriptViewport(
+  el: HTMLElement,
+  saved: ReturnType<typeof getTranscriptViewport>,
+  following: boolean,
+  oldestOffset: (el: HTMLElement, scrollHeight: number) => number,
+) {
+  const anchorAttr = saved?.anchorAttr ?? "data-key";
+  const anchorRow = saved?.anchorKey == null
+    ? null
+    : el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved.anchorKey)}"]`);
+  const anchorTop = anchorRow
+    ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
+    : null;
+  const offsetBefore = el.scrollTop;
+  const scrollHeight = el.scrollHeight;
+  let target = saved
+    ? transcriptRestoreTargetOffset({
+        savedOffset: saved.scrollOffset,
+        currentOffset: offsetBefore,
+        anchorTop,
+        savedAnchorTop: saved.anchorOffset,
+      })
+    : following ? 0 : oldestOffset(el, scrollHeight);
+  if (anchorTop !== null) {
+    // After a resize or tail trim, the old position of a mounted anchor
+    // can fall beyond the scroll range. Settle at the nearest reachable pixel.
+    const oldest = oldestOffset(el, scrollHeight);
+    target = Math.max(Math.min(0, oldest), Math.min(target, Math.max(0, oldest)));
+  }
+  const tolerance = target === 0 || anchorTop !== null ? 1 : 0.5;
+  if (Math.abs(offsetBefore - target) > tolerance) el.scrollTop = target;
+  const offsetAfter = el.scrollTop;
+  return {
+    scrollHeight,
+    settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
+    stableOffset: Math.abs(offsetAfter - target) <= tolerance,
+  };
+}
+
 function startViewportRestoreLoop(args: {
   sessionId: string;
   mode: "history" | "page";
   saved: ReturnType<typeof getTranscriptViewport>;
   canRestore: boolean;
-  restoreDetached: boolean;
   restoreOffset: boolean;
   refs: TranscriptSharedRefs;
   scrollbackFillRunRef: React.MutableRefObject<number>;
@@ -182,7 +220,6 @@ function startViewportRestoreLoop(args: {
     mode,
     saved,
     canRestore,
-    restoreDetached,
     restoreOffset,
     refs,
     scrollbackFillRunRef,
@@ -203,48 +240,34 @@ function startViewportRestoreLoop(args: {
     stableFrames = 0,
     previousHeight = -1,
     anchorFound = false;
-  const restoreLiveEdge = mode === "history" && stick.current && !restoreOffset;
+  let awayDirection: 1 | -1 | undefined;
+  const detachedViewport = restoreOffset ? saved : null;
+  const restoreLiveEdge = mode === "history" && stick.current && detachedViewport === null;
   const restoreStartedAt = performance.now();
+  const oldestOffset = (el: HTMLElement, scrollHeight: number): number => {
+    const range = Math.max(0, scrollHeight - el.clientHeight);
+    return range === 0 ? 0 : (awayDirection ??= columnReverseAwayDirection(el)) * range;
+  };
   const position = (): void => {
     if (!viewportRestoreActiveRef.current) return;
     const el = parentRef.current;
+    let settledAnchorTop: number | null = null;
     if (el) {
-      const anchorAttr = saved?.anchorAttr ?? "data-key";
-      const anchorRow =
-        restoreDetached && saved!.anchorKey !== null
-          ? el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved!.anchorKey)}"]`)
-          : null;
-      if (anchorRow !== null) anchorFound = true;
-      const expected =
-        restoreOffset && saved !== null
-          ? transcriptRestoreTargetOffset({
-              savedOffset: saved!.scrollOffset,
-              currentOffset: el.scrollTop,
-              anchorTop: anchorRow
-                ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
-                : null,
-              savedAnchorTop: saved!.anchorOffset,
-            })
-          : stick.current
-            ? 0
-            : columnReverseAwayDirection(el) * Math.max(0, el.scrollHeight - el.clientHeight);
-      const offsetTol = expected === 0 ? 1 : 0.5;
-      if (Math.abs(el.scrollTop - expected) > offsetTol) {
-        el.scrollTop = expected;
-      }
-      if (restoreDetached && saved !== null) {
+      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset);
+      settledAnchorTop = frame.settledAnchorTop;
+      anchorFound ||= settledAnchorTop !== null;
+      if (detachedViewport?.anchorKey != null) {
         freezeRef.current = {
-          attr: anchorAttr,
-          key: saved!.anchorKey,
-          top: saved!.anchorOffset,
+          attr: detachedViewport.anchorAttr ?? "data-key",
+          key: detachedViewport.anchorKey,
+          top: detachedViewport.anchorOffset,
           self: false,
         };
       }
       const stable =
-        Math.abs(el.scrollHeight - previousHeight) < 0.5 &&
-        Math.abs(el.scrollTop - expected) <= offsetTol;
+        Math.abs(frame.scrollHeight - previousHeight) < 0.5 && frame.stableOffset;
       stableFrames = stable ? stableFrames + 1 : 0;
-      previousHeight = el.scrollHeight;
+      previousHeight = frame.scrollHeight;
     }
     tries += 1;
     // Lazy Markdown, fonts, images and deeper pages can commit after the
@@ -280,6 +303,9 @@ function startViewportRestoreLoop(args: {
           scrollOffset: 0,
           following: true,
         });
+      } else if (settledAnchorTop !== null) {
+        // Keep late content updates anchored to the position we revealed.
+        freezeRef.current.top = settledAnchorTop;
       }
       if (el)
         transcriptScrollTracker(el).onViewportRestore(sessionId, {
@@ -365,9 +391,11 @@ export function useTranscriptViewportRestore(args: {
       return undefined;
     }
     const mode = managesScrollHistory ? "history" : "page";
-    const saved = getTranscriptViewport(sessionId, mode);
+    const initial = refs.initialHistory;
+    const saved = mode === "history" && initial?.sessionId === sessionId
+      ? initial.viewport
+      : getTranscriptViewport(sessionId, mode);
     const canRestore = canRestoreTranscriptViewport(saved, mode, pageId ?? null);
-    const restoreDetached = canRestore && !saved.following && saved.anchorKey !== null;
     const restoreOffset = canRestore && !saved.following;
     setMaskingViewportRestore(
       shouldMaskRestoringTranscript({
@@ -400,7 +428,6 @@ export function useTranscriptViewportRestore(args: {
       mode,
       saved,
       canRestore,
-      restoreDetached,
       restoreOffset,
       refs,
       scrollbackFillRunRef,
@@ -573,6 +600,86 @@ export function useTranscriptLiveFollowEffects(args: {
   }, [managesScrollHistory, pageId, sessionId, working]);
 }
 
+function commitExplicitScrollToBottom(
+  sessionId: string,
+  itemsLength: number,
+  refs: TranscriptSharedRefs,
+): () => void {
+  const {
+    parentRef,
+    stick,
+    setFollowingLive,
+    freezeRef,
+    nativeScrollActiveRef,
+    managesScrollHistoryRef,
+    workingRef,
+    renderPausedRef,
+    presentedTimelineRef,
+    latestTimelineRef,
+    drawerCatchupActiveRef,
+    setRenderPausedForScroll,
+    scheduleHistoryRelease,
+  } = refs;
+  // An explicit jump-to-bottom supersedes any in-flight detached viewport
+  // restore, settle timer, or direct-manipulation follow snapshot.
+  refs.viewportRestoreActiveRef.current = false;
+  refs.setMaskingViewportRestore(false);
+  refs.prepareExplicitFollowRef.current();
+  nativeScrollActiveRef.current = false;
+  if (renderPausedRef.current || drawerCatchupActiveRef.current) {
+    renderPausedRef.current = false;
+    drawerCatchupActiveRef.current = false;
+    presentedTimelineRef.current = latestTimelineRef.current;
+    setRenderPausedForScroll(false);
+  }
+  const wasFollowing = stick.current;
+  stick.current = true;
+  setFollowingLive(true);
+  freezeRef.current.key = null;
+  const mode = managesScrollHistoryRef.current ? "history" : "page";
+  saveTranscriptViewport({
+    sessionId,
+    mode,
+    pageId: mode === "page" ? (refs.pageIdRef.current ?? null) : null,
+    anchorAttr: "data-key",
+    anchorKey: null,
+    anchorOffset: 0,
+    scrollOffset: 0,
+    following: true,
+  });
+  scheduleHistoryRelease();
+  if (!wasFollowing && parentRef.current) {
+    const sc = parentRef.current;
+    transcriptScrollTracker(sc).onFollowChanged(
+      true,
+      "catch_up_tap",
+      { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
+      {
+        sessionId,
+        mode,
+        working: workingRef.current,
+        windowLive: false,
+        itemsCount: itemsLength,
+      },
+    );
+  }
+  let raf = 0;
+  let tries = 0;
+  const pin = (): void => {
+    if (!stick.current) return;
+    const el = parentRef.current;
+    if (el) {
+      (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(
+        el,
+        freezeRef.current,
+      );
+    }
+    if (++tries < 5) raf = requestAnimationFrame(pin);
+  };
+  pin();
+  return () => cancelAnimationFrame(raf);
+}
+
 export function useTranscriptDetachedAndNonceEffects(args: {
   sessionId: string;
   managesScrollHistory: boolean;
@@ -601,15 +708,16 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     sessionIdRef,
     workingRef,
     managesScrollHistoryRef,
-    renderPausedRef,
-    presentedTimelineRef,
-    latestTimelineRef,
-    drawerCatchupActiveRef,
-    setRenderPausedForScroll,
     reportScrollableRef,
     cancelHistoryRelease,
-    scheduleHistoryRelease,
   } = refs;
+  useLayoutEffect(() => {
+    const behavior = refs.pendingOldestRef.current;
+    const el = parentRef.current;
+    if (behavior === null || windowLive || !el) return;
+    refs.pendingOldestRef.current = null;
+    if (!stick.current) scrollTranscriptToOldest(el, behavior);
+  }, [windowLive]);
   useLayoutEffect(() => {
     const el = parentRef.current;
     if (!el) return;
@@ -659,47 +767,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
   const lastNonceRef = useRef({ sessionId, nonce: scrollNonce });
   useEffect(() => {
     if (!shouldTriggerSessionNonce(lastNonceRef.current, sessionId, scrollNonce)) return undefined;
-    nativeScrollActiveRef.current = false;
-    if (renderPausedRef.current || drawerCatchupActiveRef.current) {
-      renderPausedRef.current = false;
-      drawerCatchupActiveRef.current = false;
-      presentedTimelineRef.current = latestTimelineRef.current;
-      setRenderPausedForScroll(false);
-    }
-    const wasFollowing = stick.current;
-    stick.current = true;
-    setFollowingLive(true);
-    freezeRef.current.key = null;
-    scheduleHistoryRelease();
-    if (!wasFollowing && parentRef.current) {
-      const sc = parentRef.current;
-      transcriptScrollTracker(sc).onFollowChanged(
-        true,
-        "catch_up_tap",
-        { scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight },
-        {
-          sessionId,
-          mode: managesScrollHistoryRef.current ? "history" : "page",
-          working: workingRef.current,
-          windowLive: false,
-          itemsCount: itemsLength,
-        },
-      );
-    }
-    let raf = 0;
-    let tries = 0;
-    const pin = (): void => {
-      if (!stick.current) return;
-      const el = parentRef.current;
-      if (el)
-        (tries === 0 ? pinTranscriptStoppingMomentum : pinTranscriptToLatest)(
-          el,
-          freezeRef.current,
-        );
-      if (++tries < 5) raf = requestAnimationFrame(pin);
-    };
-    pin();
-    return () => cancelAnimationFrame(raf);
+    return commitExplicitScrollToBottom(sessionId, itemsLength, refs);
   }, [scrollNonce, sessionId]);
 
   // A "to the start" request: stop following, un-window recycled rows, and
@@ -712,8 +780,6 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     setSticky(sessionId, false);
     freezeRef.current.key = null;
     cancelHistoryRelease();
-    const el = parentRef.current;
-    if (el)
-      el.scrollTo({ top: columnReverseAwayDirection(el) * el.scrollHeight, behavior: "smooth" });
+    requestTranscriptOldest(refs, "smooth");
   }, [sessionId, topNonce]);
 }

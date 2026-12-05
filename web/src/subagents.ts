@@ -218,6 +218,14 @@ export function subagentStatus(
       return (context.pendingRequests ?? 0) > 0
         ? { label: "Needs your answer", tone: "waiting", group: "needs_you" }
         : { label: "Waiting", tone: "waiting", group: "waiting" };
+    case "done":
+      return { label: "Done", tone: "done", group: "done" };
+    case "failed":
+      return { label: "Failed", tone: "failed", group: "failed" };
+    case "killed":
+    case "cancelled":
+    case "stopped":
+      return { label: "Stopped", tone: "stopped", group: "stopped" };
     case "idle":
       switch (subagent.stopReason) {
         case "end_turn":
@@ -250,7 +258,7 @@ export function subagentStatus(
 
 /** The subagent's foreground work has ended (an `idle` snapshot). */
 export function subagentTerminal(subagent: Pick<Subagent, "state">): boolean {
-  return subagent.state === "idle";
+  return ["idle", "done", "failed", "killed", "cancelled", "stopped"].includes(subagent.state);
 }
 
 function plural(value: number, one: string, many: string): string {

@@ -70,17 +70,23 @@ test("live window keeps the newest mounted rows", () => {
 });
 
 test("live window grows with a tall viewport of compact rows", () => {
+  const keys = Array.from({ length: 35 }, (_, index) => String(index));
+  const heights = new Map(keys.map((key) => [key, Number(key) < 10 ? 400 : 40]));
   assertEquals(
-    liveTranscriptMountedRows(1_080, 56),
-    Math.max(
-      TRANSCRIPT_LIVE_MOUNTED_ROWS,
-      Math.ceil(1_080 / 56) + TRANSCRIPT_LIVE_VIEWPORT_BUFFER_ROWS,
-    ),
+    liveTranscriptMountedRows(1_080, keys, heights),
+    26 + TRANSCRIPT_LIVE_VIEWPORT_BUFFER_ROWS,
   );
   assertEquals(
-    liveTranscriptMountedRows(400, 88),
+    liveTranscriptMountedRows(400, keys, heights),
     TRANSCRIPT_LIVE_MOUNTED_ROWS,
   );
+});
+
+test("unmounted or insufficiently measured rows cannot justify recycling", () => {
+  const keys = Array.from({ length: 35 }, (_, index) => String(index));
+  const heights = new Map(keys.slice(-20).map((key) => [key, 40]));
+  assertEquals(liveTranscriptMountedRows(1_080, keys, heights), null);
+  assertEquals(liveTranscriptMountedRows(0, keys, heights), null);
 });
 
 test("recycled spacer uses measured heights and a typical fallback", () => {
@@ -104,4 +110,11 @@ test("typical recycled height is the median of measured rows", () => {
     56,
   );
   assertEquals(typicalTranscriptRowHeight(new Map()), TRANSCRIPT_RECYCLED_ROW_FALLBACK_PX);
+});
+
+test("a short seeded suffix grows only once its heights are known", () => {
+  const heights = new Map([["a", 20], ["b", 30]]);
+  assertEquals(liveTranscriptMountedRows(100, ["a", "b", "c"], heights, 28), null);
+  assertEquals(liveTranscriptMountedRows(100, ["a", "b"], heights, 28), 28);
+  assertEquals(liveTranscriptMountedRows(0, ["a", "b"], heights, 28), null);
 });

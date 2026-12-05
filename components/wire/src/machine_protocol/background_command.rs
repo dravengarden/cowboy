@@ -74,6 +74,11 @@ pub enum Command {
         #[serde(default)]
         wait_ms: u64,
     },
+    /// Start or extend a short, passive output progress lease.
+    WatchProgress {
+        command_id: String,
+        session_id: String,
+    },
     /// Stop one background command and confirm its delegated cgroup/unit exit.
     Stop { command_id: String, reason: String },
     /// Stop every active background command matching `scope`.
@@ -179,8 +184,11 @@ pub enum Response {
         output: String,
         offset: u64,
         total_bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_offset: Option<u64>,
         truncated: bool,
     },
+    WatchingProgress,
     Stopped {
         command_id: String,
         cleanup_confirmed: bool,

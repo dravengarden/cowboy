@@ -83,10 +83,140 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Antigravity 0.2.63 uses component release 3.181.0 and retains the native
+launch source and runtime artifacts from 0.2.62. It restores
+`gemini-neon-high` (`gemini-4-neon` with `thought_level=high`) as the default
+preset and sets matching `default_preferences`. Accounts can create a session
+with that default before they have an Orchestrator grant or after an `agy`
+upgrade while the grant awaits verification. Session, fork, and folder pickers
+offer `orchestrator-neon` to granted accounts. Managed calls exclude it.
+
+Antigravity 0.2.60 changes only its Plugin source on component release
+3.179.0: an `orchestrator-neon` preset (model `gemini-pro-orchestrator-neon`,
+which advertises no thinking level) is the Create picker's default, and
+`default_preferences` follow it as the preset contract requires. Managed calls
+route by model family and Swarm members take models from the coordinator's
+confirmed catalog, so neither moves to Orchestrator. Child subagents under
+Orchestrator still need the account's `accounts.antigravity_orchestrator_grants`
+entry for the bundled `agy` build.
+
+Codex 3.6.61 changes only its Plugin source on component release 3.178.0: the
+`cowboy-prompt-suggestions` codex-acp delta offers a per-session
+`prompt-suggestions` option, so the predicted next prompt and its extra
+high-effort sample can be switched off in Run configuration
+([Codex runtime notes](../plugins/codex/runtime/README.md)).
+
 Zed 1.39.11 changes only its Plugin source on component release 3.121.0: the
 adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
+
+Component release 3.189.0 reconciles the two source histories forked from
+3.182.0: main's 3.183.0–3.184.0 records and the phase-2 task branch's
+3.186.0–3.188.0 candidate records. All historical entries remain unchanged.
+The fork is fingerprinted in the component history checker, which validates
+both lineages independently and requires the merged release to advance both
+tips. The two historical Codex 3.6.67 snapshots are not a new publication
+identity: the merged source uses Codex 3.6.70. Review retains main's 1.0.23
+identity and 3.184.0 pin. The merged runtime is
+`cowboy.provider-runtime` 1.3.62, with Antigravity ACP 1.0.53 and freshly
+versioned dependent Agent Plugins. This is source integration metadata, not a
+Plugin publication or Machine activation.
+
+Component release 3.186.0 records the Antigravity 1.5.22 archive pins and
+the private Darwin socket root in `cowboy-antigravity-acp` 1.0.50. The
+merged release carries forward the source-built Codex and Claude ACP v2
+adapters with the upstream Node and Claude CLI upgrades.
+
+Component release 3.182.0 records `cowboy.provider-runtime` 1.3.57.
+It merges the private Node 24.23.0 LTS and upstream CLI/ACP runtime pin
+upgrades onto `main` alongside `cowboy-antigravity-acp` 1.0.48 (from 3.181.0)
+and the Claude Code `opus-max` preset, and versions every Agent Plugin that
+pins `cowboy.provider-runtime`.
+
+| Plugin | Version | Private runtime pins |
+| --- | --- | --- |
+| Claude Code | 3.20.106 | Claude Code 2.1.333 and Claude Agent ACP 0.114.0 (adds `opus-max` preset) |
+| Claude DeepSeek | 3.1.123 | Claude Code 2.1.333 and Claude Agent ACP 0.114.0 |
+| Codex | 3.6.65 | Codex 0.172.0 and Codex ACP 2.13.0 |
+| Codex DeepSeek | 3.1.122 | Codex 0.172.0 and Codex ACP 2.13.0 |
+| DeepSeek Harness | 1.0.79 | dsh 0.2.2-rc.5, the upstream npm `latest` RC |
+| Grok | 3.2.64 | Grok CLI 1.0.100 from the public stable channel |
+| Antigravity | 0.2.64 | agy 1.5.20 and `cowboy-antigravity-acp` 1.0.48 pending dedicated-account acceptance of 1.5.22 |
+
+The Claude Agent SDK 0.3.333 declares native Claude 2.1.333. Codex ACP
+2.13.0 declares native Codex `^0.172.0`, which excludes 0.173.0. Grok
+Build 2.x uses a different distribution and requires separate authentication
+and ACP acceptance. DeepSeek Harness omits dependency source maps to fit the Machine archive entry
+limit. The DeepSeek gateways retain their exact Columbus source revisions. Existing model presets and accounting definitions carry forward (with Claude Code adding `opus-max` for high-risk Opus 5.5 review routing).
+The updated agy evidence probe measures the current bounded log read in an
+isolated HOME, without a model turn or Service credentials.
+
+Component release 3.180.0 records `cowboy.provider-runtime` 1.3.55
+(`cowboy-antigravity-acp` 1.0.47), adding Stage 4 `run_workflow` (`RunWorkflow`,
+`StopWorkflow`, `Finish` schema tool, workflow child launch-policy enforcement,
+chunked `process/read` cursor protocol, and fail-closed git verification on
+writable workflow child `Finish`) on Machine protocol 61. All 7 agent provider
+plugins pinning `cowboy.provider-runtime` advance by one patch version
+(`antigravity` 0.2.61, `claude-code` 3.20.104, `claude-deepseek` 3.1.121,
+`codex` 3.6.63, `codex-deepseek` 3.1.120, `deepseek-harness` 1.0.77, `grok`
+3.2.62).
+
+Component release 3.179.0 records `cowboy.provider-sdk` 3.8.0,
+`cowboy.plugin-sdk` 1.22.0, `cowboy.provider-ui` 3.9.0 (`PROVIDER_SDK_VERSION =
+"3.8.0"`), and `cowboy.provider-authoring` 1.0.21, releasing the additive
+`runtime.automation_profiles` contract (`AutomationRuntimeProfile`:
+`read_only_v1`, `interactive_v1`, `unattended_v1`, `workspace_write_v1`)
+introduced by Cowboy Automations Step 0 reader floors. All 12 first-party
+plugins advance by one patch version with unchanged runtime bytes (`antigravity`
+0.2.59, `claude-code` 3.20.103, `claude-deepseek` 3.1.120, `codex` 3.6.62,
+`codex-deepseek` 3.1.119, `deepseek-harness` 1.0.76, `github` 0.2.18, `grok`
+3.2.61, `machine-browser` 1.0.15, `matrix` 1.0.16, `review` 1.0.20, `zed`
+1.39.14).
+
+Component release 3.178.0 records `cowboy.provider-runtime` 1.3.54
+(`cowboy-antigravity-acp` 1.0.46), adding strictly fenced in-turn automatic
+continuation for transient non-refusal Antigravity backend step failures (HTTP
+404 `NOT_FOUND` and terminal 5xx), non-recoverable stale local model-catalog
+handling (`MODEL_NOT_FOUND`), and negotiated clean turn-boundary worker
+recycling (`cowboy.dev/cleanRecycle` v1): (1) `evidence.mjs` detects bisected
+lines and multiline `REQUEST_FAILURE` JSON payloads (rewinding cursor and
+marking incomplete), treats every anchored `errorreport.go` executor error as
+superseding earlier failures, tracks native `CANCELLED`/499 outcomes, and
+allowlists strictly transient 404/5xx retries without parking accounts; (2)
+`proxy.mjs`, `presentation.mjs`, `subagents.mjs`, and `launch.mjs` add bounded
+in-turn `<cowboy_step_recovery>` continuations with per-replay persisted
+occurrence counts, contiguous post-backoff and correction gap reads that fold
+refusals/catalog misses/progress/cancellations even across Stop, concurrent
+root/subagent log-overlap isolation, immediate process-wide catalog fencing,
+untruncated terminal warning parsing, positive pre-dispatch zero-usage proofs
+with `partial_turn_usage` reporting, and negotiated last-reply worker
+recycling across both success and refusal replies; and (3) `acp.rs`,
+`acp_prompt_finish.rs`, `acp_wrap_up.rs`, `worker.rs`, `core/hub_queue.rs`, and
+`remote_runtime/snapshot.rs` close `cmd_rx` before reverse-FIFO prompt salvage,
+defer `TurnStarted` and ledger admission until `prompt_lock` acquisition, bind
+`TurnEnded` to explicit turn IDs, preserve cancelled error-data usage, honor
+error-reply recycling while keeping failure/account holds, and auto-revive
+eligible unpaused queued follow-ups on `provider_worker_recycled` clean exits.
+`antigravity` advances to 0.2.58, and the six companion Providers pinning
+`cowboy.provider-runtime` advance by one patch version with unchanged runtime
+bytes (`claude-code` 3.20.102, `claude-deepseek` 3.1.119, `codex` 3.6.60,
+`codex-deepseek` 3.1.118, `deepseek-harness` 1.0.75, `grok` 3.2.60).
+
+Component release 3.177.0 records `cowboy.provider-runtime` 1.3.53
+(`cowboy-antigravity-acp` 1.0.45), delivering Stage 3 of Antigravity
+orchestration (Cowboy-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,
+`facade.mjs`, `extensions.mjs`, `launch.mjs`, `proxy.mjs`, `presentation.mjs`,
+and `plan-gate.mjs` add the compact `Swarm` and `SwarmBoard` facade tools over
+Cowboy MCP (`cowboy_read`/`cowboy_execute` with deterministic operation IDs),
+strict fail-closed `descriptor.swarm_policy` parsing, depth-scoped worker tool
+gating (depth-1 workers expose `Swarm` + `SwarmBoard`; depth-2 helpers expose
+`SwarmBoard` only; read-only and MCP restrictions fail closed), and live
+`cowboySwarm` capability sync while preserving the 52 KiB Priority-1 tool
+budget. `antigravity` advances to 0.2.57, and the six companion Providers
+pinning `cowboy.provider-runtime` advance by one patch version with unchanged
+runtime bytes (`claude-code` 3.20.101, `claude-deepseek` 3.1.118, `codex`
+3.6.59, `codex-deepseek` 3.1.117, `deepseek-harness` 1.0.74, `grok` 3.2.59).
 
 Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
 (`cowboy-antigravity-acp` 1.0.44), fixing two live production issues discovered

@@ -1,13 +1,63 @@
+import { applyMutation } from "@cowboy/state-sync";
+import type { AboutPreferences } from "@cowboy/web/aboutPreferences";
+import type { AgentTools, AgentToolsList, SessionToolsView, ToolsCatalog } from "@cowboy/web/agentTools";
+import type { ProductDevice, ProductSessionInventory } from "@cowboy/web/auth/authApi";
+import type { AccountCacheMetricsResponse, CacheMetricsTotals, SessionCacheMetricsResponse } from "@cowboy/web/cacheMetricsApi";
+import type { DeepseekCacheProtectionStatus } from "@cowboy/web/ComposerSheet";
+import type { ConfigRevert } from "@cowboy/web/configRevert";
+import type { ContextRolloverPreferencesPayload } from "@cowboy/web/contextRolloverPreferences";
+import type { DeliveryOptions } from "@cowboy/web/deliveryPolicy";
+import type { DiagnosticLogPage } from "@cowboy/web/diagnosticLogs";
+import {
+  draftMetadata,
+  expectedRevision,
+  projectDraft,
+  type DraftDocument,
+  type DraftMetadata,
+  type DraftMutationArgs,
+} from "@cowboy/web/documents/model";
+import type { ExperimentsListResponse, SessionExperimentsResponse } from "@cowboy/web/experimentsApi";
+import type { QuestionPageSummary, useQuestionPageIndex } from "@cowboy/web/explore/useExplorePages";
+import type { extensionRequest } from "@cowboy/web/extensions/api";
+import type { HistoryPage } from "@cowboy/web/historyFetch";
+import type { fetchCalls } from "@cowboy/web/managedCalls";
+import { mobileReviewMutators, type MobileReviewState } from "@cowboy/web/mobileReviewState";
+import type { NativeAccountUsage } from "@cowboy/web/nativeAccountUsage";
+import { PRODUCT_SYNC_SUBPROTOCOL, type SyncDataset } from "@cowboy/web/productSyncDatabase";
+import type { ProjectPolicies } from "@cowboy/web/projectPlacement";
 import type {
   ContentBlock,
   Envelope,
   Event as ProtocolEvent,
   Inbound,
   Outbound,
+  SessionBootstrapResponse,
   SessionMeta,
   WireQueued,
 } from "@cowboy/web/protocol";
-import { PRODUCT_SYNC_SUBPROTOCOL } from "@cowboy/web/productSyncDatabase";
+import type {
+  CodeBufferLease,
+  CodeCheckRun,
+  CodeChecks,
+  CodeLanguage,
+  CodeOutline,
+  CodeSearchResults,
+  fetchCodeDiff,
+  GitCommitDetail,
+} from "@cowboy/web/review/codeApi";
+import type { SessionContext } from "@cowboy/web/sessionContext";
+import type { SessionForkReceipt } from "@cowboy/web/sessionFork";
+import type { SessionInfoPayload } from "@cowboy/web/sessionOverview";
+import type { SessionReloadPlan } from "@cowboy/web/sessionReload";
+import type { CreateSessionResponse } from "@cowboy/web/sessions/createSessionSubmit";
+import type { SubscriptionSnapshot } from "@cowboy/web/subscriptionAccounts";
+import type { SuperagentConfig } from "@cowboy/web/superagentPreferences";
+import type { BindingStatus } from "@cowboy/web/telemetryBinding";
+import type { UsageExecutionSettings } from "@cowboy/web/usageApi";
+import type { ContextRolloverView } from "@cowboy/web/useContextRolloverController";
+import type { ServiceMetrics } from "@cowboy/web/useServiceMetricsController";
+import type { SubscriptionLoginsPage } from "@cowboy/web/useSubscriptionLoginsController";
+import type { MaintenanceMachine, MaintenancePolicy } from "@cowboy/web/useSessionMaintenanceController";
 import {
   buildCodeChanges,
   buildCodeDocument,
@@ -22,6 +72,89 @@ import {
   type LiveScenarioState,
   type MockQueueWire,
 } from "./mockCowboyFixtures";
+import { MockStreamClock, type StreamHandle, type StreamSpeed } from "./mockStreamClock";
+
+/** Tools settings as a Controller with calls and memory enabled reports them. */
+const MOCK_AGENT_TOOLS: AgentTools = {
+  schema: 1,
+  memory: { tools: true, recall: true },
+  calls: {
+    enabled: true,
+    targets: [],
+    default: "auto",
+    max_concurrent: 4,
+    max_per_turn: 32,
+    review: { claude: ["opus"], gpt: ["sol"], claude_effort: "max", gpt_effort: "max" },
+    images: true,
+    self_images: false,
+  },
+};
+
+const MOCK_TOOLS_CATALOG: ToolsCatalog = {
+  call_targets: [
+    { agent: "codex", presets: [] },
+    { agent: "claude-code", presets: [] },
+  ],
+};
+
+const MOCK_SUBSCRIPTIONS: SubscriptionSnapshot["registry"] = {
+  revision: 1,
+  accounts: [
+    { id: "acc-claude-max", provider_id: "claude-code", label: "Draven · Max 20x", enabled: true },
+    { id: "acc-codex-pro", provider_id: "codex", label: "Draven · Codex Pro", enabled: true },
+    { id: "acc-agy-primary", provider_id: "antigravity", label: "Draven · Antigravity", enabled: true },
+  ],
+  defaults: {
+    "claude-code": "acc-claude-max",
+    codex: "acc-codex-pro",
+    antigravity: "acc-agy-primary",
+  },
+};
+
+const MOCK_CACHE_TOTALS: CacheMetricsTotals = {
+  total_turns: 4,
+  eligible_turns: 4,
+  observed_usage_turns: 4,
+  observed_cache_turns: 3,
+  observed_cache_write_turns: 1,
+  renewed_turns: 0,
+  compacted_turns: 0,
+  inclusive_input_tokens: 182_400,
+  observed_cache_input_tokens: 182_400,
+  cached_read_tokens: 151_200,
+  cache_write_tokens: 18_600,
+  uncached_input_tokens: 12_600,
+  other_uncached_input_tokens: 0,
+  output_tokens: 9_800,
+  reasoning_tokens: 3_200,
+  cached_input_share: 0.829,
+  uncached_input_share: 0.069,
+};
+
+function cacheObservations(now: number): Pick<SessionCacheMetricsResponse, "coverage" | "capabilities"> {
+  return {
+    coverage: {
+      accounting_source: "provider",
+      granularity: "turn",
+      backfill_complete: true,
+      oldest_fact_ms: now - 3_600_000,
+      newest_fact_ms: now - 60_000,
+      usage_coverage_ratio: 1,
+      cache_coverage_ratio: 1,
+    },
+    capabilities: {
+      telemetry_level: "exact",
+      observed_cache_read: true,
+      observed_cache_write: true,
+      supports_idle_rollover: true,
+      supports_gateway_keepalive: null,
+      keepalive_capability_status: "unsupported",
+    },
+  };
+}
+
+const EMPTY_REVIEW: MobileReviewState = { mode: "git", tabs: [], progress: {}, positions: {} };
+type QuestionPageIndex = NonNullable<ReturnType<typeof useQuestionPageIndex>["data"]>;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -42,7 +175,7 @@ function promptTextFrom(text?: string, content?: ContentBlock[]): string {
 }
 
 interface ActiveTurn {
-  timers: ReturnType<typeof setTimeout>[];
+  timers: StreamHandle[];
   waitingRequestId: string | undefined;
   resumeAfterPermission: ((approved: boolean) => void) | undefined;
 }
@@ -82,6 +215,16 @@ class MockCowboyWebSocket extends EventTarget {
     this.server = server;
     queueMicrotask(() => {
       if (this.readyState !== MockCowboyWebSocket.CONNECTING) return;
+      if (this.server.isRefusingConnections()) {
+        this.readyState = MockCowboyWebSocket.CLOSED;
+        const errorEv = new Event("error");
+        this.onerror?.(errorEv);
+        this.dispatchEvent(errorEv);
+        const closeEv = new CloseEvent("close", { code: 1006, reason: "", wasClean: false });
+        this.onclose?.(closeEv);
+        this.dispatchEvent(closeEv);
+        return;
+      }
       this.readyState = MockCowboyWebSocket.OPEN;
       const openEv = new Event("open");
       this.onopen?.(openEv);
@@ -122,29 +265,46 @@ export class MockCowboyServer {
   private state: LiveScenarioState = createLiveScenario("workspace");
   private readonly sockets = new Set<MockCowboyWebSocket>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
+  /** Every delayed stream event is scheduled here (speed, pause, step). */
+  readonly stream = new MockStreamClock();
+  private refusingConnections = false;
+  /** Survives scenario resets so review controls follow the open session. */
+  private lastOpenedSessionId = "";
+  private readonly scenarioListeners = new Set<(scenario: LiveScenarioId) => void>();
   private syncVersion = 10;
   private machineRevision = 1;
   private idSeq = 1;
   private trashRetentionDays = 30;
   private superagentEnabled = true;
+  private readonly drafts = new Map<string, DraftDocument>();
+  private readonly draftReceipts = new Map<string, DraftDocument>();
+  private readonly review = new Map<string, MobileReviewState>();
+  private readonly confirmedReviewMutations = new Set<string>();
+  private readonly automaticUpdates = new Map<string, boolean>();
   private rolloverOverrides = new Map<string, boolean | null>();
-  private machineMaintenance = new Map<string, Record<string, boolean>>();
-  private sessionChecksRuns = [
+  private machineMaintenance = new Map<string, MaintenancePolicy>();
+  private sessionChecksRuns: CodeCheckRun[] = [
     {
-      id: "run-story-1",
+      runId: "run-story-1",
       check: "check-compact",
-      status: "passed",
+      state: "passed",
+      outputTruncated: false,
+      diagnostics: [],
+      truncated: false,
+      exitCode: 0,
       startedAtMs: Date.UTC(2026, 11, 2, 9, 18, 0),
       finishedAtMs: Date.UTC(2026, 11, 2, 9, 20, 42),
-      summary: "3,240 web tests · structure ok · 0 warnings",
     },
     {
-      id: "run-story-2",
+      runId: "run-story-2",
       check: "web-lint",
-      status: "passed",
+      state: "passed",
+      outputTruncated: false,
+      diagnostics: [],
+      truncated: false,
+      exitCode: 0,
       startedAtMs: Date.UTC(2026, 11, 2, 9, 21, 0),
       finishedAtMs: Date.UTC(2026, 11, 2, 9, 21, 14),
-      summary: "tsc --noEmit · ui-boundaries ok (tsxApi=0)",
     },
   ];
 
@@ -169,11 +329,30 @@ export class MockCowboyServer {
       this.clearTurnTimers(sid);
     }
     this.state = createLiveScenario(scenario);
+    this.drafts.clear();
+    this.draftReceipts.clear();
+    this.automaticUpdates.clear();
+    this.review.clear();
+    this.confirmedReviewMutations.clear();
+    this.rolloverOverrides.clear();
     this.syncVersion += 10;
     this.machineRevision += 1;
     for (const sock of this.sockets) {
       this.sendBootstrap(sock, true);
     }
+    for (const listener of this.scenarioListeners) listener(scenario);
+  }
+
+  /** Notified after every scenario activation (fresh mock state). */
+  onScenarioActivated(listener: (scenario: LiveScenarioId) => void): () => void {
+    this.scenarioListeners.add(listener);
+    return () => {
+      this.scenarioListeners.delete(listener);
+    };
+  }
+
+  isRefusingConnections(): boolean {
+    return this.refusingConnections;
   }
 
   attachSocket(sock: MockCowboyWebSocket): void {
@@ -305,7 +484,7 @@ export class MockCowboyServer {
         type: "sync_patch",
         state: `mobile-review:${s.id}`,
         version: v,
-        value: { mode: "git", tabs: [], progress: {}, positions: {} },
+        value: this.review.get(s.id) ?? EMPTY_REVIEW,
         confirmed: [],
         resync,
       });
@@ -332,19 +511,120 @@ export class MockCowboyServer {
   private clearTurnTimers(sessionId: string): void {
     const turn = this.activeTurns.get(sessionId);
     if (!turn) return;
-    for (const t of turn.timers) clearTimeout(t);
+    for (const t of turn.timers) this.stream.cancel(t);
     this.activeTurns.delete(sessionId);
+  }
+
+  private beginTurn(sessionId: string): ActiveTurn {
+    this.clearTurnTimers(sessionId);
+    const turn: ActiveTurn = { timers: [], waitingRequestId: undefined, resumeAfterPermission: undefined };
+    this.activeTurns.set(sessionId, turn);
+    this.updateSession(sessionId, { status: "busy" });
+    return turn;
+  }
+
+  /** Schedule a stream event that only fires while `turn` is still current. */
+  private later(sessionId: string, turn: ActiveTurn, delayMs: number, fn: () => void): void {
+    const handle = this.stream.schedule(delayMs, () => {
+      if (this.activeTurns.get(sessionId) !== turn) return;
+      fn();
+    });
+    turn.timers.push(handle);
+  }
+
+  private endTurn(sessionId: string, turn: ActiveTurn, stopReason = "end_turn"): void {
+    if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    this.appendEvent(sessionId, {
+      kind: "turn_end",
+      stop_reason: stopReason,
+      ...(stopReason === "end_turn"
+        ? {
+            usage: {
+              total_tokens: 4_820,
+              input_tokens: 3_910,
+              output_tokens: 910,
+              cached_input_tokens: 3_120,
+              uncached_input_tokens: 790,
+              cache_write_tokens: 180,
+              reasoning_tokens: 210,
+            },
+          }
+        : {}),
+    });
+    this.updateSession(
+      sessionId,
+      {
+        status: "running",
+        context_used: (session?.context_used ?? 20_000) + 1_400,
+      },
+      ["attention"],
+    );
+    this.drainQueueIfIdle(sessionId);
+  }
+
+  private finishReply(sessionId: string, turn: ActiveTurn, text: string): void {
+    this.later(sessionId, turn, 260, () => {
+      this.appendEvent(sessionId, {
+        kind: "update",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        },
+      });
+      this.later(sessionId, turn, 220, () => this.endTurn(sessionId, turn));
+    });
+  }
+
+  /** Emit a gated tool call plus its permission request; the reply resumes the turn. */
+  private requestPermission(
+    sessionId: string,
+    turn: ActiveTurn,
+    toolCallId: string,
+    command: string,
+    onResolved: (approved: boolean) => void,
+  ): void {
+    const requestId = `perm-live-${this.idSeq++}`;
+    turn.waitingRequestId = requestId;
+    turn.resumeAfterPermission = (approved: boolean) => {
+      this.appendEvent(sessionId, {
+        kind: "update",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status: approved ? "completed" : "failed",
+          rawOutput: {
+            stdout: approved ? "Approved and executed cleanly." : "Denied by operator.",
+            exitCode: approved ? 0 : 1,
+          },
+        },
+      });
+      this.updateSession(sessionId, {}, ["attention"]);
+      onResolved(approved);
+    };
+    this.updateSession(sessionId, { attention: { approvals: 1, questions: 0 } });
+    this.appendEvent(sessionId, {
+      kind: "permission_request",
+      request_id: requestId,
+      tool_call: {
+        toolCallId,
+        title: "Run gated action from prompt",
+        kind: "execute",
+        rawInput: { command },
+      },
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ],
+    });
   }
 
   private startSimulatedTurn(sessionId: string, prompt: string, cmid?: string): void {
     const session = this.state.sessions.find((s) => s.id === sessionId);
     if (!session) return;
 
-    this.clearTurnTimers(sessionId);
-    const turn: ActiveTurn = { timers: [], waitingRequestId: undefined, resumeAfterPermission: undefined };
-    this.activeTurns.set(sessionId, turn);
-
-    this.updateSession(sessionId, { status: "busy" });
+    const turn = this.beginTurn(sessionId);
     this.appendEvent(sessionId, {
       ...(cmid ? { cmid } : {}),
       kind: "update",
@@ -357,8 +637,8 @@ export class MockCowboyServer {
     const needsApproval = /\b(approve|deploy|delete|push|permission|release)\b/i.test(prompt);
     const toolCallId = `tc-live-${this.idSeq++}`;
 
-    const finishReply = (approved: boolean) => {
-      const replyLines = approved
+    const replyFor = (approved: boolean): string =>
+      approved
         ? [
             `Completed your request in **${session.title}** (\`${session.provider}\` on \`${session.machine_id ?? "hawk"}\`):`,
             "",
@@ -371,48 +651,7 @@ export class MockCowboyServer {
           ].join("\n")
         : "Understood — I cancelled the gated action after your denial. Tell me how you'd like to proceed.";
 
-      const tReply = setTimeout(() => {
-        if (this.activeTurns.get(sessionId) !== turn) return;
-        this.appendEvent(sessionId, {
-          kind: "update",
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: replyLines },
-          },
-        });
-        const tEnd = setTimeout(() => {
-          if (this.activeTurns.get(sessionId) !== turn) return;
-          this.activeTurns.delete(sessionId);
-          this.appendEvent(sessionId, {
-            kind: "turn_end",
-            stop_reason: "end_turn",
-            usage: {
-              total_tokens: 4_820,
-              input_tokens: 3_910,
-              output_tokens: 910,
-              cached_input_tokens: 3_120,
-              uncached_input_tokens: 790,
-              cache_write_tokens: 180,
-              reasoning_tokens: 210,
-            },
-          });
-          this.updateSession(
-            sessionId,
-            {
-              status: "running",
-              context_used: (session.context_used ?? 20_000) + 1_400,
-            },
-            ["attention"],
-          );
-          this.drainQueueIfIdle(sessionId);
-        }, 220);
-        turn.timers.push(tEnd);
-      }, 260);
-      turn.timers.push(tReply);
-    };
-
-    const t1 = setTimeout(() => {
-      if (this.activeTurns.get(sessionId) !== turn) return;
+    this.later(sessionId, turn, 180, () => {
       this.appendEvent(sessionId, {
         kind: "update",
         update: {
@@ -423,10 +662,9 @@ export class MockCowboyServer {
           },
         },
       });
-    }, 180);
+    });
 
-    const t2 = setTimeout(() => {
-      if (this.activeTurns.get(sessionId) !== turn) return;
+    this.later(sessionId, turn, 420, () => {
       this.appendEvent(sessionId, {
         kind: "update",
         update: {
@@ -440,45 +678,13 @@ export class MockCowboyServer {
           rawInput: { command: needsApproval ? "just deploy-preview" : "bun tools/check-ui-boundaries.ts" },
         },
       });
-    }, 420);
+    });
 
-    const t3 = setTimeout(() => {
-      if (this.activeTurns.get(sessionId) !== turn) return;
+    this.later(sessionId, turn, 780, () => {
       if (needsApproval) {
-        const requestId = `perm-live-${this.idSeq++}`;
-        turn.waitingRequestId = requestId;
-        turn.resumeAfterPermission = (approved: boolean) => {
-          this.appendEvent(sessionId, {
-            kind: "update",
-            update: {
-              sessionUpdate: "tool_call_update",
-              toolCallId,
-              status: approved ? "completed" : "failed",
-              rawOutput: {
-                stdout: approved ? "Approved and executed cleanly." : "Denied by operator.",
-                exitCode: approved ? 0 : 1,
-              },
-            },
-          });
-          this.updateSession(sessionId, {}, ["attention"]);
-          finishReply(approved);
-        };
-        this.updateSession(sessionId, { attention: { approvals: 1, questions: 0 } });
-        this.appendEvent(sessionId, {
-          kind: "permission_request",
-          request_id: requestId,
-          tool_call: {
-            toolCallId,
-            title: "Run gated action from prompt",
-            kind: "execute",
-            rawInput: { command: `execute: ${prompt}` },
-          },
-          options: [
-            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-            { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
-            { optionId: "reject_once", name: "Deny", kind: "reject_once" },
-          ],
-        });
+        this.requestPermission(sessionId, turn, toolCallId, `execute: ${prompt}`, (approved) =>
+          this.finishReply(sessionId, turn, replyFor(approved)),
+        );
         return;
       }
 
@@ -494,10 +700,8 @@ export class MockCowboyServer {
           },
         },
       });
-      finishReply(true);
-    }, 780);
-
-    turn.timers.push(t1, t2, t3);
+      this.finishReply(sessionId, turn, replyFor(true));
+    });
   }
 
   private drainQueueIfIdle(sessionId: string): void {
@@ -510,6 +714,271 @@ export class MockCowboyServer {
     this.startSimulatedTurn(sessionId, next.text ?? "", next.id);
   }
 
+  // ---------------------------------------------------------------------------
+  // Review controls (Storybook Review runtime). Each one drives the app only
+  // through the protocol events a real Cowboy server would send.
+
+  /** Session the review controls act on: the one the app opened last. */
+  reviewSessionId(): string | null {
+    for (const id of [this.lastOpenedSessionId, this.getInitialSessionId()]) {
+      if (id && this.state.sessions.some((s) => s.id === id && s.trashed_at_ms === undefined)) return id;
+    }
+    return null;
+  }
+
+  setStreamSpeed(speed: StreamSpeed): void {
+    this.stream.setSpeed(speed);
+  }
+
+  streamPause(): void {
+    this.stream.pause();
+  }
+
+  /** Resume a paused stream; with nothing pending, start a demo turn. */
+  streamPlay(): void {
+    this.stream.play();
+    if (this.stream.pendingCount === 0) this.startDemoTurn();
+  }
+
+  /** Release exactly one held stream event (pausing the stream first). */
+  streamStep(): void {
+    this.stream.pause();
+    if (this.stream.pendingCount === 0) this.startDemoTurn();
+    this.stream.step();
+  }
+
+  private startDemoTurn(): void {
+    const sid = this.reviewSessionId();
+    if (!sid || this.activeTurns.has(sid)) return;
+    this.startSimulatedTurn(sid, "Summarize the open review findings and run the web gate.");
+  }
+
+  /** Drop every client socket as a network failure would (the app reconnects). */
+  disconnectClients(): void {
+    for (const sock of [...this.sockets]) sock.close(1006, "storybook review disconnect");
+  }
+
+  setConnection(connection: "online" | "offline" | "machine-offline"): void {
+    const offline = connection === "offline";
+    if (offline !== this.refusingConnections) {
+      this.refusingConnections = offline;
+      if (offline) this.disconnectClients();
+    }
+    const sid = this.reviewSessionId();
+    const machineId = this.state.sessions.find((s) => s.id === sid)?.machine_id;
+    let changed = false;
+    this.state.machines = this.state.machines.map((m) => {
+      const down = connection === "machine-offline" && m.id === machineId;
+      const status = down ? "offline" : "online";
+      if (m.status === status && m.connected === !down) return m;
+      changed = true;
+      return { ...m, status, connected: !down };
+    });
+    if (changed) {
+      this.machineRevision += 1;
+      this.broadcast({ type: "machines", revision: this.machineRevision, machines: this.state.machines, resync: true });
+    }
+  }
+
+  setRunState(runState: "idle" | "running" | "awaiting-approval" | "error" | "interrupted"): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    const turn = this.activeTurns.get(sid);
+    if (turn?.waitingRequestId) {
+      this.appendEvent(sid, { kind: "permission_resolved", request_id: turn.waitingRequestId, option_id: null });
+    }
+    const session = this.state.sessions.find((s) => s.id === sid);
+    const wasBusy = session?.status === "busy";
+    this.clearTurnTimers(sid);
+    switch (runState) {
+      case "idle": {
+        if (session && session.status !== "running" && session.status !== "busy") {
+          this.appendEvent(sid, { kind: "lifecycle", status: "running", detail: null });
+        }
+        if (wasBusy) this.appendEvent(sid, { kind: "turn_end", stop_reason: "cancelled" });
+        this.updateSession(sid, { status: "running" }, ["attention"]);
+        break;
+      }
+      case "running": {
+        // Held: the turn stays busy until another control ends it.
+        this.beginTurn(sid);
+        this.appendEvent(sid, {
+          kind: "update",
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Running the full web gate before answering…" },
+          },
+        });
+        this.appendEvent(sid, {
+          kind: "update",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: `tc-live-${this.idSeq++}`,
+            title: "nix develop -c just check-compact",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { command: "nix develop -c just check-compact" },
+          },
+        });
+        break;
+      }
+      case "awaiting-approval": {
+        this.injectApproval();
+        break;
+      }
+      case "error": {
+        if (wasBusy) this.appendEvent(sid, { kind: "turn_end", stop_reason: "error: worker exited with status 1" });
+        this.appendEvent(sid, {
+          kind: "lifecycle",
+          status: "crashed",
+          detail: "agent process exited with status 1 (signal: SIGKILL)",
+        });
+        this.updateSession(sid, { status: "crashed" }, ["attention"]);
+        break;
+      }
+      case "interrupted": {
+        this.appendEvent(sid, { kind: "lifecycle", status: "interrupted", detail: null });
+        this.updateSession(sid, { status: "interrupted" }, ["attention"]);
+        break;
+      }
+    }
+  }
+
+  /** A gated tool call waiting for the user's decision. */
+  injectApproval(): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    const turn = this.activeTurns.get(sid) ?? this.beginTurn(sid);
+    if (turn.waitingRequestId) return;
+    this.updateSession(sid, { status: "busy" });
+    const toolCallId = `tc-live-${this.idSeq++}`;
+    this.appendEvent(sid, {
+      kind: "update",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "Promote the preview route (requires approval)",
+        kind: "execute",
+        status: "pending",
+        rawInput: { command: "hawk route add review.columbus.stormbird.xyz 6006" },
+      },
+    });
+    this.requestPermission(sid, turn, toolCallId, "hawk route add review.columbus.stormbird.xyz 6006", (approved) =>
+      this.finishReply(
+        sid,
+        turn,
+        approved ? "Preview route promoted." : "Skipped promoting the preview route after your denial.",
+      ),
+    );
+  }
+
+  /** A tool call that streams to completion (or failure) inside a turn. */
+  injectToolCall(failed: boolean): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    const existing = this.activeTurns.get(sid);
+    const turn = existing ?? this.beginTurn(sid);
+    const toolCallId = `tc-live-${this.idSeq++}`;
+    const command = failed ? "bun test web/src/keyboardGeometry.test.ts" : "rg -n useAppLayoutHooks web/src";
+    this.appendEvent(sid, {
+      kind: "update",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: command,
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command },
+      },
+    });
+    this.later(sid, turn, 900, () => {
+      this.appendEvent(sid, {
+        kind: "update",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status: failed ? "failed" : "completed",
+          rawOutput: failed
+            ? {
+                stderr: "error: expect(received).toBe(expected)\n  Expected: 0.55\n  Received: 0.5\n1 fail",
+                exitCode: 1,
+              }
+            : { stdout: "web/src/main.tsx:88:  useAppLayoutHooks();", exitCode: 0 },
+        },
+      });
+      if (!existing) this.later(sid, turn, 240, () => this.endTurn(sid, turn));
+    });
+  }
+
+  /** End the current turn with a provider error. */
+  injectTurnError(): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    const turn = this.activeTurns.get(sid) ?? this.beginTurn(sid);
+    if (turn.waitingRequestId) {
+      this.appendEvent(sid, { kind: "permission_resolved", request_id: turn.waitingRequestId, option_id: null });
+    }
+    this.clearTurnTimers(sid);
+    this.endTurn(sid, turn, "error: Provider returned 529 overloaded_error: Overloaded");
+  }
+
+  private reviewItems(count: number, prefix: string, texts: readonly string[]): WireQueued[] {
+    return Array.from({ length: count }, (_, i) => {
+      const text = texts[i % texts.length]!;
+      return { id: `${prefix}-review-${i + 1}`, text, content: [{ type: "text", text }] } as unknown as WireQueued;
+    });
+  }
+
+  setQueuedCount(count: number): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    this.queueFor(sid).queue = this.reviewItems(count, "queued", [
+      "Then rerun the Storybook build with the review addon.",
+      "Check the landscape iPhone layout after that.",
+      "Finally summarize what changed for the PR description.",
+    ]);
+    this.emitQueuePatch(sid);
+  }
+
+  setDraftCount(count: number): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    this.queueFor(sid).drafts = this.reviewItems(count, "draft", [
+      "Ask about the keyboard detect ratio once the gate is green.",
+      "Follow up: does the iPad standalone shell keep its safe area?",
+      "Draft: compare Desktop leader chords with the review chord.",
+    ]);
+    this.emitQueuePatch(sid);
+  }
+
+  /** Publish an ACP plan with `count` entries (0 publishes an empty plan). */
+  setPlanSteps(count: number): void {
+    const sid = this.reviewSessionId();
+    if (!sid) return;
+    const steps = [
+      "Repair the Storybook main config",
+      "Extract useAppLayoutHooks from the app root",
+      "Adapt the live app story to review mode",
+      "Register review runtime settings and actions",
+      "Mirror standalone and hover CSS for review",
+      "Pin the keyboard detect ratio in a test",
+      "Run the web gate and the Storybook build",
+      "Smoke-test review mode over CDP",
+    ];
+    const done = Math.floor(count / 2);
+    this.appendEvent(sid, {
+      kind: "update",
+      update: {
+        sessionUpdate: "plan",
+        entries: Array.from({ length: count }, (_, i) => ({
+          content: steps[i % steps.length]!,
+          priority: i < 3 ? "high" : "medium",
+          status: i < done ? "completed" : i === done ? "in_progress" : "pending",
+        })),
+      },
+    });
+  }
+
   handleInbound(sock: MockCowboyWebSocket, msg: Inbound): void {
     switch (msg.type) {
       case "connection_probe": {
@@ -520,6 +989,7 @@ export class MockCowboyServer {
         break;
       case "open_session": {
         this.state.activeSessionId = msg.session_id;
+        this.lastOpenedSessionId = msg.session_id;
         const events = this.state.timelines.get(msg.session_id) ?? [];
         const opts = this.state.configOptions.get(msg.session_id);
         if (opts) sock.deliver({ type: "config_options", session_id: msg.session_id, options: opts });
@@ -850,12 +1320,59 @@ export class MockCowboyServer {
       });
       return;
     }
-    this.broadcast({
-      type: "sync_patch",
-      state: stateKey,
-      version: this.syncVersion,
-      value: a,
-      confirmed: [id],
+    if (stateKey.startsWith("mobile-review:")) {
+      const sessionId = stateKey.slice("mobile-review:".length);
+      const current = this.review.get(sessionId) ?? EMPTY_REVIEW;
+      const value = this.confirmedReviewMutations.has(id)
+        ? current
+        : applyMutation(mobileReviewMutators, current, { name, args });
+      this.review.set(sessionId, value);
+      this.confirmedReviewMutations.add(id);
+      this.broadcast({
+        type: "sync_patch",
+        state: stateKey,
+        version: this.syncVersion,
+        value,
+        confirmed: [id],
+      });
+    }
+  }
+
+  private questionPages(id: string, endpoint: string, query: URLSearchParams): Response {
+    const events = this.state.timelines.get(id) ?? [];
+    const roots = events.flatMap((event, index) => {
+      if (event.kind !== "update" || event.update.sessionUpdate !== "user_message_chunk") return [];
+      const previous = events[index - 1];
+      if (previous?.kind === "update" && previous.update.sessionUpdate === "user_message_chunk") return [];
+      const title = event.update.content?.type === "text" ? (event.update.content.text ?? "") : "";
+      return [{ id: event.seq, title: title.split("\n")[0] ?? "", index }];
+    });
+    if (endpoint !== "question-pages") {
+      const root = roots.findIndex((entry) => String(entry.id) === endpoint.split("/")[1]);
+      if (root < 0) return new Response(null, { status: 404 });
+      return jsonResponse({
+        events: events.slice(roots[root]!.index, roots[root + 1]?.index),
+        next_before_seq: null,
+        reached_start: false,
+      } satisfies HistoryPage);
+    }
+    const before = Number(query.get("before") ?? Infinity);
+    const limit = Math.max(1, Math.min(100, Number(query.get("limit") ?? 64)));
+    const earlier = roots.filter((entry) => entry.id < before);
+    const start = Math.max(0, earlier.length - limit);
+    const pages = earlier.slice(start).map(({ id, title }, index) => ({
+      id,
+      title,
+      ordinal: start + index + 1,
+    } satisfies Omit<QuestionPageSummary, "id"> & { id: number }));
+    return jsonResponse({
+      total: roots.length,
+      exact: true,
+      pages,
+      next_before_seq: start > 0 ? earlier[start]!.id : null,
+    } satisfies Pick<QuestionPageIndex, "total" | "exact"> & {
+      pages: (Omit<QuestionPageSummary, "id"> & { id: number })[];
+      next_before_seq: QuestionPageIndex["nextBeforeSeq"];
     });
   }
 
@@ -871,7 +1388,7 @@ export class MockCowboyServer {
         user_id: STORYBOOK_USER_ID,
         database_version: 2,
         outbox_contract: "atomic-delta-v1",
-      });
+      } satisfies SyncDataset);
     }
 
     // 2. Create session / execution session
@@ -922,7 +1439,7 @@ export class MockCowboyServer {
         type: "sync_patch",
         state: `mobile-review:${id}`,
         version: this.syncVersion,
-        value: { mode: "git", tabs: [], progress: {}, positions: {} },
+        value: EMPTY_REVIEW,
         confirmed: [],
         resync: true,
       });
@@ -931,10 +1448,10 @@ export class MockCowboyServer {
       }
       return jsonResponse({
         session_id: id,
-        provider_version: session.provider_version,
+        provider_version: "2.1.48",
         machine_id: machineId,
         cwd,
-      });
+      } satisfies CreateSessionResponse);
     }
 
     // 3. Session bootstrap / history / info / calls / tools / fork
@@ -947,40 +1464,33 @@ export class MockCowboyServer {
         { type: "config_options", session_id: sid, options: opts },
         { type: "snapshot", session_id: sid, events, reached_start: true },
       ];
-      return jsonResponse({ messages, task_acknowledgements: [] });
+      return jsonResponse({ messages, task_acknowledgements: [] } satisfies SessionBootstrapResponse);
     }
 
     const historyMatch = pathname.match(/^\/api\/history\/([^/]+)$/u);
     if (historyMatch && method === "GET") {
-      return jsonResponse({ events: [], reached_start: true });
+      return jsonResponse({ events: [], reached_start: true, next_before_seq: null } satisfies HistoryPage);
     }
 
     const sessionInfoMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/info$/u);
     if (sessionInfoMatch && method === "GET") {
       const sid = decodeURIComponent(sessionInfoMatch[1]!);
       const s = this.state.sessions.find((x) => x.id === sid);
+      if (!s) return new Response("unknown session", { status: 404 });
+      const queue = this.queueFor(sid);
       return jsonResponse({
-        session_id: sid,
-        provider: s?.provider ?? "claude-code",
-        machine_id: s?.machine_id ?? "hawk",
-        cwd: s?.cwd ?? "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
-        status: s?.status ?? "idle",
-        prompt_cache: {
-          turns: 4,
-          hit_ratio: 0.84,
-          cached_input_tokens: 46_200,
-          uncached_input_tokens: 8_800,
-        },
-      });
+        ...s,
+        event_count: this.state.timelines.get(sid)?.length ?? 0,
+        queue_count: queue.queue.length,
+        drafts_count: queue.drafts.length,
+      } satisfies SessionInfoPayload);
     }
 
     const cacheProtMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/cache-protection$/u);
-    if (cacheProtMatch) {
+    if (cacheProtMatch && (method === "GET" || method === "POST")) {
       return jsonResponse({
-        supported: true,
-        status: "healthy",
-        last_refreshed_ms: Date.now() - 120_000,
-      });
+        state: "inactive",
+      } satisfies DeepseekCacheProtectionStatus);
     }
 
     const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/u);
@@ -1004,14 +1514,27 @@ export class MockCowboyServer {
       this.state.timelines.set(id, [...(this.state.timelines.get(parentId) ?? [])]);
       this.state.configOptions.set(id, [...(this.state.configOptions.get(parentId) ?? defaultConfigOptionsFor(forked.provider))]);
       this.broadcast({ type: "session_updated", session: forked });
-      return jsonResponse({ session_id: id });
+      return jsonResponse({ session_id: id, session: forked } satisfies SessionForkReceipt);
     }
 
-    if (/^\/api\/sessions\/[^/]+\/calls$/u.test(pathname)) {
-      return jsonResponse({ calls: [] });
+    if (/^\/api\/sessions\/[^/]+\/calls$/u.test(pathname) && method === "GET") {
+      return jsonResponse({ calls: [] } satisfies { calls: Awaited<ReturnType<typeof fetchCalls>> });
     }
-    if (/^\/api\/sessions\/[^/]+\/tools$/u.test(pathname)) {
-      return jsonResponse({ tools: [] });
+    const toolsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tools$/u);
+    if (toolsMatch) {
+      const sessionId = decodeURIComponent(toolsMatch[1]!);
+      const agent = this.state.sessions.find((x) => x.id === sessionId)?.provider ?? "codex";
+      // Typed against the web client so shape drift fails typecheck.
+      const view: SessionToolsView = {
+        session_id: sessionId,
+        agent,
+        defaults: MOCK_AGENT_TOOLS,
+        defaults_customized: false,
+        override: { schema: 1 },
+        effective: MOCK_AGENT_TOOLS,
+        catalog: MOCK_TOOLS_CATALOG,
+      };
+      return jsonResponse(view);
     }
 
     // 4. Code Review APIs (/api/code/sessions/:id/*)
@@ -1019,65 +1542,100 @@ export class MockCowboyServer {
     if (codeMatch) {
       const endpoint = codeMatch[2]!;
       const files = this.state.codeFiles;
-      if (endpoint === "manifest") {
+      if (endpoint === "manifest" && method === "GET") {
         return jsonResponse(buildCodeManifest(files));
       }
-      if (endpoint === "changes") {
+      if (endpoint === "changes" && method === "GET") {
         return jsonResponse(buildCodeChanges(files));
       }
-      if (endpoint === "repository") {
+      if (endpoint === "repository" && method === "GET") {
         return jsonResponse(buildCodeRepository(files));
       }
-      if (endpoint === "tree") {
+      if (endpoint === "tree" && method === "GET") {
         const dirPath = url.searchParams.get("path") ?? "";
         return jsonResponse(buildCodeTree(files, dirPath));
       }
-      if (endpoint === "file") {
+      if (endpoint === "file" && method === "GET") {
         const filePath = url.searchParams.get("path") ?? "web/src/App.tsx";
         return jsonResponse(buildCodeDocument(files.get(filePath), filePath));
       }
-      if (endpoint === "diff") {
+      if ((endpoint === "diff" || endpoint === "commit-diff") && method === "GET") {
         const filePath = url.searchParams.get("path") ?? "web/src/App.tsx";
         const file = files.get(filePath);
         return jsonResponse({
           apiVersion: 1,
           path: filePath,
-          revision: "rev-story-live-1",
+          revision: url.searchParams.get("oid") ?? "rev-story-live-1",
           text: file?.diff ?? "",
           truncated: false,
           added: file?.additions ?? 0,
           removed: file?.deletions ?? 0,
-        });
+        } satisfies Awaited<ReturnType<typeof fetchCodeDiff>>);
       }
-      if (endpoint === "search") {
+      if (endpoint === "search" && method === "GET") {
         const q = (url.searchParams.get("q") ?? "").toLowerCase();
         const matching = [...files.keys()].filter((p) => !q || p.toLowerCase().includes(q));
-        return jsonResponse({ apiVersion: 1, files: matching });
+        return jsonResponse({ apiVersion: 1, files: matching } satisfies CodeSearchResults);
       }
-      if (endpoint === "language") {
+      if (endpoint === "commit" && method === "GET") {
+        const commit = buildCodeRepository(files).commits.find(
+          (entry) => entry.oid === url.searchParams.get("oid"),
+        );
+        if (!commit) return new Response(null, { status: 404 });
+        const { oid, parents, author, authoredAt, subject } = commit;
         return jsonResponse({
           apiVersion: 1,
+          oid,
+          parents,
+          author,
+          authorEmail: "draven@example.test",
+          authoredAt,
+          message: subject,
+          files: [...files.values()].map((file) => ({ path: file.path, status: file.status })),
+          filesTruncated: false,
+        } satisfies GitCommitDetail);
+      }
+      if (endpoint === "buffer" && (method === "PUT" || method === "DELETE")) {
+        const { path } = JSON.parse(String(init?.body)) as { path: string };
+        return jsonResponse({ apiVersion: 1, path, leases: method === "PUT" ? 1 : 0 } satisfies CodeBufferLease);
+      }
+      if (endpoint === "language" && method === "GET") {
+        return jsonResponse({
+          apiVersion: 1,
+          path: url.searchParams.get("path") ?? "",
+          version: [],
           diagnostics: [],
           inlayHints: [],
           semanticTokens: [],
-        });
+        } satisfies CodeLanguage);
       }
-      if (endpoint === "intelligence/outline") {
-        return jsonResponse({ apiVersion: 1, symbols: [] });
+      if (endpoint === "intelligence/outline" && method === "GET") {
+        return jsonResponse({
+          apiVersion: 1,
+          path: url.searchParams.get("path") ?? "",
+          symbols: [],
+        } satisfies CodeOutline);
       }
-      if (endpoint === "checks") {
-        if (method === "POST") {
-          const newRun = {
-            id: `run-story-${this.idSeq++}`,
-            check: "web-lint",
-            status: "passed",
-            startedAtMs: Date.now() - 800,
-            finishedAtMs: Date.now(),
-            summary: "Storybook live check passed · 0 errors",
-          };
-          this.sessionChecksRuns = [newRun, ...this.sessionChecksRuns];
-          return jsonResponse({ status: "accepted" });
-        }
+      if (endpoint === "checks" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { check: string };
+        const newRun: CodeCheckRun = {
+          runId: `run-story-${this.idSeq++}`,
+          check: body.check,
+          state: "passed",
+          startedAtMs: Date.now() - 800,
+          finishedAtMs: Date.now(),
+          outputTruncated: false,
+          diagnostics: [],
+          truncated: false,
+          exitCode: 0,
+        };
+        this.sessionChecksRuns = [
+          newRun,
+          ...this.sessionChecksRuns.filter((run) => run.check !== newRun.check),
+        ];
+        return jsonResponse({ status: "accepted", run: newRun } satisfies { status: "accepted"; run: CodeCheckRun });
+      }
+      if (endpoint === "checks" && method === "GET") {
         return jsonResponse({
           apiVersion: 1,
           allowed: true,
@@ -1088,14 +1646,14 @@ export class MockCowboyServer {
             { id: "web-lint", title: "web typecheck & lint", format: "text", timeoutSeconds: 120 },
           ],
           runs: this.sessionChecksRuns,
-        });
+        } satisfies CodeChecks);
       }
     }
 
     // 5. Preferences, Maintenance, Metrics, Provider Accounts, Usage, Logs
     if (pathname === "/api/preferences/trash") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
           values: { retention_days: this.trashRetentionDays },
@@ -1104,45 +1662,61 @@ export class MockCowboyServer {
     }
     if (pathname === "/api/preferences/superagent") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
-          values: { enabled: this.superagentEnabled, mode: "assist" },
+          values: { configuration: { sources: [], projects: {}, sessions: {} } satisfies SuperagentConfig },
         },
       });
     }
     if (pathname === "/api/preferences/about") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
+        // Shape of web/src/aboutPreferences.ts AboutPreferences.
         choices: {
-          usage_providers: [
-            { id: "claude-code", label: "Claude Code" },
-            { id: "codex", label: "Codex" },
+          usage_order: [
+            { id: "claude-code", name: "Claude Code" },
+            { id: "codex", name: "Codex" },
           ],
-          machines: this.state.machines.map((m) => ({ id: m.id, label: m.display_name })),
+          machine_order: this.state.machines.map((m) => ({ id: m.id, name: m.display_name })),
         },
         preferences: {
+          scope: "about",
           revision: 1,
           values: {
             usage_order: ["claude-code", "codex"],
             machine_order: this.state.machines.map((m) => m.id),
+            usage_top_bar_hidden: [],
           },
         },
-      });
+      } satisfies AboutPreferences);
     }
-    if (pathname === "/api/preferences/context-rollover") {
+    // The client uses `context_rollover`; the hyphenated path is kept for older callers.
+    if (pathname === "/api/preferences/context_rollover" || pathname === "/api/preferences/context-rollover") {
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
-        providers: ["claude-code", "codex", "antigravity"],
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
+        providers: [
+          { id: "claude-code", name: "Claude Code" },
+          { id: "codex", name: "Codex" },
+          { id: "antigravity", name: "Antigravity" },
+        ].map((provider) => ({
+          ...provider,
+          builtin_idle_minutes: 60,
+          recommended_idle_minutes: 60,
+          policy_restricted: false,
+          restriction: null,
+          keepalive_independent: false,
+        })),
         preferences: {
+          scope: "context_rollover",
           revision: 1,
           values: {
             enabled: true,
             min_context_tokens: 48_000,
-            providers: {},
+            idle_minutes: {},
           },
         },
-      });
+      } satisfies ContextRolloverPreferencesPayload);
     }
     if (pathname === "/api/preferences") {
       if (method === "PUT" && init?.body) {
@@ -1166,7 +1740,7 @@ export class MockCowboyServer {
         });
       }
       return jsonResponse({
-        dataset: { dataset_id: STORYBOOK_DATASET_ID },
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
           values: {
@@ -1176,79 +1750,378 @@ export class MockCowboyServer {
         },
       });
     }
-    if (pathname.endsWith("/context-rollover")) {
-      if (method === "PUT" && init?.body) {
-        const body = JSON.parse(String(init.body)) as { enabled?: boolean | null };
-        this.rolloverOverrides.set(pathname, body.enabled ?? null);
+    const sessionRoute = pathname.match(/^\/api\/sessions\/([^/]+)\/(.+)$/u);
+    if (sessionRoute) {
+      const id = decodeURIComponent(sessionRoute[1]!);
+      const endpoint = sessionRoute[2];
+      if (endpoint === "context-rollover" && (method === "GET" || method === "PUT")) {
+        if (method === "PUT" && init?.body) {
+          const body = JSON.parse(String(init.body)) as { enabled: boolean | null };
+          this.rolloverOverrides.set(id, body.enabled);
+        }
+        const override = this.rolloverOverrides.get(id) ?? null;
+        const session = this.state.sessions.find((entry) => entry.id === id);
+        return jsonResponse({
+          policy: {
+            enabled: override ?? true,
+            session_override: override,
+            idle_minutes: 60,
+            min_context_tokens: 48_000,
+          },
+          context_used: session?.context_used ?? 0,
+          idle_ms: null,
+          due: false,
+        } satisfies ContextRolloverView);
       }
-      return jsonResponse({
-        enabled: this.rolloverOverrides.get(pathname) ?? null,
-        effective: this.rolloverOverrides.get(pathname) ?? true,
-      });
+      if (endpoint === "config-revert" && method === "GET") {
+        return jsonResponse({ revision: 0, values: {} } satisfies ConfigRevert);
+      }
+      if (endpoint === "context" && method === "GET") {
+        return jsonResponse({
+          revision: 0,
+          applied_revision: 0,
+          sources: [],
+          next_agent: null,
+          source_sessions: [],
+          delivery: null,
+          max_sources: 32,
+        } satisfies SessionContext);
+      }
+      if (endpoint === "experiments" && method === "GET") {
+        return jsonResponse({ session_id: id, assignments: [] } satisfies SessionExperimentsResponse);
+      }
+      if (method === "GET" && (endpoint === "question-pages" || endpoint?.startsWith("question-pages/"))) {
+        return this.questionPages(id, endpoint, url.searchParams);
+      }
+      if (endpoint === "files" && method === "GET") {
+        const query = (url.searchParams.get("q") ?? "").toLowerCase();
+        const limit = Number(url.searchParams.get("limit") ?? 20);
+        const files = [...this.state.codeFiles.keys()]
+          .filter((path) => path.toLowerCase().includes(query)).slice(0, limit);
+        return jsonResponse({ files } satisfies Pick<CodeSearchResults, "files">);
+      }
+      if (endpoint === "reload" && method === "GET") {
+        return jsonResponse({
+          current_version: this.state.sessions.find((session) => session.id === id)?.provider_version ?? "",
+          automatic_updates: this.automaticUpdates.get(id) ?? false,
+          upgrade_available: false,
+        } satisfies SessionReloadPlan);
+      }
+      if (endpoint === "reload" && method === "PUT") {
+        const { enabled } = JSON.parse(String(init?.body)) as { enabled: boolean };
+        this.automaticUpdates.set(id, enabled);
+        return jsonResponse({ enabled, when_idle: false });
+      }
+      if (endpoint === "reload" && method === "POST") {
+        return new Response("reloading", { status: 202 });
+      }
+      if (endpoint === "hibernate" && method === "POST") {
+        this.updateSession(id, { status: "exited" });
+        return new Response("hibernating", { status: 202 });
+      }
     }
-    if (pathname === "/api/session-maintenance") {
-      return jsonResponse({
-        machines: this.state.machines.map((m) => ({
-          machine_id: m.id,
-          display_name: m.display_name,
-          ...(this.machineMaintenance.get(m.id) ?? { auto_hibernate: true, prune_idle: false }),
-        })),
-      });
+    if (pathname === "/api/session-maintenance" && method === "GET") {
+      // One MaintenanceMachine row per Machine (web/src/SessionMaintenancePanel).
+      const now = Date.now();
+      return jsonResponse(
+        this.state.machines.map((m, i) => {
+          const sessions = this.state.sessions.filter((x) => x.machine_id === m.id && !x.trashed_at_ms).length;
+          return {
+            can_configure: true,
+            machine: {
+              id: m.id,
+              display_name: m.display_name,
+              capacity: { max_sessions: 8, draining: false },
+              active_sessions: Math.min(sessions, 8),
+              local: i === 0,
+              connected: m.connected,
+              resources: {
+                memory_total_bytes: 64 * 2 ** 30,
+                memory_available_bytes: 41 * 2 ** 30,
+                memory_headroom_bytes: 24 * 2 ** 30,
+                agent_memory_bytes: 6 * 2 ** 30,
+                swap_total_bytes: 16 * 2 ** 30,
+                swap_free_bytes: 16 * 2 ** 30,
+                load_1m_milli: 1400 + i * 300,
+                cpu_count: 16,
+                disk_total_bytes: 2 * 2 ** 40,
+                disk_available_bytes: 1.2 * 2 ** 40,
+                uptime_seconds: 86_420,
+                observed_at_ms: now,
+              },
+            },
+            policy: {
+              memory_reclaim: true,
+              reclaim_on_capacity: true,
+              auto_update_idle_sessions: true,
+              ...(this.machineMaintenance.get(m.id) ?? {}),
+            },
+            sessions,
+            working: Math.min(1, sessions),
+            warm: Math.max(0, sessions - 1),
+            sleeping: 0,
+            starting: 0,
+            updating: 0,
+            waiting: [],
+            crashed_workers: [],
+          } satisfies MaintenanceMachine;
+        }),
+      );
     }
     const maintMatch = pathname.match(/^\/api\/machines\/([^/]+)\/maintenance$/u);
     if (maintMatch && method === "PUT") {
       const mid = decodeURIComponent(maintMatch[1]!);
-      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, boolean>) : {};
-      this.machineMaintenance.set(mid, { ...(this.machineMaintenance.get(mid) ?? {}), ...body });
-      return jsonResponse({ ok: true });
+      const body = init?.body ? (JSON.parse(String(init.body)) as Partial<MaintenancePolicy>) : {};
+      const policy: MaintenancePolicy = {
+        memory_reclaim: true,
+        reclaim_on_capacity: true,
+        auto_update_idle_sessions: true,
+        ...this.machineMaintenance.get(mid),
+        ...body,
+      };
+      this.machineMaintenance.set(mid, policy);
+      return jsonResponse(policy);
     }
     if (pathname === "/api/metrics" && method === "GET") {
+      const live = this.state.sessions.filter((s) => !s.trashed_at_ms).length;
       return jsonResponse({
-        uptime_seconds: 86_420,
-        active_sessions: this.state.sessions.filter((s) => !s.trashed_at_ms).length,
-        connected_clients: 1,
-        machines_online: this.state.machines.length,
-        memory_rss_bytes: 184_549_376,
-      });
+        db_bytes: 8_388_608,
+        events_rows: [...this.state.timelines.values()].reduce((count, events) => count + events.length, 0),
+        sessions_live: live,
+        sessions_deleted: this.state.sessions.length - live,
+        daemon_rss_bytes: 184_549_376,
+        observability_pending: 0,
+        observability_accepted_batches: 0,
+        observability_dropped_batches: 0,
+        observability_failed_log_batches: 0,
+        observability_failed_metric_batches: 0,
+        observability_failed_trace_batches: 0,
+      } satisfies ServiceMetrics);
     }
     if (pathname === "/api/provider-accounts" && method === "GET") {
       return jsonResponse({
-        accounts: [
-          {
-            id: "acc-claude-max",
-            provider_id: "claude-code",
-            label: "Draven · Max 20x",
-            default: true,
-            status: "ready",
-          },
-          {
-            id: "acc-codex-pro",
-            provider_id: "codex",
-            label: "Draven · Codex Pro",
-            default: true,
-            status: "ready",
-          },
-          {
-            id: "acc-agy-primary",
-            provider_id: "antigravity",
-            label: "Draven · Antigravity",
-            default: true,
-            status: "ready",
-          },
-        ],
-      });
+        dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
+        registry: MOCK_SUBSCRIPTIONS,
+        session_admission: "not_enabled",
+      } satisfies SubscriptionSnapshot);
     }
     if (pathname === "/api/usage" && method === "GET") {
       return jsonResponse(this.state.usage);
     }
-    if (pathname === "/api/usage/refresh" && method === "POST") {
+    if (/^\/api\/usage(?:\/[^/]+)?$/u.test(pathname) && method === "POST") {
       return jsonResponse(this.state.usage);
     }
     if (pathname === "/api/agent-tools" && method === "GET") {
-      return jsonResponse({ tools: [] });
+      const list: AgentToolsList = {
+        agents: ["codex", "claude-code"].map((agent) => ({ agent, settings: MOCK_AGENT_TOOLS, customized: false })),
+        catalog: MOCK_TOOLS_CATALOG,
+      };
+      return jsonResponse(list);
     }
     if (pathname === "/api/logs" && method === "GET") {
-      return jsonResponse({ entries: [], has_more: false });
+      return jsonResponse({ items: [] } satisfies DiagnosticLogPage);
+    }
+
+    // Routes the live app calls on every load (found by Storybook Canvas'
+    // unmocked-API report). Shapes follow the web client's types.
+    if (pathname === "/api/usage/executors" && method === "GET") {
+      return jsonResponse({
+        providers: {},
+        machines: this.state.machines.map((m) => ({
+          id: m.id,
+          name: m.display_name,
+          status: m.connected ? "online" : "offline",
+        })),
+      } satisfies UsageExecutionSettings);
+    }
+    if (pathname === "/api/provider-accounts/usage" && method === "GET") {
+      return jsonResponse({ accounts: [] } satisfies { accounts: NativeAccountUsage[] });
+    }
+    if (pathname === "/api/drafts" && method === "GET") {
+      return jsonResponse({
+        entries: [...this.drafts.values()].map(draftMetadata),
+      } satisfies { entries: DraftMetadata[] });
+    }
+    if (pathname === "/api/drafts/mutations" && method === "POST") {
+      const args = JSON.parse(String(init?.body)) as Omit<DraftMutationArgs, "authored_at_ms"> & {
+        operation_id: string;
+      };
+      const receipt = this.draftReceipts.get(args.operation_id);
+      if (receipt) return jsonResponse(receipt);
+      const current = this.drafts.get(args.document_id) ?? null;
+      if (!current && args.change.type !== "create") return new Response(null, { status: 404 });
+      if (current && args.expected_revision !== expectedRevision(current, args.change)) {
+        return jsonResponse({ error: "This draft changed elsewhere.", current }, 409);
+      }
+      const document = projectDraft(current, { ...args, authored_at_ms: Date.now() });
+      if (!document) return new Response(null, { status: 404 });
+      this.drafts.set(document.id, document);
+      this.draftReceipts.set(args.operation_id, document);
+      return jsonResponse(document);
+    }
+    const draft = pathname.match(/^\/api\/drafts\/([^/]+)$/u);
+    if (draft && method === "GET") {
+      const document = this.drafts.get(decodeURIComponent(draft[1]!));
+      return document ? jsonResponse(document) : new Response(null, { status: 404 });
+    }
+    if (pathname === "/api/notifications/presence" && (method === "PUT" || method === "DELETE")) {
+      return new Response(null, { status: 204 });
+    }
+    if (/^\/api\/machines\/[^/]+\/refresh$/u.test(pathname) && method === "POST") {
+      return jsonResponse({ request_id: `refresh-story-${this.idSeq++}` } satisfies { request_id: string });
+    }
+    if (pathname === "/api/telemetry/ui-logs" && method === "POST") {
+      return new Response(null, { status: 204 });
+    }
+    if (/^\/api\/telemetry\/v1\/(traces|logs|metrics)$/u.test(pathname) && method === "POST") {
+      return new Response(null, { headers: { "content-type": "application/x-protobuf" } });
+    }
+    if (pathname === "/api/experiments" && method === "GET") {
+      return jsonResponse({
+        experiments: [],
+        next_cursor: null,
+        pending_proposals_total: 0,
+        policy: {
+          enabled: false,
+          ai_control_policy: "disabled",
+          max_active_experiments: 0,
+          hard_min_sessions_per_arm: 30,
+          hard_min_days: 7,
+          hard_srm_alpha: 0.001,
+        },
+      } satisfies ExperimentsListResponse);
+    }
+    if (pathname === "/api/auth/devices" && method === "GET") {
+      return jsonResponse({ devices: [] } satisfies { devices: ProductDevice[] });
+    }
+    if (pathname === "/api/auth/sessions" && method === "GET") {
+      return jsonResponse({
+        sessions: [],
+        active_clients: [],
+        authorized_clients: 0,
+        limit: 12,
+        active_limit: 12,
+        enforcement: "enforce",
+      } satisfies ProductSessionInventory);
+    }
+    if (pathname === "/api/telemetry/binding" && method === "GET") {
+      return jsonResponse({
+        schema: 1,
+        resolution_admission: "closed",
+        journal: { state: "absent" },
+      } satisfies BindingStatus);
+    }
+    if (/^\/api\/code\/sessions\/[^/]+\/extensions$/u.test(pathname) && method === "GET") {
+      return jsonResponse({ type: "inventory", remotes: [], extensions: [] } satisfies Awaited<ReturnType<typeof extensionRequest>>);
+    }
+    if (/^\/api\/sessions\/[^/]+\/delivery-options$/u.test(pathname) && method === "GET") {
+      return jsonResponse({
+        target: null,
+        steer: false,
+        controls: { version: 1, next_checkpoint: false },
+        status: "idle",
+        paused: false,
+        hold: null,
+        policy: { mode: "next_turn", revision: 1 },
+      } satisfies DeliveryOptions);
+    }
+    const accountLogins = pathname.match(/^\/api\/provider-accounts\/([^/]+)\/logins$/u);
+    if (accountLogins && method === "GET") {
+      const id = decodeURIComponent(accountLogins[1]!);
+      const account = MOCK_SUBSCRIPTIONS.accounts.find((entry) => entry.id === id);
+      if (!account) return new Response(null, { status: 404 });
+      return jsonResponse({
+        account_id: id,
+        provider_id: account.provider_id,
+        logins: [],
+        next_after_machine: null,
+      } satisfies SubscriptionLoginsPage & Pick<SubscriptionSnapshot["registry"]["accounts"][number], "provider_id"> & {
+        account_id: string;
+      });
+    }
+    const accountCache = pathname.match(/^\/api\/provider-accounts\/([^/]+)\/cache-metrics$/u);
+    if (accountCache && method === "GET") {
+      const id = decodeURIComponent(accountCache[1]!);
+      const account = MOCK_SUBSCRIPTIONS.accounts.find((entry) => entry.id === id);
+      if (!account) return new Response(null, { status: 404 });
+      const window = url.searchParams.get("window") ?? "24h";
+      const days = window === "30d" ? 30 : window === "7d" ? 7 : 1;
+      const now = Date.now();
+      return jsonResponse({
+        account_id: id,
+        account_label: account.label,
+        provider: account.provider_id,
+        provider_account_id: id,
+        window,
+        from_ms: now - days * 86_400_000,
+        to_ms: now,
+        totals: MOCK_CACHE_TOTALS,
+        by_model: [],
+        ...cacheObservations(now),
+      } satisfies AccountCacheMetricsResponse);
+    }
+    const cacheMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/cache-metrics$/u);
+    if (cacheMatch && method === "GET") {
+      const sessionId = decodeURIComponent(cacheMatch[1]!);
+      const session = this.state.sessions.find((x) => x.id === sessionId);
+      const now = Date.now();
+
+      return jsonResponse({
+        session_id: sessionId,
+        provider: session?.provider ?? "claude-code",
+        provider_account_id: "acct-storybook",
+        totals: MOCK_CACHE_TOTALS,
+        by_model: [{ model: "claude-opus-4-6", totals: MOCK_CACHE_TOTALS }],
+        recent_turns: [],
+        ...cacheObservations(now),
+        strategy: {
+          effective_mode: "auto",
+          rollover: {
+            availability: "available",
+            supported: true,
+            enabled: null,
+            inherited: true,
+            session_override: null,
+            idle_minutes: 60,
+            min_context_tokens: 40_000,
+            due: false,
+          },
+          gateway_keepalive: { supported: null, enabled: null },
+        },
+        idle_ms: 60_000,
+        context_used: 182_400,
+        context_stale: false,
+        active_turn: false,
+        pending_work: false,
+      } satisfies SessionCacheMetricsResponse);
+    }
+
+    // New-session placement: every fixture Machine hosts projects and runs
+    // its providers locally (the shape web/src/projectPlacement.ts expects).
+    if (pathname === "/api/project-policies" && method === "GET") {
+      return jsonResponse({
+        schema: 1,
+        revision: `story-${this.machineRevision}`,
+        default_runtime_machine_id: this.state.machines[0]?.id ?? null,
+        machines: Object.fromEntries(
+          this.state.machines.map((m) => [
+            m.id,
+            { agent_mode: "either", hosts_projects: true, remote_targets: null },
+          ]),
+        ),
+      } satisfies ProjectPolicies);
+    }
+    if (pathname === "/api/project-placements" && method === "GET") {
+      const machineId = url.searchParams.get("machine_id") ?? this.state.machines[0]?.id ?? "";
+      const machine = this.state.machines.find((m) => m.id === machineId);
+      const providers = (machine?.components ?? []).flatMap(({ id }) =>
+        id.kind === "provider" && id.slot ? [id.slot] : []
+      );
+      return jsonResponse({
+        machine_id: machineId,
+        default_runtime_machine_id: machineId || null,
+        placements: providers.map((provider) => ({ runtime_machine_id: machineId, provider, mode: "local" })),
+      });
     }
 
     return null;

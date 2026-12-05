@@ -125,6 +125,13 @@ async fn deliver(
             return Ok(outcome(&recorded.observation));
         }
     }
+    control
+        .check_account_admission(
+            &target.machine_id,
+            &proposal.observation.request.provider_id,
+            &proposal.observation.request.account_id,
+        )
+        .map_err(anyhow::Error::msg)?;
     let (connection, _) = control
         .connection_protocol(&target.machine_id)
         .context("machine_offline")?;

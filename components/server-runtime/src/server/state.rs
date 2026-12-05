@@ -7,7 +7,6 @@ pub struct SessionExtensions {
     pub bindings: mcp_bindings::Policies,
     pub launches: mcp_bindings::launch::Launches,
     pub mcp: mcp_bindings::relay::Relay,
-    pub apps: mcp_bindings::apps::Frames,
 }
 
 pub struct AppState {
@@ -40,6 +39,7 @@ pub struct AppState {
     pub telemetry_writer_admission:
         Option<Arc<crate::telemetry_plugin::writer_admission::WriterAdmission>>,
     pub plugin_lifecycle_fences: PluginLifecycleFences,
+    pub(super) peer_watches: peer_notices::Registry,
     pub session_create_replays: Arc<session_create_replay::Replays>,
     pub desired_machine_components: Arc<crate::machine_convergence::DesiredComponentSource>,
     pub component_convergence: Arc<crate::machine_convergence::ConvergenceState>,
@@ -65,6 +65,10 @@ pub struct AppState {
     /// Controller's own filesystem. A hello's declared connection mode is a
     /// request; this set is the permission.
     pub colocated_machines: std::collections::BTreeSet<String>,
+    /// Explicit host startup opt-in permitting colocated `trusted_unattended`
+    /// Automations (`--allow-colocated-trusted-unattended`).
+    pub allow_colocated_trusted_unattended: bool,
+    pub automations: automations::Coordinator,
     pub zed_adapter_socket: Option<PathBuf>,
     pub observability: Observability,
     pub ui_logs: crate::ui_logs::UiLogWriter,
@@ -146,6 +150,7 @@ pub struct AppStateInputs {
     pub code_navigation_admission: bool,
     pub project_placement: crate::project_placement::Store,
     pub colocated_machines: BTreeSet<String>,
+    pub allow_colocated_trusted_unattended: bool,
     pub zed_adapter_socket: Option<PathBuf>,
     pub observability: Observability,
     pub ui_logs: crate::ui_logs::UiLogWriter,
@@ -157,6 +162,19 @@ pub struct AppStateInputs {
 
 impl AppState {
     pub fn build(i: AppStateInputs) -> Arc<Self> {
+        {
+            let provider_catalog = Arc::clone(&i.provider_catalog);
+            let service_config = i.service_config.clone();
+            i.hub
+                .set_config_option_filter(Arc::new(move |meta, options| {
+                    session_configuration::filter_antigravity_orchestrator_options(
+                        &provider_catalog,
+                        &service_config,
+                        meta,
+                        options,
+                    );
+                }));
+        }
         let device_access = Arc::new(crate::client_auth::DeviceAccessSessions::default());
         let public_origins = Arc::new(crate::product_auth::load_public_origins());
         let provider_auth_sync = Arc::new(provider_auth_sync::Coordinator::default());
@@ -247,6 +265,7 @@ impl AppState {
             telemetry_binding_fence: i.telemetry_binding_fence,
             telemetry_writer_admission: i.telemetry_writer_admission,
             plugin_lifecycle_fences: i.plugin_lifecycle_fences,
+            peer_watches: Default::default(),
             session_create_replays: Arc::default(),
             desired_machine_components: i.desired_machine_components,
             component_convergence: i.component_convergence,
@@ -268,6 +287,8 @@ impl AppState {
             background_commands: Arc::default(),
             extensions: SessionExtensions::default(),
             colocated_machines: i.colocated_machines,
+            allow_colocated_trusted_unattended: i.allow_colocated_trusted_unattended,
+            automations: automations::Coordinator::default(),
             zed_adapter_socket: i.zed_adapter_socket,
             observability: i.observability,
             ui_logs: i.ui_logs,

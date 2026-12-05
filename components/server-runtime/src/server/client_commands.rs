@@ -7,7 +7,9 @@ use std::ops::ControlFlow;
 mod clear;
 use clear::clear_conversation;
 #[cfg(test)]
-pub(in crate::server) use clear::{clear_conversation_with, clear_fenced};
+pub(in crate::server) use clear::{
+    clear_conversation_checked, clear_conversation_with, clear_fenced,
+};
 
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.
@@ -18,6 +20,9 @@ pub fn refuse_command(
     session_id_for_err: &Option<String>,
     authored_cmid: &Option<String>,
 ) -> bool {
+    if let Inbound::WatchSessionTaskOutput { session_id, .. } = cmd {
+        return !session_is_visible(&state.hub, principal, session_id);
+    }
     if let Some(cmid) = authored_cmid
         .as_deref()
         .filter(|id| crate::agent_model::is_reserved_call_notice_cmid(id))
@@ -112,6 +117,20 @@ pub fn refuse_command(
         return true;
     }
     if let Some(sid) = &session_id_for_err
+        && super::swarms::is_external_child_command_blocked(cmd)
+        && state.hub.is_orchestrated_child(sid)
+    {
+        let message = "Orchestrated child sessions do not accept direct external prompts or lifecycle mutations.";
+        if let Some(cmid) = &authored_cmid {
+            state
+                .hub
+                .command_result(sid, cmid, CommandOutcome::Rejected, message);
+        } else {
+            state.hub.broadcast_error(Some(sid.clone()), message.into());
+        }
+        return true;
+    }
+    if let Some(sid) = &session_id_for_err
         && matches!(
             cmd,
             Inbound::Prompt { .. }
@@ -159,6 +178,7 @@ pub fn command_session_id(cmd: &Inbound) -> Option<String> {
         Inbound::Prompt { session_id, .. }
         | Inbound::Cancel { session_id }
         | Inbound::CancelSubagent { session_id, .. }
+        | Inbound::WatchSessionTaskOutput { session_id, .. }
         | Inbound::CancelSubmitted { session_id, .. }
         | Inbound::Permission { session_id, .. }
         | Inbound::DeleteSession { session_id }
@@ -301,8 +321,12 @@ fn submit_wrap_up_command(
         ),
         crate::core::FrontSubmitOutcome::Duplicate => ControlFlow::Break(true),
         crate::core::FrontSubmitOutcome::DispatchedImmediately
-        | crate::core::FrontSubmitOutcome::QueuedFallback => ControlFlow::Continue(Ok(())),
+        | crate::core::FrontSubmitOutcome::QueuedFallback => {
+            super::colocated_preparation::retry_admitted(state, session_id);
+            ControlFlow::Continue(Ok(()))
+        }
         crate::core::FrontSubmitOutcome::QueuedFront => {
+            super::colocated_preparation::retry_admitted(state, session_id);
             let _ = send_delivery::try_wrap_up_hint(state, session_id, wrap_up_target);
             ControlFlow::Continue(Ok(()))
         }
@@ -325,10 +349,9 @@ pub fn submit_command(
     wrap_up_target: Option<crate::send_delivery::DeliveryTarget>,
 ) -> ControlFlow<bool, Result<(), String>> {
     ControlFlow::Continue({
-        if state.hub.is_subagent_child(&session_id) {
+        if state.hub.is_orchestrated_child(&session_id) {
             return ControlFlow::Continue(Err(
-                "durable subagent child sessions only accept prompts via subagents.start/send"
-                    .to_owned(),
+                "orchestrated child sessions do not accept direct external prompts".to_owned(),
             ));
         }
         // Only an authorized, exact session can create runtime correlation
@@ -365,6 +388,7 @@ pub fn submit_command(
             // Nothing queued, nothing cancelled: a retired session only parks.
             return ControlFlow::Continue(Err(refusal.to_owned()));
         }
+        super::colocated_preparation::retry_prompt_admitted(state, &session_id, &text, &content);
         if force {
             // Long-press send: jump to the front of the queue and interrupt the
             // running turn so it runs next (same end-state as a queued row's
@@ -599,6 +623,7 @@ pub fn prompt_command(
             );
             return ControlFlow::Break(false);
         }
+        super::colocated_preparation::retry_prompt_admitted(state, &session_id, &text, &content);
         if state.hub.has_dispatch_tx() {
             // Route through Hub's single-in-flight queue guard so a legacy
             // WebSocket `Prompt` can never race with a draining completion notice.
@@ -829,9 +854,13 @@ pub fn request_send_queued(
         })
     });
     let Some(reason) = held else {
-        return !state
+        let accepted = state
             .hub
             .request_send_queued_as(session_id, id, caller, cmid);
+        if accepted {
+            super::colocated_preparation::retry_queued_admitted(state, session_id);
+        }
+        return !accepted;
     };
     // The wait, the row's position and its intent are installed in one
     // serialized section: an automatic drain that sees the held row already
@@ -840,6 +869,7 @@ pub fn request_send_queued(
     // for a row another terminal removed leaves the previous wait as it was.
     match state.hub.hold_queued(session_id, id, caller, cmid, &reason) {
         crate::core::HoldOutcome::Held => {
+            super::colocated_preparation::retry_queued_admitted(state, session_id);
             // Command results reach every socket: the wait reason stays in
             // the session's own state, which only its viewers receive.
             if let Some(cmid) = cmid {
@@ -1413,7 +1443,7 @@ pub(crate) fn refuse_move_draft_target_in(
     if info.meta.closing
         || info.meta.system
         || hub.is_managed_child(to_session)
-        || hub.is_subagent_child(to_session)
+        || hub.is_orchestrated_child(to_session)
     {
         return reject(
             CommandOutcome::Rejected,
@@ -1456,11 +1486,15 @@ pub(crate) async fn resolve_retry_original_in(
 /// Retry the last prompt using its proven original dispatch origin (if
 /// recorded) and the retrying caller as trigger.
 pub fn retry_turn_command(
-    state: &AppState,
+    state: &Arc<AppState>,
     caller: &crate::prompt_origin::RequestCaller,
     session_id: &str,
     resolved_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
 ) -> Result<(), String> {
+    if super::colocated_preparation::pending(&state.hub, session_id).is_some() {
+        super::colocated_preparation::retry_admitted(state, session_id);
+        return Ok(());
+    }
     state.supervisor.prepare_session(session_id).map(|_| {
         state.hub.retry_turn(session_id, caller, resolved_original);
     })

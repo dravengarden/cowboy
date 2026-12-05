@@ -104,19 +104,15 @@ pub(super) async fn run(
         let _ = providers.record_native_logout_unstarted(provider, generation, operation);
         return Err("native logout containment unavailable".to_owned());
     };
-    let child = providers
-        .bind_and_spawn_native_logout_process(
-            provider,
-            generation,
-            operation,
-            containment.identity(),
-            unit_guard.unit_binding(),
-            || command.spawn(),
-        )
-        .map_err(|_| {
-            unit_guard.disarm();
-            "native logout spawn unconfirmed".to_owned()
-        })?;
+    let child = spawn_admitted_logout(
+        providers,
+        provider,
+        generation,
+        operation,
+        containment.identity(),
+        &mut unit_guard,
+        &mut command,
+    )?;
     let (_cancel_owner, mut cancel) = tokio::sync::watch::channel(false);
     let (_input_owner, mut input) = tokio::sync::mpsc::channel(1);
     let status = match login_process::run_contained(
@@ -156,6 +152,53 @@ pub(super) async fn run(
     })
 }
 
+fn spawn_admitted_logout(
+    providers: &MachinePluginStore,
+    provider: &str,
+    generation: u64,
+    operation: &str,
+    identity: &crate::cgroup::ContainmentIdentity,
+    unit_guard: &mut network_policy::TransientUnitGuard,
+    command: &mut tokio::process::Command,
+) -> Result<tokio::process::Child, String> {
+    let unit = unit_guard
+        .unit_binding()
+        .map(|(name, path)| (name.to_owned(), path.map(str::to_owned)));
+    let mut invoked = false;
+    let mut spawn = || {
+        invoked = true;
+        providers.bind_and_spawn_native_logout_process(
+            provider,
+            generation,
+            operation,
+            identity,
+            unit_guard.unit_binding(),
+            || command.spawn(),
+        )
+    };
+    let result = if let Some(lease) = crate::account_admission::current() {
+        lease.spawn_bound(
+            identity,
+            unit.as_ref()
+                .map(|(unit, path)| (unit.as_str(), path.as_deref())),
+            None,
+            spawn,
+        )
+    } else {
+        spawn()
+    };
+    match result {
+        Ok(child) => Ok(child),
+        Err(_) => {
+            unit_guard.disarm();
+            if !invoked {
+                let _ = providers.record_native_logout_unstarted(provider, generation, operation);
+            }
+            Err("native logout spawn unconfirmed".into())
+        }
+    }
+}
+
 fn cleanup(
     providers: &MachinePluginStore,
     provider: &str,
@@ -166,4 +209,76 @@ fn cleanup(
     providers
         .cleanup_logged_out_native_profile(provider, generation, login, operation)
         .map_err(|_| "native profile cleanup unconfirmed".to_owned())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn account_admission_native_logout_refused_before_bind_settles_journal() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let temp = tempfile::tempdir().unwrap();
+        let root = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let store = root.for_account(&account).unwrap();
+        let path = store.seed_unstarted_native_auth_for_test(true);
+        store
+            .admissions
+            .mark_serialized_for_test("claude-code", &account);
+        let lease = store
+            .admissions
+            .reserve(
+                "claude-code",
+                &account,
+                HolderKind::Logout,
+                "logout-1",
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let holder = store
+            .admissions
+            .query("claude-code", &account)
+            .unwrap()
+            .unwrap();
+        let ticket = store.admissions.begin_stop(&holder).unwrap();
+        let (mut command, mut unit) = network_policy::authentication_process_with_network(
+            Path::new("false"),
+            &[],
+            &BTreeMap::new(),
+            &cowboy_provider_sdk::AuthTerminal::Pipes,
+            temp.path(),
+            Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+        );
+        assert!(unit.unit_binding().is_some());
+        let identity = crate::cgroup::ContainmentIdentity {
+            owner: crate::cgroup::ProcessOwner::current().unwrap(),
+            directory: PathBuf::from("/sys/fs/cgroup")
+                .join(format!("agent-contained-{}", uuid::Uuid::new_v4())),
+            device: 1,
+            inode: 1,
+            root_inode: Some(1),
+        };
+        let result = crate::account_admission::scope(Some(lease), async {
+            spawn_admitted_logout(
+                &store,
+                "claude-code",
+                1,
+                "logout-1",
+                &identity,
+                &mut unit,
+                &mut command,
+            )
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(unit.unit_binding().is_none());
+        let profile: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(profile["logout"]["process_tree_exited"], true);
+        assert!(profile["logout"]["succeeded"].is_null());
+        assert!(profile["logout"]["process"]["containment"].is_null());
+        ticket.finish(&store).await.unwrap();
+    }
 }

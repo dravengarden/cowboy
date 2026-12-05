@@ -33,15 +33,26 @@ pub struct Invocation {
     /// The worker grant the action arrived under: staged HTML uploads are
     /// bound to it (docs/widget-html.md §9.2).
     pub grant_id: String,
+    /// Authenticated worker epoch captured when the gateway authorized `grant`.
+    pub worker_epoch: Option<String>,
+    pub peer_wait_ms: u64,
+    pub peer_wait_supported: bool,
 }
 
 impl Invocation {
     /// An action that arrived under `grant`.
     #[must_use]
-    pub fn of(clear_epoch: Option<crate::core::ClearEpoch>, grant: &Grant) -> Self {
+    pub fn of(
+        clear_epoch: Option<crate::core::ClearEpoch>,
+        grant: &Grant,
+        worker_epoch: Option<String>,
+    ) -> Self {
         Self {
             clear_epoch,
             grant_id: grant.grant_id.clone(),
+            worker_epoch,
+            peer_wait_ms: 0,
+            peer_wait_supported: false,
         }
     }
 }

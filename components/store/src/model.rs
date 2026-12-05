@@ -224,8 +224,18 @@ pub struct TriggerSessionMeta {
 }
 
 /// Session metadata for the list view (no event log).
+/// Live projection of the Controller's open peer watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAwaiting {
+    pub delegations: usize,
+    pub oldest_started_at_ms: u64,
+    pub needs_owner: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting: Option<SessionAwaiting>,
     #[serde(default, skip_serializing_if = "SessionAttention::is_empty")]
     pub attention: SessionAttention,
     pub id: String,
@@ -329,6 +339,36 @@ pub struct SessionMeta {
     /// Persisted via `session_subagent_policy:<id>` and stripped in `for_client()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
+    /// Stage 3 Cowboy-hosted Swarm worker identity fields (workers ONLY;
+    /// Coordinator sessions NEVER carry these fields). Persisted via
+    /// `session_swarm_identity:<id>` so sidebar filtering and fail-closed launch
+    /// checks survive Controller restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_coordinator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_member_name: Option<String>,
+    /// Controller-internal trusted launch policy for a Stage 3 Swarm worker.
+    /// Persisted via `session_swarm_policy:<id>` and stripped in `for_client()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_policy: Option<crate::runtime_wire::SwarmLaunchPolicy>,
+    /// Stage 4 Target-hosted workflow child agent identity fields (workflow child
+    /// sessions ONLY; parent sessions NEVER carry these fields). Persisted via
+    /// `session_workflow_agent_identity:<id>` so sidebar filtering and fail-closed
+    /// launch checks survive Controller restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_id: Option<String>,
+    /// Controller-internal trusted launch policy for a Stage 4 workflow child agent.
+    /// Persisted via `session_workflow_agent_policy:<id>` and stripped in `for_client()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_policy: Option<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
     /// Context-window usage the agent reports over ACP `usage_update`:
     /// `context_used` tokens of a `context_size`-token window (so the UI shows a
     /// "context X% full" ring — see the composer). `0`/`0` = not yet reported.
@@ -585,7 +625,19 @@ impl SessionMeta {
     pub fn for_client(mut self) -> Self {
         self.provider_behavior = None;
         self.subagent_policy = None;
+        self.swarm_policy = None;
+        self.workflow_agent_policy = None;
         self
+    }
+
+    /// True when this session is an orchestrated child (Stage 2 durable Tier B
+    /// subagent, Stage 3 Cowboy-hosted Swarm worker, or Stage 4 workflow child
+    /// agent). Root/coordinator sessions NEVER carry these fields.
+    #[must_use]
+    pub fn is_orchestrated_child(&self) -> bool {
+        self.subagent_parent_id.is_some()
+            || self.swarm_member_id.is_some()
+            || self.workflow_agent_id.is_some()
     }
 
     /// Whether the context reading predates a completed compaction: the
@@ -620,6 +672,10 @@ impl SessionMeta {
     #[must_use]
     pub fn awaits_workspace_preparation(&self) -> bool {
         self.on_workspace_source_root()
+            && !self
+                .execution_binding
+                .as_ref()
+                .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
             && self.agent_session_id.is_none()
             && matches!(
                 self.status,
@@ -650,6 +706,19 @@ impl SessionMeta {
         self.require_runtime_environment()
     }
 
+    pub const COLOCATED_ADMISSION_UNAVAILABLE: &str = "colocated_admission_unavailable";
+
+    pub fn require_colocated_admission(&self) -> Result<(), String> {
+        if self
+            .execution_binding
+            .as_ref()
+            .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
+        {
+            return Err(Self::COLOCATED_ADMISSION_UNAVAILABLE.into());
+        }
+        Ok(())
+    }
+
     /// Structural check only. The caller must separately hold current native
     /// account/session admission before dispatching this dormant declaration.
     pub fn require_native_readmission(
@@ -674,6 +743,32 @@ impl SessionMeta {
     }
 
     fn require_runtime_environment(&self) -> Result<(), String> {
+        let policy_count = usize::from(self.subagent_policy.is_some())
+            + usize::from(self.swarm_policy.is_some())
+            + usize::from(self.workflow_agent_policy.is_some());
+        if policy_count > 1 {
+            return Err(
+                "session cannot carry more than one of subagent_policy, swarm_policy, and workflow_agent_policy".into(),
+            );
+        }
+        let has_any_subagent = self.subagent_parent_id.is_some() || self.subagent_policy.is_some();
+        let has_any_swarm_identity = self.swarm_id.is_some()
+            || self.swarm_coordinator_id.is_some()
+            || self.swarm_member_id.is_some()
+            || self.swarm_member_name.is_some()
+            || self.swarm_policy.is_some();
+        let has_any_workflow_identity = self.workflow_id.is_some()
+            || self.workflow_parent_id.is_some()
+            || self.workflow_agent_id.is_some()
+            || self.workflow_agent_policy.is_some();
+        let kind_count = usize::from(has_any_subagent)
+            + usize::from(has_any_swarm_identity)
+            + usize::from(has_any_workflow_identity);
+        if kind_count > 1 {
+            return Err(
+                "session cannot mix subagent, swarm worker, and workflow agent identities".into(),
+            );
+        }
         if let Some(parent_id) = &self.subagent_parent_id {
             let valid = self
                 .subagent_policy
@@ -682,6 +777,51 @@ impl SessionMeta {
             if !valid {
                 return Err(
                     "durable subagent child session is missing a valid subagent_policy".into(),
+                );
+            }
+        }
+        if has_any_swarm_identity {
+            let valid = match (
+                &self.swarm_id,
+                &self.swarm_coordinator_id,
+                &self.swarm_member_id,
+                &self.swarm_member_name,
+                &self.swarm_policy,
+            ) {
+                (Some(sid), Some(cid), Some(mid), Some(mname), Some(p)) => {
+                    p.validate().is_ok()
+                        && p.swarm_id == *sid
+                        && p.coordinator_session_id == *cid
+                        && p.member_id == *mid
+                        && p.member_name == *mname
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(
+                    "swarm worker session is missing a complete, valid swarm_policy".into(),
+                );
+            }
+        }
+        if has_any_workflow_identity {
+            let valid = match (
+                &self.workflow_id,
+                &self.workflow_parent_id,
+                &self.workflow_agent_id,
+                &self.workflow_agent_policy,
+            ) {
+                (Some(wid), Some(pid), Some(aid), Some(p)) => {
+                    p.validate().is_ok()
+                        && p.workflow_id == *wid
+                        && p.parent_session_id == *pid
+                        && p.agent_id == *aid
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(
+                    "workflow child session is missing a complete, valid workflow_agent_policy"
+                        .into(),
                 );
             }
         }
@@ -694,6 +834,25 @@ impl SessionMeta {
                     Ok(())
                 } else {
                     Err("managed child does not match its pinned session".into())
+                };
+            }
+            if let Some(auto_run) = binding.automation_run() {
+                return if !self.is_orchestrated_child()
+                    && self.subagent_policy.is_none()
+                    && self.swarm_policy.is_none()
+                    && auto_run.validate().is_ok()
+                    && auto_run.accepts(&self.id, &self.machine_id, &self.cwd)
+                    && !self.provider_version.is_empty()
+                    && !self.provider_generation_digest.is_empty()
+                    && auto_run.provider_generation_digest == self.provider_generation_digest
+                    && !auto_run.target_executor_digest.is_empty()
+                {
+                    Ok(())
+                } else {
+                    Err(
+                        "automation run binding does not match its pinned session and signed generation"
+                            .into(),
+                    )
                 };
             }
             let binding = binding

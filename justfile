@@ -134,6 +134,9 @@ desktop-keyboard-acceptance ENDPOINT OUT:
 desktop-perf-profile ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-desktop-perf" *DATA:
     bun tools/desktop-perf-profile.ts "{{ENDPOINT}}" "{{OUT}}" {{DATA}}
 
+desktop-performance-ab ENDPOINT OUT:
+    bun tools/desktop-performance-ab.ts "{{ENDPOINT}}" "{{OUT}}"
+
 idb-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1"' conformance "{{BROWSER}}"
 
@@ -214,7 +217,7 @@ workspace-extensions-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1" workspace-extensions' conformance "{{BROWSER}}"
 
 idb-conformance-check:
-    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts tools/ios-simulator-conformance.ts tools/dom-apps-conformance.ts tools/mcp-apps-conformance.ts
+    bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
 
 # Retain an actual product-store bundle before and after a latency change.
@@ -563,10 +566,10 @@ grok-billing-capture GROK:
 codex-refresh-guard-probe CODEX:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec python3 tools/codex_refresh_guard_probe.py "$@"' probe --codex "{{CODEX}}"
 
-# An `agy` pin must still log the Antigravity proxy's turn-barrier request
-# (unauthenticated, closed HOME, no network; see tools/agy-barrier-probe.mjs).
-agy-barrier-probe AGY RECEIPT: claude-remote-prepare
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec node --import ./tools/register-memory-client.mjs tools/agy-barrier-probe.mjs "$@"' probe --agy "{{AGY}}" --receipt "{{RECEIPT}}"
+# Check that the real agy executable emits logs the proxy can settle.
+# This probe uses a closed HOME and loopback only, with no account.
+agy-evidence-probe AGY RECEIPT: claude-remote-prepare
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec node --import ./tools/register-memory-client.mjs tools/agy-evidence-probe.mjs "$@"' probe --agy "{{AGY}}" --receipt "{{RECEIPT}}"
 
 # Native execution interfaces only: closed homes, loopback scripted API, no
 # production credentials/model inference/Provider install or Machine activation.
@@ -1246,6 +1249,8 @@ logs-conformance:
     cowboy="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy" and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' <<<"$artifacts")"
     test -x "$fixture"
     test -x "$cowboy"
+    bun x --no-install biome format tools/frontend-performance-report.ts tools/frontend-performance-report_test.ts
+    bun test tools/frontend-performance-report_test.ts tools/frontend-performance-contract_test.ts
     python3 tools/logs_conformance.py --cowboy "$cowboy" --test-executable "$fixture" --receipt target/logs-conformance.json
 
 # The shared test graph's executable for binary NAME. Recipes run it instead of
@@ -1327,11 +1332,14 @@ compact RECIPE:
     set -euo pipefail
     # Full gates from parallel task worktrees share one host. Unbounded, they
     # drove Hawk's load past 400 and timed out worker heartbeats, so a gate
-    # takes one of COWBOY_GATE_SLOTS host-wide slots (default 2; 0 disables)
+    # takes one of COWBOY_GATE_SLOTS host-wide slots (default 1 on fast0, otherwise 2; 0 disables)
     # and waits for a free one. Hold the lock on FD 8 and close 8>&- on every
     # child (especially daemonized sccache) so orphaned children can never pin
     # a slot after this script exits.
-    slots="${COWBOY_GATE_SLOTS:-2}"
+    root="$(pwd -P)"
+    default_slots=2
+    if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
+    slots="${COWBOY_GATE_SLOTS:-$default_slots}"
     if [[ "$slots" =~ ^[1-9][0-9]*$ ]] && command -v flock >/dev/null; then
       slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
       mkdir -p "$slot_dir"
@@ -1350,17 +1358,26 @@ compact RECIPE:
       done
     fi
     # Acquire disk capacity only after the gate slot, and before warm installs.
-    root="$(pwd -P)"
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
       if [[ "{{RECIPE}}" == "warm-lanes" ]]; then admission+=(--speculative); fi
-      columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
-      status=$?
-      if [[ "$status" == 75 && "{{RECIPE}}" == "warm-lanes" ]]; then
-        echo "warm: deferred by PM1735 build admission" >&2
-        exit 0
-      fi
-      exit "$status"
+      deadline=$((SECONDS + ${COWBOY_ADMISSION_WAIT_SECS:-1800}))
+      announced=""
+      while :; do
+        columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
+        status=$?
+        if [[ "$status" != 75 ]]; then exit "$status"; fi
+        if [[ "{{RECIPE}}" == "warm-lanes" ]]; then
+          echo "warm: deferred by PM1735 build admission" >&2
+          exit 0
+        fi
+        if (( SECONDS + 15 > deadline )); then exit 75; fi
+        if [[ -z "$announced" ]]; then
+          echo "{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..." >&2
+          announced=1
+        fi
+        sleep 15
+      done
     fi
     just compact-run {{RECIPE}} 8>&-
 

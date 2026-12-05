@@ -25,6 +25,7 @@ use crate::machine_protocol::MachineWorkspace;
 use crate::machine_protocol::execution::{Action, ExecutorInventory, Refusal, Request, Response};
 
 mod abandonment;
+mod automations;
 mod liveness;
 mod preparation;
 mod recovery;
@@ -63,6 +64,7 @@ pub struct Manager {
     gates: parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>,
     calls: Option<Arc<crate::managed_calls::host::CallHost>>,
     device_config: Option<crate::config::Handle>,
+    broker_state: Option<crate::machine_broker::DurableStateView>,
     manager_id: String,
     user_mcp_policy_state: parking_lot::Mutex<(u64, bool, Vec<String>)>,
 }
@@ -77,7 +79,14 @@ impl Manager {
             .as_ref()
             .and_then(|binding| binding.managed_child())
         {
-            return self.owns_managed_child(&child, session);
+            return preparation::owns_managed_child(self, &child, session);
+        }
+        if let Some(run) = session
+            .execution_binding
+            .as_ref()
+            .and_then(|binding| binding.automation_run())
+        {
+            return self.owns_automation_run(&run, session);
         }
         let Some(binding) = session
             .execution_binding
@@ -117,46 +126,6 @@ impl Manager {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             == Some(expected)
-    }
-
-    fn owns_managed_child(
-        &self,
-        child: &crate::execution_environment::ManagedChildV1,
-        session: &crate::runtime_wire::StartSession,
-    ) -> bool {
-        if self.service_id.is_none()
-            || !child.accepts(&session.session_id, &self.machine_id, &session.cwd)
-        {
-            return false;
-        }
-        let directory = self.root.join("managed").join(&child.session_id);
-        let workspace = directory.join("workspace");
-        let marker = directory.join("snapshot.json");
-        if Path::new(&child.cwd) != workspace
-            || directory.canonicalize().ok().as_ref() != Some(&directory)
-            || workspace.canonicalize().ok().as_ref() != Some(&workspace)
-        {
-            return false;
-        }
-        for path in [&directory, &marker] {
-            let Ok(metadata) = std::fs::symlink_metadata(path) else {
-                return false;
-            };
-            if metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.mode() & 0o077 != 0
-                || (path == &directory && !metadata.is_dir())
-                || (path == &marker && (!metadata.is_file() || metadata.len() > 16384))
-            {
-                return false;
-            }
-        }
-        std::fs::read(marker)
-            .ok()
-            .and_then(|bytes| {
-                serde_json::from_slice::<crate::execution_environment::ManagedChildV1>(&bytes).ok()
-            })
-            .as_ref()
-            == Some(child)
     }
 
     pub fn new(
@@ -213,6 +182,7 @@ impl Manager {
             gates: parking_lot::Mutex::new(HashMap::new()),
             calls: None,
             device_config: None,
+            broker_state: None,
             manager_id: random_id(),
             user_mcp_policy_state: parking_lot::Mutex::new((1, true, Vec::new())),
         })
@@ -221,6 +191,16 @@ impl Manager {
     /// Host managed-call gateways and managed child rounds on this Machine.
     pub fn with_calls(mut self, calls: Arc<crate::managed_calls::host::CallHost>) -> Self {
         self.calls = Some(calls);
+        self
+    }
+
+    /// Attach live Broker view so Automation stop/reconcile queries inspect and
+    /// terminate real workers instead of trusting launch markers.
+    pub fn with_broker_state(
+        mut self,
+        broker_state: crate::machine_broker::DurableStateView,
+    ) -> Self {
+        self.broker_state = Some(broker_state);
         self
     }
 
@@ -552,57 +532,10 @@ impl Manager {
                 }
                 None => Response::CallGateway,
             },
-            Action::DeliverManagedArtifact { delivery } => {
-                if self.service_id.is_none() || self.machine_id == "local" {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                match crate::managed_calls::snapshot::deliver(
-                    &self.managed_root(),
-                    &self.machine_id,
-                    &delivery,
-                ) {
-                    Ok(path) => Response::ManagedArtifact { path },
-                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
-                }
-            }
-            Action::PrepareManagedRound { round } => {
-                if self.service_id.is_none() || self.machine_id == "local" || !round.validate() {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                let roots = self.worktrees.clone();
-                let sources: Vec<PathBuf> = workspaces
-                    .iter()
-                    .map(|workspace| PathBuf::from(&workspace.canonical_path))
-                    .collect();
-                // A Machine that never hosted an execution environment has
-                // no private root yet.
-                if std::fs::create_dir_all(&self.root)
-                    .and_then(|()| {
-                        std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
-                    })
-                    .is_err()
-                {
-                    return Response::ManagedRoundRefused {
-                        code: "preparation_failed".into(),
-                    };
-                }
-                let managed = self.managed_root();
-                match crate::managed_calls::snapshot::prepare(
-                    &managed,
-                    &self.machine_id,
-                    &round,
-                    &roots,
-                    &sources,
-                )
-                .await
-                {
-                    Ok(prepared) => Response::ManagedRound { prepared },
-                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
-                }
+            action @ (Action::DeliverManagedArtifact { .. }
+            | Action::PrepareManagedRound { .. }
+            | Action::PreflightManagedRound { .. }) => {
+                self.handle_managed_input(action, workspaces).await
             }
             Action::PrepareManagedEnvironment {
                 child_session_id,
@@ -615,24 +548,33 @@ impl Manager {
                 Err(reason) => Response::Refused { reason },
             },
             Action::CloseManagedChild { child_session_id } => {
-                if !crate::managed_calls::valid_id(&child_session_id) {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                // Stop a remote child's environment before removing the
-                // snapshot it executes in.
-                if let Err(reason) = self.close_managed_environment(&child_session_id).await {
-                    return Response::Refused { reason };
-                }
-                match crate::managed_calls::snapshot::close(&self.managed_root(), &child_session_id)
-                {
-                    Ok(()) => Response::Closed,
-                    Err(_) => Response::Refused {
-                        reason: Refusal::EnvironmentLost,
-                    },
-                }
+                self.close_managed_child(&child_session_id).await
             }
+            action @ (Action::PrepareAutomationRun { .. }
+            | Action::StopAutomationRun { .. }
+            | Action::CommitAutomationCheckpoint { .. }
+            | Action::ReconcileAutomationRun { .. }
+            | Action::CaptureAutomationBundle { .. }) => {
+                self.handle_automation_action(action, workspaces).await
+            }
+        }
+    }
+
+    async fn close_managed_child(&self, child_session_id: &str) -> Response {
+        if !crate::managed_calls::valid_id(child_session_id) {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        // Stop a remote child's environment before removing the snapshot it executes in.
+        if let Err(reason) = self.close_managed_environment(child_session_id).await {
+            return Response::Refused { reason };
+        }
+        match crate::managed_calls::snapshot::close(&self.managed_root(), child_session_id) {
+            Ok(()) => Response::Closed,
+            Err(_) => Response::Refused {
+                reason: Refusal::EnvironmentLost,
+            },
         }
     }
 
@@ -1163,7 +1105,13 @@ impl Manager {
             return Err(Refusal::InvalidRequest);
         }
         let directory = self.root.join(session_id);
+        let watches_lifetime = matches!(&command, keeper::Command::Events { .. });
         if directory.join("closed.json").exists() {
+            if watches_lifetime
+                && validate_close_marker(&directory.join("stopped.json"), binding).is_ok()
+            {
+                return Ok(keeper::Response::Closed);
+            }
             return Err(Refusal::EnvironmentLost);
         }
         let contract = read_contract(&directory.join("contract.json"))
@@ -1247,7 +1195,11 @@ impl Manager {
                 if liveness::missing_endpoint(&error)
                     && liveness::lifetime_gone(&directory, binding, self.systemd).await =>
             {
-                Err(Refusal::EnvironmentLost)
+                if watches_lifetime {
+                    Ok(keeper::Response::Closed)
+                } else {
+                    Err(Refusal::EnvironmentLost)
+                }
             }
             Err(_) => Err(Refusal::Unavailable),
         }
@@ -1493,6 +1445,52 @@ fn control_socket(directory: &Path, binding: &BindingV1) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+mod managed_preflight_tests {
+    use super::*;
+    use crate::machine_protocol::execution::ManagedRoundPreflight;
+
+    #[tokio::test]
+    async fn preflight_refusal_does_not_create_an_execution_namespace() {
+        let state = tempfile::tempdir().unwrap();
+        let manager = Manager::new(
+            Some("service-test".into()),
+            "hawk".into(),
+            state.path(),
+            None,
+            false,
+        )
+        .unwrap();
+        let mut request = Request {
+            service_id: "other-service".into(),
+            machine_id: "hawk".into(),
+            action: Action::PreflightManagedRound {
+                preflight: Box::new(ManagedRoundPreflight {
+                    cwd: state.path().join("missing").display().to_string(),
+                    root: None,
+                    base: None,
+                    files: Vec::new(),
+                    review: true,
+                }),
+            },
+        };
+        assert_eq!(
+            manager.request(request.clone(), &[]).await,
+            Response::Refused {
+                reason: Refusal::IdentityMismatch
+            }
+        );
+        request.service_id = "service-test".into();
+        assert_eq!(
+            manager.request(request, &[]).await,
+            Response::ManagedRoundPreflight {
+                refused: Some("source_unavailable".into())
+            }
+        );
+        assert!(!manager.root.exists());
+    }
+}
+
+#[cfg(test)]
 mod user_mcp_manager_tests {
     use super::*;
     use tokio::net::UnixListener;
@@ -1597,6 +1595,44 @@ mod user_mcp_manager_tests {
         )
         .unwrap();
         (dir, contract)
+    }
+
+    #[tokio::test]
+    async fn event_stream_requires_a_scoped_receipt_to_report_lifetime_loss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr =
+            Manager::new(Some("svc-1".into()), "hawk".into(), tmp.path(), None, false).unwrap();
+        let session = "sess-keeper-loss";
+        let (directory, contract) = write_test_contract(&mgr.root, session);
+        let events = || keeper::Command::Events {
+            after: 0,
+            wait_ms: 0,
+        };
+        assert!(matches!(
+            mgr.call(session, &contract.binding, events()).await,
+            Err(Refusal::Unavailable)
+        ));
+
+        write_close_marker(&directory, "closed.json", &contract.binding).unwrap();
+        assert!(matches!(
+            mgr.call(session, &contract.binding, events()).await,
+            Err(Refusal::EnvironmentLost)
+        ));
+        write_close_marker(&directory, "stopped.json", &contract.binding).unwrap();
+        let mut stale = contract.binding.clone();
+        stale.revision += 1;
+        assert!(mgr.call(session, &stale, events()).await.is_err());
+        assert_eq!(
+            mgr.call(session, &contract.binding, events())
+                .await
+                .unwrap(),
+            keeper::Response::Closed
+        );
+        assert!(matches!(
+            mgr.call(session, &contract.binding, keeper::Command::Describe)
+                .await,
+            Err(Refusal::EnvironmentLost)
+        ));
     }
 
     #[tokio::test]

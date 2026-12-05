@@ -751,6 +751,10 @@ pub struct RuntimeContract {
     /// Empty maps are omitted to preserve historical package fingerprints.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub managed_profiles: BTreeMap<ManagedRuntimeProfile, ManagedLaunchProfile>,
+    /// Additive signed Automation launch profiles (`docs/automations.md`).
+    /// Empty maps are omitted to preserve historical package fingerprints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub automation_profiles: BTreeMap<AutomationRuntimeProfile, ManagedLaunchProfile>,
     /// Provider-owned, non-secret process environment. Credential values are
     /// supplied only through the separate authentication projection contract.
     #[serde(default)]
@@ -782,7 +786,9 @@ pub struct RuntimeContract {
 }
 
 mod activity;
+mod automation_profiles;
 mod runtime_policy;
+pub use automation_profiles::AutomationRuntimeProfile;
 pub use runtime_policy::{RuntimeIsolationPolicy, RuntimeNetworkPolicy};
 
 /// A closed runtime value DSL. Plain strings remain ergonomic literals while
@@ -2257,11 +2263,18 @@ impl RuntimeContract {
     }
 
     fn argument_values(&self) -> impl Iterator<Item = &RuntimeValue> {
-        self.arguments.iter().chain(
-            self.managed_profiles
-                .values()
-                .flat_map(|profile| &profile.arguments),
-        )
+        self.arguments
+            .iter()
+            .chain(
+                self.managed_profiles
+                    .values()
+                    .flat_map(|profile| &profile.arguments),
+            )
+            .chain(
+                self.automation_profiles
+                    .values()
+                    .flat_map(|profile| &profile.arguments),
+            )
     }
 
     // Runtime graph validation intentionally stays in one cross-field pass so
@@ -2276,26 +2289,11 @@ impl RuntimeContract {
             "runtime protocol is empty"
         );
         validate_id(&self.entrypoint, "runtime entrypoint")?;
-        ensure!(
-            self.required_capabilities
-                .contains(&RuntimeCapability::ProviderManagedProfilesV1)
-                != self.managed_profiles.is_empty(),
-            "managed profile capability and profiles must be declared together"
-        );
-        ensure!(
-            self.required_capabilities
-                .contains(&RuntimeCapability::ProviderManagedImageV1)
-                == self
-                    .managed_profiles
-                    .contains_key(&ManagedRuntimeProfile::ImageV1),
-            "native image capability and profile must be declared together"
-        );
-        for profile in self.managed_profiles.values() {
-            ensure!(
-                !profile.arguments.is_empty() && profile.arguments.len() <= 64,
-                "invalid managed profile arguments"
-            );
-        }
+        automation_profiles::validate_runtime_profiles(
+            &self.managed_profiles,
+            &self.automation_profiles,
+            &self.required_capabilities,
+        )?;
         for argument in self.argument_values() {
             argument.validate()?;
         }

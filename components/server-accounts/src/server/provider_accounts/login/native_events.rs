@@ -61,6 +61,7 @@ fn project(
 ) -> Vec<MachineEvent> {
     if status == "completed" {
         return vec![MachineEvent::LoginState {
+            busy: None,
             request_id: request.into(),
             provider: provider.into(),
             state: AuthState::SignedIn,
@@ -101,6 +102,7 @@ mod tests {
 
     fn pending(request: &str) -> MachineEvent {
         MachineEvent::LoginState {
+            busy: None,
             request_id: request.into(),
             provider: "claude-code".into(),
             state: AuthState::Pending,
@@ -112,6 +114,7 @@ mod tests {
     #[test]
     fn native_rejection_is_visible_only_for_the_current_active_request() {
         let rejected = |request: &str| MachineEvent::CommandResult {
+            busy: None,
             request_id: request.into(),
             accepted: false,
             detail: Some("native login unavailable".into()),

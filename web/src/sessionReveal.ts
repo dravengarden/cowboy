@@ -13,6 +13,10 @@ export function requestSessionReveal(id: string, session: SessionMeta | undefine
   globalThis.dispatchEvent(new CustomEvent(SESSION_REVEAL_EVENT, { detail: id }));
 }
 
+export function hasPendingSessionReveal(id: string): boolean {
+  return pending.has(id);
+}
+
 export function takeSessionReveal(id: string): number | undefined {
   const before = pending.get(id);
   pending.delete(id);

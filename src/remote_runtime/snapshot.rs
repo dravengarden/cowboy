@@ -151,10 +151,21 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     let detail = recoverable_detail.or_else(|| {
         (worker.state == WorkerState::Crashed
             || (worker.state == WorkerState::Exited
-                && worker.exit_detail.as_deref() == Some("hibernated")))
+                && matches!(
+                    worker.exit_detail.as_deref(),
+                    Some("hibernated" | crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
+                )))
         .then(|| worker.exit_detail.clone())
         .flatten()
     });
+    // Adopt any worker-owned accepted prompt or active turn BEFORE projecting a
+    // dispatchable Running status so a Controller restart never dispatches a
+    // follow-up ahead of an accepted prompt waiting on a config fence (R5-H5).
+    if worker.owns_in_flight_turn()
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    {
+        shared.hub.adopt_worker_pending_prompt(&worker.session_id);
+    }
     // The hold is already projected. Re-emitting a terminal status would clear
     // the dispatch guard of an explicit prompt sent before this idle snapshot.
     if !preserves_refusal {
@@ -164,16 +175,11 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     }
     shared
         .hub
+        .sync_active_turn_id(&worker.session_id, worker.current_turn_id.as_deref());
+    shared
+        .hub
         .set_recoverable_live_worker(&worker.session_id, live_recoverable);
-    // A reconnect restores the live level; an exited worker has none left.
-    let background_tasks = if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed) {
-        Some(0)
-    } else {
-        worker.background_tasks
-    };
-    if let Some(count) = background_tasks {
-        shared.hub.set_background_tasks(&worker.session_id, count);
-    }
+    shared.hub.observe_worker_background_snapshot(worker);
     reconcile_idle_guard(shared, &worker.session_id, idle_guard);
     shared.hub.reconcile_session_attention(
         &worker.session_id,
@@ -226,12 +232,23 @@ pub(super) struct SightingActivity {
     busy_turn: bool,
     pending_permissions: std::collections::HashSet<String>,
     background_tasks: bool,
+    reports_worker_pins: bool,
     pending_prompt_count: u64,
     native_cycle_active: bool,
     uncertain_effect: Option<crate::runtime_wire::UncertainEffect>,
 }
 
 impl SightingActivity {
+    fn observe_background_update(&mut self, update: &serde_json::Value) {
+        if let Some(count) = crate::runtime_wire::background_tasks_count(update) {
+            self.background_tasks = if self.reports_worker_pins {
+                crate::runtime_wire::worker_pins_count(update).flatten() != Some(0)
+            } else {
+                count > 0
+            };
+        }
+    }
+
     pub(super) fn from_snapshot(worker: &WorkerSnapshot) -> Self {
         Self {
             state: worker.state,
@@ -241,7 +258,8 @@ impl SightingActivity {
             drain_requested: worker.drain_requested,
             busy_turn: worker.current_turn_id.is_some(),
             pending_permissions: worker.pending_permissions.iter().cloned().collect(),
-            background_tasks: worker.background_tasks.unwrap_or(0) > 0,
+            background_tasks: worker.has_worker_pins(),
+            reports_worker_pins: worker.reports_worker_pins,
             pending_prompt_count: worker.pending_prompt_count,
             native_cycle_active: worker.native_cycle_active || worker.native_cycle_id.is_some(),
             uncertain_effect: worker.uncertain_effect.clone(),
@@ -520,11 +538,120 @@ pub(super) fn record_welcome_draining_crashed_epoch(shared: &Shared, worker: &Wo
     }
 }
 
+const MAX_RESET_TERMINATED_EPOCHS: usize = 4096;
+
+pub(super) fn record_reset_terminated_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) {
+    if worker_epoch.is_empty() {
+        return;
+    }
+    let mut terminated = shared.reset_terminated_epochs.lock();
+    if terminated.len() >= MAX_RESET_TERMINATED_EPOCHS {
+        terminated.clear();
+    }
+    terminated.insert((session_id.to_owned(), worker_epoch.to_owned()));
+}
+
+pub(super) fn is_reset_terminated_epoch(
+    shared: &Shared,
+    session_id: &str,
+    worker_epoch: &str,
+) -> bool {
+    shared
+        .reset_terminated_epochs
+        .lock()
+        .contains(&(session_id.to_owned(), worker_epoch.to_owned()))
+}
+
+/// Observe terminal, ownerless, or live-refresh snapshots for a session while a
+/// reset is active so rollback cancellation never treats an exited worker as a
+/// live survivor (R2-M3).
+fn observe_reset_snapshot_liveness(shared: &Shared, worker: &WorkerSnapshot) {
+    if !shared.resetting.lock().contains(&worker.session_id) {
+        return;
+    }
+    let replaced_epoch = shared
+        .reset_replacements
+        .lock()
+        .get(&worker.session_id)
+        .map(|(replaced, _)| replaced.clone());
+    if !worker.has_connected_owner() {
+        record_reset_terminated_epoch(shared, &worker.session_id, &worker.worker_epoch);
+        if let Some(replaced) = replaced_epoch {
+            record_reset_terminated_epoch(shared, &worker.session_id, &replaced);
+        }
+        return;
+    }
+    if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed) {
+        record_reset_terminated_epoch(shared, &worker.session_id, &worker.worker_epoch);
+        return;
+    }
+    if replaced_epoch.as_deref() == Some(worker.worker_epoch.as_str())
+        && let Some(cached) = shared.workers.lock().get_mut(&worker.session_id)
+        && cached.worker_epoch == worker.worker_epoch
+        && worker.last_runtime_seq >= cached.last_runtime_seq
+    {
+        cached.state = worker.state;
+        cached.agent_session_id.clone_from(&worker.agent_session_id);
+        cached.last_runtime_seq = worker.last_runtime_seq;
+        cached.drain_requested = worker.drain_requested;
+    }
+}
+
+/// Reconcile resetting sessions against an authoritative `Welcome` worker list:
+/// if the replaced epoch is absent, ownerless, or terminal in `Welcome`, mark
+/// it terminated so a later reset cancellation cannot treat the cached worker
+/// as a live survivor (R2-M3).
+pub(super) fn observe_reset_welcome_termination(shared: &Shared, workers: &[WorkerSnapshot]) {
+    let resetting_ids: Vec<String> = shared.resetting.lock().iter().cloned().collect();
+    if resetting_ids.is_empty() {
+        return;
+    }
+    let replaced_map: std::collections::HashMap<String, String> = {
+        let replacements = shared.reset_replacements.lock();
+        resetting_ids
+            .iter()
+            .filter_map(|sid| {
+                replacements
+                    .get(sid)
+                    .map(|(replaced, _)| replaced.clone())
+                    .filter(|epoch| !epoch.is_empty())
+                    .map(|epoch| (sid.clone(), epoch))
+            })
+            .collect()
+    };
+    let cached_map: std::collections::HashMap<String, String> = {
+        let cached_workers = shared.workers.lock();
+        resetting_ids
+            .iter()
+            .filter_map(|sid| {
+                cached_workers
+                    .get(sid)
+                    .map(|w| (sid.clone(), w.worker_epoch.clone()))
+            })
+            .collect()
+    };
+    for sid in resetting_ids {
+        let Some(old_epoch) = replaced_map.get(&sid).or_else(|| cached_map.get(&sid)) else {
+            continue;
+        };
+        let live_match = workers.iter().any(|worker| {
+            worker.session_id == sid
+                && worker.worker_epoch == *old_epoch
+                && worker.has_connected_owner()
+                && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        });
+        if !live_match {
+            record_reset_terminated_epoch(shared, &sid, old_epoch);
+        }
+    }
+}
+
 /// Observe raw connected-worker state. Rejects late snapshots for already-retired
 /// crashed epochs (R3-M7), records replacement epochs during reset (R2-M6), and
 /// authorizes draining replay ONLY after verifying Clear fence + launch binding
 /// under Hub's projection guard (R7-H2).
 pub(super) fn observe_frame_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
+    observe_reset_snapshot_liveness(shared, worker);
     observe_departing_cleanup_snapshot(shared, worker);
     if worker.crashed_drain_active && shared.resetting.lock().contains(&worker.session_id) {
         record_welcome_draining_crashed_epoch(shared, worker);
@@ -753,6 +880,15 @@ pub(super) fn observe_crashed_event(
         return;
     }
     if shared.resetting.lock().contains(session_id) {
+        if matches!(
+            event,
+            RuntimeEvent::Status {
+                state: WorkerState::Exited | WorkerState::Crashed,
+                ..
+            }
+        ) {
+            record_reset_terminated_epoch(shared, session_id, worker_epoch);
+        }
         let is_replaced_epoch = shared
             .reset_replacements
             .lock()
@@ -827,9 +963,7 @@ pub(super) fn observe_crashed_event(
             }
         }
         RuntimeEvent::Update { update, .. } => {
-            if let Some(count) = crate::runtime_wire::background_tasks_count(update) {
-                entry.background_tasks = count > 0;
-            }
+            entry.observe_background_update(update);
             if let Some(cycle) = crate::runtime_wire::native_cycle(update) {
                 entry.native_cycle_active = cycle.is_some();
             }
@@ -1302,28 +1436,6 @@ pub(super) fn queue_permission(
     let _ = shared.notify.send(());
 }
 
-pub(super) fn begin_reset(shared: &Shared, session_id: &str) {
-    let replaced = shared
-        .workers
-        .lock()
-        .get(session_id)
-        .map(|worker| worker.worker_epoch.clone())
-        .unwrap_or_default();
-    let placeholder = format!(
-        "pending-reset:{}",
-        shared.command_counter.fetch_add(1, Ordering::Relaxed) + 1
-    );
-    shared.resetting.lock().insert(session_id.to_owned());
-    shared
-        .active_reset_commands
-        .lock()
-        .insert(session_id.to_owned(), placeholder);
-    shared
-        .reset_replacements
-        .lock()
-        .insert(session_id.to_owned(), (replaced, None));
-}
-
 #[cfg(test)]
 mod crashed_drain_tests {
     use super::*;
@@ -1357,6 +1469,8 @@ mod crashed_drain_tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: None,
@@ -1375,6 +1489,8 @@ mod crashed_drain_tests {
             drain_requested: false,
             exit_detail: Some("acp crashed".to_owned()),
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -1399,6 +1515,7 @@ mod crashed_drain_tests {
         rt.connect_for_test();
 
         let mut snap = crashed_snapshot("s-1", "100-1");
+        snap.background_tasks = Some(0);
         snap.native_cycle_active = true;
         observe_crashed_sighting(&rt.shared, &snap);
         assert!(matches!(

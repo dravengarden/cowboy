@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=2bcb9ad56372fcd4dd9b3ede8860a514d708cd71";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=f1cd2605e729364b193981908566e790e57a4d2d";
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
@@ -374,10 +374,22 @@
         ./components/store/src/lib.rs
         ./worker-generation.txt
         ./src/acp.rs
+        ./src/acp_background_pins.rs
+        ./src/acp_background_tasks.rs
+        ./src/acp_client_requests.rs
+        ./src/acp_direct_native.rs
         ./src/acp_model_usage.rs
+        ./src/acp_prompt_finish.rs
+        ./src/acp_session_setup.rs
         ./src/acp_subagent_routing.rs
         ./src/acp_process.rs
         ./src/acp_subagents.rs
+        ./src/acp_v1_connection.rs
+        ./src/acp_v2.rs
+        ./src/acp_v2/keeper_tasks.rs
+        ./src/acp_v2/oneshot.rs
+        ./src/acp_v2/terminals.rs
+        ./src/acp_v2/updates.rs
         ./src/acp_wrap_up.rs
         ./components/store/src/agent_model.rs
         # The worker's prompt-origin tags and echoed-image references.
@@ -404,8 +416,11 @@
         ./components/wire/src/provider_account.rs
         ./components/wire/src/provider_account
         ./components/wire/src/runtime_wire.rs
+        ./components/wire/src/runtime_wire/account_admission.rs
+        ./components/wire/src/worker_task.rs
         ./components/wire/src/wrap_up.rs
         ./components/wire/src/execution_environment.rs
+        ./components/wire/src/execution_environment
         ./components/wire/src/execution_protocol.rs
         ./components/wire/src/runtime_trace.rs
         ./src/runtime_trace.rs
@@ -520,6 +535,8 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
+          ./storybook/.storybook/preview-head.html
+          ./storybook/.storybook/reviewOptions.ts
         ];
       };
       cowboy-web-bundle = buildBunViteApp {
@@ -527,7 +544,7 @@
         version = "0.1.0";
         src = web-build-src;
         workspaces = web-workspaces;
-        depsHash = "sha256-9XBxHIiqM5cAAjQE6rxCHEbgtCRMiiWHAHTsgajYOlE=";
+        depsHash = "sha256-LJsSHBirYoYBHdGc6vo692Kk7slXf4OgnHLF13pFoNY=";
       };
       cowboy-web-check = pkgs.stdenvNoCC.mkDerivation {
         pname = "cowboy-web-check";
@@ -560,6 +577,9 @@
         test "${service-worker-generation}" -gt 2108
         sed -i -E 's/^const VERSION = "cowboy-v[0-9]+";$/const VERSION = "cowboy-v${service-worker-generation}";/' "$out/sw.js"
         grep -qx 'const VERSION = "cowboy-v${service-worker-generation}";' "$out/sw.js"
+        substituteInPlace "$out/index.html" --replace-fail \
+          'name="cowboy-web-build" content="development"' \
+          'name="cowboy-web-build" content="cowboy-v${service-worker-generation}"'
       '';
 
       # This host's pinned Nixpkgs still has the first fetchCargoVendor
@@ -620,7 +640,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-BrifO4/sllvXqrozVFt2L74SXNsP+O3k14i7MhiszoQ=";
+        hash = "sha256-zJ3i7izZvc58f1Iyu2I1F37v/JwcAt+CLD1sElVf0Ak=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -768,7 +788,7 @@
           wrapProgram $out/bin/cowboy \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
           wrapProgram $out/bin/cowboy-machine \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
+            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 ]}
         '';
         meta = {
           description = "Stable Cowboy Machine host for detached ACP workers";
@@ -965,12 +985,29 @@
           touch "$out"
         '';
 
+      frontend-performance-report-src = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./tools/frontend-performance-report.ts
+          ./tools/frontend-performance-delivery.ts
+          ./tools/lib/command.ts
+          ./web/src/services/performanceMonitor.ts
+        ];
+      };
       cowboy-controller-release =
         pkgs.runCommand "cowboy-controller-release" { } ''
           test -e ${cowboy-structure-check}
           mkdir -p "$out/bin" "$out/etc/cowboy-release"
           ln -s ${cowboy}/bin/cowboy "$out/bin/cowboy"
           ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
+          mkdir -p "$out/libexec"
+          ${bun}/bin/bun build ${frontend-performance-report-src}/tools/frontend-performance-report.ts \
+            --target=bun --outfile="$out/libexec/frontend-performance-report.js"
+          cat >"$out/bin/cowboy-frontend-performance-report" <<EOF
+          #!${pkgs.runtimeShell}
+          exec ${bun}/bin/bun "$out/libexec/frontend-performance-report.js" --cowboy "$out/bin/cowboy" "\$@"
+          EOF
+          chmod +x "$out/bin/cowboy-frontend-performance-report"
           cat >"$out/etc/cowboy-release/source.json" <<'EOF'
           ${builtins.toJSON (release-source "controller" false)}
           EOF

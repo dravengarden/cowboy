@@ -22,7 +22,7 @@ import { transcriptFrameIsolationSx, transcriptScrollerChildSx } from "./transcr
 import {
   type ConversationEmptyContext,
   fallbackConversationContext,
-  TranscriptSkeleton,
+  TranscriptViewportRestoreMask,
 } from "./TranscriptPlaceholders";
 import { shouldShowBlockingTranscriptRestore } from "./transcriptRestorePolicy";
 import {
@@ -31,6 +31,7 @@ import {
   shouldShowFreshSessionEmptyState,
 } from "./transcriptViewport";
 import { TranscriptContent } from "./transcript/TranscriptContent";
+import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
 import { useTranscriptScrollListeners } from "./transcript/transcriptScrollListeners";
 import {
@@ -61,6 +62,7 @@ export interface TranscriptProps {
   bottomInset?: string | undefined;
   onScrollableChange?: ((scrollable: boolean) => void) | undefined;
   desktopNavigation?: boolean;
+  seedHistoryWindow?: boolean;
   historyPaging?: "scroll" | "page";
   visibleItemKeys?: ReadonlySet<string> | undefined;
   liveTail?: boolean | undefined;
@@ -74,6 +76,7 @@ export interface TranscriptProps {
   suppressTasksInspector?: boolean;
 }
 
+// Callers key the Transcript by session/page to scope scroll ownership.
 export function Transcript({
   sessionId,
   timeline,
@@ -90,6 +93,7 @@ export function Transcript({
   onScrollableChange,
   desktopNavigation = false,
   historyPaging = "scroll",
+  seedHistoryWindow = false,
   visibleItemKeys,
   liveTail = true,
   shortContentAtTop = false,
@@ -107,6 +111,7 @@ export function Transcript({
     pageId,
     timeline,
     managesScrollHistory,
+    seedHistoryWindow: seedHistoryWindow && desktopNavigation && managesScrollHistory,
     magneticHaptics,
     restoreAnchorKey,
     onScrollableChange,
@@ -130,6 +135,7 @@ export function Transcript({
     managesScrollHistory,
     desktopNavigation,
     items: pres.items,
+    mountedRowKeys: pres.mountedRowKeys,
     timeline,
     refs,
   });
@@ -137,7 +143,7 @@ export function Transcript({
     sessionId,
     desktopNavigation,
     managesScrollHistory,
-    items: pres.items,
+    items: pres.paintedItems,
     timelineLength: timeline.length,
     selectedToolKey: pres.selectedToolKey,
     setSelectedToolKey: pres.setSelectedToolKey,
@@ -210,7 +216,6 @@ export function Transcript({
       (hist.paging?.reachedStart ?? true) &&
       pres.allItems.every((item) => item.kind === "lifecycle" || item.kind === "forked"),
   });
-
   return (
     <Box
       sx={(theme) => ({
@@ -274,6 +279,7 @@ export function Transcript({
           },
         }}
       >
+        <DelegationWaitLine sessionId={sessionId} />
         <TranscriptContent
           sessionId={sessionId}
           status={status}
@@ -298,9 +304,9 @@ export function Transcript({
           pageFooter={pageFooter}
           shortContentAtTop={shortContentAtTop}
           optimisticMsgs={optimisticMsgs}
-          optimisticCmids={pres.optimisticCmids}
           mountedItems={pres.mountedItems}
           streamingRowKey={pres.streamingRowKey}
+          previewLinksRowKey={pres.previewLinksRowKey}
           locatedToolKey={pres.locatedToolKey}
           selectedToolKey={pres.selectedToolKey}
           openTool={pres.openTool}
@@ -329,29 +335,12 @@ export function Transcript({
         />
       </Box>
       {refs.maskingViewportRestore && (
-        <Box
-          data-transcript-viewport-restore
-          role="status"
-          aria-live="polite"
-          aria-label="Restoring conversation position"
-          sx={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 1,
-            overflow: "hidden",
-            px: `${padding}px`,
-            py: 2,
-            bgcolor: "background.default",
-            pointerEvents: "none",
-          }}
-        >
-          <TranscriptSkeleton
-            desktop
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-          />
-        </Box>
+        <TranscriptViewportRestoreMask
+          padding={padding}
+          provider={provider}
+          providerVersion={providerVersion}
+          providerDigest={providerDigest}
+        />
       )}
       {suppressTasksInspector ? (
         <ExploreOpenToolBridge sessionId={sessionId} openTool={pres.openTool} />

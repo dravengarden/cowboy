@@ -5,8 +5,11 @@
 //! lets Cargo compile it once for every Cowboy feature slice.
 
 pub mod agent_api;
+pub mod automations;
 pub mod execution_environment;
 pub mod execution_protocol;
+pub mod experiment_wire;
+pub mod launch_policy;
 pub mod machine_auth;
 mod machine_command_protocol;
 pub mod machine_protocol;
@@ -19,4 +22,5 @@ pub mod provider_account;
 pub mod runtime_trace;
 pub mod runtime_wire;
 pub mod service_identity;
+pub mod worker_task;
 pub mod wrap_up;

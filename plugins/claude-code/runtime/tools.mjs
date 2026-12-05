@@ -1105,6 +1105,14 @@ export class WorkspaceTools {
         this.scheduleCancellations();
         this.scheduleRemovals();
       }
+      if (
+        frame.method === "cowboy/keeperLifetimeLost" &&
+        frame.params?.incarnation === this.binding.environment?.incarnation &&
+        this.connection.sessionId
+      ) {
+        this.lostKeeperSession = this.connection.sessionId;
+        void this.reconcileCancellations().catch(() => {});
+      }
     });
   }
 
@@ -2587,7 +2595,7 @@ export class WorkspaceTools {
       // remove.
       this.state.jobs[processId] = {
         ...job,
-        cancelRequested: job.closed ? false : beforeSave?.cancelRequested,
+        cancelRequested: job.closed && !beforeSave?.mirror ? false : beforeSave?.cancelRequested,
         ...(beforeSave?.stopped ? { stopped: true } : {}),
         ...(beforeSave?.ended ? { ended: true } : {}),
         ...(beforeSave?.cwdFile ? { cwdFile: beforeSave.cwdFile } : {}),
@@ -3618,7 +3626,8 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       if (name === "taskstop") {
         // Natively a finished command is no longer a task, and what it left
         // running is not stopped with it.
-        if (job.closed || job.ended) {
+        const awaitingMirror = job.stopped && job.mirror && !job.nativeStopAcknowledged;
+        if ((job.closed || job.ended) && !awaitingMirror) {
           throw new Error(`No task found with ID: ${id}`);
         }
         await this.cancelTasks([id]);
@@ -3630,6 +3639,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
             ? 1
             : bounded(args.timeout, 10000, 1, 120000, "timeout");
       const result = await this.collect(id, timeout);
+      if (name === "taskstop" && job.mirror && result.closed) await this.reconcileCancellation(id);
       const command = job.command ?? "";
       return text(JSON.stringify(result), {
         message: result.closed
@@ -4131,7 +4141,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     // wrapper on the other shell's missing builtin.
     lines.push(
       "{ \\builtin shopt -u extglob || \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL" +
-        " NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_EQUALS; } >/dev/null 2>&1 || true",
+        " NO_BRACE_CCL NO_MAGIC_EQUAL_SUBST NO_RC_QUOTES NO_EQUALS; } >/dev/null 2>&1 || true",
     );
     const cwd = this.state.shellCwd;
     if (cwd && cwd !== this.cwd) {
@@ -4516,6 +4526,199 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     return answer;
   }
 
+  async bindTaskMirror({ id, nativeTaskId, toolUseId, ownerSessionId }) {
+    const valid = /^[a-zA-Z0-9_-]{1,256}$/;
+    if (
+      ![nativeTaskId, toolUseId, ownerSessionId].every(
+        (value) => typeof value === "string" && valid.test(value),
+      )
+    ) {
+      throw new Error("Invalid native task identity");
+    }
+    const keeperSession = this.connection.sessionId;
+    const keeperIncarnation = this.binding.environment?.incarnation;
+    if (!keeperSession || !keeperIncarnation) {
+      throw new Error("Target keeper lifetime is unavailable");
+    }
+    await this.save(() => {
+      const previous = this.state.jobs[id];
+      if (
+        !Object.hasOwn(this.state.jobs, id) ||
+        !previous ||
+        previous.ephemeral ||
+        previous.privateHook
+      ) {
+        throw new Error("Background task does not belong to this session");
+      }
+      const identity = {
+        nativeTaskId,
+        toolUseId,
+        ownerSessionId,
+        keeperSession,
+        keeperIncarnation,
+      };
+      if (previous.mirror) {
+        const same = Object.entries(identity).every(
+          ([key, value]) => previous.mirror[key] === value,
+        );
+        if (!same) throw new Error("Conflicting native task identity");
+        return;
+      }
+      const previousGeneration = this.state.mirrorGeneration;
+      const generation = (previousGeneration ?? 0) + 1;
+      this.state.mirrorGeneration = generation;
+      this.state.jobs[id] = {
+        ...previous,
+        mirror: { ...identity, ownerEpoch: this.incarnation, generation },
+      };
+      return () => {
+        this.state.jobs[id] = previous;
+        this.state.mirrorGeneration = previousGeneration;
+      };
+    });
+  }
+
+  verifyKeeperTask({ id, owner, generation }) {
+    const job = this.state.jobs[id];
+    const mirror = job?.mirror;
+    if (
+      this.readOnly ||
+      !mirror ||
+      !Number.isSafeInteger(generation) ||
+      mirror.generation !== generation ||
+      mirror.ownerSessionId !== owner ||
+      mirror.ownerEpoch !== this.incarnation ||
+      mirror.keeperSession !== this.connection.sessionId ||
+      mirror.keeperIncarnation !== this.binding.environment?.incarnation
+    ) {
+      throw new Error("The target task assignment is unavailable");
+    }
+    return job;
+  }
+
+  async keeperTaskList(owner) {
+    const tasks = [];
+    if (this.readOnly) return { fresh: true, tasks };
+    let fresh =
+      (!this.connection.closed && !this.connection.connecting) ||
+      (Boolean(this.lostKeeperSession) && this.lostKeeperSession === this.connection.sessionId);
+    for (const [id, job] of Object.entries(this.state.jobs)) {
+      const generation = job.mirror?.generation;
+      if (job.mirror?.ownerSessionId !== owner || generation === undefined) continue;
+      if (tasks.length >= 24) break;
+      let status = "running";
+      let canStop = false;
+      if (job.terminationCause === "natural_exit") {
+        status = "done";
+      } else if (job.terminationCause === "lifetime_lost") {
+        status = "interrupted";
+      } else if (job.stopped) {
+        status = job.nativeStopAcknowledged ? "stopped" : "stopping";
+        try {
+          this.verifyKeeperTask({ id, owner, generation });
+          canStop = job.targetExitConfirmed === true && !job.nativeStopAcknowledged;
+        } catch {
+          fresh = false;
+        }
+      } else if (this.lostKeeperSession === job.mirror.keeperSession) {
+        fresh = false;
+      } else {
+        try {
+          this.verifyKeeperTask({ id, owner, generation });
+          if (this.connection.closed || this.connection.connecting) {
+            throw new Error("Target connection is unavailable");
+          }
+          const result = await this.connection.call(
+            "process/read",
+            {
+              processId: id,
+              afterSeq: null,
+              maxBytes: 1,
+              waitMs: 0,
+            },
+            { timeoutMs: 1000 },
+          );
+          canStop = result.closed === false && result.exited === false;
+          if (result.closed) status = "done";
+        } catch {
+          fresh = false;
+        }
+      }
+      if (this.state.jobs[id] !== job) {
+        fresh = false;
+        canStop = false;
+      }
+      tasks.push({
+        task_id: id,
+        entity_type: "terminal",
+        assignment_generation: generation,
+        can_cancel_terminal: canStop,
+        status,
+        title: "Remote Bash",
+        outcome: null,
+      });
+    }
+    return { fresh, tasks };
+  }
+
+  async stopKeeperTask(target) {
+    const job = this.verifyKeeperTask(target);
+    if (
+      job.nativeStopAcknowledged ||
+      job.terminationCause === "natural_exit" ||
+      job.terminationCause === "lifetime_lost" ||
+      (!job.stopped && this.lostKeeperSession === job.mirror.keeperSession)
+    ) {
+      throw new Error("This task already ended");
+    }
+    const { id } = target;
+    await this.cancelTasks([id]);
+    if (!this.state.jobs[id]?.targetExitConfirmed) {
+      await this.collect(id, 6000).catch(() => {});
+      await this.reconcileCancellation(id);
+    }
+    const { nativeTaskId } = this.verifyKeeperTask(target).mirror;
+    if (this.taskMirrorState(id, nativeTaskId) !== "confirmed_cancelled") {
+      throw new Error("Target exit is unconfirmed");
+    }
+    return nativeTaskId;
+  }
+
+  canStopNativeKeeperTask(nativeTaskId) {
+    return (
+      typeof nativeTaskId === "string" &&
+      Object.keys(this.state.jobs).some(
+        (id) => this.taskMirrorState(id, nativeTaskId) === "confirmed_cancelled",
+      )
+    );
+  }
+
+  taskMirrorState(id, nativeTaskId) {
+    const job = this.state.jobs[id];
+    if (
+      !job?.mirror ||
+      job.mirror.nativeTaskId !== nativeTaskId ||
+      job.mirror.ownerEpoch !== this.incarnation ||
+      job.mirror.keeperSession !== this.connection.sessionId ||
+      job.mirror.keeperIncarnation !== this.binding.environment?.incarnation
+    )
+      return "unconfirmed";
+    if (job.terminationCause !== "owner_cancelled") return "unconfirmed";
+    if (!job.targetExitConfirmed) return "cancel_requested";
+    return job.nativeStopAcknowledged ? "acknowledged" : "confirmed_cancelled";
+  }
+
+  async acknowledgeTaskMirrorStop(id, nativeTaskId) {
+    await this.save(() => {
+      const previous = this.state.jobs[id];
+      const state = this.taskMirrorState(id, nativeTaskId);
+      if (state === "acknowledged") return;
+      if (state !== "confirmed_cancelled") throw new Error("Target termination is unconfirmed");
+      this.state.jobs[id] = { ...previous, nativeStopAcknowledged: true };
+      return () => (this.state.jobs[id] = previous);
+    });
+  }
+
   async cancelForeground() {
     return await this.cancelTasks([...this.foreground]);
   }
@@ -4528,10 +4731,24 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       for (const id of ids) {
         const job = this.state.jobs[id];
         // An ended command's leftover processes are not its to stop.
-        if (!job || job.closed || job.ended) continue;
+        if (
+          !job ||
+          job.closed ||
+          job.ended ||
+          job.targetExitConfirmed ||
+          job.terminationCause === "natural_exit" ||
+          job.terminationCause === "lifetime_lost" ||
+          (job.mirror && !job.stopped && this.lostKeeperSession === job.mirror.keeperSession)
+        )
+          continue;
         previous.set(id, job);
         // `stopped` stays: a stopped command's end is not a completion.
-        this.state.jobs[id] = { ...job, cancelRequested: true, stopped: true };
+        this.state.jobs[id] = {
+          ...job,
+          cancelRequested: true,
+          stopped: true,
+          terminationCause: "owner_cancelled",
+        };
       }
       return () => {
         for (const [id, job] of previous) this.state.jobs[id] = job;
@@ -4550,9 +4767,66 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
 
   // A background command's waiter: observe how it ends, then retain its
   // output for the handle (see retainFinished).
-  async waitTask(id, afterSeq, holdMs) {
-    const result = await this.observeTask(id, afterSeq, holdMs);
-    if (result.closed) await this.retainFinished(id).catch(() => {});
+  async waitTask(id, afterSeq, holdMs, requireMirror = false) {
+    const job = this.state.jobs[id];
+    if (
+      requireMirror &&
+      (!job?.mirror ||
+        job.mirror.keeperSession !== this.connection.sessionId ||
+        job.mirror.keeperIncarnation !== this.binding.environment?.incarnation)
+    ) {
+      return { unavailable: true };
+    }
+    const keeperLost = () =>
+      requireMirror &&
+      (this.lostKeeperSession === job.mirror.keeperSession ||
+        this.state.jobs[id]?.terminationCause === "lifetime_lost");
+    let result;
+    if (!keeperLost()) {
+      try {
+        result = await this.observeTask(id, afterSeq, holdMs);
+      } catch (error) {
+        if (!keeperLost()) throw error;
+      }
+    }
+    if (!result?.closed && keeperLost()) return await this.finishKeeperLifetime(id, job.mirror);
+    if (!result.closed) return result;
+    let naturalExit = false;
+    await this.save(() => {
+      const previous = this.state.jobs[id];
+      if (!previous || previous.stopped || previous.terminationCause === "owner_cancelled") return;
+      naturalExit = true;
+      if (previous.terminationCause === "natural_exit") return;
+      this.state.jobs[id] = { ...previous, terminationCause: "natural_exit" };
+      return () => (this.state.jobs[id] = previous);
+    });
+    if (!naturalExit) return { stopped: true };
+    await this.retainFinished(id).catch(() => {});
+    return requireMirror ? { ...result, terminationCause: "natural_exit" } : result;
+  }
+
+  async finishKeeperLifetime(id, mirror) {
+    let result = { unavailable: true };
+    await this.save(() => {
+      const previous = this.state.jobs[id];
+      if (previous?.mirror !== mirror || previous.terminationCause === "natural_exit") return;
+      if (previous.terminationCause === "owner_cancelled") {
+        // The exact Target lifetime is gone. A cancelled waiter still waits
+        // for Claude to acknowledge its native TaskStop.
+        result = { stopped: true };
+        if (previous.targetExitConfirmed) return;
+        this.state.jobs[id] = {
+          ...previous,
+          cancelRequested: false,
+          targetExitConfirmed: true,
+        };
+      } else {
+        result = { closed: true, exitCode: 125, terminationCause: "lifetime_lost" };
+        if (previous.terminationCause === "lifetime_lost") return;
+        this.state.jobs[id] = { ...previous, ...result };
+      }
+      return () => (this.state.jobs[id] = previous);
+    });
     return result;
   }
 
@@ -4878,9 +5152,14 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
   }
 
   async reconcileCancellation(id) {
-    if (!this.state.jobs[id]?.cancelRequested || this.connection.closed) return;
+    const job = this.state.jobs[id];
+    if (!job?.cancelRequested) return;
+    if (job.mirror && this.lostKeeperSession === job.mirror.keeperSession) {
+      await this.finishKeeperLifetime(id, job.mirror);
+      return;
+    }
+    if (this.connection.closed) return;
     try {
-      const job = this.state.jobs[id];
       if (job.jobs && !this.treesKilled.has(id)) {
         // Not found yet (a start still in flight): look again next time.
         if (await this.killTree(job.end).catch(() => false)) {
@@ -4924,7 +5203,11 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         if (previous.privateHook) {
           delete this.state.jobs[id];
         } else {
-          this.state.jobs[id] = { ...previous, cancelRequested: false };
+          this.state.jobs[id] = {
+            ...previous,
+            cancelRequested: false,
+            targetExitConfirmed: true,
+          };
         }
         return () => {
           this.state.jobs[id] = previous;
@@ -4966,7 +5249,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       });
       return;
     }
-    if (now - job.unknownSince < UNKNOWN_PROCESS_SETTLED_MS) return;
+    if (job.mirror || now - job.unknownSince < UNKNOWN_PROCESS_SETTLED_MS) return;
     await this.releaseCwdFile(id);
     let hookFiles = [];
     await this.save(() => {

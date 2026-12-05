@@ -131,10 +131,11 @@ fn project_admitted_worker_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
-) -> Option<notice_recovery::PendingUndeliveredNotice> {
+) -> Option<notice_recovery::PendingUndelivered> {
     let (session_id, worker_epoch) = (&key.0, &key.1);
     let mut undelivered_ack =
-        notice_recovery::suppressed_undelivered(key, runtime_seq, event, true);
+        notice_recovery::suppressed_undelivered(key, runtime_seq, event, true)
+            .map(notice_recovery::PendingUndelivered::Notice);
     // Account signals and uncertain effects of an admitted epoch are observed
     // even while its transcript is not projected (a reset). A turn ending
     // retires its own pending prompt by turn id, also when Clear fences the
@@ -165,6 +166,7 @@ fn project_admitted_worker_event(
         if let Some((machine, telemetry)) = shared.telemetry.lock().as_ref() {
             telemetry.record_runtime_spans(machine, session_id, diagnostics);
         }
+        super::cache_events::observe(&shared.hub, session_id, worker_epoch, event);
         let auto_permission = snapshot::codex_full_access_permission(shared, session_id, event);
         let is_config_options = matches!(event, RuntimeEvent::ConfigOptions { .. });
         resolve_steering_update(shared, session_id, event);
@@ -300,6 +302,20 @@ async fn try_handle_new_worker_event(
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
 ) -> Result<EventAttempt> {
+    let observes_task = super::worker_tasks::records_observation(event);
+    let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
+    if (observes_task || records_delivery)
+        && native_admission::event(shared, &key.0, &key.1, || {}).await
+            == native_admission::EventAdmission::Admitted
+        && highwaters.get(key).is_none_or(|seen| runtime_seq > seen)
+    {
+        if observes_task {
+            super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event).await?;
+        }
+        if records_delivery {
+            super::subagent_delivery::record_event(shared, &key.0, &key.1, event).await?;
+        }
+    }
     let mut undelivered_ack = None;
     let mut already_seen = false;
     let mut advanced_in_fence = false;

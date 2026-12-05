@@ -76,6 +76,12 @@ pub enum Command {
     /// Inspect Provider subscriptions and manage an explicit native login.
     #[cfg(feature = "full")]
     Account(crate::product_cli::accounts::AccountArgs),
+    /// Author, validate, stage, inspect, and control Cowboy Automations.
+    #[cfg(feature = "full")]
+    Automation(crate::product_cli::automations::AutomationArgs),
+    /// Manage declarative session A/B experiments, approval proposals, and telemetry reports.
+    #[cfg(feature = "full")]
+    Experiments(crate::product_cli::experiments::ExperimentsArgs),
     /// Call any authenticated Cowboy HTTP route through this computer's login.
     #[cfg(feature = "full")]
     Api(crate::product_cli::ApiArgs),
@@ -153,6 +159,71 @@ mod composition_cli_tests {
                 "proposal.json"
             ])
             .is_err()
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn experiments_cli_parses_all_lifecycle_subcommands() {
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "apply", "spec.toml"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "list",
+                "--state",
+                "running",
+                "--layer",
+                "cowboy_mcp",
+                "--format",
+                "text",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["cowboy", "experiments", "show", "exp-1", "--revision", "2",])
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "report",
+                "exp-1",
+                "--mode",
+                "exploratory",
+                "--provider",
+                "codex",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "approve",
+                "prop-1",
+                "--operation",
+                "op-1",
+                "--reason",
+                "lgtm",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "reject", "prop-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "pause", "exp-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "fence", "exp-1"]).is_ok());
+        assert!(Cli::try_parse_from(["cowboy", "experiments", "clear-fence", "exp-1"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "cowboy",
+                "experiments",
+                "conclude",
+                "exp-1",
+                "--winner",
+                "v2_compact",
+            ])
+            .is_ok()
         );
     }
 }
@@ -273,6 +344,7 @@ impl Cli {
     ///
     /// Returns an error when command validation, startup, or the selected
     /// long-running service fails.
+    #[allow(clippy::too_many_lines)]
     #[cfg_attr(not(feature = "full"), allow(clippy::unused_async))]
     pub async fn run(self) -> anyhow::Result<()> {
         // Reqwest is deliberately provider-neutral. Install the one selected
@@ -308,6 +380,12 @@ impl Cli {
             #[cfg(feature = "full")]
             Command::Account(args) => Box::pin(crate::product_cli::accounts::run(args)).await,
             #[cfg(feature = "full")]
+            Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Experiments(args) => {
+                Box::pin(crate::product_cli::experiments::run(args)).await
+            }
+            #[cfg(feature = "full")]
             Command::Api(args) => Box::pin(crate::product_cli::run_api(args)).await,
             #[cfg(feature = "full")]
             Command::Send(args) => Box::pin(crate::product_cli::run_send(args)).await,
@@ -338,41 +416,41 @@ impl Cli {
             Command::Composition {
                 command: CompositionCommand::Check { file },
             } => crate::composition::check_file(&file),
-            Command::Identity(args) => {
-                let state_dirs = crate::machine_install::identity_state_dirs(args.state_dir)?;
-                anyhow::ensure!(
-                    !state_dirs.is_empty(),
-                    "this computer has no Machine key yet; run cowboy register first"
-                );
-                for (index, state_dir) in state_dirs.iter().enumerate() {
-                    let identity = crate::machine_auth::MachineIdentity::load_or_create(state_dir)?;
-                    let fingerprint = crate::machine_auth::fingerprint(identity.public_key())?;
-                    if index > 0 {
-                        println!();
-                    }
-                    if let Some(service_id) = state_dir.file_name().and_then(|name| name.to_str())
-                        && crate::service_identity::valid_service_id(service_id)
-                    {
-                        println!("Service id:      {service_id}");
-                    }
-                    let origin = std::fs::read_to_string(state_dir.join("service-origin"))
-                        .ok()
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty());
-                    if let Some(origin) = origin {
-                        println!("Service origin:  {origin}");
-                    }
-                    println!("Fingerprint:     {fingerprint}");
-                    println!("Private key:     {}", identity.private_key_path().display());
-                    println!("State:           {}", state_dir.display());
-                }
-                println!(
-                    "Keep the private key on this computer. Cowboy Service stores only the public key."
-                );
-                Ok(())
-            }
+            Command::Identity(args) => show_machine_identity(args),
         }
     }
+}
+
+fn show_machine_identity(args: IdentityArgs) -> anyhow::Result<()> {
+    let state_dirs = crate::machine_install::identity_state_dirs(args.state_dir)?;
+    anyhow::ensure!(
+        !state_dirs.is_empty(),
+        "this computer has no Machine key yet; run cowboy register first"
+    );
+    for (index, state_dir) in state_dirs.iter().enumerate() {
+        let identity = crate::machine_auth::MachineIdentity::load_or_create(state_dir)?;
+        let fingerprint = crate::machine_auth::fingerprint(identity.public_key())?;
+        if index > 0 {
+            println!();
+        }
+        if let Some(service_id) = state_dir.file_name().and_then(|name| name.to_str())
+            && crate::service_identity::valid_service_id(service_id)
+        {
+            println!("Service id:      {service_id}");
+        }
+        let origin = std::fs::read_to_string(state_dir.join("service-origin"))
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(origin) = origin {
+            println!("Service origin:  {origin}");
+        }
+        println!("Fingerprint:     {fingerprint}");
+        println!("Private key:     {}", identity.private_key_path().display());
+        println!("State:           {}", state_dir.display());
+    }
+    println!("Keep the private key on this computer. Cowboy Service stores only the public key.");
+    Ok(())
 }
 
 #[cfg(feature = "full")]

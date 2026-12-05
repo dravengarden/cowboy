@@ -28,9 +28,18 @@ import type { MachineSummary } from "./protocol";
 import { latestProviderEntries, useProviderCatalog } from "./providerCatalog";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { useDialogFocus } from "./useDialogInputFocus";
-import { directoryProjectRows, directoryProjects } from "./directoryProjects";
+import {
+  type DirectoryProjectRow,
+  directoryProjectRows,
+  directoryProjects,
+  findDirectoryProject,
+} from "./directoryProjects";
+import { hiddenProjectsToggleLabel } from "./hiddenProjectsToggleLabel";
 import { ReviewDirectoryPicker } from "./ReviewDirectoryPicker";
 import { reviewDirectoryLabel } from "./reviewDirectoryDefault";
+import { anyOrchestratorPresetAccepted } from "./accountControls";
+import { filterPresetsForAccount } from "./newSessionPreset";
+import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { useFolderDefaultsSessions } from "./useFolderDefaultsSessions";
 
 const automatic: Record<FolderDefaultKey, string> = {
@@ -78,6 +87,26 @@ function defaultSource(
       : "Global default";
 }
 
+function folderPresetChoices(
+  entries: ReturnType<typeof latestProviderEntries>,
+  provider: string,
+  accounts: ReturnType<typeof useSubscriptionAccounts>["data"],
+) {
+  return entries
+    .filter((entry) => entry.provider_id === provider)
+    .flatMap((entry) =>
+      filterPresetsForAccount(
+        entry.provider_id,
+        entry.manifest.configuration.presets,
+        anyOrchestratorPresetAccepted(accounts, entry.provider_version, entry.artifact_digest),
+      ).map((preset) => ({
+        value: `${entry.provider_id}/${preset.id}`,
+        label: preset.name,
+        detail: preset.detail,
+      })),
+    );
+}
+
 export function FolderDefaultsEditor({
   id,
   tree,
@@ -103,10 +132,12 @@ export function FolderDefaultsEditor({
 }): React.JSX.Element {
   const folder = sessionFolderById(tree, id);
   const sessions = useFolderDefaultsSessions();
+  const accounts = useSubscriptionAccounts();
   const entries = latestProviderEntries(catalog?.providers ?? []);
   const desktop = useSurfaceProfile().kind === "desktop";
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [showHidden, setShowHidden] = useState(false);
   const content = useRef<HTMLDivElement>(null);
   const previousField = useRef(field);
   useDialogFocus(
@@ -150,6 +181,8 @@ export function FolderDefaultsEditor({
   );
   const effective = resolveFolderDefaults(tree, id);
   const projects = directoryProjects(machines, effective.values.machine);
+  const projectValue = effective.values.project;
+  const selectedProject = findDirectoryProject(projects, projectValue);
   const provider = effective.values.provider ?? "claude-code";
   const choices: Record<FolderDefaultKey, { value: string; label: string; detail?: string }[]> = {
     review_directory: [],
@@ -179,27 +212,22 @@ export function FolderDefaultsEditor({
       value: entry.provider_id,
       label: entry.manifest.display.name,
     })),
-    preset: entries
-      .filter((entry) => entry.provider_id === provider)
-      .flatMap((entry) =>
-        entry.manifest.configuration.presets.map((preset) => ({
-          value: `${entry.provider_id}/${preset.id}`,
-          label: preset.name,
-          detail: preset.detail,
-        })),
-      ),
+    preset: folderPresetChoices(entries, provider, accounts.data),
   };
   const label = (key: FolderDefaultKey, value: string | null | undefined) =>
     key === "review_directory"
       ? reviewDirectoryLabel(value, machines, sessions)
       : value
-        ? (choices[key].find((option) => option.value === value)?.label ?? value)
+        ? ((key === "project"
+            ? findDirectoryProject(projects, value)
+            : choices[key].find((option) => option.value === value)
+          )?.label ?? value)
         : automatic[key];
   const source = (key: FolderDefaultKey) => defaultSource(tree, id, folder, effective, key);
   const openField = (key: FolderDefaultKey) => {
     setSearch("");
     const opened = new Set<string>();
-    let cursor = effective.values.project;
+    let cursor: string | null | undefined = selectedProject?.value;
     while (cursor && !opened.has(cursor)) {
       opened.add(cursor);
       cursor = projects.find((project) => project.value === cursor)?.parent;
@@ -221,14 +249,17 @@ export function FolderDefaultsEditor({
   };
   const presetMismatch =
     effective.values.preset && !effective.values.preset.startsWith(`${provider}/`);
-  const missingProject =
-    effective.values.project &&
-    !projects.some(
-      (p) =>
-        p.value === effective.values.project ||
-        p.detail.startsWith(`${effective.values.project} ·`),
-    );
-  const rows = directoryProjectRows(projects, expanded, search);
+  const missingProject = projectValue && !selectedProject;
+  const rows = directoryProjectRows(projects, expanded, search, selectedProject?.value, showHidden);
+  const hiddenCount = projects.filter((p) => p.hidden && p !== selectedProject).length;
+  const toggleProject = (value: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
+      return next;
+    });
+  };
   const own = field ? folder?.defaults?.[field] : undefined;
   return (
     <Stack
@@ -319,70 +350,15 @@ export function FolderDefaultsEditor({
           >
             <MenuList aria-label={`${FOLDER_DEFAULT_FIELDS[field]} choices`} disablePadding>
               {field === "project"
-                ? rows.map(({ project, depth, branch }) => (
-                    <MenuItem
-                      key={project.value}
-                      data-default-value={project.value}
-                      selected={effective.values.project === project.value}
-                      onClick={() => save(project.value)}
-                      sx={{
-                        ml: depth * 2.5,
-                        pl: 0.5,
-                        py: 0.5,
-                        gap: 0.5,
-                        borderLeft: depth ? "1px solid" : undefined,
-                        borderColor: "divider",
-                      }}
-                    >
-                      {branch ? (
-                        <IconButton
-                          size="small"
-                          sx={{
-                            width: desktop ? 32 : 44,
-                            height: desktop ? 32 : 44,
-                            flexShrink: 0,
-                          }}
-                          aria-label={`${
-                            expanded.has(project.value) ? "Collapse" : "Expand"
-                          } ${project.label}`}
-                          aria-expanded={expanded.has(project.value)}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setExpanded((current) => {
-                              const next = new Set(current);
-                              if (next.has(project.value)) {
-                                next.delete(project.value);
-                              } else next.add(project.value);
-                              return next;
-                            });
-                          }}
-                        >
-                          {expanded.has(project.value) ? <ExpandMore /> : <ChevronRight />}
-                        </IconButton>
-                      ) : (
-                        <Box sx={{ width: desktop ? 32 : 44, flexShrink: 0 }} />
-                      )}
-                      <ListItemText
-                        primary={project.label}
-                        secondary={project.detail}
-                        slotProps={{
-                          primary: {
-                            sx: {
-                              overflowWrap: "anywhere",
-                              whiteSpace: "normal",
-                            },
-                          },
-                          secondary: {
-                            sx: {
-                              overflowWrap: "anywhere",
-                              whiteSpace: "normal",
-                            },
-                          },
-                        }}
-                      />
-                      {effective.values.project === project.value && <Check fontSize="small" />}
-                    </MenuItem>
-                  ))
+                ? rows.map((row) =>
+                    folderProjectMenuItem(row, {
+                      desktop,
+                      selected: selectedProject?.value === row.project.value,
+                      expanded: expanded.has(row.project.value),
+                      onChoose: () => save(row.project.value),
+                      onToggle: () => toggleProject(row.project.value),
+                    }),
+                  )
                 : choices[field]
                     .filter((option) =>
                       `${option.label} ${option.detail ?? ""}`
@@ -408,9 +384,18 @@ export function FolderDefaultsEditor({
                         {effective.values[field] === option.value && <Check fontSize="small" />}
                       </MenuItem>
                     ))}
+              {field === "project" && !search.trim() && hiddenCount > 0 && (
+                <MenuItem
+                  aria-expanded={showHidden}
+                  onClick={() => setShowHidden(!showHidden)}
+                  sx={{ minHeight: 44 }}
+                >
+                  {hiddenProjectsToggleLabel(hiddenCount, showHidden)}
+                </MenuItem>
+              )}
             </MenuList>
             {(field === "project"
-              ? rows.length === 0
+              ? rows.length === 0 && (search.trim() || hiddenCount === 0)
               : !choices[field].some((option) =>
                   `${option.label} ${option.detail ?? ""}`
                     .toLocaleLowerCase()
@@ -506,5 +491,79 @@ export function FolderDefaultsEditor({
         </>
       )}
     </Stack>
+  );
+}
+
+function folderProjectMenuItem(
+  { project, depth, branch }: DirectoryProjectRow,
+  {
+    desktop,
+    selected,
+    expanded,
+    onChoose,
+    onToggle,
+  }: {
+    desktop: boolean;
+    selected: boolean;
+    expanded: boolean;
+    onChoose: () => void;
+    onToggle: () => void;
+  },
+): React.JSX.Element {
+  return (
+    <MenuItem
+      key={project.value}
+      data-default-value={project.value}
+      selected={selected}
+      onClick={onChoose}
+      sx={{
+        ml: depth * 2.5,
+        pl: 0.5,
+        py: 0.5,
+        gap: 0.5,
+        borderLeft: depth ? "1px solid" : undefined,
+        borderColor: "divider",
+      }}
+    >
+      {branch ? (
+        <IconButton
+          size="small"
+          sx={{
+            width: desktop ? 32 : 44,
+            height: desktop ? 32 : 44,
+            flexShrink: 0,
+          }}
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${project.label}`}
+          aria-expanded={expanded}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          {expanded ? <ExpandMore /> : <ChevronRight />}
+        </IconButton>
+      ) : (
+        <Box sx={{ width: desktop ? 32 : 44, flexShrink: 0 }} />
+      )}
+      <ListItemText
+        primary={project.label}
+        secondary={project.hidden ? `${project.detail} · Hidden` : project.detail}
+        slotProps={{
+          primary: {
+            sx: {
+              overflowWrap: "anywhere",
+              whiteSpace: "normal",
+            },
+          },
+          secondary: {
+            sx: {
+              overflowWrap: "anywhere",
+              whiteSpace: "normal",
+            },
+          },
+        }}
+      />
+      {selected && <Check fontSize="small" />}
+    </MenuItem>
   );
 }

@@ -8,6 +8,7 @@ import { resolveProjectionAnchor, useExploreSessionState } from "../explore/expl
 import { currentConfigOptionName, providerConfigOptions } from "../providerConfigOptions";
 import type { ConfigOption, Envelope, Status } from "../protocol";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
+import { useSessionSwitchCommit } from "./useSessionSwitchMonitoring";
 import { useAppSessionDetailSlice } from "./useAppChromeStore";
 import { Transcript } from "../Transcript";
 import { DesktopShortcut } from "../desktop/commands/DesktopKeycap";
@@ -137,6 +138,7 @@ export const StoreTranscript = memo(function StoreTranscript({
   // navigation, sheets, composer shell and glass layout while preserving the
   // Transcript's established render cadence and exact visual behaviour.
   const { timeline, hydrated, connected, session, rawConfigOptions } = useAppSessionDetailSlice(sessionId);
+  useSessionSwitchCommit(sessionId, hydrated);
   const configOptions = providerConfigOptions(provider, rawConfigOptions);
   const model = configOptions.find((option) => option.id === "model");
   const reasoning = configOptions.find(
@@ -175,7 +177,9 @@ export const StoreTranscript = memo(function StoreTranscript({
         />
       ) : (
         <Transcript
+          key={sessionId}
           desktopNavigation={desktopNavigation}
+          seedHistoryWindow={desktopNavigation}
           sessionId={sessionId}
           timeline={timeline ?? EMPTY_TRANSCRIPT_TIMELINE}
           status={status}

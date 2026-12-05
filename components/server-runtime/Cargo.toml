@@ -28,7 +28,7 @@ cowboy-server-telemetry = { version = "0.1.0", path = "../server-telemetry" }
 cowboy = { version = "0.1.0", path = "../.." }
 cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
 cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0" }
-agent-client-protocol = { version = "3.6", features = ["unstable_end_turn_token_usage", "unstable_subagents"] }
+agent-client-protocol = { version = "5.6", features = ["unstable_end_turn_token_usage"] }
 futures = "0.3"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat", "io"] }
@@ -58,8 +58,8 @@ serde_json = "1"
 semver = "1"
 mime_guess = "2"
 rand = "0.8"
-cowboy-provider-sdk = { version = "=3.7.1", path = "../provider-sdk" }
-cowboy-plugin-sdk = { version = "=1.21.0", path = "../plugin-sdk" }
+cowboy-provider-sdk = { version = "=3.8.0", path = "../provider-sdk" }
+cowboy-plugin-sdk = { version = "=1.22.0", path = "../plugin-sdk" }
 fs2 = "0.4"
 tempfile = { version = "3", optional = true }
 # `@`-picker file search: gitignore-aware walk + fuzzy ranking (the matcher

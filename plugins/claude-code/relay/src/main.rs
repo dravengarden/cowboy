@@ -102,53 +102,39 @@ fn bridge(context: &str) -> Result<Bridge, String> {
 /// command never returns, as natively a stopped task reports nothing; TaskStop
 /// or the session's end terminates this process instead.
 fn task_wait(job: &str) -> i32 {
-    let Some(bridge) = std::env::var("COWBOY_CLAUDE_CONTEXT")
-        .ok()
-        .and_then(|context| bridge(&context).ok())
-    else {
-        return 1;
-    };
+    let context = std::env::var("COWBOY_CLAUDE_CONTEXT").ok();
     let mut after_seq = Value::Null;
-    let mut failures = 0;
     loop {
-        let reply = match bridge.post(
-            "/task-wait",
-            &json!({ "id": job, "afterSeq": after_seq }),
-            None,
-        ) {
-            Ok(reply) => {
-                failures = 0;
-                reply
-            }
-            Err(_) => {
-                // The launcher restarts with its bridge; the task ends with it
-                // anyway.
-                failures += 1;
-                if failures > 5 {
-                    return 1;
+        let reply = context.as_deref().and_then(|path| {
+            bridge(path)
+                .ok()?
+                .post(
+                    "/task-wait",
+                    &json!({ "id": job, "afterSeq": after_seq }),
+                    Some(Duration::from_secs(35)),
+                )
+                .ok()
+        });
+        if let Some(reply) = reply {
+            // Cancelled work stays held until native TaskStop reaps the waiter.
+            if reply["stopped"] == true || reply["terminationCause"] == "owner_cancelled" {
+                loop {
+                    thread::park();
                 }
-                thread::sleep(Duration::from_secs(1));
+            }
+            if reply["closed"] == true && reply["gone"] != true && reply["unavailable"] != true {
+                return reply["exitCode"]
+                    .as_i64()
+                    .and_then(|code| i32::try_from(code).ok())
+                    .unwrap_or(1);
+            }
+            if reply["afterSeq"].is_i64() {
+                after_seq = reply["afterSeq"].clone();
                 continue;
             }
-        };
-        if reply["closed"] == true {
-            return reply["exitCode"]
-                .as_i64()
-                .and_then(|code| i32::try_from(code).ok())
-                .unwrap_or(1);
         }
-        // Stay alive (an ended process would read as a completion).
-        if reply["stopped"] == true || reply["gone"] == true {
-            loop {
-                thread::park();
-            }
-        }
-        if reply["unavailable"] == true {
-            thread::sleep(Duration::from_secs(1));
-        }
-        if reply["afterSeq"].is_i64() {
-            after_seq = reply["afterSeq"].clone();
-        }
+        // A missing bridge or task mapping cannot establish a Target exit.
+        thread::sleep(Duration::from_secs(1));
     }
 }
 

@@ -557,9 +557,20 @@ behavior until a person opts a kind into `standard`.
 
 Since 2026-11-21 the routing table in [`review-routing.md`](review-routing.md)
 supersedes the effort ordering above for Providers and generations it covers:
-`high` gets the strongest reviewer, routine gets the routine tier and refuses a
-stronger explicit preset (`preset_outside_tier`), `high` needs a caller-written
-reason (`risk_reason_required`), and `standard` selects the economy tier. The
+`high` gets the high-risk reviewer (`opus-max` on Claude, falling back to
+`opus-high` on older plugin generations; `sol-6-2-max` on Codex), routine gets
+the routine tier (`opus-high` / `sol-6-2-max`) and refuses a stronger explicit
+preset (`preset_outside_tier`), `high` needs a caller-written reason
+(`risk_reason_required`), and `standard` selects the economy tier. Since
+2026-12-04, Fable presets (`fable-max` / `fable-high`) are strictly restricted
+to explicit human user requests (or owner-configured Fable-first Tools
+preferences) and are otherwise refused with
+`fable_explicit_user_request_required` across reviews, design reviews, and
+analyses. Since 2026-12-05, Codex Astra Max (`gpt-*-astra:max`) is restricted
+to explicit human user requests, chat approval, one-time Cowboy UI approval
+(`ask: true` on MCP `review.start`/`calls.start`, or CLI `--ask`), or explicit
+`Astra only` Tools preferences, and is otherwise refused with
+`astra_max_approval_required` across reviews, design reviews, and analyses. The
 family lists still filter eligibility. Capabilities add `review_routing` with
 each tier's automatic preset and measured cost.
 
@@ -602,7 +613,7 @@ and `reason` directly.
 
 AI configuration uses the existing on-demand `control.describe` contracts for
 `tools.defaults_set` and `tools.session_set`. The field is
-`calls.review: {claude:["opus","fable"],gpt:["astra","sol"],claude_effort:"max",gpt_effort:"max"}`
+`calls.review: {claude:["opus","fable"],gpt:["sol","astra"],claude_effort:"max",gpt_effort:"max"}`
 (the effort keys are optional and default to `max`). The Controller persists
 effort under its own settings keys (`agent_review_effort:<agent>`,
 `session_review_effort:<session>`), never inside the schema-one Tools document:
@@ -661,10 +672,21 @@ original call. Concurrent duplicates wait for it; controller recovery observes
 the same reservation. A reused result identifies `reused_from` and starts no
 model request. Only a successful result explicitly reporting
 `review_complete:true` and `approve` or `needs-attention` can be reused by later
-requests. Completeness does not mean approval. It also does not require
-execution: the read-only snapshot may lack project toolchains, dependencies or
-browsers, so the contract asks the reviewer to name checks it could not run in
-the summary and reserve `incomplete` for missing inputs or unread changed code.
+requests. The v2 review contract reserves `incomplete` for a missing base, a
+snapshot with no changes against the base and no supplied files, or changed code
+the reviewer could not read. The reviewer reports other gaps (including missing
+earlier findings or checks it could not run) in the summary and returns all
+findings from the available evidence.
+
+Already-admitted reviews keep their v1 instructions. Replaying `review.start`
+across the upgrade yields a different request digest because new admissions
+use v2. If submission was uncertain, look up the original request before
+starting another review.
+
+A completion notice for a failed `review_incomplete` result with structured
+findings reports their count. Read them with `calls.result` before deciding
+whether to continue the child or start a fresh review.
+
 Failed, cancelled, incomplete or
 truncated results are not reusable completion evidence; a later explicit retry
 submitted after that attempt finishes gets a new reservation. Requests submitted
@@ -967,6 +989,12 @@ observes the original call; reusing the key with different inputs returns
 Labels are bounded display metadata, never authorization, project identity or
 workflow state. Purpose selects a supported launch profile, not a reviewer prompt.
 Suger supplies the exact prompt and output requirements unchanged.
+
+When a provider completes a turn with a short cybersecurity safety message,
+the call is recorded as failed with error `refusal` and detail `cyber_flag`
+across all purposes. The raw provider message is retained in `result.text`.
+This classification takes precedence over review completeness, JSON parsing
+errors, and image delivery.
 
 The initial call waits for a bounded interval (default 30 seconds), then returns
 the accepted call id and `running`/`queued` state. This is a successful observation,

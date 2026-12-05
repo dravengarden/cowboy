@@ -49,9 +49,16 @@ export function runConfigCurrentTitle(presetName: string | undefined): string {
   return `Current · ${presetName ?? "Custom"}`;
 }
 
+/** Reasoning option ids across Providers when absent on the current model
+ * (e.g. Antigravity Orchestrator models offer no `thought_level`). */
+export function isReasoningOptionId(id: string): boolean {
+  return id === "thought_level" || id === "effort" || id === "reasoning_effort";
+}
+
 function supportsPreset(
   preset: Pick<RunConfigPreset, "values">,
   optionById: ReadonlyMap<string, ConfigOption>,
+  omitsReasoning: (id: string) => boolean,
 ): boolean {
   const changingModel = Object.entries(preset.values).some(([id, value]) => {
     const option = optionById.get(id);
@@ -66,10 +73,13 @@ function supportsPreset(
     // A resumed session may list the held model under another exact
     // spelling; switching models still requires an advertised value.
     optionHolds(optionById.get(id), value) ||
-    // Reasoning choices describe the CURRENT model. A signed preset for a
-    // different advertised model must not inherit that model's restrictions.
-    // The serial config path applies the model first, then validates its effort.
-    (changingModel && optionById.get(id)?.category === "thought_level")
+    // Reasoning choices describe the CURRENT model (and some models, such as
+    // Antigravity Orchestrator, omit the reasoning option altogether). A signed
+    // preset for a different advertised model must not inherit the current
+    // model's restrictions; the serial config path applies the model first.
+    (changingModel &&
+      (optionById.get(id)?.category === "thought_level" ||
+        (!optionById.has(id) && omitsReasoning(id))))
   );
 }
 
@@ -79,13 +89,15 @@ export function supportedRunConfigPresets(
   options: readonly ConfigOption[],
 ): readonly RunConfigPreset[] {
   const optionById = new Map(options.map((option) => [option.id, option]));
+  const omitsReasoning = (id: string): boolean =>
+    isReasoningOptionId(id) && declared.some((preset) => !Object.hasOwn(preset.values, id));
   return declared.map((preset) => ({
     id: preset.id,
     name: preset.name,
     detail: preset.detail,
     isDefault: preset.is_default,
     values: { ...preset.values },
-  })).filter((preset) => supportsPreset(preset, optionById));
+  })).filter((preset) => supportsPreset(preset, optionById, omitsReasoning));
 }
 
 export function runConfigPresets(
@@ -104,11 +116,16 @@ export function runConfigPresets(
 export function activeRunConfigPreset(
   presets: readonly RunConfigPreset[],
   options: readonly ConfigOption[],
+  draft?: RunConfigDraft,
 ): RunConfigPreset | undefined {
   const optionById = new Map(options.map((option) => [option.id, option]));
   return presets.find((preset) =>
     Object.entries(preset.values).every(([id, value]) =>
-      optionHolds(optionById.get(id), value)
+      optionHolds(optionById.get(id), value) ||
+      (!optionById.has(id) &&
+        draft !== undefined &&
+        Object.hasOwn(draft, id) &&
+        String(draft[id]) === value)
     )
   );
 }
@@ -154,11 +171,24 @@ export function runConfigDraftEdit(
   value: string | boolean,
 ): RunConfigDraft {
   const live = options.find((option) => option.id === id);
-  if (typeof value === "string" && live && optionHolds(live, value)) {
-    const { [id]: _held, ...rest } = draft;
-    return rest;
+  const editingModel = live?.category === "model" || id === "model";
+  const base: Record<string, string | boolean> = {};
+  for (const [key, entry] of Object.entries(draft)) {
+    if (
+      editingModel &&
+      isReasoningOptionId(key) &&
+      !options.some((option) => option.id === key)
+    ) {
+      continue;
+    }
+    base[key] = entry;
   }
-  return { ...draft, [id]: value };
+  if (typeof value === "string" && live && optionHolds(live, value)) {
+    delete base[id];
+    return base;
+  }
+  base[id] = value;
+  return base;
 }
 
 /** What saving the draft sends: only values that differ from the agent's,
@@ -167,6 +197,7 @@ export function runConfigDraftChanges(
   options: readonly ConfigOption[],
   draft: RunConfigDraft,
 ): { configId: string; value: string | boolean }[] {
+  const optionIds = new Set(options.map((option) => option.id));
   const changes = options.flatMap((option) => {
     if (!Object.hasOwn(draft, option.id)) return [];
     const value = draft[option.id]!;
@@ -176,6 +207,13 @@ export function runConfigDraftChanges(
     )?.value ?? value;
     return [{ configId: option.id, value: typed, model: option.category === "model" || option.id === "model" }];
   });
+  if (changes.some((change) => change.model)) {
+    for (const [configId, value] of Object.entries(draft)) {
+      if (!optionIds.has(configId) && isReasoningOptionId(configId) && typeof value === "string") {
+        changes.push({ configId, value, model: false });
+      }
+    }
+  }
   return changes
     .sort((left, right) => Number(right.model) - Number(left.model))
     .map(({ configId, value }) => ({ configId, value }));

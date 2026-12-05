@@ -17,6 +17,34 @@ pub fn check_orchestrator_model_allowed(
     meta: &SessionMeta,
     model: &str,
 ) -> Result<(), String> {
+    check_orchestrator_model_allowed_with(
+        &state.provider_catalog,
+        &state.service_config,
+        meta,
+        model,
+    )
+}
+
+pub fn check_orchestrator_model_allowed_with(
+    provider_catalog: &crate::provider_catalog::ProviderCatalog,
+    service_config: &crate::config::Handle,
+    meta: &SessionMeta,
+    model: &str,
+) -> Result<(), String> {
+    check_orchestrator_model_allowed_with_resolver(
+        |version, digest| provider_catalog.antigravity_agy_build(version, digest),
+        service_config,
+        meta,
+        model,
+    )
+}
+
+fn check_orchestrator_model_allowed_with_resolver(
+    resolve_agy_build: impl FnOnce(&str, &str) -> Option<String>,
+    service_config: &crate::config::Handle,
+    meta: &SessionMeta,
+    model: &str,
+) -> Result<(), String> {
     if meta.provider != "antigravity" || !crate::account_controls::is_orchestrator_model(model) {
         return Ok(());
     }
@@ -34,18 +62,16 @@ pub fn check_orchestrator_model_allowed(
     if meta.provider_account_id.is_default() {
         return Err("Antigravity Orchestrator models require a named account".to_owned());
     }
-    let Some(agy_build) = state
-        .provider_catalog
-        .antigravity_agy_build(&meta.provider_version, &meta.provider_generation_digest)
+    let Some(agy_build) =
+        resolve_agy_build(&meta.provider_version, &meta.provider_generation_digest)
     else {
         return Err(
             "Antigravity Orchestrator models require a pinned Provider release manifest with a known agy build"
                 .to_owned(),
         );
     };
-    let grants = state
-        .service_config
-        .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
+    let grants =
+        service_config.get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
     if !crate::account_controls::orchestrator_grant_matches(
         &grants,
         meta.provider_account_id.as_str(),
@@ -57,6 +83,79 @@ pub fn check_orchestrator_model_allowed(
         ));
     }
     Ok(())
+}
+
+/// Strip Antigravity Orchestrator model choices from `options` whenever `meta`
+/// is not allowed to select them (missing M2 release `>= 0.2.54` or missing
+/// `(account_id, agy_build)` acceptance grant). Preserves an already-selected
+/// `currentValue` so an existing selection remains displayable while preventing
+/// switching to disallowed Orchestrator models.
+pub fn filter_antigravity_orchestrator_options(
+    provider_catalog: &crate::provider_catalog::ProviderCatalog,
+    service_config: &crate::config::Handle,
+    meta: &SessionMeta,
+    options: &mut Value,
+) {
+    filter_antigravity_orchestrator_options_with_resolver(
+        |version, digest| provider_catalog.antigravity_agy_build(version, digest),
+        service_config,
+        meta,
+        options,
+    );
+}
+
+fn filter_antigravity_orchestrator_options_with_resolver(
+    resolve_agy_build: impl FnOnce(&str, &str) -> Option<String>,
+    service_config: &crate::config::Handle,
+    meta: &SessionMeta,
+    options: &mut Value,
+) {
+    if meta.provider != "antigravity"
+        || check_orchestrator_model_allowed_with_resolver(
+            resolve_agy_build,
+            service_config,
+            meta,
+            "gemini-pro-orchestrator",
+        )
+        .is_ok()
+    {
+        return;
+    }
+    filter_disallowed_orchestrator_model_choices(options);
+}
+
+fn filter_choice_list(choices: &mut Vec<Value>, current: Option<&str>) {
+    choices.retain_mut(|entry| {
+        if let Some(group_choices) = entry.get_mut("options").and_then(Value::as_array_mut) {
+            filter_choice_list(group_choices, current);
+            return !group_choices.is_empty();
+        }
+        let Some(value) = entry.get("value").and_then(Value::as_str) else {
+            return true;
+        };
+        if Some(value) == current {
+            return true;
+        }
+        !crate::account_controls::is_orchestrator_model(value)
+    });
+}
+
+fn filter_disallowed_orchestrator_model_choices(options: &mut Value) {
+    let Some(list) = options.as_array_mut() else {
+        return;
+    };
+    for option in list {
+        if !is_model_option(option) {
+            continue;
+        }
+        let current = option
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(choices) = option.get_mut("options").and_then(Value::as_array_mut) {
+            filter_choice_list(choices, current.as_deref());
+        }
+    }
 }
 
 /// Whether `meta` holds an explicit `(account_id, agy_build)` acceptance grant
@@ -146,10 +245,16 @@ pub fn prepare(state: &AppState, session_id: &str) {
         .filter(|candidate| candidate.id != session_id && same_scope(&meta, candidate))
         .filter_map(|candidate| state.hub.persisted_config_options(&candidate.id))
         .find(|options| model_matches(options, &preferences));
-    let options = preview(
+    let mut options = preview(
         &package.manifest.configuration.presets,
         &preferences,
         observed.as_ref(),
+    );
+    filter_antigravity_orchestrator_options(
+        &state.provider_catalog,
+        &state.service_config,
+        &meta,
+        &mut options,
     );
     state.hub.set_initial_config_options(&meta, options);
 }
@@ -183,11 +288,18 @@ pub fn target_preview(
         .iter()
         .find(|options| model_matches(options, preferences))
         .or_else(|| peers.first());
-    Some(preview(
+    let mut options = preview(
         &package.manifest.configuration.presets,
         preferences,
         observed,
-    ))
+    );
+    filter_antigravity_orchestrator_options(
+        &state.provider_catalog,
+        &state.service_config,
+        target,
+        &mut options,
+    );
+    Some(options)
 }
 
 /// An exited session keeps the options its last worker reported, which may
@@ -532,5 +644,220 @@ mod tests {
         assert!(offers(&peer, "model", &json!("gpt-6.2-sol")));
         assert!(!offers(&peer, "model", &json!("gpt-6.1-sol")));
         assert!(!offers(&peer, "reasoning_effort", &json!("gpt-6.2-sol")));
+    }
+
+    #[test]
+    fn disallowed_orchestrator_choices_are_filtered_from_flat_and_grouped_models() {
+        let mut options = json!([
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator Neon"},
+                    {"value": "gemini-pro-orchestrator", "name": "Orchestrator"},
+                    {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"}
+                ]
+            },
+            {
+                "id": "thought_level",
+                "category": "thought_level",
+                "currentValue": "high",
+                "options": [
+                    {"value": "high", "name": "High"},
+                    {"value": "orchestrator-level", "name": "Non-model option untouched"}
+                ]
+            }
+        ]);
+        filter_disallowed_orchestrator_model_choices(&mut options);
+        let model_values: Vec<&str> = options[0]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(model_values, vec!["gemini-4-neon", "claude-opus-5-5"]);
+        assert_eq!(options[1]["options"].as_array().unwrap().len(), 2);
+
+        // Grouped options drop empty Orchestrator-only groups and keep currentValue.
+        let mut grouped = json!([
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "gemini-pro-orchestrator-neon",
+                "options": [
+                    {
+                        "group": "Standard",
+                        "options": [
+                            {"value": "gemini-4-neon", "name": "Gemini 4 Neon"}
+                        ]
+                    },
+                    {
+                        "group": "Orchestrator",
+                        "options": [
+                            {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator Neon"},
+                            {"value": "gemini-pro-orchestrator-argon", "name": "Orchestrator Argon"}
+                        ]
+                    },
+                    {
+                        "group": "Other Orchestrator",
+                        "options": [
+                            {"value": "gemini-pro-orchestrator", "name": "Orchestrator"}
+                        ]
+                    }
+                ]
+            }
+        ]);
+        filter_disallowed_orchestrator_model_choices(&mut grouped);
+        let groups = grouped[0]["options"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["group"], "Standard");
+        assert_eq!(groups[1]["group"], "Orchestrator");
+        let kept_orchestrator: Vec<&str> = groups[1]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(kept_orchestrator, vec!["gemini-pro-orchestrator-neon"]);
+    }
+
+    #[test]
+    fn hub_filter_hides_unaccepted_orchestrator_without_mutating_stored_snapshot() {
+        let agy_build = "1.5.20-6722198040346624";
+        let account_id = "5f5f8e08-c104-4982-be58-717f0be79f01";
+        let hub = crate::core::Hub::new();
+        let mut rx = hub.subscribe();
+        let service_config = crate::config::Handle::new(crate::config::Config::defaults(
+            crate::config::Scope::Service,
+        ));
+        {
+            let service_config = service_config.clone();
+            hub.set_config_option_filter(std::sync::Arc::new(move |meta, options| {
+                filter_antigravity_orchestrator_options_with_resolver(
+                    |_, digest| (digest == "sha256:pinned").then(|| agy_build.to_owned()),
+                    &service_config,
+                    meta,
+                    options,
+                );
+            }));
+        }
+        let register = |id: &str, version: &str, digest: &str| {
+            hub.create_session(crate::core::SessionRegistration {
+                id: id.into(),
+                provider: "antigravity".into(),
+                provider_account_id: account_id
+                    .parse::<crate::provider_account::ProviderAccountId>()
+                    .unwrap(),
+                provider_version: version.into(),
+                provider_generation_digest: digest.into(),
+                provider_auth_generation: Some(1),
+                provider_behavior: None,
+                machine_id: "ovh".into(),
+                workspace_id: None,
+                workspace_name: None,
+                workspace_source_path: None,
+                execution_binding: None,
+                cwd: "/tmp".into(),
+                title: "Test".into(),
+                origin: crate::core::SessionOrigin::Web,
+                system: false,
+                owner_user_id: None,
+                owner_username: None,
+            });
+        };
+        register("ag-old", "0.2.53", "sha256:pinned");
+        register("ag-new", "0.2.56", "sha256:pinned");
+        register("ag-unpinned", "0.2.56", "sha256:unknown");
+        let reported = json!([
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator Neon"}
+                ]
+            }
+        ]);
+        hub.set_config_options("ag-old", reported.clone());
+        hub.set_config_options("ag-new", reported.clone());
+        hub.set_config_options("ag-unpinned", reported);
+
+        // <0.2.54, ungranted >=0.2.54, and unpinned digests all hide Orchestrator
+        // in projected output while keeping the raw snapshot intact.
+        for id in ["ag-old", "ag-new", "ag-unpinned"] {
+            let projected = hub.config_options(id).unwrap();
+            assert_eq!(projected[0]["options"].as_array().unwrap().len(), 1);
+            assert_eq!(projected[0]["options"][0]["value"], "gemini-4-neon");
+            let persisted = hub.persisted_config_options(id).unwrap();
+            assert_eq!(persisted[0]["options"].as_array().unwrap().len(), 2);
+        }
+
+        // Live broadcast frames also deliver the filtered options.
+        let mut seen = BTreeMap::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let crate::core::Outbound::ConfigOptions {
+                session_id,
+                options,
+            } = frame.outbound()
+            {
+                seen.insert(
+                    session_id.clone(),
+                    options[0]["options"].as_array().unwrap().len(),
+                );
+            }
+        }
+        assert_eq!(seen.get("ag-old"), Some(&1));
+        assert_eq!(seen.get("ag-new"), Some(&1));
+        assert_eq!(seen.get("ag-unpinned"), Some(&1));
+
+        // Granting the account+build live reveals Orchestrator on pinned >=0.2.54
+        // after rebroadcast while keeping it hidden on 0.2.53 and unpinned releases.
+        let grant_toml = format!(
+            "schema = 1\n\n[accounts]\nantigravity_orchestrator_grants = [\"{account_id}@{agy_build}\"]\n"
+        );
+        let report = crate::config::check_text(crate::config::Scope::Service, &grant_toml, None);
+        assert!(service_config.reload(&report).is_some());
+        hub.rebroadcast_config_options_for_provider("antigravity");
+
+        assert_eq!(
+            hub.config_options("ag-old").unwrap()[0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            hub.config_options("ag-unpinned").unwrap()[0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            hub.config_options("ag-new").unwrap()[0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let mut rebroadcast = BTreeMap::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let crate::core::Outbound::ConfigOptions {
+                session_id,
+                options,
+            } = frame.outbound()
+            {
+                rebroadcast.insert(
+                    session_id.clone(),
+                    options[0]["options"].as_array().unwrap().len(),
+                );
+            }
+        }
+        assert_eq!(rebroadcast.get("ag-old"), Some(&1));
+        assert_eq!(rebroadcast.get("ag-unpinned"), Some(&1));
+        assert_eq!(rebroadcast.get("ag-new"), Some(&2));
     }
 }

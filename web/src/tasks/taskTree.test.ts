@@ -17,6 +17,14 @@ import {
   taskTimeLabel,
 } from "./taskTree.ts";
 import { stopGrantKey } from "./useBoundStopConfirm.ts";
+import { mergeUnifiedTasks, taskSnapshotChanged } from "./unifiedTasks.ts";
+
+test("task snapshots refetch across Controller boots and watermark regressions", () => {
+  const snapshot = {controller_boot_epoch: "boot-1", controller_watermark_seq: 8};
+  assertEquals(taskSnapshotChanged(snapshot, "boot-1", 8), false);
+  assertEquals(taskSnapshotChanged(snapshot, "boot-2", 8), true);
+  assertEquals(taskSnapshotChanged(snapshot, "boot-1", 7), true);
+});
 
 function subagent(overrides: Partial<Subagent> = {}): Subagent {
   return {
@@ -71,6 +79,52 @@ function call(overrides: Partial<ManagedCallSummary> = {}): ManagedCallSummary {
     ...overrides,
   };
 }
+
+test("a terminal sharing a native ID with a subagent stays a separate Stop target", () => {
+  const legacy = buildTaskSummaries({
+    subagents: [{ subagent: subagent(), anchorSeq: null, reconciledBy: "live", reconciledAt: 100 }],
+    calls: [],
+    approval: null,
+    pending: [],
+  });
+  const merged = mergeUnifiedTasks(legacy, {
+    session_id: "s",
+    controller_boot_epoch: "boot",
+    controller_watermark_seq: 2,
+    complete: true,
+    active_count: 2,
+    unobserved_extra_count: 0,
+    items: [{
+      task_id: "native_acp:terminal",
+      aliases: ["child-1"],
+      kind: "tool",
+      entity_type: "terminal",
+      source: "native_acp",
+      status: "running",
+      needs_user_action: false,
+      outcome_detail: null,
+      reporting_freshness: "live",
+      title: "Terminal",
+      command_preview: null,
+      started_at_ms: null,
+      ended_at_ms: null,
+      updated_at_ms: 2,
+      stop_capability: "supported",
+      output_capability: "transcript",
+      output_total_bytes: null,
+      child_session_id: null,
+      anchor_seq: null,
+      delivery_worker_epoch: "worker",
+      delivery_turn_id: null,
+      turn_seq: null,
+      assignment_generation: 1,
+    }],
+  });
+  assertEquals(merged.map((task) => [task.key, task.source, task.unified?.entity_type]), [
+    ["native_acp:terminal", "observed", "terminal"],
+    ["subagent:child-1", "subagent", undefined],
+  ]);
+});
 
 test("taskTabSummary separates entry lifetime from live/attention decoration", () => {
   const empty = taskTabSummary([], 0);

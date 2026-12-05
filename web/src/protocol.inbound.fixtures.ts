@@ -17,7 +17,10 @@ export const inboundFixtures = {
     type: "cancel_subagent",
     session_id: "s",
     subagent_session_id: "sub",
+    operation_id: "op",
+    expected_target: { turn_seq: 1, delivery_worker_epoch: "ep", delivery_turn_id: "turn" },
   },
+  watch_session_task_output: { type: "watch_session_task_output", session_id: "s", task_id: "target_bg_command:bg-1" },
   cancel_submitted: { type: "cancel_submitted", session_id: "s", cmid: "c" },
   permission: {
     type: "permission",

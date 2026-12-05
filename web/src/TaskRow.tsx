@@ -127,7 +127,7 @@ export function TaskChip(
 /** Unified trailing status icon slot for collapsed transcript task rows,
  *  matching `ToolStatusSlot` so loading / done / failed / warning states
  *  share identical visual weight without bulky outlined pills. */
-function TaskStatusSlot({
+export function TaskStatusSlot({
   task,
   desktop,
 }: {

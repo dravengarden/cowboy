@@ -1,3 +1,5 @@
+import type { FreezeAnchor } from "./transcriptScrollAnchor";
+
 export type TranscriptViewportMode = "history" | "page";
 
 // Device-local, runtime-only reading positions. They deliberately do not own
@@ -92,6 +94,43 @@ export function saveTranscriptViewport(
   entries.set(key(entry.sessionId, entry.mode), { ...entry, touchedAt: now });
   prune(now);
   persist();
+}
+
+/** Keep only the latest scalar sample during scrolling. Precise saves use the
+ * freshly captured anchor. An unmount may have no DOM left to sample, so a
+ * dirty reader offset is saved without the previous gesture's anchor. */
+export function createTranscriptViewportCheckpoint(
+  identity: Pick<TranscriptViewport, "sessionId" | "mode" | "pageId">,
+) {
+  let pendingOffset: number | null = null;
+  let anchorDirty = false;
+  const discard = (): void => {
+    pendingOffset = null;
+    anchorDirty = false;
+  };
+  const save = (scrollOffset: number, following: boolean, anchor?: FreezeAnchor): void => {
+    discard();
+    saveTranscriptViewport({
+      ...identity,
+      scrollOffset,
+      following,
+      anchorAttr: anchor?.attr,
+      anchorKey: following ? null : (anchor?.key ?? null),
+      anchorOffset: anchor?.top ?? 0,
+    });
+  };
+  return {
+    remember(scrollOffset: number, readerOwned: boolean): void {
+      pendingOffset = scrollOffset;
+      anchorDirty ||= readerOwned;
+    },
+    hasPending: (): boolean => pendingOffset !== null,
+    save,
+    savePending(following: boolean, anchor: FreezeAnchor): void {
+      if (pendingOffset !== null) save(pendingOffset, following, anchorDirty ? undefined : anchor);
+    },
+    discard,
+  };
 }
 
 export function getTranscriptViewport(

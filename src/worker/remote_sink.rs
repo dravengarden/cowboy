@@ -53,45 +53,268 @@ impl RemoteSink {
                 request_id,
                 option_id,
             },
-            Event::Lifecycle { status, detail } => RuntimeEvent::Status {
-                state: Self::status_state(status),
-                detail,
-            },
+            Event::Lifecycle { status, detail } => {
+                self.emit_or_defer_status(Self::status_state(status), detail);
+                return;
+            }
             Event::TurnEnd { stop_reason, usage } => {
-                let turn_id = self
-                    .shared
-                    .snapshot
-                    .lock()
-                    .current_turn_id
-                    .clone()
-                    .unwrap_or_else(|| "unknown-turn".to_owned());
-                let ended = RuntimeEvent::TurnEnded {
-                    usage,
-                    turn_id: turn_id.clone(),
-                    stop_reason,
-                };
-                // A sandboxed turn completes only once the target proved every
-                // process it started gone (design R3-5, R3-6).
-                if let Some(execution) = &self.shared.execution
-                    && let Some(settled) = execution.finish_turn(&turn_id)
-                {
-                    let shared = Arc::clone(&self.shared);
-                    let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
-                    execution.spawn_settled(async move {
-                        let _guard = publisher_guard;
-                        settled.await;
-                        shared.emit(ended);
-                    });
-                    return;
-                }
-                ended
+                self.emit_turn_ended(None, usage, stop_reason);
+                return;
             }
         };
         self.shared.emit(runtime);
     }
+
+    fn emit_or_defer_status(&self, mut state: WorkerState, detail: Option<String>) {
+        if state == WorkerState::Running && self.shared.snapshot.lock().drain_requested {
+            state = WorkerState::Draining;
+        }
+        if matches!(
+            state,
+            WorkerState::Running | WorkerState::Draining | WorkerState::Crashed
+        ) {
+            let mut pending = self.shared.pending_turn_settlement.lock();
+            if let Some(slot) = pending.as_mut()
+                && !*slot.done_rx.borrow()
+            {
+                // Defer the turn's terminal status until execution-ledger
+                // settlement publishes `TurnEnded` so Controller's active-turn
+                // guard never drops `Running` or a recoverable failure detail (R5-H3).
+                slot.deferred_status = Some((state, detail));
+                return;
+            }
+        }
+        self.shared.emit(RuntimeEvent::Status { state, detail });
+    }
+
+    fn emit_turn_ended(
+        &self,
+        explicit_turn_id: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        let turn_id = explicit_turn_id
+            .map(str::to_owned)
+            .or_else(|| self.shared.snapshot.lock().current_turn_id.clone())
+            .unwrap_or_else(|| "unknown-turn".to_owned());
+        let ended = RuntimeEvent::TurnEnded {
+            usage,
+            turn_id: turn_id.clone(),
+            stop_reason,
+        };
+        // A sandboxed turn completes only once the target proved every
+        // process it started gone (design R3-5, R3-6).
+        if let Some(execution) = &self.shared.execution
+            && let Some(settled) = execution.finish_turn(&turn_id)
+        {
+            self.spawn_deferred_turn_ended(ended, settled, |fut| execution.spawn_settled(fut));
+            return;
+        }
+        self.shared.emit(ended);
+    }
+
+    pub(super) fn spawn_deferred_turn_ended<F, S>(&self, ended: RuntimeEvent, settled: F, spawn: S)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+        S: FnOnce(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
+    {
+        let shared = Arc::clone(&self.shared);
+        let publisher_guard = shared.crashed_drain.enter_event_publisher(&shared);
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let settlement_id = shared.settlement_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        *shared.pending_turn_settlement.lock() = Some(super::PendingTurnSettlement {
+            id: settlement_id,
+            done_rx,
+            deferred_status: None,
+        });
+        spawn(Box::pin(async move {
+            let _guard = publisher_guard;
+            settled.await;
+            shared.emit(ended);
+            let deferred = {
+                let mut pending = shared.pending_turn_settlement.lock();
+                if pending.as_ref().is_some_and(|s| s.id == settlement_id) {
+                    pending.take().and_then(|s| s.deferred_status)
+                } else {
+                    None
+                }
+            };
+            if let Some((mut state, detail)) = deferred {
+                if state == WorkerState::Running && shared.snapshot.lock().drain_requested {
+                    state = WorkerState::Draining;
+                }
+                shared.emit(RuntimeEvent::Status { state, detail });
+            }
+            let _ = done_tx.send(true);
+        }));
+    }
+}
+
+impl super::Shared {
+    pub(super) fn record_prompt_command(&self, cmid: Option<String>, command_id: String) {
+        const RETAINED: usize = 64;
+        let mut prompts = self.prompt_commands.lock();
+        prompts.push_back((cmid, command_id));
+        while prompts.len() > RETAINED {
+            prompts.pop_front();
+        }
+    }
+
+    pub(super) fn take_prompt_command(&self, cmid: Option<&str>) -> Option<String> {
+        let mut prompts = self.prompt_commands.lock();
+        let pos = prompts
+            .iter()
+            .position(|(stored_cmid, _)| stored_cmid.as_deref() == cmid)?;
+        prompts.remove(pos).map(|(_, command_id)| command_id)
+    }
+
+    pub(super) fn remove_prompt_command_id(&self, command_id: &str) {
+        let mut prompts = self.prompt_commands.lock();
+        if let Some(pos) = prompts
+            .iter()
+            .rposition(|(_, stored_id)| stored_id == command_id)
+        {
+            prompts.remove(pos);
+        }
+    }
+
+    pub(super) fn note_accepted_unstarted_prompt(&self, command_id: &str) {
+        let mut snapshot = self.snapshot.lock();
+        let mut pending = self.accepted_unstarted_prompts.lock();
+        pending.insert(command_id.to_owned());
+        snapshot.pending_prompt_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+    }
+
+    pub(super) fn retire_accepted_unstarted_prompt(&self, command_id: &str) {
+        let changed = {
+            let mut snapshot = self.snapshot.lock();
+            self.retire_accepted_unstarted_locked(&mut snapshot, command_id)
+        };
+        if changed {
+            self.pending_snapshot_dirty.store(true, Ordering::Release);
+            let _ = self.notify.send(());
+        }
+    }
+
+    pub(super) fn retire_accepted_unstarted_locked(
+        &self,
+        snapshot: &mut crate::runtime_wire::WorkerSnapshot,
+        command_id: &str,
+    ) -> bool {
+        let mut pending = self.accepted_unstarted_prompts.lock();
+        if pending.remove(command_id) {
+            snapshot.pending_prompt_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Process one broker `WorkerCommand`, flushing outbox events and publishing an
+/// updated snapshot before ACKing an accepted `Prompt` (R4-#3). Returns `true`
+/// when a renewed crashed-worker drain completed immediately after ACK.
+pub(super) async fn process_broker_command(
+    shared: &Arc<super::Shared>,
+    cmd_tx: &mut Option<tokio::sync::mpsc::UnboundedSender<crate::acp::AgentCommand>>,
+    command: crate::runtime_wire::WorkerCommand,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    last_sent: &mut u64,
+) -> anyhow::Result<bool> {
+    let is_prompt = matches!(command, crate::runtime_wire::WorkerCommand::Prompt { .. });
+    let ack = super::handle_command(shared, cmd_tx, command);
+    super::send_outbox(shared, writer, last_sent).await?;
+    if is_prompt
+        && matches!(
+            ack,
+            crate::runtime_wire::Frame::CommandAck { accepted: true, .. }
+        )
+    {
+        super::write_frame(
+            writer,
+            &crate::runtime_wire::Frame::Snapshot {
+                worker: Box::new(shared.snapshot()),
+            },
+        )
+        .await?;
+    }
+    super::write_frame(writer, &ack).await?;
+    super::crashed_drain::finish_if_drained(shared, writer).await
 }
 
 impl AgentSink for RemoteSink {
+    fn check_turn_admission(
+        &self,
+        session_id: &str,
+        acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        if session_id != self.shared.session_id {
+            return Ok(());
+        }
+        execution_launch::check_prompt_admission(
+            &self.shared,
+            None,
+            acknowledged_uncertain_sequence,
+        )
+    }
+
+    fn prior_turn_settlement(
+        &self,
+        session_id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+        if session_id != self.shared.session_id {
+            return None;
+        }
+        self.shared
+            .pending_turn_settlement
+            .lock()
+            .as_ref()
+            .map(|slot| slot.done_rx.clone())
+    }
+
+    fn retire_unstarted_prompt(&self, session_id: &str, command_id: Option<&str>) {
+        if session_id != self.shared.session_id {
+            return;
+        }
+        if let Some(command_id) = command_id {
+            self.shared.retire_accepted_unstarted_prompt(command_id);
+        }
+    }
+
+    fn begin_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        command_id: &str,
+        acknowledged_uncertain_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        if session_id != self.shared.session_id {
+            return Ok(());
+        }
+        execution_launch::begin_prompt_turn(
+            &self.shared,
+            turn_id,
+            acknowledged_uncertain_sequence,
+        )?;
+        self.shared.emit(RuntimeEvent::TurnStarted {
+            turn_id: turn_id.to_owned(),
+            command_id: command_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn end_turn(
+        &self,
+        session_id: &str,
+        turn_id: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        if session_id != self.shared.session_id {
+            return;
+        }
+        self.emit_turn_ended(turn_id, usage, stop_reason);
+    }
     fn delivery_target_is_current(
         &self,
         session_id: &str,
@@ -238,11 +461,7 @@ impl AgentSink for RemoteSink {
     }
 
     fn set_status(&self, _session_id: &str, status: Status, detail: Option<String>) {
-        let mut state = Self::status_state(status);
-        if state == WorkerState::Running && self.shared.snapshot.lock().drain_requested {
-            state = WorkerState::Draining;
-        }
-        self.shared.emit(RuntimeEvent::Status { state, detail });
+        self.emit_or_defer_status(Self::status_state(status), detail);
     }
 
     fn push(&self, _session_id: &str, event: Event) {
@@ -349,9 +568,22 @@ impl AgentSink for RemoteSink {
         });
     }
 
-    fn set_background_tasks(&self, _session_id: &str, count: u32) {
+    fn set_worker_background_pins(&self, _session_id: &str, legacy: u32, pins: Option<u32>) {
+        let update = crate::agent_sink::worker_background_pins_update(legacy, pins);
+        self.shared
+            .emit(RuntimeEvent::Update { update, cmid: None });
+    }
+
+    fn report_worker_tasks(
+        &self,
+        _session_id: &str,
+        report: crate::runtime_wire::worker_task::Report,
+    ) {
         self.shared.emit(RuntimeEvent::Update {
-            update: crate::runtime_wire::background_tasks_update(count),
+            update: serde_json::json!({
+                "sessionUpdate": crate::runtime_wire::worker_task::WORKER_TASK_REPORT_UPDATE,
+                "report": report,
+            }),
             cmid: None,
         });
     }
@@ -389,20 +621,35 @@ impl AgentSink for RemoteSink {
 
     fn requeue_prompt(
         &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+    ) {
+        self.requeue_prompt_with_command_id(session_id, text, content, cmid, None);
+    }
+
+    fn requeue_prompt_with_command_id(
+        &self,
         _session_id: &str,
         text: String,
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
+        explicit_command_id: Option<String>,
     ) {
         let content = if content.is_empty() && !text.is_empty() {
             vec![serde_json::json!({"type": "text", "text": text})]
         } else {
             content
         };
-        let command_id = self
-            .shared
-            .take_prompt_command(cmid.as_deref())
-            .unwrap_or_else(|| "unknown-command".to_owned());
+        let command_id = if let Some(cid) = explicit_command_id {
+            self.shared.remove_prompt_command_id(&cid);
+            cid
+        } else {
+            self.shared
+                .take_prompt_command(cmid.as_deref())
+                .unwrap_or_else(|| "unknown-command".to_owned())
+        };
         self.shared.emit(RuntimeEvent::UndeliveredPrompt {
             command_id,
             cmid,

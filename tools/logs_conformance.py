@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 
 def main():
@@ -112,6 +113,41 @@ def main():
         assert policy["retain_seconds"] == policy["rotate_seconds"] == 60
         document([*common, "maintain"])
         checks.append("short retention config resolves rotation and supports idle maintenance")
+        performance_logs = root / "performance"
+        subprocess.run(
+            [str(fixture), "--exact", "observability::tests::frontend_performance_report_fixture", "--ignored"],
+            env=dict(environment, COWBOY_TEST_LOG_DIRECTORY=str(performance_logs)),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=True,
+        )
+        now = time.time_ns() // 1_000_000
+        fixture_page = document(["--directory", str(performance_logs), "query", "--from", "1h", "--limit", "1"])
+        from_ms = fixture_page["results"][0]["result"]["coverage"]["oldest_observed_ms"]
+        assert isinstance(from_ms, int)
+        instruments = [
+            ("session.switch", "history"),
+            ("transcript.scrollback", "mount_wait"),
+            ("prompt.input", "typing_frame"),
+            ("prompt.long_input", "event_timing"),
+            ("transcript.stream", "peak_long_animation_frame"),
+        ]
+        for operation, milestone in instruments:
+            report = subprocess.check_output([
+                "bun", str(Path(__file__).with_name("frontend-performance-report.ts")),
+                "--cowboy", str(binary), "--directory", str(performance_logs),
+                "--from-ms", str(from_ms), "--to-ms", str(now), "--operation", operation,
+            ], timeout=30, text=True)
+            coverage, *histograms = [json.loads(row) for row in report.splitlines()]
+            histogram = next(row for row in histograms if row["fields"]["milestone"] == milestone)
+            prefix = operation.replace(".", "_")
+            assert coverage["code"] == f"{prefix}.coverage", coverage
+            assert coverage["fields"]["local_query_complete"], coverage
+            assert coverage["fields"]["histogram_records"] == 280, coverage
+            assert coverage["fields"]["client_coverage"] == 1, coverage
+            assert histogram["code"] == f"{prefix}.histogram", histogram
+            assert histogram["fields"]["milestone"] == milestone, histogram
+            assert histogram["fields"]["samples"] == 140, histogram
+            assert histogram["fields"]["p95_upper_bound_ms"] == 150, histogram
+            checks.append(f"{operation} report merges real SQLite delta histogram pages into Clio rows")
         if args.ssh:
             remote = document([*common, "--ssh", args.ssh, "--remote-command", str(binary), *query])
             assert remote["results"][0]["result"]["items"] == local["items"]

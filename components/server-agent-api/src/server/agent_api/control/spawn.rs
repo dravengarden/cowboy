@@ -70,9 +70,23 @@ impl Spawn {
         state: &AppState,
         creator: &str,
         actor: &FolderActor,
-        result: &Value,
+        result: &mut Value,
+        delegation: Option<Value>,
     ) {
         if let Some(session) = self.place(&state.hub, creator, actor, result) {
+            if let Some(delegation) = delegation {
+                let key = format!(
+                    "{}{session}",
+                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
+                );
+                result["task_id"] = delegation["task_id"].clone();
+                state.hub.set_setting(key.clone(), delegation.clone());
+                if let Some(store) = state.store.as_ref()
+                    && let Err(error) = store.put_setting(&key, &delegation).await
+                {
+                    tracing::warn!(%session, %error, "delegation setting left to the write-behind queue");
+                }
+            }
             creator_grants::persist_creator(state.store.as_ref(), creator, &session).await;
         }
     }

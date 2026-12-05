@@ -209,12 +209,7 @@ fn observed_account(
         .then(|| child.provider_account_id.clone())
 }
 
-fn fail(code: &'static str, detail: Option<String>) -> impl FnOnce(&mut Record) {
-    move |record| {
-        record.state = State::Failed;
-        record.error = Some(CallError::new(code, detail));
-    }
-}
+use configuration::fail;
 
 async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
     let Some(store) = state.store.clone() else {
@@ -852,6 +847,10 @@ fn resolve_preset(
                 .map(|(id, value)| (id, json!(value)))
                 .collect()
         };
+    let model = values.get("model").and_then(Value::as_str);
+    if !super::selection::managed_call_model_allowed(&record.provider, model) {
+        return Err("preset_unavailable");
+    }
     if record.purpose.is_review() {
         if state
             .hub
@@ -860,10 +859,7 @@ fn resolve_preset(
         {
             return Err("parent_unavailable");
         }
-        if !reviewer_family_allowed(
-            &record.provider,
-            values.get("model").and_then(Value::as_str),
-        ) {
+        if !reviewer_family_allowed(&record.provider, model) {
             return Err("review_model_not_allowed");
         }
     }
@@ -881,9 +877,10 @@ fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bool {
         "antigravity" => &["gemini-neon", "gemini-hydrogen", "opus"],
         _ => &["opus", "fable"],
     };
-    model
-        .and_then(super::selection::family)
-        .is_some_and(|family| families.contains(&family))
+    super::selection::managed_call_model_allowed(provider, model)
+        && model
+            .and_then(super::selection::family)
+            .is_some_and(|f| families.contains(&f))
 }
 
 /// A transient preparation failure; the same launch is repeated.
@@ -1234,102 +1231,7 @@ async fn observe(state: &Arc<AppState>, store: &Store, record: &Record) -> Step 
         return Step::Again;
     };
     if let Some(stop_reason) = turn.stop_reason.as_deref() {
-        // A transient read failure is retried: without the input a schema
-        // round's unchecked text could be recorded as completed.
-        let Ok(request) = store
-            .managed_call_input(&record.placement.parent_session_id, &record.call_id)
-            .await
-        else {
-            return Step::Wait(Duration::from_secs(1));
-        };
-        let wants_schema = request
-            .as_ref()
-            .is_some_and(|request| output_schema(request).is_some());
-        let code = outcome::stop_code(stop_reason);
-        let parsed = (wants_schema && code == "completed")
-            .then(|| serde_json::from_str::<Value>(turn.final_text.trim()).ok())
-            .flatten();
-        let scoped_review = request.as_ref().is_some_and(|request| {
-            request
-                .labels
-                .contains_key(crate::managed_calls::review::BASE)
-        });
-        let incomplete_review = scoped_review
-            && parsed.as_ref().is_none_or(|value| {
-                value.get("review_complete") != Some(&Value::Bool(true))
-                    || !matches!(
-                        value["verdict"].as_str(),
-                        Some("approve" | "needs-attention")
-                    )
-            });
-        let mut result = result_value(&turn.final_text, stop_reason, parsed.as_ref());
-        // A structured review whose verdict was dropped for size is never
-        // completed, whether or not it is base-scoped.
-        let truncated_review = (scoped_review || (wants_schema && record.purpose.is_review()))
-            && result["truncated"] == true;
-        if let Some(usage) = turn.usage {
-            result["usage"] = json!(usage);
-        }
-        if let Some(request) = &request {
-            super::history::annotate(state, record, request, &mut result).await;
-        }
-        if record.purpose.is_image()
-            && let Some(failure) = turn
-                .generated_images
-                .iter()
-                .find_map(crate::managed_calls::media::quota_failure)
-        {
-            result["native_failure"] = failure;
-        }
-        let image_error = if record.purpose.is_image() && code == "completed" {
-            match deliver_images(state, store, record, &turn.generated_images).await {
-                Ok(artifacts) => {
-                    result["artifacts"] = json!(artifacts);
-                    None
-                }
-                Err(code) => Some(code),
-            }
-        } else {
-            None
-        };
-        let stopping = record.state == State::Stopping;
-        let cancel_requested = record.cancel_requested_at_ms.is_some();
-        advance(state, store, record, move |next| {
-            next.result = Some(result);
-            match code {
-                "completed" if truncated_review => {
-                    next.state = State::Failed;
-                    next.error = Some(CallError::new("review_output_truncated", None));
-                }
-                "completed" if image_error.is_some() => {
-                    next.state = State::Failed;
-                    next.error = image_error.map(|code| CallError::new(code, None));
-                }
-                "completed" if wants_schema && parsed.is_none() => {
-                    next.state = State::Failed;
-                    next.error = Some(CallError::new("structured_output_invalid", None));
-                }
-                "completed" if incomplete_review => {
-                    next.state = State::Failed;
-                    next.error = Some(CallError::new("review_incomplete", None));
-                }
-                // Completion wins a stop race: keep the actual result.
-                "completed" => next.state = State::Completed,
-                "cancelled" if stopping || cancel_requested => {
-                    if stopping {
-                        next.state = State::Cancelled;
-                    } else {
-                        next.state = State::Stopping;
-                    }
-                }
-                code => {
-                    next.state = State::Failed;
-                    next.error = Some(CallError::new(code, None));
-                }
-            }
-        })
-        .await;
-        return Step::Again;
+        return outcome::finish_turn(state, store, record, &turn, stop_reason).await;
     }
     let elapsed = now_ms() - record.updated_at_ms;
     match turn.status {
@@ -1343,7 +1245,9 @@ async fn observe(state: &Arc<AppState>, store: &Store, record: &Record) -> Step 
                     next.state = State::Cancelled;
                 } else {
                     next.state = State::Failed;
-                    next.error = Some(CallError::new("child_crashed", detail));
+                    let code = configuration::admission_failure(detail.as_deref())
+                        .unwrap_or("child_crashed");
+                    next.error = Some(CallError::new(code, detail));
                 }
             })
             .await;

@@ -390,7 +390,7 @@ impl Default for ReviewPreferences {
     fn default() -> Self {
         Self {
             claude: vec!["opus".into(), "fable".into()],
-            gpt: vec!["astra".into(), "sol".into()],
+            gpt: vec!["sol".into(), "astra".into()],
             claude_effort: ReviewEffort::Max,
             gpt_effort: ReviewEffort::Max,
         }
@@ -889,6 +889,43 @@ pub fn effective(state: &AppState, session: &crate::core::SessionMeta) -> AgentT
     hub_effective(&state.hub, session)
 }
 
+/// A delegated session takes the planner's effective switches, not just the
+/// preferences that differ from the planner's Provider defaults. Keep only
+/// call targets compatible with the executor's family, without changing the
+/// calls switch or falling back to the executor's default target list.
+pub(super) fn delegated_settings(
+    state: &AppState,
+    source: &crate::core::SessionMeta,
+    provider: &str,
+) -> SessionTools {
+    delegated_override(effective(state, source), provider)
+}
+
+fn delegated_override(tools: AgentTools, provider: &str) -> SessionTools {
+    let tools = tools.for_caller(provider);
+    SessionTools {
+        schema: SCHEMA,
+        memory: MemoryOverride {
+            tools: Some(tools.memory.tools),
+            recall: Some(tools.memory.recall),
+        },
+        calls: CallsOverride {
+            review: Some(ReviewOverride {
+                claude: Some(tools.calls.review.claude),
+                gpt: Some(tools.calls.review.gpt),
+                claude_effort: Some(tools.calls.review.claude_effort),
+                gpt_effort: Some(tools.calls.review.gpt_effort),
+            }),
+            enabled: Some(tools.calls.enabled),
+            targets: Some(tools.calls.targets),
+            default: Some(tools.calls.default),
+            max_per_turn: Some(tools.calls.max_per_turn),
+            images: Some(tools.calls.images),
+            self_images: Some(tools.calls.self_images),
+        },
+    }
+}
+
 /// Copy explicit preferences while preserving links to the destination's defaults.
 /// Explicit target restrictions remain restrictive across a family change.
 pub fn continuation_settings(mut current: SessionTools, provider: &str) -> SessionTools {
@@ -1050,6 +1087,7 @@ pub fn launch_extensions(
         schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
         memory_tools: memory.tools,
         memory_recall: memory.recall,
+        experiment: hub.session_experiment_overrides(&session.id).map(Box::new),
     }
 }
 
@@ -1297,6 +1335,13 @@ pub fn presets_on(
                     .configuration
                     .presets
                     .iter()
+                    .filter(|preset| {
+                        !(agent == "antigravity"
+                            && preset
+                                .values
+                                .get("model")
+                                .is_some_and(|m| crate::account_controls::is_orchestrator_model(m)))
+                    })
                     .map(|preset| json!({
                         "id": preset.id, "name": preset.name, "detail": preset.detail,
                         "is_default": preset.is_default, "values": preset.values,
@@ -1473,6 +1518,26 @@ pub async fn configure_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegated_settings_keep_enabled_calls_when_all_targets_are_incompatible() {
+        let mut planner = AgentTools::builtin("claude-code");
+        planner.calls.default = "codex".into();
+        planner.calls.max_per_turn = 7;
+        planner.calls.images = false;
+        planner.memory.recall = false;
+        let inherited = delegated_override(planner.clone(), "codex");
+        assert!(inherited.validate());
+        assert_eq!(inherited.calls.targets, Some(Vec::new()));
+        assert_eq!(inherited.calls.default.as_deref(), Some(AUTO));
+        let mut codex = AgentTools::builtin("codex");
+        codex.calls.enabled = false;
+        codex.memory.tools = false;
+        assert_eq!(
+            codex.overlay(&inherited).for_caller("codex"),
+            planner.for_caller("codex")
+        );
+    }
 
     #[test]
     fn continuation_keeps_memory_and_review_choices_without_widening_call_targets() {

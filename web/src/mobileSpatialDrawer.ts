@@ -13,7 +13,10 @@ import {
 } from "./mobileDrawerMotion";
 import {
   type DrawerVelocitySample,
+  isInteractiveTapTarget,
   OBSIDIAN_DRAWER_COMMIT_PROGRESS,
+  OBSIDIAN_DRAWER_RAIL_SLOP_PX,
+  OBSIDIAN_DRAWER_TRACK_PX,
   obsidianDrawerAbandonsToScroll,
   obsidianDrawerClaimsSwipe,
   obsidianDrawerDominance,
@@ -45,6 +48,18 @@ export type MobileSpatialDrawerSettle = (
 export interface MobileSpatialDrawerBinding {
   settle: MobileSpatialDrawerSettle;
   dispose: () => void;
+}
+
+function drawerTouchThresholds(
+  inDrawer: boolean,
+  target: Element | null,
+  scrollable: boolean,
+): { lockPx: number; preparePx: number } {
+  const fromControl = isInteractiveTapTarget(target);
+  return {
+    lockPx: obsidianDrawerLockPx(inDrawer || fromControl, scrollable),
+    preparePx: fromControl ? OBSIDIAN_DRAWER_RAIL_SLOP_PX : OBSIDIAN_DRAWER_TRACK_PX,
+  };
 }
 
 export function bindMobileSpatialDrawer({
@@ -92,6 +107,7 @@ export function bindMobileSpatialDrawer({
     startOpen: boolean;
     width: number;
     lockPx: number;
+    preparePx: number;
     dominance: number;
     thresholdHaptic: boolean;
     samples: DrawerVelocitySample[];
@@ -442,13 +458,8 @@ export function bindMobileSpatialDrawer({
     presentationWidth = width;
     publishDrawerWidth(width);
     prepareNavigationHaptic();
-    // Session-row taps keep a tap-sized slop. Non-scrolling page chrome uses
-    // Obsidian's two-pixel claim, while real overflow layers wait long enough
-    // to distinguish an iOS vertical pan from incidental horizontal tremor.
-    const lockPx = obsidianDrawerLockPx(
-      target !== null && drawer.contains(target),
-      scrollable,
-    );
+    // Session-row taps and interactive buttons keep a tap-sized slop.
+    const { lockPx, preparePx } = drawerTouchThresholds(target !== null && drawer.contains(target), target, scrollable);
     gesture = {
       x: touch.clientX,
       y: touch.clientY,
@@ -461,6 +472,7 @@ export function bindMobileSpatialDrawer({
       startOpen,
       width,
       lockPx,
+      preparePx,
       dominance: obsidianDrawerDominance(scrollable),
       thresholdHaptic: false,
       samples: [{ t: now, x: touch.clientX }],
@@ -504,7 +516,7 @@ export function bindMobileSpatialDrawer({
     const towardOpen = opening ? normalizedDelta > 0 : normalizedDelta < 0;
     if (
       !gesture.prepared &&
-      obsidianDrawerShouldPrepare(normalizedDelta, deltaY, towardOpen)
+      obsidianDrawerShouldPrepare(normalizedDelta, deltaY, towardOpen, gesture.preparePx)
     ) {
       // Assemble one compositor layer before the first translate. Obsidian's
       // workspace is already that layer; doing this at lock time hitchs.

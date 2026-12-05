@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 mod fork;
+mod git_transport;
 mod storage;
 
 use fork::{copy_fork_state, resolve_fork_base};
+use git_transport::{GIT_TIMEOUT, git_command, git_output, git_remote_output};
 pub use storage::WorkspaceStorage;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const CARGO_CACHE_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 const MAX_CARGO_CACHE_TAG_BYTES: u64 = 8192;
 const MAX_CLEANUP_DIRECTORIES: usize = 100_000;
@@ -280,188 +280,21 @@ pub async fn prepare(
         .await;
     }
 
-    let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
-    let branch_existed = git_ref_exists(&repository, &session_branch_ref).await?;
-    let fork_base = resolve_fork_base(&repository, &request, branch_existed).await?;
-    let (revision, head_ref, base_ref_created) = if branch_existed {
-        (
-            git_output(
-                &repository,
-                ["rev-parse", &format!("{session_branch_ref}^{{commit}}")],
-            )
-            .await
-            .context("resolving existing session branch")?,
-            None,
-            false,
-        )
-    } else if let Some(base) = &fork_base {
-        (base.revision.clone(), None, false)
-    } else if git_output(&repository, ["remote"]).await?.is_empty() {
-        (
-            git_output(&repository, ["rev-parse", "--verify", "HEAD^{commit}"])
-                .await
-                .context("local workspace needs an initial commit before it can be isolated")?,
-            None,
-            false,
-        )
-    } else {
-        let remote_head =
-            git_remote_output(&repository, ["ls-remote", "--symref", "origin", "HEAD"])
-                .await
-                .context("resolving origin default branch")?;
-        let head_ref = parse_remote_head(&remote_head)?;
-        let remote_branch = head_ref
-            .strip_prefix("refs/heads/")
-            .context("origin HEAD is not a branch")?;
-        git_output(&repository, ["check-ref-format", "--branch", remote_branch])
-            .await
-            .context("validating origin default branch")?;
-        let refspec = format!("+{head_ref}:{base_ref}");
-        // A plain fetch also refreshes `refs/remotes/origin/*`, which Review
-        // compares against. When another fetch holds that ref (two sessions
-        // prepared at once from one checkout, or the user's own fetch), it
-        // fails with "cannot lock ref"; the competing fetch refreshes the
-        // tracking ref anyway, so retry writing only this session's base.
-        let fetched = git_remote_output(&repository, ["fetch", "origin", refspec.as_str()]).await;
-        match fetched {
-            Err(error) if format!("{error:#}").contains("cannot lock ref") => {
-                tracing::warn!(
-                    repository = %repository.display(),
-                    error = %format!("{error:#}"),
-                    "remote-tracking ref busy; fetching only the session base"
-                );
-                git_remote_output(
-                    &repository,
-                    [
-                        "fetch",
-                        "--no-write-fetch-head",
-                        "--refmap=",
-                        "origin",
-                        refspec.as_str(),
-                    ],
-                )
-                .await
-                .map(|_| ())
-            }
-            other => other.map(|_| ()),
-        }
-        .context("fetching origin default branch for isolated session")?;
-        let revision_spec = format!("{base_ref}^{{commit}}");
-        (
-            git_output(&repository, ["rev-parse", revision_spec.as_str()])
-                .await
-                .context("resolving fetched session base")?,
-            Some(head_ref),
-            true,
-        )
-    };
-
-    tokio::fs::create_dir_all(worktree_root)
-        .await
-        .with_context(|| format!("creating worktree root {}", worktree_root.display()))?;
-    if fork_base.is_some() {
-        tokio::fs::create_dir_all(fork_marker.parent().expect("marker has a parent"))
-            .await
-            .context("creating fork marker directory")?;
-        tokio::fs::write(&fork_marker, b"")
-            .await
-            .context("recording fork preparation")?;
-    }
-    if branch_existed {
-        remove_stale_destination_registration(&repository, &destination).await?;
-    }
-    let added = if branch_existed {
-        git_output(
-            &repository,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                destination.as_os_str(),
-                OsStr::new(&session_branch_ref),
-            ],
-        )
-        .await
-    } else {
-        git_output(
-            &repository,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("add"),
-                OsStr::new("-b"),
-                OsStr::new(&session_branch),
-                destination.as_os_str(),
-                OsStr::new(&revision),
-            ],
-        )
-        .await
-    };
-    if let Err(error) = added.with_context(|| {
-        format!(
-            "creating isolated session worktree {}",
-            destination.display()
-        )
-    }) {
-        // The command may have created a branch or a recoverable partial
-        // worktree before failing. Preserve both; a retry can prove and reuse
-        // them. Only the internal fetched-base ref is disposable here.
-        if base_ref_created {
-            let _ = git_command(&repository, ["update-ref", "-d", &base_ref]).await;
-        }
-        return Err(error);
-    }
-    let validated = async {
-        if let Some(base) = &fork_base {
-            copy_fork_state(base, &destination).await?;
-            tokio::fs::remove_file(&fork_marker)
-                .await
-                .context("completing fork preparation")?;
-        }
-        let checkout = destination
-            .canonicalize()
-            .with_context(|| format!("canonicalizing new worktree {}", destination.display()))?;
-        let path = checkout
-            .join(&relative_path)
-            .canonicalize()
-            .with_context(|| {
-                format!(
-                    "canonicalizing selected workspace {} in new worktree {}",
-                    relative_path.display(),
-                    checkout.display()
-                )
-            })?;
-        if !path.starts_with(&checkout) {
-            bail!(
-                "selected workspace escapes new session worktree {}",
-                checkout.display()
-            );
-        }
-        Ok::<_, anyhow::Error>(path)
-    }
-    .await;
-    let path = match validated {
-        Ok(value) => value,
-        Err(error) => {
-            cleanup_failed_creation(
-                &repository,
-                &destination,
-                &base_ref,
-                &session_branch_ref,
-                base_ref_created,
-                !branch_existed,
-            )
-            .await;
-            return Err(error);
-        }
-    };
-    Ok(PreparedWorkspace {
-        path: path.display().to_string(),
-        source_path: source.display().to_string(),
-        revision: Some(revision),
-        upstream_ref: head_ref,
-        isolated: true,
-        created: true,
-    })
+    colocated::create_worktree(
+        request,
+        worktree_root,
+        fork_marker,
+        source,
+        repository,
+        relative_path,
+        destination,
+        session_branch,
+        session_branch_ref,
+    )
+    .await
 }
+
+pub mod colocated;
 
 async fn acquire_session_lock(worktree_root: &Path, session_id: &str) -> Result<File> {
     let lock_path = worktree_root.join(".locks").join(session_id);
@@ -1586,91 +1419,6 @@ where
     }
 }
 
-async fn git_output<I, S>(repository: &Path, args: I) -> Result<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let output = git_command(repository, args).await?;
-    if !output.status.success() {
-        bail!(
-            "git failed in {}: {}",
-            repository.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-
-/// Retry delays: a throttled shared egress IP can stay refused for tens of
-/// seconds; the budget keeps `ls-remote` + `fetch` in the preparation wait.
-const GIT_REMOTE_RETRY_SECS: [u64; 4] = [2, 5, 10, 20];
-const GIT_REMOTE_RETRY_BUDGET: Duration = Duration::from_secs(60);
-
-/// A remote operation (`ls-remote`, idempotent `fetch`) retried across a brief
-/// network or SSH interruption, so one dropped connection does not crash a new
-/// session. Repository or permission failures are returned at once.
-async fn git_remote_output<const N: usize>(repository: &Path, args: [&str; N]) -> Result<String> {
-    let started = tokio::time::Instant::now();
-    let mut delays = GIT_REMOTE_RETRY_SECS.map(Duration::from_secs).into_iter();
-    loop {
-        match git_output(repository, args).await {
-            Ok(output) => return Ok(output),
-            Err(error) => {
-                let Some(delay) = delays.next().filter(|delay| {
-                    started.elapsed() + *delay <= GIT_REMOTE_RETRY_BUDGET
-                        && is_transient_git_transport_failure(&format!("{error:#}"))
-                }) else {
-                    return Err(error);
-                };
-                tracing::warn!(
-                    repository = %repository.display(),
-                    operation = args[0],
-                    retry_in_ms = delay.as_millis(),
-                    error = %format!("{error:#}"),
-                    "remote Git operation failed in transport; retrying"
-                );
-                tokio::time::sleep(delay).await;
-            }
-        }
-    }
-}
-
-fn is_transient_git_transport_failure(message: &str) -> bool {
-    const TRANSIENT: [&str; 11] = [
-        "git timed out in",
-        "Could not resolve hostname",
-        "Temporary failure in name resolution",
-        "Connection closed by",
-        "Connection reset by",
-        "Connection timed out",
-        "Operation timed out",
-        "kex_exchange_identification",
-        "Network is unreachable",
-        "the remote end hung up unexpectedly",
-        "early EOF",
-    ];
-    TRANSIENT.iter().any(|needle| message.contains(needle))
-}
-
-async fn git_command<I, S>(repository: &Path, args: I) -> Result<std::process::Output>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(repository)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .kill_on_drop(true);
-    tokio::time::timeout(GIT_TIMEOUT, command.output())
-        .await
-        .with_context(|| format!("git timed out in {}", repository.display()))?
-        .with_context(|| format!("starting git in {}", repository.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1678,36 +1426,6 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
-
-    #[test]
-    fn only_transport_failures_are_retried() {
-        for transient in [
-            "resolving origin default branch: git timed out in /work: deadline has elapsed",
-            "git failed in /work: ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
-            "git failed in /work: Connection closed by 140.82.112.3 port 22\nfatal: Could not read from remote repository.",
-            "git failed in /work: fatal: the remote end hung up unexpectedly",
-        ] {
-            assert!(is_transient_git_transport_failure(transient), "{transient}");
-        }
-        for permanent in [
-            "git failed in /work: fatal: 'origin' does not appear to be a git repository",
-            "git failed in /work: git@github.com: Permission denied (publickey).",
-            "git failed in /work: fatal: couldn't find remote ref refs/heads/main",
-        ] {
-            assert!(
-                !is_transient_git_transport_failure(permanent),
-                "{permanent}"
-            );
-        }
-    }
-
-    #[test]
-    fn remote_retries_fit_the_preparation_deadline() {
-        let backoff = Duration::from_secs(GIT_REMOTE_RETRY_SECS.iter().sum());
-        assert!(backoff <= GIT_REMOTE_RETRY_BUDGET);
-        // Both remote steps leave room in the Controller's 360 s wait.
-        assert!(2 * (GIT_REMOTE_RETRY_BUDGET + GIT_TIMEOUT) <= Duration::from_secs(240));
-    }
 
     struct TestDir(PathBuf);
 

@@ -23,6 +23,9 @@ const MAX_PENDING: usize = 1_024;
 /// cadence keeps the post-expiry `live_worker` skip window bounded without
 /// hibernating warm sessions prematurely.
 const HIBERNATE_PASS: std::time::Duration = std::time::Duration::from_mins(1);
+/// After its watched work settles, a delegated executor has a shorter,
+/// context-independent worker retention window. Its native thread remains.
+const DELEGATED_IDLE_HIBERNATE: std::time::Duration = std::time::Duration::from_mins(30);
 
 fn override_key(id: &str) -> String {
     format!(
@@ -117,6 +120,7 @@ fn ordinary(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
     !meta.system
         && !meta.closing
         && meta.agent_session_id.is_some()
+        && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
         && meta.background_tasks == 0
         && !state.hub.is_managed_child(&meta.id)
         && state.hub.session_fork(&meta.id).is_none()
@@ -283,6 +287,33 @@ async fn verify_keepalive_handoff(state: &AppState, session_id: &str) -> Keepali
     }
 }
 
+async fn hibernation_thresholds(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> Option<(std::time::Duration, Option<u64>)> {
+    if state.hub.is_delegated_executor(&meta.id) {
+        return (!state.peer_watches.has_open_watch_for_target(&meta.id))
+            .then_some((DELEGATED_IDLE_HIBERNATE, None));
+    }
+    let policy = policy(state, meta).await?;
+    let idle_minutes = policy.idle_minutes.filter(|_| policy.enabled)?;
+    Some((
+        std::time::Duration::from_mins(idle_minutes),
+        Some(policy.min_context_tokens),
+    ))
+}
+
+fn hibernation_due(
+    info: &crate::core::SessionInfo,
+    idle: std::time::Duration,
+    (min_idle, min_context_tokens): (std::time::Duration, Option<u64>),
+) -> bool {
+    idle >= min_idle
+        && info.queue_count == 0
+        && min_context_tokens
+            .is_none_or(|min| !info.meta.context_usage_stale() && info.meta.context_used >= min)
+}
+
 async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::SessionMeta) {
     // Queued work (paused or held for editing) must stay runnable by
     // its auto-drain, which never revives a dormant session.
@@ -305,26 +336,16 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     if idle < std::time::Duration::from_mins(1) {
         return;
     }
-    let Some(initial_policy) = policy(state, &meta).await else {
+    let Some(initial_thresholds) = hibernation_thresholds(state, &meta).await else {
         return;
     };
-    if initial_policy
-        .idle_minutes
-        .filter(|_| initial_policy.enabled)
-        .is_none()
-    {
-        return;
-    }
     let Some(pre_info) = state.hub.session_info(&meta.id) else {
         return;
     };
     let Some(pre_idle) = state.hub.session_idle_for(&meta.id) else {
         return;
     };
-    if pre_info.meta.context_usage_stale()
-        || !initial_policy.due(pre_idle, pre_info.meta.context_used)
-        || pre_info.queue_count > 0
-    {
+    if !hibernation_due(&pre_info, pre_idle, initial_thresholds) {
         return;
     }
     let (keepalive_proof, keepalive_handoff) = match verify_keepalive_handoff(state, &meta.id).await
@@ -340,20 +361,13 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     let Some(fresh_info) = state.hub.session_info(&meta.id) else {
         return;
     };
-    let Some(fresh_policy) = policy(state, &fresh_info.meta).await else {
+    let Some(thresholds) = hibernation_thresholds(state, &fresh_info.meta).await else {
         return;
     };
-    let Some(idle_minutes) = fresh_policy.idle_minutes.filter(|_| fresh_policy.enabled) else {
-        return;
-    };
-    let min_idle = std::time::Duration::from_mins(idle_minutes);
     let Some(fresh_idle) = state.hub.session_idle_for(&meta.id) else {
         return;
     };
-    if fresh_info.meta.context_usage_stale()
-        || !fresh_policy.due(fresh_idle, fresh_info.meta.context_used)
-        || fresh_info.queue_count > 0
-    {
+    if !hibernation_due(&fresh_info, fresh_idle, thresholds) {
         return;
     }
     // Serialize keepalive-handoff connection validation and command enqueue
@@ -364,18 +378,32 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     } else {
         None
     };
-    let result = state.supervisor.hibernate_idle_session(
-        &meta.id,
-        min_idle,
-        fresh_policy.min_context_tokens,
-        policy_epoch,
-        keepalive_proof.as_ref(),
-        |connection| {
-            state
-                .machine_control
-                .connection_supports_hibernation_epoch(connection)
-        },
-    );
+    let (min_idle, min_context_tokens) = thresholds;
+    let admit = || {
+        state.supervisor.hibernate_idle_session(
+            &meta.id,
+            min_idle,
+            min_context_tokens,
+            policy_epoch,
+            keepalive_proof.as_ref(),
+            |connection| {
+                state
+                    .machine_control
+                    .connection_supports_hibernation_epoch(connection)
+            },
+        )
+    };
+    let result = if min_context_tokens.is_none() {
+        let Some(result) = state
+            .peer_watches
+            .without_open_watch_for_target(&meta.id, admit)
+        else {
+            return;
+        };
+        result
+    } else {
+        admit()
+    };
     tracing::info!(
         target: "cowboy::evidence",
         event_name = "cowboy.context_rollover.hibernate",
@@ -385,7 +413,7 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
         keepalive_handoff,
         idle_ms = u64::try_from(fresh_idle.as_millis()).unwrap_or(u64::MAX),
         context_used = fresh_info.meta.context_used,
-        "hibernating a worker whose prompt cache expired"
+        "hibernating an idle worker"
     );
 }
 
@@ -978,6 +1006,86 @@ mod tests {
     };
     use crate::prompt_origin::DeliveryOrigin;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn rollover_hibernates_idle_delegates_at_thirty_minutes_only_without_a_watch() {
+        use super::super::super::peer_notices::tests as fixtures;
+        use super::{DELEGATED_IDLE_HIBERNATE, evaluate_hibernate_candidate, override_key};
+        use crate::agent_model::{SessionUsage, Status};
+
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        fixture.add("planner", "codex", false).await;
+        let store = state.store.as_ref().unwrap();
+        for provider in ["codex", "claude-code"] {
+            let id = format!("{provider}-executor");
+            fixture.add(&id, provider, false).await;
+            let restore = |mut loaded: crate::store::LoadedSession, idle: Duration| {
+                loaded.meta.status = Status::Running;
+                loaded.meta.agent_session_id = Some("native-session".into());
+                loaded.meta.context_used = 10_000;
+                loaded.meta.usage = Some(SessionUsage {
+                    used: 10_000,
+                    size: 100_000,
+                    raw: serde_json::Value::Null,
+                    observed_at_ms: 1,
+                    compacted_at_ms: Some(2),
+                });
+                loaded.last_event_at_ms =
+                    Some(chrono::Utc::now().timestamp_millis() - idle.as_millis() as i64);
+                fixtures::restore_loaded(&state.hub, loaded);
+                state.hub.set_status(&id, Status::Running, None);
+                // A live worker that reported no background work.
+                state.hub.observe_worker_background_level(&id, 0, None);
+            };
+            let load = || async {
+                store
+                    .load_all()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.meta.id == id)
+                    .unwrap()
+            };
+            restore(
+                load().await,
+                DELEGATED_IDLE_HIBERNATE - Duration::from_mins(1),
+            );
+            let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+                state.hub.clone(),
+                vec![fixtures::worker(&id, "running")],
+            );
+            state.runtime_router.install("hawk".into(), runtime.clone());
+            let evaluate =
+                || evaluate_hibernate_candidate(state, state.hub.session_info(&id).unwrap().meta);
+            state.hub.set_setting(
+                format!("{}{id}", crate::core::settings_keys::DELEGATION_TASK_PREFIX),
+                serde_json::json!({"task_id":"delegate"}),
+            );
+            // Delegate retention is independent of the rollover setting.
+            state
+                .hub
+                .set_setting(override_key(&id), serde_json::json!(false));
+            evaluate().await;
+            assert!(
+                !runtime.hibernation_pending(&id),
+                "{provider}: before 30 minutes"
+            );
+            restore(
+                load().await,
+                DELEGATED_IDLE_HIBERNATE + Duration::from_mins(1),
+            );
+            let watch = fixtures::open_watch(state, &id);
+            evaluate().await;
+            assert!(!runtime.hibernation_pending(&id), "{provider}: watched");
+            drop(watch);
+            evaluate().await;
+            assert!(
+                runtime.hibernation_pending(&id),
+                "{provider}: idle, unwatched and small"
+            );
+        }
+    }
 
     #[test]
     fn a_verified_zero_is_small_in_shadow_and_missing_stays_unknown() {

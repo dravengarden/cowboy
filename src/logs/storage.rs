@@ -203,6 +203,11 @@ fn query_step<T>(result: rusqlite::Result<T>, coverage: &mut Coverage) -> Result
 
 impl SqliteStore {
     pub fn open(directory: PathBuf, create: bool) -> Result<Self> {
+        Self::open_with_policy(directory, create, Policy::default())
+    }
+
+    /// Supply an initial policy for a new store. Existing owners keep their policy.
+    pub fn open_with_policy(directory: PathBuf, create: bool, policy: Policy) -> Result<Self> {
         ensure!(
             directory.is_absolute() && directory.file_name().is_some(),
             "log directory must be an absolute child directory"
@@ -225,10 +230,11 @@ impl SqliteStore {
                 Err(error) => return Err(error),
             };
             if !store.directory.join("store.json").try_exists()? {
+                policy.validate()?;
                 store.save(&State {
                     schema: 1,
                     id: uuid::Uuid::new_v4().simple().to_string(),
-                    policy: Policy::default(),
+                    policy,
                     expired_records: 0,
                     capacity_evicted_segments: 0,
                     maintained_ms: 0,

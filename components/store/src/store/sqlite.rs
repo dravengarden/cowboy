@@ -2247,6 +2247,11 @@ impl SqliteStorage {
                WHERE session_id LIKE 'sess-%' \
                  AND substr(session_id, 6) <> '' \
                  AND substr(session_id, 6) NOT GLOB '*[^0-9]*' \
+               UNION ALL \
+               SELECT CAST(substr(session_id, 6) AS INTEGER) AS n FROM session_cache_events \
+               WHERE session_id LIKE 'sess-%' \
+                 AND substr(session_id, 6) <> '' \
+                 AND substr(session_id, 6) NOT GLOB '*[^0-9]*' \
              )",
         )
         .fetch_one(&self.pool)
@@ -2608,6 +2613,15 @@ impl SqliteStorage {
 
     pub(super) async fn insert_session(&self, meta: &SessionMeta) -> Result<()> {
         self.insert_session_idempotent(meta).await
+    }
+
+    pub(super) async fn insert_session_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
+        self.insert_session_idempotent_with_enrollment(meta, enrollment)
+            .await
     }
 }
 
@@ -4868,32 +4882,6 @@ impl SqliteStorage {
         Ok(result.rows_affected() == 1)
     }
 
-    pub(super) async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        // A named session's write applies only while the row keeps the login
-        // generation the Hub admitted it with, so a committed transition is
-        // never overwritten. Other fields of the input are never persisted.
-        let result = sqlx::query(
-            "UPDATE sessions SET provider_version = ?1, provider_generation_digest = ?2, provider_behavior = ?3, status = ?6, updated_at_ms = ?4 WHERE id = ?5 \
-             AND (?8 OR provider_auth_generation IS ?7)",
-        )
-        .bind(&meta.provider_version)
-        .bind(&meta.provider_generation_digest)
-        .bind(meta.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-        .bind(now_ms())
-        .bind(&meta.id)
-        .bind(status_to_str(meta.status))
-        .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
-        .bind(meta.provider_account_id.is_default())
-        .execute(&self.pool)
-        .await?;
-        anyhow::ensure!(
-            result.rows_affected() == 1 || meta.provider_account_id.is_default(),
-            "session {} login changed; Provider release not persisted",
-            meta.id
-        );
-        Ok(())
-    }
-
     pub(super) async fn update_status(&self, session_id: &str, status: Status) -> Result<()> {
         sqlx::query("UPDATE sessions SET status = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(status_to_str(status))
@@ -5788,7 +5776,7 @@ impl SqliteStorage {
                 .cmp(&left.occurred_at_ms)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        summaries.truncate(usize::try_from(filter.limit.clamp(1, 200)).unwrap_or(200));
+        summaries.truncate(usize::try_from(filter.limit.clamp(1, 100)).unwrap_or(100) + 1);
         Ok(summaries)
     }
 

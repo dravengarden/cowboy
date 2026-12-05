@@ -15,9 +15,16 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 mod account_routes;
+mod apply;
 mod browser_routes;
+mod config_routes;
 mod context_routes;
+mod experiments_control;
 mod spawn;
+pub(super) use apply::apply;
+#[cfg(test)]
+use apply::{operation_digest, submission_reply};
+mod delegate;
 mod substate_routes;
 
 static EFFECTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
@@ -381,6 +388,13 @@ fn tools_widening(
     match name {
         // Clearing shared defaults can restore what this session's policy denies.
         "tools.defaults_set" => Err(DENIED),
+        "configuration.service_set"
+            if input["changes"].as_object().is_some_and(|changes| {
+                changes.keys().any(|key| key.starts_with("capabilities."))
+            }) =>
+        {
+            Err(DENIED)
+        }
         "tools.session_set" => {
             let target = input["session_id"].as_str().ok_or("invalid_argument")?;
             let target = hub.session_info(target).ok_or("not_found")?.meta;
@@ -436,9 +450,57 @@ fn write_gate(
     parent: &SessionMeta,
     name: &str,
     input: &Value,
+    is_delegation: bool,
 ) -> Result<(), &'static str> {
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
+    experiments_control::check_ai_write_policy(state, parent, name, input)?;
+    // Capability overrides also need the live Service selectors; the
+    // existing SessionTools policy only depends on the Hub settings.
+    if name == "tools.capabilities_set" {
+        let target = input["session_id"].as_str().ok_or("invalid_argument")?;
+        let target = state.hub.session_info(target).ok_or("not_found")?.meta;
+        let update =
+            serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
+        return web::capability_exposure::ensure_narrowing(state, &target, update);
+    }
+    // Only the internal delegation path initializes the child with the
+    // planner's effective Tools instead of the destination Provider defaults.
+    if is_delegation && name == "sessions.create" {
+        return Ok(());
+    }
     tools_widening(&state.hub, parent, name, input)
+}
+
+fn tools_route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
+    Some(match name {
+        "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
+        "tools.session" => (
+            "GET",
+            "/api/sessions/{session_id}/tools",
+            get(web::agent_tools::session),
+        ),
+        "tools.defaults_set" => (
+            "PUT",
+            "/api/agent-tools/{provider}",
+            put(web::agent_tools::configure_agent),
+        ),
+        "tools.session_set" => (
+            "PUT",
+            "/api/sessions/{session_id}/tools",
+            put(web::agent_tools::configure_session),
+        ),
+        "tools.capabilities" => (
+            "GET",
+            "/api/sessions/{session_id}/capabilities",
+            get(web::capability_exposure::session),
+        ),
+        "tools.capabilities_set" => (
+            "PUT",
+            "/api/sessions/{session_id}/capabilities",
+            put(web::capability_exposure::configure_session),
+        ),
+        _ => return None,
+    })
 }
 
 fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
@@ -590,23 +652,11 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/folders/{folder}/defaults",
             patch(web::folder_defaults::update),
         ),
-        "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
-        "tools.session" => (
-            "GET",
-            "/api/sessions/{session_id}/tools",
-            get(web::agent_tools::session),
+        "sessions.create" | "sessions.delegate" => (
+            "POST",
+            "/api/sessions",
+            post(web::api_new_session_with_inheritance),
         ),
-        "tools.defaults_set" => (
-            "PUT",
-            "/api/agent-tools/{provider}",
-            put(web::agent_tools::configure_agent),
-        ),
-        "tools.session_set" => (
-            "PUT",
-            "/api/sessions/{session_id}/tools",
-            put(web::agent_tools::configure_session),
-        ),
-        "sessions.create" => ("POST", "/api/sessions", post(web::api_new_session)),
         "sessions.reload_plan" => (
             "GET",
             "/api/sessions/{session_id}/reload",
@@ -676,7 +726,7 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::draft_documents::history_snapshot),
         ),
         _ => {
-            return context_routes::context_route(name);
+            return tools_route(name).or_else(|| context_routes::context_route(name));
         }
     })
 }
@@ -736,7 +786,7 @@ async fn run_command(
     if (name == "sessions.configure" || name == "queue.submit")
         && input["session_id"]
             .as_str()
-            .is_some_and(|id| state.hub.is_managed_child(id) || state.hub.is_subagent_child(id))
+            .is_some_and(|id| state.hub.is_managed_child(id) || state.hub.is_orchestrated_child(id))
     {
         return Ok(json!({"status":"rejected","error":"subagent_or_managed_child_protected"}));
     }
@@ -875,7 +925,7 @@ async fn dispatch(
     parent: &SessionMeta,
     name: &str,
     mut input: Value,
-    operation: Option<&str>,
+    (operation, wait, delegation): (Option<&str>, &mut web::peer_notices::Wait, Option<Value>),
     auth: &web::AuthenticatedProductRequest,
 ) -> Result<Value, String> {
     let spec = catalog::find(name).ok_or("unknown_operation")?;
@@ -885,7 +935,7 @@ async fn dispatch(
     }
     scoped_targets(&state.hub, parent, name, &input)?;
     if spec.write {
-        write_gate(state, parent, name, &input)?;
+        write_gate(state, parent, name, &input, delegation.is_some())?;
     }
     if input.get("to_session").is_some() {
         target(
@@ -935,53 +985,10 @@ async fn dispatch(
         return Ok(serde_json::to_value(frame).map_err(|_| "unavailable")?["value"].clone());
     }
     if name.starts_with("configuration.") {
-        if name == "configuration.service" {
-            only_keys(&input, &[])?;
-            return crate::config::editable(
-                crate::config::Scope::Service,
-                &state.service_config_path,
-            )
-            .map_err(|_| "configuration_unavailable".into());
-        }
-        if auth.principal.role != crate::admin::AdminRole::Owner {
-            return Err("permission_denied".into());
-        }
-        only_keys(&input, &["expected_revision", "changes"])?;
-        let expected = arg_str(&input, "expected_revision")?.to_owned();
-        let path = state.service_config_path.clone();
-        let changes = input["changes"].clone();
-        let (effect_state, effect_parent, effect_auth) =
-            (Arc::clone(state), parent.clone(), auth.clone());
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            crate::config::patch_checked(
-                crate::config::Scope::Service,
-                &path,
-                &expected,
-                &changes,
-                || {
-                    runtime
-                        .block_on(current_identity(
-                            &effect_state,
-                            &effect_parent,
-                            &effect_auth,
-                        ))
-                        .map_err(anyhow::Error::msg)
-                },
-            )
-        })
-        .await
-        .map_err(|_| "unavailable")?
-        .map_err(|error| match error.to_string().as_str() {
-            "revision_conflict" => "revision_conflict",
-            "permission_denied" => "permission_denied",
-            _ => "invalid_configuration",
-        })?;
-        // The existing watcher is the sole live activation owner. Reloading the
-        // returned report here could race a later writer and install stale values.
-        return Ok(
-            json!({"status":"committed","activation":"Service watcher reloads live fields; restart fields await restart. Read configuration.read('service') to observe activation."}),
-        );
+        return config_routes::dispatch_configuration(state, parent, name, &input, auth).await;
+    }
+    if name.starts_with("experiments.") {
+        return experiments_control::dispatch(state, parent, name, input, operation, auth).await;
     }
     if matches!(
         name,
@@ -1198,9 +1205,7 @@ async fn dispatch(
         let op = operation.ok_or("read_only")?;
         let receipt = run_command(state, auth, name, &input, op).await?;
         let call = (parent.id.as_str(), name, &input);
-        return Ok(web::peer_notices::after_command(
-            state, notify, call, op, receipt,
-        ));
+        return Ok(web::peer_notices::after_command(state, notify, call, op, receipt, wait).await);
     }
     let spawn = spawn::Spawn::prepare_for(name, &mut input)?;
     if name == "projects.placements" {
@@ -1219,27 +1224,53 @@ async fn dispatch(
         &method.parse().map_err(|_| "unavailable")?,
         path.split('?').next().unwrap_or(&path),
     )?;
-    let body = input.get("body").cloned().unwrap_or(json!({}));
-    let request = Request::builder()
+    let request = product_request(
+        method,
+        &path,
+        name,
+        &input,
+        auth,
+        delegation.is_some().then_some(parent),
+    )?;
+    let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
+    let mut result = response_value(response, spec.write).await?;
+    if let Some(spawn) = spawn {
+        let actor = web::folder_actor(state, &auth.principal);
+        spawn
+            .finish(state, &parent.id, &actor, &mut result, delegation)
+            .await;
+        return Ok(web::peer_notices::after_create(state, notify, &parent.id, result, wait).await);
+    }
+    Ok(result)
+}
+
+fn product_request(
+    method: &str,
+    path: &str,
+    name: &str,
+    input: &Value,
+    auth: &web::AuthenticatedProductRequest,
+    delegation_source: Option<&SessionMeta>,
+) -> Result<Request<Body>, &'static str> {
+    let mut scoped = auth.clone();
+    if name.starts_with("folders.") {
+        scoped.principal.role = AdminRole::Operator;
+    }
+    let mut request = Request::builder()
         .method(method)
         .uri(path)
         .header("content-type", "application/json")
-        .extension({
-            let mut scoped = auth.clone();
-            if name.starts_with("folders.") {
-                scoped.principal.role = AdminRole::Operator;
-            }
-            scoped
-        })
-        .body(Body::from(body.to_string()))
-        .map_err(|_| "invalid_argument")?;
-    let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
-    let result = response_value(response, spec.write).await?;
-    if let Some(spawn) = spawn {
-        let actor = web::folder_actor(state, &auth.principal);
-        spawn.finish(state, &parent.id, &actor, &result).await;
+        .extension(scoped);
+    if let Some(parent) = delegation_source {
+        request = request.extension(web::SessionCreationInheritance {
+            source_session_id: parent.id.clone(),
+            delegated: true,
+        });
     }
-    Ok(result)
+    let body = input.get("body").cloned().unwrap_or(json!({}));
+    request
+        .body(Body::from(body.to_string()))
+        .map_err(|_| "invalid_argument")
 }
 
 async fn response_value(response: axum::response::Response, write: bool) -> Result<Value, String> {
@@ -1339,7 +1370,7 @@ pub(super) async fn read(
                 parent,
                 name,
                 args.get("input").cloned().unwrap_or(json!({})),
-                None,
+                (None, &mut Default::default(), None),
                 &auth,
             )
             .await?;
@@ -1353,105 +1384,6 @@ pub(super) async fn read(
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Apply {
-    name: String,
-    input: Value,
-}
-
-pub(super) async fn apply(
-    state: &Arc<AppState>,
-    parent: &SessionMeta,
-    args: Value,
-    operation: &str,
-) -> Result<Value, &'static str> {
-    if !control_supported(state, parent) {
-        return Err("unsupported_capability");
-    }
-    let input: Apply = serde_json::from_value(args.clone()).map_err(|_| "invalid_argument")?;
-    if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
-        return Err("read_only");
-    }
-    let auth = identity(state, parent, true).await?;
-    scoped_targets(&state.hub, parent, &input.name, &input.input)?;
-    write_gate(state, parent, &input.name, &input.input)?;
-    if input.name == "sessions.create" {
-        spawn::Spawn::check(&input.input)?;
-    }
-    let store = state.store.as_ref().ok_or("unavailable")?.clone();
-    let slot = Arc::clone(&EFFECTS)
-        .try_acquire_owned()
-        .map_err(|_| "capacity")?;
-    let owner = auth.principal.user_id.clone();
-    let domain_operation = format!(
-        "agent-{}",
-        crate::admin::hex_sha256(
-            &serde_json::to_vec(&(&state.service_id, &owner, &parent.id, operation))
-                .expect("strings serialize")
-        )
-    );
-    let hash = crate::managed_calls::canonical_digest(&args);
-    match store
-        .admit_agent_operation(&owner, &parent.id, operation, &hash)
-        .await
-        .map_err(|_| "unavailable")?
-    {
-        Admission::Existing(result) => {
-            current_identity(state, parent, &auth).await?;
-            let receipt = web::peer_notices::replayed(result, &domain_operation);
-            return Ok(receipt_view(receipt));
-        }
-        Admission::Conflict => return Err("operation_conflict"),
-        Admission::New => {}
-    }
-    let state = Arc::clone(state);
-    let parent = parent.clone();
-    let operation = operation.to_owned();
-    let pending =
-        json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation});
-    // A caller disconnect must not cancel an admitted effect or its receipt.
-    let task = tokio::spawn(async move {
-        let _slot = slot;
-        let grant = spawn::turn_grant(&state, &parent.id, &input.name, &input.input).await;
-        let mut result = match dispatch(
-            &state,
-            &parent,
-            &input.name,
-            input.input,
-            Some(&domain_operation),
-            &auth,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(code) => json!({"status":"unknown","error":code}),
-        };
-        spawn::commit_turn_grant(&state, grant, &result).await;
-        result["domain_operation"] = json!(domain_operation);
-        store
-            .finish_agent_operation(&owner, &parent.id, &operation, &result)
-            .await
-            .map_err(|_| "outcome_unknown")?;
-        current_identity(&state, &parent, &auth).await?;
-        Ok(receipt_view(result))
-    });
-    submission_reply(task, pending, Duration::from_millis(500)).await
-}
-
-async fn submission_reply(
-    task: tokio::task::JoinHandle<Result<Value, &'static str>>,
-    pending: Value,
-    wait: Duration,
-) -> Result<Value, &'static str> {
-    // Return before the gateway's transport deadline. Dropping a JoinHandle
-    // detaches it; the admitted writer and durable result keep their owner.
-    match tokio::time::timeout(wait, task).await {
-        Ok(result) => result.map_err(|_| "outcome_unknown")?,
-        Err(_) => Ok(pending),
-    }
-}
-
 pub(super) async fn receipt(
     state: &AppState,
     parent: &SessionMeta,
@@ -1461,7 +1393,9 @@ pub(super) async fn receipt(
 }
 
 fn receipt_view(value: Value) -> Value {
-    if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024) {
+    if value["notify"] == "delivered_inline"
+        || serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024)
+    {
         return value;
     }
     json!({"status":value["status"],"http_status":value["http_status"],"domain_operation":value["domain_operation"],"partial":true,
@@ -1485,7 +1419,10 @@ async fn receipt_full(
     Ok(match result {
         None => json!({"status":"unknown"}),
         Some(None) => json!({"status":"pending","outcome":"unknown"}),
-        Some(Some(value)) => value,
+        Some(Some(value)) => {
+            web::peer_notices::replayed(state.store.as_ref(), &parent.id, Some(value), operation)
+                .await?
+        }
     })
 }
 
@@ -1496,6 +1433,237 @@ mod contract_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn capability_exposure_owner_writes_use_cas_and_agents_can_only_narrow_any_target() {
+        use crate::prompt_origin::RequestCaller;
+        use axum::http::StatusCode;
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("caller", "codex", false).await;
+        let target = fixture.add("unrelated", "codex", false).await;
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+        );
+        let owner = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        }
+        .observe_permissions(&state.hub)
+        .unwrap();
+        let mut agent = owner.clone();
+        agent.caller = RequestCaller::agent(&parent.id);
+        let send = |auth: web::AuthenticatedProductRequest, name: &str, id: &str, body: Value| {
+            let (method, pattern, router) = route(name).unwrap();
+            let app = Router::new()
+                .route(pattern, router)
+                .with_state(state.clone());
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api/sessions/{id}/capabilities"))
+                .header("content-type", "application/json")
+                .extension(auth)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                (status, body)
+            }
+        };
+        let read = "tools.capabilities";
+        let write = "tools.capabilities_set";
+        assert!(catalog::find(read).is_some_and(|op| !op.write));
+        assert!(catalog::find(write).is_some_and(|op| op.write));
+        let (status, initial) = send(owner.clone(), read, &target.id, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(initial["run_mode"], "native");
+        assert_eq!(initial["revision"], 0);
+        assert!(initial["override"].is_null());
+        assert_eq!(initial["effective"]["commands"], false);
+        assert_eq!(initial["defaults"]["post_edit"], "shadow");
+
+        // Both own and unrelated targets reject a wider policy through
+        // the normal Agent API write gate.
+        for id in [&parent.id, &target.id] {
+            let input = json!({"session_id":id,"body":{"revision":0,"values":{"commands":true}}});
+            assert_eq!(
+                write_gate(state, &parent, write, &input, false),
+                Err("tools_widening_denied")
+            );
+        }
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                "configuration.service_set",
+                &json!({
+                    "changes":{"capabilities.commands":["*:*"]},
+                }),
+                false,
+            ),
+            Err("tools_widening_denied")
+        );
+        let wide = json!({"revision":0,"values":{"commands":true,"post_edit":"inject","code_reads":false}});
+        let (status, denied) = send(agent.clone(), write, &target.id, wide.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "tools_widening_denied");
+
+        // The owner's HTTP route is allowed to widen, and the complete
+        // document becomes durable before the response is returned.
+        let (status, updated) = send(owner.clone(), write, &target.id, wide).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["revision"], 1);
+        assert_eq!(updated["effective"]["commands"], true);
+        assert_eq!(updated["effective"]["post_edit"], "inject");
+        assert_eq!(updated["effective"]["code_reads"], false);
+        let key = format!(
+            "{}{}",
+            crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX,
+            target.id
+        );
+        let store = state.store.as_ref().unwrap();
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(updated["override"].clone())
+        );
+
+        let null_widens = json!({"revision":1,"values":{"code_reads":null}});
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                write,
+                &json!({"session_id":target.id,"body":null_widens}),
+                false,
+            ),
+            Err("tools_widening_denied")
+        );
+        let narrow = json!({"revision":1,"values":{"commands":null,"post_edit":"off"}});
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                write,
+                &json!({"session_id":target.id,"body":narrow}),
+                false,
+            ),
+            Ok(())
+        );
+        let (status, narrowed) = send(agent.clone(), write, &target.id, narrow).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(narrowed["revision"], 2);
+        assert_eq!(
+            narrowed["override"],
+            json!({"schema":1,"revision":2,"post_edit":"off","code_reads":false})
+        );
+        assert_eq!(narrowed["effective"]["commands"], false);
+        let (status, denied) = send(
+            agent,
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"post_edit":null}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "tools_widening_denied");
+
+        let a = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"commands":true}}),
+        );
+        let b = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"swarm":true}}),
+        );
+        let (a, b) = tokio::join!(a, b);
+        let (committed, conflict) = if a.0 == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(committed.0, StatusCode::OK);
+        assert_eq!(committed.1["revision"], 3);
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1["error"]["code"], "revision_conflict");
+        assert_eq!(conflict.1["current"], committed.1["override"]);
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(committed.1["override"].clone())
+        );
+
+        // Even if the projected revision is stale, the store CAS must not
+        // overwrite a committed document.
+        let durable = json!({"schema":1,"revision":4,"commands":true});
+        store.put_setting(&key, &durable).await.unwrap();
+        let (status, conflict) = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":3,"values":{"commands":false}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(conflict["current"], durable);
+        assert_eq!(
+            send(owner.clone(), read, &target.id, Value::Null).await.1["revision"],
+            4
+        );
+
+        let mut outsider = owner.clone();
+        outsider.principal.user_id = "outsider".into();
+        outsider.principal.username = "outsider".into();
+        let outsider = outsider.observe_permissions(&state.hub).unwrap();
+        assert_eq!(
+            send(outsider.clone(), read, &target.id, Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                outsider,
+                write,
+                &target.id,
+                json!({"revision":4,"values":{}})
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"viewer"}),
+        );
+        assert_eq!(
+            send(
+                owner,
+                write,
+                &target.id,
+                json!({"revision":4,"values":{"swarm":true}})
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
 
     #[tokio::test]
     async fn an_unknown_reset_outcome_is_never_a_rejected_receipt() {
@@ -1533,7 +1701,8 @@ mod tests {
                             | "plugins.uninstall_plan"
                             | "plugins.uninstall"
                     )
-                    || op.name.starts_with("configuration."),
+                    || op.name.starts_with("configuration.")
+                    || op.name.starts_with("experiments."),
                 "{}",
                 op.name
             );

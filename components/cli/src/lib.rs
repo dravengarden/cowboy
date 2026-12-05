@@ -28,13 +28,13 @@ pub use cowboy::{
 };
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy::{
-    component_proof, composition, config, durable_state, execution_environment, execution_protocol,
-    first_party_sources, generation_retention, legacy_provider_release, logs, machine_auth,
-    machine_lanes, machine_protocol, machine_transport, managed_calls, operation_budget, otlp,
-    owned_json, plugin_host, plugin_host_bundle, plugin_process, plugin_runtime_args,
-    provider_account, provider_behavior, provider_catalog, runtime_trace, runtime_wire,
-    service_identity, session_deletion_admission, telemetry_plugin, workspace_extensions,
-    workspace_roots,
+    automations, component_proof, composition, config, durable_state, execution_environment,
+    execution_protocol, first_party_sources, generation_retention, legacy_provider_release, logs,
+    machine_auth, machine_lanes, machine_protocol, machine_transport, managed_calls,
+    operation_budget, otlp, owned_json, plugin_host, plugin_host_bundle, plugin_process,
+    plugin_runtime_args, provider_account, provider_behavior, provider_catalog, runtime_trace,
+    runtime_wire, service_identity, session_deletion_admission, telemetry_plugin,
+    workspace_extensions, workspace_roots,
 };
 
 #[cfg(feature = "full")]

@@ -45,6 +45,16 @@ export function sessionProviderAuthShortcut(
     candidate.id === notice.sessionId
   );
   if (!session) return null;
+  // Named-account sessions authenticate via their subscription account, not
+  // the default Service vault (`catalog.authentications`), so offering the
+  // default Provider "Sign in" shortcut is never valid for them.
+  if (
+    session.provider_account_id !== undefined &&
+    session.provider_account_id !== "" &&
+    session.provider_account_id !== "default"
+  ) {
+    return null;
+  }
   const entry = providerEntryForIdentity(
     catalog.providers,
     session.provider,

@@ -10,7 +10,7 @@ import {
   injectedMcpServerNames,
   memoryConfiguration,
   memoryNative,
-  nativeMcpServerNames,
+  nativeMcpServers,
   sessionExtensions,
 } from "./memory.mjs";
 import {
@@ -39,7 +39,7 @@ export function splitConfigurationArguments(args) {
 // Tools policy and model choice.
 export const AGENT_CALLS_PROMPT = [
   "`cowboy review` gets a read-only second opinion on this worktree's change from another agent and prints only its findings (optional focus text on stdin; `--help`).",
-  "Skip it by default and decide for yourself: use it at most once per task, before reporting, only when a missed bug would be costly and your own checks cannot rule it out (security, permissions, concurrency, persistence or migrations, data deletion, money, large cross-cutting refactors).",
+  "Skip it by default and decide for yourself: use it at most once per task, before reporting, only when a missed bug would be costly and your own checks cannot rule it out (durability, access settings, concurrency, persistence or migrations, deletion paths, billing limits, large cross-cutting refactors).",
   "Never for small, mechanical, docs, test-only or exploratory edits.",
   "Fix real findings and mention them briefly; after a `skipped:` line, or if the command is missing, say nothing.",
   "If the user asks for a review, run `cowboy review --ask`.",
@@ -113,13 +113,28 @@ export function applyDefaultAuthRequest(environment = process.env) {
 }
 
 // The patched adapter also awaits these natively configured servers when a
-// session open asks for its bounded MCP startup wait. Only ordinary launches
-// whose bridge injects Cowboy MCP or Matrix declare any.
+// session open asks for its bounded MCP startup wait. Ordinary launches
+// include enabled native servers as well as injected servers.
 export const AWAIT_MCP_SERVERS_ENV = "COWBOY_CODEX_AWAIT_MCP_SERVERS";
 
 export function applyAwaitedMcpServers(names, environment = process.env) {
   if (names.length === 0) delete environment[AWAIT_MCP_SERVERS_ENV];
   else environment[AWAIT_MCP_SERVERS_ENV] = JSON.stringify(names);
+}
+
+export function awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp) {
+  const valid = (name) => /^[A-Za-z0-9_-]+$/.test(name);
+  const disabled = (name) =>
+    configuration.includes(`mcp_servers.${name}.enabled=false`) ||
+    (name === "cowboy" && cowboyMcp && !injected.includes("cowboy"));
+  return [
+    ...new Set([
+      ...nativeServers
+        .filter(({ name, enabled }) => enabled && valid(name) && !disabled(name))
+        .map(({ name }) => name),
+      ...injected.filter(valid),
+    ]),
+  ];
 }
 
 // A signed managed launch profile selects this mode explicitly. It never
@@ -255,15 +270,17 @@ export async function main(args) {
   );
   // The bridge reads the same configuration again when it starts native.
   const memory = inspection ? null : await memoryConfiguration("codex", { extensions });
-  let nativeNames;
+  delete process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES;
+  const ordinary = !inspection && isAbsolute(process.env.CODEX_PATH ?? "");
+  const nativeServers = ordinary ? nativeMcpServers(process.env.CODEX_PATH, configuration) : [];
+  const nativeNames = nativeServers.map(({ name }) => name);
   let bindings = [];
   if (!inspection && extensions?.mcp != null) {
     const { readExecutionDescriptor } = await import("./cowboy-execution.mjs");
     const path = process.env.COWBOY_EXECUTION_DESCRIPTOR;
     const descriptor = path ? await readExecutionDescriptor(path) : undefined;
-    nativeNames = nativeMcpServerNames(process.env.CODEX_PATH, configuration);
-    if (memory?.tools) nativeNames.push(memory.server);
-    bindings = await codexMcpBindings(extensions, descriptor, nativeNames);
+    const reserved = memory?.tools ? [...nativeNames, memory.server] : nativeNames;
+    bindings = await codexMcpBindings(extensions, descriptor, reserved);
     configuration.push(...bindingConfiguration(bindings, descriptor));
     nativeNames.push(...bindings.map((entry) => entry.name));
   }
@@ -273,20 +290,22 @@ export async function main(args) {
     }
     process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE = process.env.CODEX_PATH;
     process.env.COWBOY_PRIVATE_CODEX_BRIDGE = fileURLToPath(import.meta.url);
-    applyAwaitedMcpServers([
-      ...injectedMcpServerNames({
-        cowboy: cowboyMcp,
-        memory,
-        listServers: () =>
-          nativeNames ?? nativeMcpServerNames(process.env.CODEX_PATH, configuration),
-      }),
-      ...bindings.map((entry) => entry.name),
-    ]);
+    process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES = JSON.stringify(nativeNames);
   } else {
     delete process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE;
     delete process.env.COWBOY_PRIVATE_CODEX_BRIDGE;
-    applyAwaitedMcpServers([]);
   }
+  const injected = ordinary
+    ? [
+        ...injectedMcpServerNames({
+          cowboy: cowboyMcp,
+          memory,
+          listServers: () => [...nativeNames],
+        }),
+        ...bindings.map((entry) => entry.name),
+      ]
+    : [];
+  applyAwaitedMcpServers(awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp));
   // Attach OTLP observation ONLY after all local MCP preflight enumerations
   // finish so preflight children never see the credential or -c otel.* overrides.
   if (!inspection && rawObservationEnv) {

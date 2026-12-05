@@ -136,10 +136,56 @@ impl From<anyhow::Error> for PluginHostInvocationFailure {
 
 struct PreparedUsageSidecars {
     children: Vec<tokio::process::Child>,
+    admissions: std::collections::HashMap<String, crate::account_admission::Lease>,
     targets: Vec<serde_json::Value>,
 }
 
 impl PreparedUsageSidecars {
+    async fn stop_and_settle(&mut self, store: &MachinePluginStore) {
+        for child in &mut self.children {
+            let _ = child.kill().await;
+        }
+        for (_, lease) in self.admissions.drain() {
+            if let Err(error) = lease.finish(store).await {
+                tracing::warn!(%error, "retaining serialized usage sidecar ownership");
+            }
+        }
+    }
+
+    async fn accept_start(
+        &mut self,
+        store: &MachinePluginStore,
+        target: &PluginUsageSidecar,
+        plugin_id: &str,
+        serialized: bool,
+        result: Result<(tokio::process::Child, String)>,
+    ) -> Result<()> {
+        match result {
+            Ok((child, base_url)) => {
+                self.children.push(child);
+                self.targets.push(serde_json::json!({
+                    "id": target.id,
+                    "url": format!("{base_url}{}", target.path),
+                }));
+            }
+            Err(error) if serialized => {
+                // A partially started set owns process trees, not just
+                // futures. Settle them before returning the failed admission.
+                self.stop_and_settle(store).await;
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    plugin_id,
+                    lane = target.id,
+                    "usage sidecar is unavailable"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn configure_environment(&self, environment: &mut BTreeMap<String, String>) -> Result<()> {
         if !self.targets.is_empty() {
             environment.insert(
@@ -303,6 +349,7 @@ pub struct MachinePluginStore {
     root: PathBuf,
     auth_root: PathBuf,
     auth_base: PathBuf,
+    pub(crate) admissions: crate::account_admission::Admissions,
     account_id: crate::provider_account::ProviderAccountId,
     platform: Platform,
     architecture: String,
@@ -334,6 +381,17 @@ pub struct MachinePluginStore {
     active_native_purges: account_sandbox::ActiveNativePurges,
     native_purge_fences: account_sandbox::NativePurgeFences,
     legacy_sandbox: std::sync::Arc<account_sandbox::LegacySandboxEnv>,
+    /// In-process portable replica carry evidence for active launches awaiting
+    /// systemd launch-gate token release (kept off schema-1 `WorkerExit` so
+    /// the pinned predecessor can still read exit receipts; R3-M18).
+    launch_portable_carry: std::sync::Arc<
+        parking_lot::Mutex<
+            std::collections::HashMap<
+                (String, uuid::Uuid),
+                account_stop::PortableReplicaCarryEvidence,
+            >,
+        >,
+    >,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
     #[cfg(test)]
@@ -353,6 +411,7 @@ struct ProviderActivationSnapshot {
 }
 
 mod account_stop;
+pub use account_stop::PortableReplicaCarryEvidence;
 pub use account_stop::SystemdWorker;
 pub use account_stop::VerifiedReleaseCarry;
 mod auth_candidate;
@@ -391,6 +450,7 @@ impl MachinePluginStore {
         let store = Self {
             root,
             auth_base: auth_root.clone(),
+            admissions: crate::account_admission::Admissions::new(&auth_root),
             account_id: crate::provider_account::ProviderAccountId::default(),
             auth_root,
             platform,
@@ -413,6 +473,7 @@ impl MachinePluginStore {
             active_native_purges: std::sync::Arc::default(),
             native_purge_fences: std::sync::Arc::default(),
             legacy_sandbox: std::sync::Arc::new(account_sandbox::LegacySandboxEnv::default()),
+            launch_portable_carry: std::sync::Arc::default(),
             #[cfg(test)]
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
@@ -883,15 +944,21 @@ impl MachinePluginStore {
             .transpose()?;
         let plugin_root = self.plugin_root(provider_id);
         let activation = Self::activate(&plugin_root, generation_name)?;
-        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth)
-            && let Err(error) = self.commit_prepared_auth(envelope, Some(package), prepared)
-        {
-            if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
-                bail!(
-                    "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+        if let (Some(envelope), Some(prepared)) = (auth_envelope.as_ref(), prepared_auth) {
+            let auth_guard = self.auth_candidates.lock();
+            if let Err(error) =
+                self.commit_prepared_auth(envelope, Some(package), prepared, &auth_guard)
+            {
+                drop(auth_guard);
+                if let Err(rollback_error) = Self::restore_activation(&plugin_root, &activation) {
+                    bail!(
+                        "Provider authentication reactivation failed: {error:#}; restoring the previous activation also failed: {rollback_error:#}"
+                    );
+                }
+                return Err(
+                    error.context("Provider reactivation failed; previous activation restored")
                 );
             }
-            return Err(error.context("Provider reactivation failed; previous activation restored"));
         }
         self.inventory_one(provider_id)?
             .context("reactivated Provider is missing from inventory")
@@ -1199,11 +1266,24 @@ impl MachinePluginStore {
         &self,
         invocation: PluginHostInvocation,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
+        self.invoke_host_for_protocol(
+            invocation,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        )
+        .await
+    }
+
+    pub async fn invoke_host_for_protocol(
+        &self,
+        invocation: PluginHostInvocation,
+        protocol: u16,
+    ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
         let (request, telemetry) = invocation.into_parts();
         if let Some(lease) = telemetry {
             return self.export_telemetry(request, lease).await;
         }
-        self.invoke_executable_host(request).await
+        self.invoke_executable_host_admitted(request, None, protocol)
+            .await
     }
 
     // Existing domain fixtures still use this convenience constructor, while
@@ -1231,13 +1311,6 @@ impl MachinePluginStore {
         .await
     }
 
-    async fn invoke_executable_host(
-        &self,
-        request: PluginHostRequest,
-    ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        self.invoke_executable_host_admitted(request, None).await
-    }
-
     /// `admission` bounds the wait for the lifecycle lock by its deadline and
     /// rechecks it (and its connection) immediately before the command starts,
     /// so a request its Controller abandoned never starts late.
@@ -1245,8 +1318,9 @@ impl MachinePluginStore {
         &self,
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
+        protocol: u16,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        self.invoke_executable_host_with_admission(request, admission, None)
+        self.invoke_executable_host_with_admission(request, admission, None, protocol)
             .await
             .0
     }
@@ -1256,12 +1330,13 @@ impl MachinePluginStore {
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
         mut account_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+        protocol: u16,
     ) -> (
         std::result::Result<serde_json::Value, PluginHostInvocationFailure>,
         Option<tokio::sync::OwnedMutexGuard<()>>,
     ) {
         let result = self
-            .invoke_executable_host_with_guard_ref(request, admission, &mut account_guard)
+            .invoke_executable_host_with_guard_ref(request, admission, &mut account_guard, protocol)
             .await;
         (result, account_guard)
     }
@@ -1272,15 +1347,8 @@ impl MachinePluginStore {
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
         account_guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+        protocol: u16,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        let PluginHostRequest {
-            plugin_id,
-            plugin_version,
-            generation_digest,
-            auth_generation,
-            operation,
-            payload,
-        } = request;
         let admitted_at = Instant::now();
         let mut lifecycle = Some(match admission {
             Some(admission) => {
@@ -1291,60 +1359,36 @@ impl MachinePluginStore {
             None => self.lock_lifecycle_owned().await,
         });
         let queue_ms = admitted_at.elapsed().as_millis();
-        let (resolved, payload, private) = {
-            let store = self.clone();
-            let pid = plugin_id.clone();
-            let pver = plugin_version.clone();
-            let digest = generation_digest.clone();
-            let mut payload_for_resolve = payload;
-            let admission_for_stage = admission.cloned();
-            let owned_account_guard = account_guard.take();
-            let (resolve_res, returned_account_guard) = Self::run_with_lifecycle(
+        let (request, resolved, private) = self
+            .resolve_executable_host_with_lifecycle(
+                request,
+                admission,
                 &mut lifecycle,
-                "Plugin host resolution task failed",
-                move || {
-                    let result = (|| -> Result<_> {
-                        if let Some(admission) = admission_for_stage.as_ref() {
-                            admission.remaining()?;
-                        }
-                        let resolved = store.resolve_host_invocation_admitted(
-                            &pid,
-                            &pver,
-                            &digest,
-                            HostAuthentication::Service(auth_generation),
-                            operation,
-                            &mut payload_for_resolve,
-                            admission_for_stage.as_ref(),
-                        )?;
-                        // A private credential copy is staged only now, under both
-                        // owned account and lifecycle locks, after rechecking admission.
-                        let private = match admission_for_stage.as_ref() {
-                            Some(admission) => {
-                                admission.remaining()?;
-                                admission
-                                    .stage_private_home(&store, &pid)
-                                    .map_err(|failure| failure.error)?
-                            }
-                            None => None,
-                        };
-                        Ok((resolved, payload_for_resolve, private))
-                    })();
-                    Ok((result, owned_account_guard))
-                },
+                account_guard,
             )
-            .await
-            .map_err(PluginHostInvocationFailure::from)?;
-            *account_guard = returned_account_guard;
-            resolve_res.map_err(PluginHostInvocationFailure::from)?
-        };
+            .await?;
+        let PluginHostRequest {
+            plugin_id,
+            plugin_version: _,
+            generation_digest,
+            auth_generation,
+            operation,
+            payload,
+        } = request;
         let mut environment = resolved.environment;
         let mut prepared_sidecars = if operation == PluginHostOperation::CollectUsage {
-            self.prepare_usage_sidecars(&resolved.collector_sidecars, admission, &mut lifecycle)
-                .await
-                .map_err(PluginHostInvocationFailure::from)?
+            self.prepare_usage_sidecars(
+                &resolved.collector_sidecars,
+                admission,
+                &mut lifecycle,
+                protocol,
+            )
+            .await
+            .map_err(PluginHostInvocationFailure::from)?
         } else {
             PreparedUsageSidecars {
                 children: Vec::new(),
+                admissions: std::collections::HashMap::new(),
                 targets: Vec::new(),
             }
         };
@@ -1364,15 +1408,13 @@ impl MachinePluginStore {
             .map_err(anyhow::Error::from)
             .map_err(PluginHostInvocationFailure::from)?;
         if let Some(Err(error)) = admission.map(native_usage::HostAdmission::remaining) {
-            for child in &mut prepared_sidecars.children {
-                let _ = child.kill().await;
-            }
+            prepared_sidecars.stop_and_settle(self).await;
             return Err(error.into());
         }
         let preparation_ms = admitted_at.elapsed().as_millis();
         tracing::info!(%plugin_id, ?operation, queue_ms, preparation_ms, "Plugin host preparation completed");
         let command_started = Instant::now();
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             command_args,
             &input,
@@ -1395,9 +1437,7 @@ impl MachinePluginStore {
         )
         .await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
-        for child in &mut prepared_sidecars.children {
-            let _ = child.kill().await;
-        }
+        prepared_sidecars.stop_and_settle(self).await;
         native_usage::remove_private_home(private, operation)?;
         let output = output.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,
@@ -1669,10 +1709,12 @@ impl MachinePluginStore {
         targets: &[PluginUsageSidecar],
         admission: Option<&native_usage::HostAdmission>,
         lifecycle: &mut Option<LifecycleGuard>,
+        protocol: u16,
     ) -> Result<PreparedUsageSidecars> {
         let allowed = admission.and_then(native_usage::HostAdmission::sidecars);
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            admissions: std::collections::HashMap::new(),
             targets: Vec::new(),
         };
         // Agent inventory verifies every retained runtime. A collector with no
@@ -1762,32 +1804,35 @@ impl MachinePluginStore {
             },
         )
         .await?;
+        let primary = crate::account_admission::current();
+        prepared.admissions = self.reserve_usage_sidecar_accounts(
+            protocol,
+            resolved_targets
+                .iter()
+                .map(|(_, plugin, _, _, _)| plugin.as_str()),
+            primary.as_ref(),
+        )?;
         for (target, plugin_id, package, sidecar, launch) in resolved_targets {
-            match start_usage_sidecar(
-                &package,
-                &sidecar,
-                &launch,
-                (&self.platform, &self.architecture),
-                admission,
+            let lease = prepared
+                .admissions
+                .get(&plugin_id)
+                .cloned()
+                .or_else(|| primary.clone());
+            let serialized = lease.is_some();
+            let result = crate::account_admission::scope(
+                lease,
+                start_usage_sidecar(
+                    &package,
+                    &sidecar,
+                    &launch,
+                    (&self.platform, &self.architecture),
+                    admission,
+                ),
             )
-            .await
-            {
-                Ok((child, base_url)) => {
-                    prepared.children.push(child);
-                    prepared.targets.push(serde_json::json!({
-                        "id": target.id,
-                        "url": format!("{base_url}{}", target.path),
-                    }));
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        plugin_id,
-                        lane = target.id,
-                        "usage sidecar is unavailable"
-                    );
-                }
-            }
+            .await;
+            prepared
+                .accept_start(self, &target, &plugin_id, serialized, result)
+                .await?;
         }
         Ok(prepared)
     }
@@ -1825,16 +1870,13 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
-        let home = self.launch_account(package, auth_generation, generation_digest, admission)?;
-        let mut environment = BTreeMap::new();
-        if let Some(current) = home.as_ref().and_then(|home| home.parent()) {
-            let env_path = current.join("environment.json");
-            if env_path.is_file() {
-                let projected: BTreeMap<String, String> =
-                    serde_json::from_slice(&fs::read(&env_path)?)?;
-                environment.extend(projected);
-            }
-        }
+        let (home, portable_auth_evidence, mut environment) = self
+            .launch_account_with_environment(
+                package,
+                auth_generation,
+                generation_digest,
+                admission,
+            )?;
         let mut component_commands = BTreeMap::new();
         let mut component_directories = BTreeSet::new();
         for component in &payload.private_components {
@@ -1849,41 +1891,13 @@ impl MachinePluginStore {
             crate::provider_behavior::COMPONENT_COMMANDS_ENV.to_owned(),
             serde_json::to_string(&component_commands)?,
         );
-        // One credential source is shared by every auth-generation runtime
-        // home. Bind its directory so a Provider CLI locks and re-reads
-        // rotations there instead of inside its private generation home.
-        let native =
-            auth_generation.is_some_and(|generation| self.native_session(package, generation));
-        let credential_directories = self.credential_directories(
+        self.apply_credential_directory_environment(
             package,
-            native.then_some(home.as_deref()).flatten(),
+            auth_generation,
+            home.as_deref(),
             admission,
+            &mut environment,
         )?;
-        if !credential_directories.is_empty() {
-            environment.insert(
-                crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV.to_owned(),
-                serde_json::to_string(&credential_directories)?,
-            );
-            // Plugin hosts (usage collectors) run the same authenticated CLI
-            // without the Provider runtime's value resolution, so resolve the
-            // Plugin's declared variables for them here too.
-            for (name, value) in &package.manifest.runtime.environment {
-                let cowboy_provider_sdk::RuntimeValue::Binding(
-                    cowboy_provider_sdk::RuntimeBinding::CredentialDirectory {
-                        bundle_key,
-                        prefix,
-                        suffix,
-                    },
-                ) = value
-                else {
-                    continue;
-                };
-                let directory = credential_directories
-                    .get(bundle_key)
-                    .context("Provider credential directory binding is unavailable")?;
-                environment.insert(name.clone(), format!("{prefix}{directory}{suffix}"));
-            }
-        }
         let mut provider_path = component_directories.into_iter().collect::<Vec<_>>();
         if let Some(inherited) = std::env::var_os("PATH") {
             provider_path.extend(std::env::split_paths(&inherited));
@@ -1921,6 +1935,7 @@ impl MachinePluginStore {
                 .clone(),
             home,
             network: package.manifest.runtime.network,
+            portable_auth_evidence,
         })
     }
 
@@ -1934,88 +1949,6 @@ impl MachinePluginStore {
             && package.manifest.authentication.native_accounts()
             && (crate::provider_account::native_only(&package.manifest.id)
                 || self.native_profile_bound(&package.manifest.id, generation))
-    }
-
-    pub(super) fn prepare_launch_auth_home_admitted(
-        &self,
-        provider_id: &str,
-        package: &ProviderPackage,
-        generation: u64,
-        generation_digest: &str,
-        admission: Option<&native_usage::HostAdmission>,
-    ) -> Result<PathBuf> {
-        if self.native_session(package, generation) {
-            self.ensure_native_release(package, generation, generation_digest)?;
-            return self.native_profile_home(package, generation);
-        }
-        crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
-            .map_err(anyhow::Error::msg)?;
-        let auth = &package.manifest.authentication;
-        let envelope = self
-            .latest_auth_envelope(provider_id)?
-            .context("session Provider auth replica is missing")?;
-        ensure!(
-            envelope.auth_generation >= generation,
-            "session Provider auth generation is ahead of the Machine replica"
-        );
-        ensure!(
-            envelope.action == ProviderAuthAction::Apply,
-            "session Provider auth replica has no credentials"
-        );
-        ensure!(
-            envelope.auth_contract_fingerprint == portable_contract::fingerprint(package)?
-                && envelope.projection_schema == auth.projection_schema,
-            "session Provider auth replica uses a different contract"
-        );
-        let plaintext = self.encryption.open(&envelope)?;
-        let bundle: PortableCredentialBundle = serde_json::from_slice(&plaintext)
-            .context("decoding Provider runtime credential bundle")?;
-        validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
-        if let Some(admission) = admission {
-            admission.remaining()?;
-        }
-        let materialized = self
-            .auth_provider_root(provider_id)
-            .join("materialized/generations")
-            .join(generation.to_string());
-        if envelope.auth_generation == generation {
-            // Repair the current immutable materialization before admitting the
-            // session when the durable sealed replica is ahead of projections.
-            self.materialize_bundle(package, generation, &bundle)?;
-            ensure!(
-                self.materialization_is_current(package, &envelope)?,
-                "session Provider auth generation is missing projected credentials"
-            );
-        } else {
-            // Rebuild only this historical runtime directory so `current` never
-            // moves backwards for new sessions.
-            validate_materialization_metadata(&materialized, package, generation)
-                .context("validating historical Provider auth materialization")?;
-            if let Some(admission) = admission {
-                admission.remaining()?;
-            }
-            self.ensure_runtime_projection(package, generation, &bundle)?;
-        }
-        let runtime = self
-            .auth_provider_root(provider_id)
-            .join("runtime/generations")
-            .join(generation.to_string());
-        let migrated_entries =
-            migrate_legacy_runtime_state(auth, &materialized.join("home"), &runtime.join("home"))
-                .context("migrating legacy Provider runtime state")?;
-        if migrated_entries > 0 {
-            tracing::info!(
-                provider = %provider_id,
-                auth_generation = generation,
-                migrated_entries,
-                "migrated legacy Provider state into the writable runtime projection"
-            );
-        }
-        validate_materialization_metadata(&runtime, package, generation)
-            .context("validating Provider runtime credential projection")?;
-        projected_credential_bundle(auth, &runtime, &bundle.method_id)
-            .context("validating Provider runtime credentials")?;
-        Ok(runtime.join("home"))
     }
 
     pub fn discard_auth_candidate(&self, provider_id: &str, request_id: &str) -> Result<()> {
@@ -2098,9 +2031,13 @@ impl MachinePluginStore {
         let lifecycle = self.lock_lifecycle_owned().await;
         let store = self.clone();
         let envelope = envelope.clone();
+        let admission = crate::account_admission::current();
         tokio::task::spawn_blocking(move || {
             let _native_observation = native_observation;
             let _lifecycle = lifecycle;
+            if let Some(lease) = &admission {
+                lease.check()?;
+            }
             store.apply_scoped_auth_blocking(&envelope)
         })
         .await
@@ -2168,6 +2105,9 @@ impl MachinePluginStore {
                 0o600,
             )?;
         }
+        // Serialize replica publication and wipes against named worker launch
+        // reservations and systemd launch-gate token release (`auth_candidates`).
+        let auth_guard = self.auth_candidates.lock();
         crate::provider_account::prepare_private_directory(&provider_auth_root.join("replicas"))?;
         atomic_write(
             &provider_auth_root
@@ -2183,7 +2123,8 @@ impl MachinePluginStore {
         )?;
 
         let prepared = self.prepare_auth_inner(envelope, package.as_ref())?;
-        let materialization = self.commit_prepared_auth(envelope, package.as_ref(), prepared)?;
+        let materialization =
+            self.commit_prepared_auth(envelope, package.as_ref(), prepared, &auth_guard)?;
         prune_auth_replicas(
             &provider_auth_root.join("replicas"),
             envelope.auth_generation,
@@ -2264,10 +2205,11 @@ impl MachinePluginStore {
         envelope: &SealedProviderAuth,
         package: Option<&ProviderPackage>,
         prepared: PreparedProviderAuth,
+        _auth_guard: &parking_lot::MutexGuard<'_, ()>,
     ) -> Result<ProviderMaterializationState> {
         match prepared {
             PreparedProviderAuth::Wipe => {
-                self.revoke_native_profiles(&envelope.provider_id)?;
+                self.revoke_native_profiles_locked(&envelope.provider_id)?;
                 let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
                 for directory in WIPED_PROJECTIONS {
                     let path = provider_auth_root.join(directory);
@@ -2278,20 +2220,40 @@ impl MachinePluginStore {
             PreparedProviderAuth::NotInstalled => Ok(ProviderMaterializationState::NotInstalled),
             PreparedProviderAuth::Apply(bundle) => {
                 let package = package.context("Provider disappeared before auth activation")?;
-                self.materialize_bundle(package, envelope.auth_generation, &bundle)?;
+                self.materialize_bundle_for_envelope(package, envelope, &bundle)?;
                 Ok(ProviderMaterializationState::Current)
             }
         }
     }
 
+    fn materialize_bundle_for_envelope(
+        &self,
+        package: &ProviderPackage,
+        envelope: &SealedProviderAuth,
+        bundle: &PortableCredentialBundle,
+    ) -> Result<()> {
+        self.materialize_bundle_inner(package, envelope.auth_generation, bundle, Some(envelope))
+    }
+
     // The sealed Service materialization is immutable. Provider processes use
     // a separate writable runtime projection so token rotation can be observed
     // without letting runtime state silently redefine a signed generation.
+    #[cfg(test)]
     fn materialize_bundle(
         &self,
         package: &ProviderPackage,
         auth_generation: u64,
         bundle: &PortableCredentialBundle,
+    ) -> Result<()> {
+        self.materialize_bundle_inner(package, auth_generation, bundle, None)
+    }
+
+    fn materialize_bundle_inner(
+        &self,
+        package: &ProviderPackage,
+        auth_generation: u64,
+        bundle: &PortableCredentialBundle,
+        envelope: Option<&SealedProviderAuth>,
     ) -> Result<()> {
         let auth = &package.manifest.authentication;
         validate_portable_bundle(&portable_contract::contract(package), bundle)?;
@@ -2371,15 +2333,24 @@ impl MachinePluginStore {
             }
             result?;
         }
-        activate_link(&materialized_root, &auth_generation.to_string())?;
-        if !migrated_legacy_refresh
-            && previous_generation.is_none_or(|previous| previous < auth_generation)
-        {
+        let needs_reconcile = !migrated_legacy_refresh
+            && (previous_generation.is_none_or(|previous| previous < auth_generation)
+                || envelope.is_some_and(|env| {
+                    self.runtime_requires_reconcile_for_envelope(package, env, bundle)
+                }));
+        if needs_reconcile {
             self.reconcile_runtime_projections(package, bundle)?;
         } else {
             self.repair_runtime_projections(package, bundle)?;
         }
-        self.ensure_runtime_projection(package, auth_generation, bundle)
+        self.ensure_runtime_projection(package, auth_generation, bundle)?;
+        if let Some(envelope) = envelope {
+            self.write_reconciled_envelope(envelope)?;
+        }
+        // Commit `materialized/current` last so any interrupted apply before
+        // canonical runtime projection finishes leaves the generation incomplete
+        // and forces reconciliation on retry (R3-H3).
+        activate_link(&materialized_root, &auth_generation.to_string())
     }
 
     fn ensure_runtime_projection(
@@ -2832,10 +2803,16 @@ impl MachinePluginStore {
         if envelope.action != ProviderAuthAction::Apply {
             return Ok(false);
         }
-        let generation = self
+        let materialized_root = self
             .auth_provider_root(&package.manifest.id)
-            .join("materialized/generations")
-            .join(envelope.auth_generation.to_string());
+            .join("materialized");
+        let generation_name = envelope.auth_generation.to_string();
+        if read_link_name(&materialized_root.join("current")).as_deref()
+            != Some(generation_name.as_str())
+        {
+            return Ok(false);
+        }
+        let generation = materialized_root.join("generations").join(&generation_name);
         let metadata = fs::read(generation.join("metadata.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<MaterializationMetadata>(&bytes).ok());
@@ -4815,9 +4792,13 @@ async fn start_usage_sidecar(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     admitted()?;
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("spawning usage sidecar {}", executable.display()))?;
+    let mut child = if let Some(lease) = crate::account_admission::current() {
+        lease.spawn_collector(&mut command)?
+    } else {
+        command
+            .spawn()
+            .with_context(|| format!("spawning usage sidecar {}", executable.display()))?
+    };
     let wait = Instant::now() + Duration::from_millis(*timeout_ms);
     let deadline = admission.map_or(wait, |admission| admission.deadline().min(wait));
     let client = reqwest::Client::builder()
@@ -5325,7 +5306,12 @@ mod tests {
         assert!(store.inventory().is_err());
         let mut lifecycle = Some(store.lock_lifecycle_owned().await);
         let sidecars = store
-            .prepare_usage_sidecars(&[], None, &mut lifecycle)
+            .prepare_usage_sidecars(
+                &[],
+                None,
+                &mut lifecycle,
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            )
             .await
             .unwrap();
         assert!(sidecars.children.is_empty());
@@ -5333,6 +5319,176 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn account_admission_usage_sidecar_respects_negotiated_protocol() {
+        use crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION as VERSION;
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        store
+            .admissions
+            .mark_serialized_for_test("sidecar", account);
+        assert!(
+            store
+                .reserve_usage_sidecar_accounts(VERSION - 1, ["concurrent"].into_iter(), None)
+                .unwrap()
+                .is_empty()
+        );
+        let error = store
+            .reserve_usage_sidecar_accounts(VERSION - 1, ["sidecar"].into_iter(), None)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "broker_capability_missing");
+        assert!(
+            store
+                .admissions
+                .query("sidecar", account)
+                .unwrap()
+                .is_none()
+        );
+        let admitted = store
+            .reserve_usage_sidecar_accounts(VERSION, ["sidecar"].into_iter(), None)
+            .unwrap();
+        assert!(admitted.contains_key("sidecar"));
+        drop(admitted);
+        assert!(
+            store
+                .admissions
+                .query("sidecar", account)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    async fn assert_usage_sidecar_failure_settlement(contained: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        for provider in ["first", "second"] {
+            store.admissions.mark_serialized_for_test(provider, account);
+        }
+        let admissions = store
+            .reserve_usage_sidecar_accounts(
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+                ["first", "second"].into_iter(),
+                None,
+            )
+            .unwrap();
+        let mut command = tokio::process::Command::new("cat");
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let child = if contained {
+            admissions["first"].spawn_collector(&mut command).unwrap()
+        } else {
+            // A deterministic process fixture for the cleanup branch, also
+            // runnable on hosts without cgroup delegation.
+            command.spawn().unwrap()
+        };
+        let mut prepared = PreparedUsageSidecars {
+            children: Vec::new(),
+            admissions,
+            targets: Vec::new(),
+        };
+        let target = PluginUsageSidecar {
+            id: "test".into(),
+            adapter_slot: "test".into(),
+            sidecar: "test".into(),
+            path: "/usage".into(),
+        };
+        prepared
+            .accept_start(
+                &store,
+                &target,
+                "first",
+                true,
+                Ok((child, "http://127.0.0.1:1".into())),
+            )
+            .await
+            .unwrap();
+        assert!(prepared.children[0].try_wait().unwrap().is_none());
+        assert!(
+            prepared
+                .accept_start(
+                    &store,
+                    &target,
+                    "second",
+                    true,
+                    Err(anyhow::anyhow!("sidecar start refused"))
+                )
+                .await
+                .is_err()
+        );
+        assert!(prepared.children[0].try_wait().unwrap().is_some());
+        assert!(prepared.admissions.is_empty());
+        for provider in ["first", "second"] {
+            assert!(store.admissions.query(provider, account).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn account_admission_partial_sidecar_failure_settles_prepared_members() {
+        assert_usage_sidecar_failure_settlement(false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn account_admission_partial_sidecar_failure_settles_contained_tree() {
+        assert_usage_sidecar_failure_settlement(true).await;
+    }
+
+    #[tokio::test]
+    async fn account_admission_revoked_while_waiting_for_host_resolution_never_resolves() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        store
+            .admissions
+            .mark_serialized_for_test("fixture", account);
+        let lease = store
+            .admissions
+            .reserve("fixture", account, HolderKind::Usage, "usage", None)
+            .unwrap()
+            .unwrap();
+        let held = store.lock_lifecycle_owned().await;
+        let invocation = crate::account_admission::scope(
+            Some(lease),
+            store.invoke_executable_host_admitted(
+                PluginHostRequest {
+                    plugin_id: "fixture".into(),
+                    plugin_version: "missing".into(),
+                    generation_digest: "missing".into(),
+                    auth_generation: None,
+                    operation: PluginHostOperation::CollectUsage,
+                    payload: serde_json::Value::Null,
+                },
+                None,
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            ),
+        );
+        tokio::pin!(invocation);
+        assert!(futures::poll!(&mut invocation).is_pending());
+        let ticket = store
+            .admissions
+            .begin_stop(&store.admissions.query("fixture", account).unwrap().unwrap())
+            .unwrap();
+        drop(held);
+        let failure = invocation.await.unwrap_err();
+        assert!(!failure.started);
+        assert_eq!(failure.error.to_string(), "account admission cancelled");
+        ticket.finish(&store).await.unwrap();
+        assert!(
+            store
+                .admissions
+                .query("fixture", account)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     fn claude_bundle(credential: &serde_json::Value) -> PortableCredentialBundle {
         PortableCredentialBundle {
@@ -6673,6 +6829,7 @@ mod tests {
                 payload: serde_json::json!({ "operation": "collect" }),
             },
             Some(&admission),
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
         );
         tokio::pin!(invocation);
         assert!(
@@ -9021,6 +9178,7 @@ exit 0\n";
                 schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
                 memory_tools: true,
                 memory_recall: false,
+                experiment: None,
             })
             .unwrap();
         assert!(!extensions["memory"].is_null());

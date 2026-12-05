@@ -10,6 +10,49 @@ schema = 1
 # array of at most 1 distinct lowercase slug identifiers; applies live.
 # home_machines = []
 
+[projects]
+# Keep matching project IDs out of default project picker lists. Use exact IDs
+# or prefixes ending in a single *, for example ["od-*"]. Matching is case-sensitive.
+# Search and the picker toggle reveal hidden projects. Sessions and admission are unaffected.
+# array of at most 64 exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -); applies live.
+# picker_hidden = []
+
+[capabilities]
+# Sessions that can start Cowboy background commands.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# commands = ["antigravity:remote"]
+# Sessions that can define, start or send to Cowboy subagents.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# subagents = ["antigravity:remote"]
+# Sessions that can create Swarms or add Swarm workers.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# swarm = []
+# Sessions that can start Workflows.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# workflows = []
+# Sessions that can request Cowboy diagnostics, hover and code summaries.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# code_reads = ["*:*"]
+# Sessions that can request Cowboy code search, outlines, symbols and checks.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# code_extras = []
+# Sessions that measure post-edit diagnostics in shadow mode.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# post_edit_observe = ["*:*"]
+# Sessions that receive Cowboy post-edit diagnostics. Implies observation.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# post_edit_inject = []
+
+[telemetry]
+# Allow the opted-in browser frontend performance pilot.
+# The Controller stores these histograms locally and never exports them.
+# boolean (true or false); applies live.
+# frontend_performance_pilot = false
+# Population allowed to collect and send local frontend performance data.
+# Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.
+# one of "off", "desktop-blink"; applies live.
+# frontend_performance_scope = "off"
+
 [usage]
 # Rolling admission window shared by every account of one usage Provider.
 # All Service quota collectors, manual and automatic, use this durable budget.
@@ -157,3 +200,89 @@ schema = 1
 # Owner delivery.
 # boolean (true or false); applies live.
 # wrap_up_steering = true
+
+[automations]
+# Enable scheduled and manual Cowboy Automations dispatch (docs/automations.md).
+# Disabling pauses scheduled dispatch immediately while keeping history, pending
+# approvals, and active runs intact for clean settlement.
+# boolean (true or false); applies live.
+# enabled = false
+# Minimum interval allowed between consecutive scheduled runs of one Automation.
+# duration string such as "6h", from 1m to 1d; applies live.
+# min_interval = "5m"
+# Minimum interval between manual `run_now` triggers for the same Automation.
+# duration string such as "6h", from 5s to 1d; applies live.
+# manual_run_min_interval = "1m"
+# Maximum non-archived Automations owned by one Cowboy user.
+# integer from 1 to 512; applies live.
+# max_automations_per_owner = 64
+# Maximum concurrent active Automation runs across the entire Controller.
+# integer from 1 to 64; applies live.
+# max_concurrent_runs = 4
+# Maximum concurrent active Automation runs billed to one Provider account.
+# integer from 1 to 16; applies live.
+# max_concurrent_per_account = 2
+# Default run timeout when an Automation omits `budget.timeout`.
+# Clamped at runtime to `automations.max_timeout`.
+# duration string such as "6h", from 1m to 1h; applies live.
+# default_timeout = "15m"
+# Upper bound on per-run timeout declared in `automation.jsonc`.
+# duration string such as "6h", from 1m to 4h; applies live.
+# max_timeout = "1h"
+# Consecutive terminal failures before an Automation opens its circuit breaker
+# and requires human browser Resume.
+# integer from 1 to 50; applies live.
+# max_consecutive_failures = 5
+# How long terminal Automation run ledger records are retained before GC.
+# duration string such as "6h", from 7d to 365d; applies live.
+# run_ledger_retention = "90d"
+# Maximum unapproved pending revisions retained per Automation before older
+# pending revisions are rejected or superseded.
+# integer from 1 to 32; applies live.
+# max_pending_revisions_per_automation = 5
+# Maximum historical revisions retained per Automation (never pruning active,
+# pending, or recovery-pinned revisions).
+# integer from 1 to 128; applies live.
+# max_retained_revisions_per_automation = 20
+# Maximum total stored revision bundle bytes across all Automations for one owner.
+# size string such as "1.5GiB", from 1MiB to 1GiB; applies live.
+# max_revision_storage_bytes_per_owner = "32MiB"
+# Maximum total Automation run artifact bytes stored for one owner.
+# size string such as "1.5GiB", from 16MiB to 16GiB; applies live.
+# max_artifact_storage_bytes_per_owner = "256MiB"
+
+[experiments]
+# Enable session-open A/B experiment enrollment on the Controller.
+# Operator-only host setting; never editable via configuration.service_set.
+# boolean (true or false); applies live.
+# enabled = true
+# Maximum concurrent running experiments allowed across all layers for one owner.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 0 to 32; applies live.
+# max_active_experiments = 8
+# AI control-plane authority over experiments: read_only permits reads only;
+# draft_and_pause also allows creating/updating drafts, proposing transitions,
+# creating debug sessions, and pausing active experiments. Live activations
+# always require explicit human operator approval.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "read_only", "draft_and_pause"; applies live.
+# ai_control_policy = "draft_and_pause"
+# Retention window in days for raw deduplicated experiment_mcp_call_facts rows.
+# Immutable aggregate decision snapshots are retained independently.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 365; applies live.
+# facts_retention_days = 90
+# Hard lower bound on randomized sessions per arm before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 10 to 1000; applies live.
+# hard_min_sessions_per_arm = 20
+# Hard lower bound on experiment horizon days before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 90; applies live.
+# hard_min_days = 3
+# Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "0.0001", "0.0005", "0.001", "0.005", "0.01"; applies live.
+# hard_srm_alpha = "0.001"

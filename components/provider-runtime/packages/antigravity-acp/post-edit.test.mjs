@@ -31,6 +31,7 @@ import {
   PostEditDedupe,
   postEditDedupeKey,
 } from "../../post-edit-notes.mjs";
+import { prepareRuntime, runtimePaths } from "./launch.mjs";
 import { AcpProxy } from "./proxy.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
@@ -3812,6 +3813,40 @@ test("With 14 ordinary requests pending and a held confirming process/read, proc
     await conn.call("process/terminate", { processId: p1.processId });
   } finally {
     conn.close();
+    endpoint.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("launched facade defers post-edit diagnostics without an inline wait", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agy-deferred-"));
+  const home = join(dir, "home");
+  const repo = join(dir, "repo");
+  await mkdir(home);
+  await mkdir(repo);
+  const socket = join(dir, "exec.sock");
+  const endpoint = await fakeEndpoint(socket, repo, { home, notifications: false });
+  const descriptor = {
+    schema: 1,
+    endpoint: `unix:${socket}`,
+    bearer_token: "a".repeat(64),
+    binding: { schema: 1, environment: { id: "env" }, workspace: { cwd: repo } },
+  };
+  let runtime;
+  try {
+    runtime = await prepareRuntime({
+      paths: runtimePaths(here),
+      home,
+      temporary: dir,
+      descriptor,
+      connect: (value) => Connection.open(value, { clientName: "cowboy-antigravity-test" }),
+      agyPid: process.pid,
+      node: process.execPath,
+    });
+    assert.equal(runtime.facade.postEditInlineWaitMs, 0);
+  } finally {
+    runtime?.server.close();
+    runtime?.connection.close();
     endpoint.close();
     await rm(dir, { recursive: true, force: true });
   }

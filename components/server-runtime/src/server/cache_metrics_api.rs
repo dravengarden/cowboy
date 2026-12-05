@@ -13,6 +13,7 @@
 //! responses are never reused across sign-out or permission changes.
 
 use super::*;
+pub mod heartbeat;
 use crate::machine_protocol::{PluginInstallationState, PluginInventory};
 use crate::provider_account::ProviderAccountId;
 use crate::store::turn_cache_facts::{
@@ -133,6 +134,8 @@ pub struct SessionCacheMetricsResponse {
     pub context_stale: bool,
     pub active_turn: bool,
     pub pending_work: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_shadow: Option<serde_json::Value>,
     #[serde(default)]
     pub dormant: bool,
 }
@@ -532,6 +535,8 @@ async fn load_authorized_session_cache_metrics(
         context_stale: meta.context_usage_stale(),
         active_turn,
         pending_work,
+        heartbeat_shadow: heartbeat::session_report(store, meta.owner_user_id.as_deref(), &meta.id)
+            .await,
         dormant,
     })
 }

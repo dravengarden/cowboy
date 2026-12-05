@@ -44,7 +44,6 @@ import {
   nextAuthStatusBackoffMs,
   nextReadyStatusAction,
   PRODUCT_AUTH_LOST_EVENT,
-  rememberAuthStatus,
   shouldMountProductApp,
 } from "./authStatus";
 import { ProductRecentAuthSheet } from "./ProductRecentAuthSheet";
@@ -61,6 +60,7 @@ import {
 import { ConfirmSheet } from "../Sheet";
 import { BootSkeleton } from "../BootSkeleton";
 import { clearBootSnapshot } from "../bootSnapshot";
+import { rememberLiveFrontendPerformancePolicy } from "../frontendPerformancePolicy";
 import { useBootReady } from "../useBootReady";
 import { ProductActiveCapacityGuard } from "../capacity/ProductActiveCapacityGuard";
 import { ProductLoginPage } from "./ProductLoginPage";
@@ -471,7 +471,7 @@ export function ProductAuthGate({
       setAutomationPolicy(probe.body.automation);
     }
     const decision = classifyAuthStatus(probe);
-    if (probe.kind === "ok") rememberAuthStatus(probe.body);
+    rememberLiveFrontendPerformancePolicy(probe.kind === "ok" ? probe.body : undefined);
     // Cowboy unreachable: a still-valid cached principal opens the app on its
     // local replica instead of a retry page. Contact later decides for real.
     await applyDecision(meRef.current ? decision : cachedAuthDecision(decision) ?? decision);

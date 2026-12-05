@@ -1,12 +1,154 @@
-//! One durable-journal event per finished review, so routing and reviewer
-//! cost and outcome can be analysed later (docs/review-routing.md). The ledger
-//! keeps the full record; this carries counts and identifiers only, never
-//! instructions, findings text or paths.
+//! Terminal outcomes, telemetry and result notification for managed calls.
 
-use crate::managed_calls::lifecycle::{Record, State};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{AppState, Step, Store, advance, deliver_images, output_schema, result_value};
+use crate::core::ManagedTurn;
+use crate::managed_calls::lifecycle::{CallError, Record, State};
+
+const CYBER_FLAG_PREFIX: &str = "This content was flagged for possible cybersecurity risk.";
+
+fn provider_refusal(final_text: &str) -> Option<&'static str> {
+    let text = final_text.trim();
+    (text.len() <= 2048 && text.starts_with(CYBER_FLAG_PREFIX)).then_some("cyber_flag")
+}
+
+pub(super) async fn finish_turn(
+    state: &AppState,
+    store: &Store,
+    record: &Record,
+    turn: &ManagedTurn,
+    stop_reason: &str,
+) -> Step {
+    // A transient read failure is retried: without the input a schema
+    // round's unchecked text could be recorded as completed.
+    let Ok(request) = store
+        .managed_call_input(&record.placement.parent_session_id, &record.call_id)
+        .await
+    else {
+        return Step::Wait(Duration::from_secs(1));
+    };
+    let wants_schema = request
+        .as_ref()
+        .is_some_and(|request| output_schema(request).is_some());
+    let code = stop_code(stop_reason);
+    let refusal = if code == "completed" {
+        provider_refusal(&turn.final_text)
+    } else {
+        None
+    };
+    let parsed = (wants_schema && code == "completed" && refusal.is_none())
+        .then(|| serde_json::from_str::<Value>(turn.final_text.trim()).ok())
+        .flatten();
+    let scoped_review = request.as_ref().is_some_and(|request| {
+        request
+            .labels
+            .contains_key(crate::managed_calls::review::BASE)
+    });
+    let incomplete_review = scoped_review
+        && parsed.as_ref().is_none_or(|value| {
+            value.get("review_complete") != Some(&Value::Bool(true))
+                || !matches!(
+                    value["verdict"].as_str(),
+                    Some("approve" | "needs-attention")
+                )
+        });
+    let mut result = result_value(&turn.final_text, stop_reason, parsed.as_ref());
+    // A structured review whose verdict was dropped for size is never
+    // completed, whether or not it is base-scoped.
+    let truncated_review = (scoped_review || (wants_schema && record.purpose.is_review()))
+        && result["truncated"] == true;
+    if let Some(usage) = turn.usage {
+        result["usage"] = json!(usage);
+    }
+    if let Some(request) = &request {
+        super::super::history::annotate(state, record, request, &mut result).await;
+    }
+    if refusal.is_none()
+        && record.purpose.is_image()
+        && let Some(failure) = turn
+            .generated_images
+            .iter()
+            .find_map(crate::managed_calls::media::quota_failure)
+    {
+        result["native_failure"] = failure;
+    }
+    let image_error = if refusal.is_none() && record.purpose.is_image() && code == "completed" {
+        match deliver_images(state, store, record, &turn.generated_images).await {
+            Ok(artifacts) => {
+                result["artifacts"] = json!(artifacts);
+                None
+            }
+            Err(code) => Some(code),
+        }
+    } else {
+        None
+    };
+    let error = completion_error(
+        refusal,
+        truncated_review,
+        image_error,
+        wants_schema && parsed.is_none(),
+        incomplete_review,
+    );
+    advance(state, store, record, move |next| {
+        next.result = Some(result);
+        apply_turn_outcome(next, code, error);
+    })
+    .await;
+    Step::Again
+}
+
+fn completion_error(
+    refusal: Option<&'static str>,
+    truncated_review: bool,
+    image_error: Option<&'static str>,
+    invalid_structured_output: bool,
+    incomplete_review: bool,
+) -> Option<CallError> {
+    if let Some(detail) = refusal {
+        return Some(CallError::new("refusal", Some(detail.to_owned())));
+    }
+    let code = if truncated_review {
+        "review_output_truncated"
+    } else if let Some(code) = image_error {
+        code
+    } else if invalid_structured_output {
+        "structured_output_invalid"
+    } else if incomplete_review {
+        "review_incomplete"
+    } else {
+        return None;
+    };
+    Some(CallError::new(code, None))
+}
+
+fn apply_turn_outcome(next: &mut Record, code: &str, completion_error: Option<CallError>) {
+    match code {
+        "completed" => {
+            // Completion wins a stop race: keep the actual result.
+            next.state = if completion_error.is_some() {
+                State::Failed
+            } else {
+                State::Completed
+            };
+            if let Some(error) = completion_error {
+                next.error = Some(error);
+            }
+        }
+        "cancelled" if next.state == State::Stopping => next.state = State::Cancelled,
+        "cancelled" if next.cancel_requested_at_ms.is_some() => next.state = State::Stopping,
+        code => {
+            next.state = State::Failed;
+            next.error = Some(CallError::new(code, None));
+        }
+    }
+}
 
 pub(in crate::server::managed_calls) fn record(record: &Record) {
-    if !record.purpose.is_review() || !record.state.terminal() {
+    if !record.state.terminal() {
         return;
     }
     let result = record.result.as_ref();
@@ -16,6 +158,50 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
             .and_then(|usage| usage[key].as_u64())
             .unwrap_or_default()
     };
+    let configuration = record.configuration.as_ref();
+    let option = |key: &str| {
+        configuration
+            .and_then(|values| values.get(key))
+            .map_or("", String::as_str)
+    };
+    let duration_ms = record
+        .started_at_ms
+        .zip(record.finished_at_ms)
+        .map(|(started, finished)| (finished - started).max(0));
+    let effort = if option("reasoning_effort").is_empty() {
+        option("effort")
+    } else {
+        option("reasoning_effort")
+    };
+    let reused = result
+        .and_then(|r| r.pointer("/reused_from/call_id"))
+        .is_some();
+    tracing::info!(
+        event_name = "cowboy.call.finished",
+        call_id = %record.call_id,
+        parent_session_id = %record.placement.parent_session_id,
+        provider = %record.provider,
+        purpose = ?record.purpose,
+        preset = record.preset.as_deref().unwrap_or(""),
+        model = option("model"),
+        effort,
+        state = ?record.state,
+        error = record.error.as_ref().map_or("", |error| error.code.as_str()),
+        error_detail = record.error.as_ref().and_then(|error| error.detail.as_deref()),
+        reused,
+        queue_wait_ms = record.started_at_ms.map(|started| (started - record.created_at_ms).max(0)),
+        duration_ms,
+        total_tokens = tokens("total_tokens"),
+        input_tokens = tokens("input_tokens"),
+        cached_input_tokens = tokens("cached_input_tokens"),
+        uncached_input_tokens = tokens("uncached_input_tokens"),
+        output_tokens = tokens("output_tokens"),
+        reasoning_tokens = tokens("reasoning_tokens"),
+        "call finished"
+    );
+    if !record.purpose.is_review() {
+        return;
+    }
     let structured = result.map(|result| &result["structured"]);
     let findings = structured.and_then(|structured| structured["findings"].as_array());
     let severity = |level: &str| {
@@ -28,16 +214,6 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
             "approve" | "needs-attention" | "incomplete" => verdict,
             _ => "other",
         });
-    let configuration = record.configuration.as_ref();
-    let option = |key: &str| {
-        configuration
-            .and_then(|values| values.get(key))
-            .map_or("", String::as_str)
-    };
-    let duration_ms = record
-        .started_at_ms
-        .zip(record.finished_at_ms)
-        .map(|(started, finished)| (finished - started).max(0));
     tracing::info!(
         event_name = "cowboy.review.finished",
         call_id = %record.call_id,
@@ -48,12 +224,12 @@ pub(in crate::server::managed_calls) fn record(record: &Record) {
         error = record.error.as_ref().map_or("", |error| error.code.as_str()),
         preset = record.preset.as_deref().unwrap_or(""),
         model = option("model"),
-        effort = if option("reasoning_effort").is_empty() { option("effort") } else { option("reasoning_effort") },
+        effort,
         risk = record
             .labels
             .get(crate::managed_calls::review::RISK)
             .map_or("undeclared", String::as_str),
-        reused = result.and_then(|r| r.pointer("/reused_from/call_id")).is_some(),
+        reused,
         total_tokens = tokens("total_tokens"),
         input_tokens = tokens("input_tokens"),
         cached_input_tokens = tokens("cached_input_tokens"),
@@ -116,6 +292,7 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
         }
         return;
     }
+    crate::server::cache_metrics_api::heartbeat::call_notice(hub, parent, &cmid);
     hub.submit_call_notice(parent, &record.call_id, super::call_notice(record));
 }
 
@@ -172,5 +349,149 @@ pub(in crate::server::managed_calls) fn stop_code(stop_reason: &str) -> &'static
         "maxtokens" => "max_tokens",
         "maxturnrequests" => "max_turn_requests",
         _ => "provider_error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::managed_calls::Purpose;
+    use std::sync::Mutex;
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id};
+
+    fn call(purpose: Purpose) -> Record {
+        serde_json::from_value(json!({
+            "schema":1,"call_id":"call-1","request_id":"op","request_digest":"digest",
+            "provider":"codex","purpose":purpose,"access":"read-only","labels":{},
+            "placement":{"service_id":"s","parent_session_id":"p","parent_revision":"r",
+                "machine_id":"m","workspace_id":"w","cwd":"/workspace"},
+            "child_session_id":"child","state":"running","revision":1,
+            "created_at_ms":1,"updated_at_ms":2,"started_at_ms":2
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn managed_calls_classify_cyber_flags_before_completion_errors() {
+        let text = format!("  {CYBER_FLAG_PREFIX}\nFurther details.  ");
+        for purpose in [
+            Purpose::Analysis,
+            Purpose::Review,
+            Purpose::DesignReview,
+            Purpose::ImageGenerate,
+            Purpose::ImageEdit,
+        ] {
+            let mut call = call(purpose);
+            let error = completion_error(
+                provider_refusal(&text),
+                false,
+                purpose.is_image().then_some("image_missing"),
+                purpose.is_review(),
+                purpose.is_review(),
+            );
+            apply_turn_outcome(&mut call, stop_code("EndTurn"), error);
+            assert_eq!(call.state, State::Failed);
+            assert_eq!(
+                call.error,
+                Some(CallError::new("refusal", Some("cyber_flag".into())))
+            );
+        }
+        assert_eq!(
+            completion_error(provider_refusal(&text), true, None, true, true)
+                .unwrap()
+                .code,
+            "refusal"
+        );
+        assert_eq!(result_value(&text, "EndTurn", None)["text"], text);
+    }
+
+    #[test]
+    fn managed_calls_keep_other_invalid_json_and_bound_flag_detection() {
+        let invalid = "{invalid json";
+        let error = completion_error(
+            provider_refusal(invalid),
+            false,
+            None,
+            serde_json::from_str::<Value>(invalid).is_err(),
+            true,
+        );
+        let mut call = call(Purpose::Review);
+        apply_turn_outcome(&mut call, "completed", error);
+        assert_eq!(call.state, State::Failed);
+        assert_eq!(
+            call.error,
+            Some(CallError::new("structured_output_invalid", None))
+        );
+
+        let limit = format!(
+            "{CYBER_FLAG_PREFIX}{}",
+            "x".repeat(2048 - CYBER_FLAG_PREFIX.len())
+        );
+        assert_eq!(provider_refusal(&limit), Some("cyber_flag"));
+        assert_eq!(provider_refusal(&format!("{limit}x")), None);
+        assert_eq!(
+            provider_refusal(&format!("Quoted: {CYBER_FLAG_PREFIX}")),
+            None
+        );
+    }
+
+    struct FinishedEvents<'a>(&'a Mutex<Vec<String>>);
+
+    impl Visit for FinishedEvents<'_> {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "event_name" {
+                self.0.lock().unwrap().push(value.to_owned());
+            }
+        }
+
+        fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+    }
+
+    impl tracing::Subscriber for FinishedEvents<'static> {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut FinishedEvents(self.0));
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    #[test]
+    fn managed_calls_emit_one_finished_event_per_terminal_purpose() {
+        static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        tracing::subscriber::with_default(FinishedEvents(&EVENTS), || {
+            for purpose in [
+                Purpose::Analysis,
+                Purpose::Review,
+                Purpose::DesignReview,
+                Purpose::ImageGenerate,
+                Purpose::ImageEdit,
+            ] {
+                let mut call = call(purpose);
+                record(&call);
+                assert!(EVENTS.lock().unwrap().is_empty());
+                for state in [State::Completed, State::Failed, State::Cancelled] {
+                    call.state = state;
+                    call.finished_at_ms = Some(3);
+                    record(&call);
+                    let mut expected = vec!["cowboy.call.finished"];
+                    if purpose.is_review() {
+                        expected.push("cowboy.review.finished");
+                    }
+                    assert_eq!(std::mem::take(&mut *EVENTS.lock().unwrap()), expected);
+                }
+            }
+        });
     }
 }

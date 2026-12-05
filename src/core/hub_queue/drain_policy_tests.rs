@@ -632,6 +632,7 @@ fn admit_idle_hibernation_gates_deepseek_keepalive_on_verified_inactive_activity
         false,
     );
     hub.set_status("ds-keepalive", Status::Running, None);
+    hub.set_background_tasks("ds-keepalive", 0);
     {
         let mut sessions = hub.inner.sessions.lock();
         let session = sessions.get_mut("ds-keepalive").expect("session exists");

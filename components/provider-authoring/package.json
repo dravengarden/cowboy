@@ -1,6 +1,6 @@
 {
   "name": "@cowboy/provider-authoring",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "type": "module",
   "exports": {
     ".": "./index.ts"
@@ -10,7 +10,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@cowboy/provider-ui": "3.8.1"
+    "@cowboy/provider-ui": "3.9.0"
   },
   "publishConfig": {
     "access": "public"

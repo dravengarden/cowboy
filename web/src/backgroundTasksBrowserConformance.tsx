@@ -28,6 +28,9 @@ import { desktopFocusRootSx } from "./desktop/desktopFocusPrimitives";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
 import { desktopWorkView, requestDesktopWorkView } from "./desktop/review/desktopWorkView";
 import { getDraft, setDraft } from "./draftStore";
+import { getActiveSessionId, setActiveSessionId } from "./controlPlane";
+import { PICK_SESSION_EVENT, type PickSessionDetail } from "./sessionPickRequest";
+import { MobileTasksSheet } from "./tasks/MobileTasksSheet";
 import { DesktopTasksView } from "./tasks/DesktopTasksView";
 import { type CallApproval, currentCallApproval, receiveCallApproval } from "./callApproval";
 import { derive } from "./derive";
@@ -864,6 +867,60 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     check(desktopWorkView() === "conversation", "Work view switches cleanly back to Conversation");
     setDraft("s", { text: "", attachments: [] });
     passed.push("Desktop Work Pane Tasks tab adapts to pane width and quotes to Prompt");
+
+    const executor = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+    const baseWatch = { sender: "s", target: executor.id, preset: "Sol Max", started_at_ms: Date.now() - 3000, last_reminder: null } as const;
+    const watches = buildTaskSummaries({
+      subagents: [], calls: [], pending: [], approval: null,
+      watchTargets: [executor],
+      watches: [
+        { ...baseWatch, prompt: "brief", kind: "create", state: "queued", attention: null },
+        { ...baseWatch, prompt: "message", kind: "submit", state: "running", attention: "question" },
+      ],
+    });
+    const watchBackground = {
+      ...backgroundOf([]),
+      tasks: watches,
+      byKey: new Map(watches.map((task) => [task.key, task])),
+    };
+    const applyPick = (event: Event): void => {
+      setActiveSessionId((event as CustomEvent<PickSessionDetail>).detail.id);
+    };
+    globalThis.addEventListener(PICK_SESSION_EVENT, applyPick);
+    try {
+      for (const desktop of [true, false]) {
+        closeBackgroundTasks();
+        setActiveSessionId("s");
+        surface = desktop ? DESKTOP : MOBILE;
+        if (!desktop) openBackgroundTask("s", null, "bar");
+        render(desktop
+          ? <DesktopTasksView sessionId="s" active providedBackground={watchBackground} />
+          : <MobileTasksSheet sessionId="s" background={watchBackground} />);
+        const watchRow = (key: string): HTMLElement | null =>
+          document.querySelector<HTMLElement>(`[data-task-option="${CSS.escape(key)}"]`);
+        const queued = await waitFor(() => watchRow(watches[0]!.key), "queued watch row");
+        check(queued.textContent?.includes("Brief · Sol Max · Queued"), "watch row identifies the brief and preset");
+        check(queued.querySelector('[data-task-status-glyph="working"]'), "queued watch uses the loading icon");
+        check(!queued.querySelector("[data-task-chip]"), "queued watch has no badge");
+        const waiting = await waitFor(() => watchRow(watches[1]!.key), "needs-you watch row");
+        check(waiting.textContent?.includes("Message · Sol Max · Question"), "row identifies the message and question");
+        check(waiting.textContent?.includes("Needs you"), "waiting watch needs the human");
+        check(!waiting.parentElement?.querySelector("[data-task-review-request]"), "watch does not answer a request in the planner");
+        if (desktop) {
+          queued.focus();
+          press(queued, "k");
+          await waitFor(() => document.activeElement === waiting, "Desktop can focus the waiting watch");
+          press(waiting, "Enter");
+        } else {
+          waiting.click();
+        }
+        await waitFor(() => getActiveSessionId() === executor.id, "opening the watch switches to its executor");
+        check(inspectorState().key === null, "watch navigation leaves no task reader selection");
+      }
+    } finally {
+      globalThis.removeEventListener(PICK_SESSION_EVENT, applyPick);
+    }
+    passed.push("Desktop keyboard and Mobile tap open the executor with the pending request");
     const activated: string[] = [];
     render(<Box sx={{ width: 320 }}><MobileSheetContextDock
       context={{ title: "Reader", facts: [{ label: "Model", value: "A very long recorded model name that remains available by horizontal scrolling" }] }}

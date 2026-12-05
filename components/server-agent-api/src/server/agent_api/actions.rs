@@ -53,6 +53,11 @@ struct CallInput {
     /// design_review (a continued round declares its own tier).
     #[serde(default)]
     risk: Option<String>,
+    /// Explicitly request one-time owner approval in Cowboy UI when a
+    /// restricted preset (such as Codex `astra-max`) was not already requested
+    /// by the user.
+    #[serde(default)]
+    ask: bool,
 }
 
 const SESSIONS_ALONE: &str = "sessions makes a fresh analysis call over recorded history only; omit purpose (or pass analysis), capability, child_session_id, files and root";
@@ -61,20 +66,49 @@ fn auto() -> String {
     "auto".into()
 }
 
-/// A refused call names the violated rule. Messages are fixed text: they
-/// never echo instructions, paths or other caller input.
+/// A refused call names the violated rule. Messages are fixed text or
+/// field-name-only diagnostics: they never echo instructions, paths, or values.
 #[derive(Debug)]
 pub(super) struct CallRefusal {
     pub code: &'static str,
-    pub message: &'static str,
+    pub message: std::borrow::Cow<'static, str>,
 }
 
 const fn refuse(message: &'static str) -> CallRefusal {
     CallRefusal {
         code: "invalid_argument",
-        message,
+        message: std::borrow::Cow::Borrowed(message),
     }
 }
+
+fn refuse_owned(message: String) -> CallRefusal {
+    CallRefusal {
+        code: "invalid_argument",
+        message: std::borrow::Cow::Owned(message),
+    }
+}
+
+const CALL_INPUT_KEYS: &[&str] = &[
+    "provider",
+    "instruction",
+    "focus",
+    "design",
+    "purpose",
+    "capability",
+    "child_session_id",
+    "files",
+    "root",
+    "sessions",
+    "preset",
+    "title",
+    "reason",
+    "task",
+    "base",
+    "fresh",
+    "notify",
+    "risk",
+    "ask",
+];
 
 impl CallRefusal {
     fn value(&self) -> Value {
@@ -189,7 +223,9 @@ fn call_purpose(input: &CallInput, review: bool) -> Result<String, CallRefusal> 
             _ => {
                 return Err(CallRefusal {
                     code: "unsupported_capability",
-                    message: "capability must be image.generate or image.edit",
+                    message: std::borrow::Cow::Borrowed(
+                        "capability must be image.generate or image.edit",
+                    ),
                 });
             }
         }
@@ -243,6 +279,21 @@ fn call_action(action: &str, args: Value, operation: &str) -> Result<Action, Cal
 }
 
 fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
+    if let Some(map) = args.as_object() {
+        for key in map.keys() {
+            if !CALL_INPUT_KEYS.contains(&key.as_str()) {
+                let hint = if key == "agent" {
+                    " (use 'provider' instead of 'agent')"
+                } else {
+                    ""
+                };
+                return Err(refuse_owned(format!(
+                    "unknown argument key{hint}; accepted keys: {}. See cowboy_read({{help:\"actions\"}})",
+                    CALL_INPUT_KEYS.join(", ")
+                )));
+            }
+        }
+    }
     serde_json::from_value(args)
         .map_err(|_| refuse("unknown or mistyped argument; see cowboy_read({help:\"actions\"})"))
 }
@@ -258,13 +309,47 @@ fn call_action_with_policy(
     call_action_from_input(action, input, operation, policy)
 }
 
+/// calls.start with purpose review or design_review and any review scope
+/// (focus, task, base or fresh) builds exactly the request review.start does.
+fn scoped_review(action: &str, input: &CallInput) -> bool {
+    action == "calls.start"
+        && matches!(input.purpose.as_deref(), Some("review" | "design_review"))
+        && (input.focus.is_some() || input.task.is_some() || input.base.is_some() || input.fresh)
+}
+
+/// Rewrite a scoped calls.start review into review.start's input form.
+fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallRefusal> {
+    if !scoped_review(action, input) {
+        return Ok(false);
+    }
+    if input.design {
+        return Err(refuse(
+            "design belongs to review.start; calls.start reviews a design with purpose:\"design_review\"",
+        ));
+    }
+    if input.instruction.is_some() {
+        return Err(refuse("pass focus (review scope) or instruction, not both"));
+    }
+    if input.capability.is_some() {
+        return Err(refuse("pass capability or purpose, not both"));
+    }
+    if input.child_session_id.is_some() {
+        return Err(refuse(
+            "focus, task, base and fresh start a fresh review; continue a review child with instruction instead",
+        ));
+    }
+    input.design = input.purpose.as_deref() == Some("design_review");
+    input.purpose = None;
+    Ok(true)
+}
+
 fn call_action_from_input(
     action: &str,
-    input: CallInput,
+    mut input: CallInput,
     operation: &str,
     policy: &CallBuildPolicy,
 ) -> Result<Action, CallRefusal> {
-    let review = action == "review.start";
+    let review = adopt_review_scope(action, &mut input)? || action == "review.start";
     if review && input.child_session_id.is_some() {
         return Err(refuse(
             "review.start always starts a fresh review; routine reviews are 1 round per turn, and to continue a high-risk review child (up to 3 rounds while critical/high findings remain) or an explicit user follow-up, use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
@@ -285,7 +370,7 @@ fn call_action_from_input(
             || input.fresh)
     {
         return Err(refuse(
-            "focus, design, task, base and fresh belong to review.start",
+            "focus, task, base and fresh need purpose review or design_review (or review.start); design belongs to review.start",
         ));
     }
     check_risk(&input, review)?;
@@ -455,7 +540,7 @@ struct ReceiptInput {
 
 /// Derive the current product permission; a session owner id alone is not a
 /// grant to write and a disabled/deleted user must never retain access.
-async fn document_owner(
+pub(super) async fn document_owner(
     hub: &crate::core::Hub,
     store: Option<&crate::store::Store>,
     meta: &SessionMeta,
@@ -507,10 +592,120 @@ pub(in crate::server) async fn invoke(
     operation: Option<&str>,
     invocation: super::super::agent_api_bridge::Invocation,
 ) -> Value {
-    match execute(state, meta, ledger, action, args, operation, &invocation).await {
+    let started = tokio::time::Instant::now();
+    // Active safety fence check (C3): fail closed on safety-fenced Cowboy MCP experiments
+    // while still permitting `receipts.get` for reconciling in-flight uncertain writes.
+    let mut active_assignment: Option<
+        crate::store::experiments::SessionExperimentAssignmentRecord,
+    > = None;
+    if let Some(store) = state.store.as_ref() {
+        if action != "receipts.get"
+            && let Ok(fences) = store
+                .active_safety_fences_for_session(
+                    &meta.id,
+                    crate::store::experiments::ExperimentLayer::CowboyMcp,
+                )
+                .await
+            && !fences.is_empty()
+        {
+            return error("capability_fenced_safety");
+        }
+        if let Ok(assignments) = store.list_session_experiment_assignments(&meta.id).await {
+            active_assignment = assignments.into_iter().find(|a| {
+                a.layer == crate::store::experiments::ExperimentLayer::CowboyMcp
+                    && a.arm_id.is_some()
+            });
+        }
+    }
+    // Delegation is a control operation; bucket it apart from other writes.
+    let inner_op = if action == "control.apply" && args["name"] == "sessions.delegate" {
+        "sessions.delegate"
+    } else {
+        action
+    };
+    let out = match execute(state, meta, ledger, action, args, operation, &invocation).await {
         Ok(value) => value,
         Err(code) => error(code),
+    };
+    let is_ok = out.get("state").and_then(Value::as_str) == Some("ok");
+    let err_code = (!is_ok)
+        .then(|| {
+            out.pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .flatten();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session_created_at_ms = active_assignment
+        .as_ref()
+        .map_or(0, |a| a.session_created_at_ms);
+    let event_id = crate::store::experiments::sha256_hex(&format!(
+        "agent-invoke:{}:{}:{}:{}",
+        meta.id,
+        action,
+        operation.unwrap_or("none"),
+        now_ms
+    ))[..32]
+        .to_owned();
+    let bytes = serde_json::to_vec(&out).map_or(0, |b| b.len());
+    let fact = crate::store::experiments::ExperimentMcpCallFact {
+        session_id: meta.id.clone(),
+        session_created_at_ms,
+        producer_kind: crate::store::experiments::McpProducerKind::ControllerAgentApi,
+        event_id,
+        subagent_id: meta.subagent_parent_id.as_ref().map(|_| meta.id.clone()),
+        occurred_at_ms: now_ms,
+        ingested_at_ms: now_ms,
+        provider: meta.provider.clone(),
+        model_bucket: "other".to_owned(),
+        server: crate::store::experiments::McpServerKind::Cowboy,
+        tool_name: if action == "receipts.get" {
+            "cowboy_receipt".to_owned()
+        } else {
+            "cowboy_execute".to_owned()
+        },
+        mode: if action == "receipts.get" {
+            crate::store::experiments::McpCallMode::Receipt
+        } else {
+            crate::store::experiments::McpCallMode::Execute
+        },
+        inner_op: inner_op.to_owned(),
+        inner_call_bucket: "1".to_owned(),
+        help_topic: None,
+        is_repeat_help: false,
+        is_paginated: false,
+        discovery_source: None,
+        status: if is_ok {
+            crate::store::experiments::McpCallStatus::Ok
+        } else {
+            crate::store::experiments::McpCallStatus::Error
+        },
+        error_code: err_code,
+        truncated: false,
+        response_bytes: i64::try_from(bytes).unwrap_or(i64::MAX),
+        duration_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+        safety_flag: None,
+    };
+    crate::logs::wait_cache::record_mcp_call(&fact);
+    if let Some(store) = state.store.as_ref()
+        && let Some(assign) = active_assignment.as_ref()
+    {
+        if is_ok
+            && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
+        {
+            let _ = store
+                .mark_session_assignment_exposed(
+                    &assign.session_id,
+                    assign.session_created_at_ms,
+                    &assign.experiment_id,
+                )
+                .await;
+        }
+        let _ = store
+            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
+            .await;
     }
+    out
 }
 
 /// Review directory defaults reuse folder/mobile-review sync; see `review_defaults`.
@@ -571,7 +766,7 @@ async fn transition_plan(
 }
 
 fn is_unbound_auto_review(action: &str, input: &CallInput) -> bool {
-    action == "review.start"
+    (action == "review.start" || scoped_review(action, input))
         && input.task.is_none()
         && input.base.is_none()
         && input.provider == super::super::agent_tools::AUTO
@@ -650,6 +845,7 @@ async fn start_call(
         Ok(input) => input,
         Err(refusal) => return refusal.value(),
     };
+    let ask = input.ask;
     let build_policy = match call_build_policy(state, meta, ledger, action, &input, operation).await
     {
         Ok(policy) => policy,
@@ -665,9 +861,54 @@ async fn start_call(
         super::super::managed_calls::pin_bounds(state, &meta.id, ledger, request).await;
     }
     call_result(
-        super::super::managed_calls::dispatch_calls_from(state, meta, ledger, action, &origin)
-            .await,
+        super::super::managed_calls::dispatch_calls_with_options(
+            state, meta, ledger, action, &origin, ask,
+        )
+        .await,
     )
+}
+
+fn check_orchestrated_child_action(
+    meta: &SessionMeta,
+    action: &str,
+    args: &Value,
+) -> Result<(), &'static str> {
+    if !meta.is_orchestrated_child() {
+        return Ok(());
+    }
+    if meta.workflow_agent_id.is_some() {
+        return if action == "workflows.agent_finish" {
+            Ok(())
+        } else {
+            Err("workflow_agent_mutation_forbidden")
+        };
+    }
+    if meta.swarm_member_id.is_some() {
+        let Some(policy) = meta.swarm_policy.as_ref() else {
+            return Err("swarm_worker_policy_missing");
+        };
+        let allowed = match action {
+            "receipts.get" => args["domain"].as_str() == Some("swarm"),
+            "code.post_edit" => policy.enable_write_tools,
+            "swarm.read" | "swarm.post" | "swarm.claim" | "swarm.complete_task" => true,
+            "swarm.add" | "swarm.kill" | "swarm.model" => policy.depth == 1,
+            _ => false,
+        };
+        return if allowed {
+            Ok(())
+        } else {
+            Err("swarm_worker_mutation_forbidden")
+        };
+    }
+    if action == "code.post_edit"
+        && meta
+            .subagent_policy
+            .as_ref()
+            .is_some_and(|p| p.enable_write_tools)
+    {
+        return Ok(());
+    }
+    Err("subagent_mutation_forbidden")
 }
 
 async fn execute(
@@ -682,12 +923,14 @@ async fn execute(
     read_parent(&state.hub, state.store.as_ref(), meta)
         .await
         .map_err(|_| "permission_denied")?;
+    super::automation_actions::enforce_action_scope(meta, action, &args)?;
     if super::super::superagent::restricted(state, meta).await?
         && !matches!(action, "superagent.follow_up" | "superagent.propose")
         && !(action == "receipts.get" && args["domain"] == "superagent")
     {
         return Err("superagent_scope_denied");
     }
+    check_orchestrated_child_action(meta, action, &args)?;
     if action == "receipts.get" {
         return receipt(state, meta, ledger, args, operation).await;
     }
@@ -696,9 +939,6 @@ async fn execute(
         return Ok(success(
             super::code_reads::post_edit(state, meta, &args).await?,
         ));
-    }
-    if meta.subagent_parent_id.is_some() {
-        return Err("subagent_mutation_forbidden");
     }
     if action == "commands.read" {
         return super::command_actions::execute_read(state, meta, args).await;
@@ -729,14 +969,54 @@ async fn execute(
         "subagents.send" => {
             super::subagent_actions::execute_send(state, meta, args, operation).await
         }
-        "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
+        "subagents.stop" => {
+            super::subagent_actions::execute_stop(state, meta, args, operation).await
+        }
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
+        "automations.check"
+        | "automations.stage"
+        | "automations.pause"
+        | "automations.run_now"
+        | "automations.mark_seen"
+        | "automations.report_outcome" => {
+            super::automation_actions::execute(state, meta, action, args, operation).await
+        }
+        "swarm.read" => super::swarm_actions::execute_read(state, meta, args, operation).await,
+        "swarm.claim" => super::swarm_actions::execute_claim(state, meta, args, operation).await,
+        "swarm.complete_task" => {
+            super::swarm_actions::execute_complete_task(state, meta, args, operation).await
+        }
+        "swarm.add" => super::swarm_actions::execute_add(state, meta, args, operation).await,
+        "swarm.post" => super::swarm_actions::execute_post(state, meta, args, operation).await,
+        "swarm.model" => super::swarm_actions::execute_model(state, meta, args, operation).await,
+        "swarm.kill" => super::swarm_actions::execute_kill(state, meta, args, operation).await,
+        "swarm.stop" => super::swarm_actions::execute_stop(state, meta, args, operation).await,
+        "swarm.resume" => super::swarm_actions::execute_resume(state, meta, args, operation).await,
+        "swarm.title" => super::swarm_actions::execute_title(state, meta, args, operation).await,
+        "swarm.plan" => super::swarm_actions::execute_plan(state, meta, args, operation).await,
+        "swarm.close" => super::swarm_actions::execute_close(state, meta, operation).await,
+        "workflows.start" => {
+            super::workflow_actions::execute_start(state, meta, args, operation).await
+        }
+        "workflows.stop" => super::workflow_actions::execute_stop(state, meta, args).await,
+        "workflows.agent_finish" => {
+            super::workflow_actions::execute_agent_finish(
+                state,
+                meta,
+                args,
+                invocation.worker_epoch.clone(),
+            )
+            .await
+        }
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
-        "control.apply" => Ok(success(
-            super::control::apply(state, meta, args, operation).await?,
-        )),
+        "control.apply" => {
+            let peer_wait = (invocation.peer_wait_ms, invocation.peer_wait_supported);
+            Ok(success(
+                super::control::apply(state, meta, args, operation, peer_wait).await?,
+            ))
+        }
         "accounts.transition_plan" => transition_plan(state, meta, args, operation).await,
         "accounts.transition_reconcile" => {
             if args.as_object().is_none_or(|args| !args.is_empty()) {
@@ -1016,6 +1296,17 @@ async fn receipt(
         "control" => Ok(success(
             super::control::receipt(state, meta, &input.operation).await?,
         )),
+        "swarm" => {
+            let receipt = state
+                .store
+                .as_ref()
+                .ok_or("unavailable")?
+                .get_swarm_receipt(&meta.id, &input.operation)
+                .await
+                .map_err(|_| "unavailable")?;
+            Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
+        }
+        "workflows" => super::workflow_actions::receipt(state, meta, &input.operation).await,
         "logins" => {
             let owner = account_owner(state, meta).await?;
             Ok(success(
@@ -1093,6 +1384,7 @@ async fn receipt(
             }
         }
         "commands" => super::command_actions::receipt(state, meta, &input.operation).await,
+        "automations" => super::automation_actions::receipt(state, meta, &input.operation).await,
         "widgets" => super::widgets::receipt(state, meta, &input.operation).await,
         "documents" => {
             let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
@@ -1559,7 +1851,10 @@ mod tests {
             message("calls.start", json!({"instruction":"x","base":"a"})).contains("review.start")
         );
         let unknown = message("calls.start", json!({"instruction":"secret","nope":1}));
-        assert!(unknown.contains("help"), "{unknown}");
+        assert!(
+            unknown.contains("help") && !unknown.contains("nope"),
+            "{unknown}"
+        );
         let refusal = call_action(
             "calls.start",
             json!({"instruction":"x","capability":"video"}),
@@ -1691,5 +1986,94 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn calls_start_with_review_scope_builds_the_review_start_request() {
+        let same = |review: Value, call: Value| {
+            let review = call_action("review.start", review, "op").unwrap();
+            let call = call_action("calls.start", call, "op").unwrap();
+            assert_eq!(
+                serde_json::to_value(&review).unwrap(),
+                serde_json::to_value(&call).unwrap()
+            );
+        };
+        for (purpose, design) in [("review", false), ("design_review", true)] {
+            let shared = json!({"focus":"check the parser","task":"t1","base":"b".repeat(40),
+                "root":"/tasks/project","files":["src/lib.rs"],"risk":"high",
+                "reason":"parser safety","notify":true,"title":"Parser","fresh":true});
+            let mut review = shared.clone();
+            review["design"] = json!(design);
+            let mut call = shared;
+            call["purpose"] = json!(purpose);
+            same(review, call);
+        }
+        same(
+            json!({"focus":"look"}),
+            json!({"purpose":"review","focus":"look"}),
+        );
+        for (args, needle) in [
+            (
+                json!({"purpose":"review","focus":"x","instruction":"y"}),
+                "not both",
+            ),
+            (
+                json!({"purpose":"review","focus":"x","design":true}),
+                "design belongs to review.start",
+            ),
+            (
+                json!({"purpose":"review","focus":"x","child_session_id":"sess-1"}),
+                "fresh review",
+            ),
+            (
+                json!({"purpose":"analysis","focus":"x"}),
+                "need purpose review",
+            ),
+        ] {
+            let err = call_action("calls.start", args, "op").unwrap_err();
+            assert!(err.message.contains(needle), "{}", err.message);
+        }
+        // A plain review continuation keeps its instruction form.
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"purpose":"review","instruction":"again","child_session_id":"sess-1"}),
+                "op"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn call_input_accepts_optional_ask_flag_and_defaults_false() {
+        let default_input = parse_call_input(json!({"focus": "check"})).unwrap();
+        assert!(!default_input.ask);
+        let asked_review = parse_call_input(json!({
+            "focus": "check",
+            "risk": "high",
+            "provider": "codex",
+            "preset": "astra-max",
+            "ask": true,
+            "notify": true,
+        }))
+        .unwrap();
+        assert!(asked_review.ask);
+        assert!(
+            call_action(
+                "review.start",
+                json!({"focus":"check","risk":"high","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-review"
+            )
+            .is_ok()
+        );
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"instruction":"analyze","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-call"
+            )
+            .is_ok()
+        );
+        assert!(parse_call_input(json!({"focus": "check", "ask": "yes"})).is_err());
     }
 }

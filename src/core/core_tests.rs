@@ -4361,6 +4361,7 @@ fn provider_reload_fixture() -> (Hub, SessionMeta) {
     });
     hub.set_agent_session_id("provider-reload", "native-thread".to_owned());
     hub.set_status("provider-reload", Status::Running, None);
+    hub.set_background_tasks("provider-reload", 0);
     hub.set_config_preference(
         "provider-reload",
         "model".to_owned(),
@@ -4945,6 +4946,8 @@ fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identit
         mcp_plan: None,
         native_fork: None,
         subagent_policy: None,
+        swarm_policy: None,
+        workflow_agent_policy: None,
     });
     let history = serde_json::to_value(hub.snapshot(&before.id).unwrap().0).unwrap();
     for mismatch in ["native", "home", "cwd", "placeholder"] {
@@ -5151,6 +5154,49 @@ fn a_cleared_or_unprompted_context_changes_provider_version() {
     let after = fresh.session_info(&exited.id).unwrap().meta;
     assert_eq!(after.provider_version, "new");
     assert_eq!(after.status, Status::Exited);
+}
+
+#[test]
+fn begin_provider_reload_rejects_without_mutating_hub_when_store_queue_is_closed() {
+    // R2-H7: if the atomic ReloadProviderWithRollback enqueue fails (closed or
+    // full store queue), begin_provider_reload returns Err without mutating Hub.
+    let health = Arc::new(PersistenceHealth::default());
+    let (sink, rx) = StoreSink::channel(4, health);
+    let hub = Hub::with_store(Some(sink));
+    let behavior = crate::provider::legacy_behavior("codex");
+    hub.create_local_session(
+        "sess-queue-closed".to_owned(),
+        "codex".to_owned(),
+        "/tmp".to_owned(),
+        "test".to_owned(),
+        SessionOrigin::Web,
+        false,
+    );
+    hub.set_status("sess-queue-closed", Status::Running, None);
+    hub.set_agent_session_id("sess-queue-closed", "native-1".to_owned());
+    hub.push(
+        "sess-queue-closed",
+        Event::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": {"text": "hello"}
+            }),
+        },
+    );
+    let before = hub.session_info("sess-queue-closed").unwrap().meta;
+    drop(rx); // close the store channel before begin_provider_reload
+    let err = hub
+        .begin_provider_reload(&before, "new", "new-digest", &behavior, false, None)
+        .unwrap_err();
+    assert!(err.contains("persistence queue"), "{err}");
+    let after = hub.session_info("sess-queue-closed").unwrap().meta;
+    assert_eq!(after.provider_version, before.provider_version);
+    assert_eq!(
+        after.provider_generation_digest,
+        before.provider_generation_digest
+    );
+    assert_eq!(after.status, Status::Running);
+    assert!(after.provider_update.is_none());
 }
 
 #[tokio::test]

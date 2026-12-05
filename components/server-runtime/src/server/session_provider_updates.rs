@@ -128,6 +128,40 @@ fn automatic_after(
     }
 }
 
+/// Automatic schedule metadata attached to a [`ProviderUpdateOffer`].
+/// `Crashed` and `Interrupted` sessions wait for explicit user recovery/reload
+/// rather than unattended replacement, so they must never advertise an
+/// automatic countdown or `on_open` trigger that will not fire.
+#[allow(clippy::too_many_arguments)]
+fn offer_auto_schedule(
+    status: Status,
+    opted_in: bool,
+    when_idle: bool,
+    fleet_policy: bool,
+    system: bool,
+    has_worker: bool,
+    idle_for: Option<Duration>,
+    idle_after: Duration,
+    idle_limit: Duration,
+    failed_since_activity: bool,
+) -> (Option<Duration>, bool) {
+    if matches!(status, Status::Crashed | Status::Interrupted) {
+        return (None, false);
+    }
+    let unattended = !(opted_in || when_idle);
+    let on_open = unattended
+        && fleet_policy
+        && !system
+        && has_worker
+        && (!keeps_current(idle_for, idle_limit) || failed_since_activity);
+    let after = if on_open {
+        None
+    } else {
+        automatic_after(opted_in, fleet_policy, system, idle_after)
+    };
+    (after, on_open)
+}
+
 /// Whether the fleet policy still restarts this session's worker for new
 /// releases. Past `idle_limit` nobody is using the session, so it is updated
 /// when next opened instead of resuming its native session on every release.
@@ -142,7 +176,7 @@ fn opens_into_update(
     system: bool,
     status: Status,
     in_flight: bool,
-    background_tasks: u32,
+    worker_pins: Option<u32>,
     offer_requested: Option<bool>,
     idle_for: Option<Duration>,
     idle_after: Duration,
@@ -150,7 +184,7 @@ fn opens_into_update(
     !system
         && status == Status::Running
         && !in_flight
-        && background_tasks == 0
+        && worker_pins == Some(0)
         && offer_requested == Some(false)
         && idle_for.is_some_and(|idle| idle >= idle_after)
 }
@@ -172,7 +206,7 @@ pub fn request_on_open(state: &AppState, meta: &crate::core::SessionMeta) {
         meta.system,
         meta.status,
         state.hub.session_has_in_flight_prompt(&meta.id),
-        meta.background_tasks,
+        state.hub.worker_pins(&meta.id),
         Some(offer.when_idle),
         state.hub.session_idle_for(&meta.id),
         state
@@ -254,7 +288,7 @@ fn requested_update_ready(state: &AppState) -> bool {
                 .as_ref()
                 .is_some_and(|offer| offer.when_idle)
                 && matches!(meta.status, Status::Running | Status::Exited)
-                && meta.background_tasks == 0
+                && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
                 && !state.hub.session_has_in_flight_prompt(&meta.id)
         })
 }
@@ -358,10 +392,22 @@ pub async fn run(state: Arc<AppState>) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_pass: Option<Instant> = None;
     let mut starting_since = HashMap::new();
+    let mut last_orchestrator_grants = state
+        .service_config
+        .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
             _ = tick.tick() => {},
+        }
+        let orchestrator_grants = state
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS);
+        if orchestrator_grants != last_orchestrator_grants {
+            last_orchestrator_grants = orchestrator_grants;
+            state
+                .hub
+                .rebroadcast_config_options_for_provider("antigravity");
         }
         if last_pass.is_some_and(|at| at.elapsed() < PASS_INTERVAL)
             && !requested_update_ready(&state)
@@ -476,16 +522,18 @@ async fn pass(
             .runtime(&meta.machine_id)
             .is_some_and(|runtime| runtime.has_worker(&meta.id));
         let has_worker = meta.status == Status::Running || live_worker;
-        // Only the fleet policy's restart of a live worker waits for the next
-        // open: past the idle limit, or after its own unattended update
-        // crashed. A request, an opt-in and a free re-pin do not.
-        let unattended = !(opted_in || when_idle);
-        let on_open = unattended
-            && fleet_policy
-            && !meta.system
-            && has_worker
-            && (!keeps_current(state.hub.session_idle_for(&meta.id), idle_limit)
-                || state.hub.automatic_update_failed_since_activity(&meta.id));
+        let (offer_automatic_after, on_open) = offer_auto_schedule(
+            meta.status,
+            opted_in,
+            when_idle,
+            fleet_policy,
+            meta.system,
+            has_worker,
+            state.hub.session_idle_for(&meta.id),
+            idle_after,
+            idle_limit,
+            state.hub.automatic_update_failed_since_activity(&meta.id),
+        );
         if !meta.system {
             offers.insert(
                 meta.id.clone(),
@@ -493,11 +541,7 @@ async fn pass(
                     version: target.version.clone(),
                     digest: target.digest.clone(),
                     when_idle,
-                    automatic_after: if on_open {
-                        None
-                    } else {
-                        automatic_after(opted_in, fleet_policy, meta.system, idle_after)
-                    },
+                    automatic_after: offer_automatic_after,
                     on_open,
                 },
             );
@@ -512,7 +556,7 @@ async fn pass(
                     idle_after,
                 )
         };
-        if !still_wanted() || meta.background_tasks > 0 {
+        if !still_wanted() || (has_worker && state.hub.worker_pins(&meta.id) != Some(0)) {
             continue;
         }
         if !when_idle
@@ -730,7 +774,15 @@ mod tests {
         assert!(keeps_current(None, limit));
         let hour = Duration::from_hours(1);
         let opens = |status, in_flight, background, requested, idle| {
-            opens_into_update(false, status, in_flight, background, requested, idle, hour)
+            opens_into_update(
+                false,
+                status,
+                in_flight,
+                Some(background),
+                requested,
+                idle,
+                hour,
+            )
         };
         let day = Some(Duration::from_hours(24));
         assert!(opens(Status::Running, false, 0, Some(false), day));
@@ -755,7 +807,7 @@ mod tests {
             true,
             Status::Running,
             false,
-            0,
+            Some(0),
             Some(false),
             day,
             hour
@@ -772,6 +824,57 @@ mod tests {
         assert_eq!(automatic_after(false, true, false, hour), Some(hour));
         assert_eq!(automatic_after(false, true, true, hour), None);
         assert_eq!(automatic_after(false, false, false, hour), None);
+    }
+
+    #[test]
+    fn crashed_and_interrupted_offers_never_advertise_automatic_updates() {
+        let hour = Duration::from_hours(1);
+        let limit = Duration::from_hours(12);
+        let day = Some(Duration::from_hours(24));
+        for status in [Status::Crashed, Status::Interrupted] {
+            assert_eq!(
+                offer_auto_schedule(
+                    status, true, false, true, false, true, day, hour, limit, false
+                ),
+                (None, false)
+            );
+            assert_eq!(
+                offer_auto_schedule(
+                    status, false, false, true, false, true, day, hour, limit, true
+                ),
+                (None, false)
+            );
+        }
+        assert_eq!(
+            offer_auto_schedule(
+                Status::Running,
+                false,
+                false,
+                true,
+                false,
+                true,
+                Some(Duration::from_mins(10)),
+                hour,
+                limit,
+                false,
+            ),
+            (Some(hour), false)
+        );
+        assert_eq!(
+            offer_auto_schedule(
+                Status::Running,
+                false,
+                false,
+                true,
+                false,
+                true,
+                day,
+                hour,
+                limit,
+                false,
+            ),
+            (None, true)
+        );
     }
 
     #[test]

@@ -222,6 +222,7 @@ pub fn begin_collect<'a>(
     plugin: &PluginInventory,
     request: PortableUsageRequest,
 ) -> Result<impl Future<Output = Result<Value, &'static str>> + 'a, &'static str> {
+    machine_control.check_account_admission(machine_id, &request.plugin_id, &request.account_id)?;
     let binding = machine_control
         .bind_plugin_host(machine_id, plugin, PluginHostOperation::CollectUsage)
         .map_err(|_| "portable_usage_machine_unavailable")?;
@@ -273,6 +274,7 @@ pub fn begin_renewal<'a>(
     plugin: &PluginInventory,
     request: PortableRenewalRequest,
 ) -> Result<impl Future<Output = Result<RenewalOutcome, RenewalFailure>> + 'a, &'static str> {
+    machine_control.check_account_admission(machine_id, &request.plugin_id, &request.account_id)?;
     let binding = machine_control
         .bind_plugin_host(machine_id, plugin, PluginHostOperation::RenewCredential)
         .map_err(|_| "portable_usage_machine_unavailable")?;
@@ -320,6 +322,12 @@ pub fn begin_renewal<'a>(
 /// Closed codes for refusals before the command left the Controller.
 #[must_use]
 pub fn dispatch_error(error: &str) -> &'static str {
+    if matches!(
+        error,
+        "broker_capability_missing" | "account_busy" | "containment_unavailable"
+    ) {
+        return crate::machine_protocol::portable_usage::portable_usage_error_code(error);
+    }
     match error {
         "Machine pending request budget exceeded" => "machine_usage_busy",
         "Machine is not connected" | "Machine disconnected" => "portable_usage_machine_unavailable",
@@ -448,6 +456,7 @@ mod tests {
             control.record_remote(
                 &connection,
                 crate::machine_protocol::MachineEvent::PluginHostResponse {
+                    busy: None,
                     request_id,
                     accepted,
                     started: true,

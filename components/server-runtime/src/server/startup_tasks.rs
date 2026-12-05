@@ -192,7 +192,7 @@ pub async fn start_scheduler(
 /// the same time can take minutes to finish its hello (2026-11-17: OVH
 /// connected 104 s after a Controller restart and its 8 surviving turns were
 /// reported cut off). A Machine still absent after this bound is gone.
-const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Duration =
+pub(super) const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 /// Machine WebSockets can only reconnect after Axum starts listening. Keep
@@ -244,7 +244,7 @@ pub fn spawn_runtime_reconciliation(
     })
 }
 
-fn runtime_machine_settled(
+pub(super) fn runtime_machine_settled(
     machine_control: &MachineControl,
     machine_id: &str,
     absence_expired: bool,
@@ -301,6 +301,7 @@ pub fn spawn_dispatcher(
 pub struct ControllerTasks {
     pub hub: Hub,
     pub scheduler_task: tokio::task::JoinHandle<()>,
+    pub automations_task: tokio::task::JoinHandle<()>,
     pub reset_task: tokio::task::JoinHandle<()>,
     pub runtime_reconciliation_task: tokio::task::JoinHandle<()>,
     pub web_push_task: tokio::task::JoinHandle<()>,
@@ -318,6 +319,7 @@ impl ControllerTasks {
         let Self {
             hub,
             scheduler_task,
+            automations_task,
             reset_task,
             runtime_reconciliation_task,
             web_push_task,
@@ -330,6 +332,7 @@ impl ControllerTasks {
             writer_task,
         } = self;
         scheduler_task.abort();
+        automations_task.abort();
         reset_task.abort();
         runtime_reconciliation_task.abort();
         web_push_task.abort();

@@ -19,6 +19,9 @@ impl DispatchOwnership {
     pub fn supervision(&self) -> Option<&crate::superagent::DispatchContext> {
         self.supervision.as_ref()
     }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
 }
 
 impl Hub {
@@ -116,7 +119,11 @@ impl Hub {
         cmid: String,
         context: crate::superagent::DispatchContext,
     ) -> bool {
-        if self.is_managed_child(session_id) || self.is_managed_child(context.peer()) {
+        if self.is_managed_child(session_id)
+            || self.is_managed_child(context.peer())
+            || self.is_automation_run(session_id)
+            || self.is_automation_run(context.peer())
+        {
             return false;
         }
         let dispatch = self.inner.dispatch_tx.lock();

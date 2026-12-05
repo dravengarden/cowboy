@@ -18,14 +18,19 @@
 )]
 
 pub mod cli;
+mod experiments_spec;
 pub mod file_buffers;
+mod handle;
 pub mod schema;
+pub use experiments_spec::ConfigWriteClass;
+#[cfg(feature = "full")]
+pub use experiments_spec::parse_experiment_spec_document;
+pub use handle::Handle;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -117,9 +122,10 @@ pub enum Kind {
         max: u64,
     },
     Choice(&'static [&'static str]),
-    /// A TOML array of glob strings such as `["*.png", "*.pem"]`.
+    /// A TOML array of patterns with the field's matching syntax.
     Patterns {
         max_items: usize,
+        syntax: PatternSyntax,
     },
     /// Exact lowercase slug identifiers; no wildcard expansion.
     Identifiers {
@@ -129,6 +135,71 @@ pub enum Kind {
     McpServerNames {
         max_items: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PatternSyntax {
+    Glob,
+    ProjectId,
+    CapabilitySelector,
+}
+
+impl PatternSyntax {
+    fn describe(self) -> String {
+        match self {
+            Self::Glob => {
+                format!("glob strings (`*`, `**`, `?`), each up to {MAX_PATTERN_LEN} characters")
+            }
+            Self::ProjectId => {
+                "exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -)"
+                    .to_owned()
+            }
+            Self::CapabilitySelector => {
+                "selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`".to_owned()
+            }
+        }
+    }
+
+    fn accepts(self, pattern: &str) -> bool {
+        match self {
+            Self::Glob => {
+                !pattern.is_empty()
+                    && pattern.chars().count() <= MAX_PATTERN_LEN
+                    && !pattern.chars().any(char::is_control)
+                    && pattern.matches("**").count() <= MAX_PATTERN_SPANS
+            }
+            Self::ProjectId => {
+                let id = pattern.strip_suffix('*').unwrap_or(pattern);
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            }
+            Self::CapabilitySelector => {
+                let Some((provider, mode)) = pattern.split_once(':') else {
+                    return false;
+                };
+                matches!(mode, "*" | "remote" | "native")
+                    && (provider == "*"
+                        || (1..=64).contains(&provider.len())
+                            && !provider.starts_with('-')
+                            && provider.bytes().all(|byte| {
+                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                            }))
+            }
+        }
+    }
+
+    fn invalid_pattern(self, pattern: &str) -> String {
+        match self {
+            Self::Glob => format!(
+                "{pattern:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`"
+            ),
+            Self::ProjectId | Self::CapabilitySelector => {
+                format!("invalid pattern {pattern:?}; expected {}", self.describe())
+            }
+        }
+    }
 }
 
 /// The longest accepted glob pattern.
@@ -152,9 +223,9 @@ impl Kind {
                 format_bytes(*max)
             ),
             Self::Choice(options) => format!("one of {}", quoted_list(options)),
-            Self::Patterns { max_items } => format!(
-                "array of at most {max_items} glob strings (`*`, `**`, `?`), each up to {MAX_PATTERN_LEN} characters"
-            ),
+            Self::Patterns { max_items, syntax } => {
+                format!("array of at most {max_items} {}", syntax.describe())
+            }
             Self::Identifiers { max_items } => {
                 format!("array of at most {max_items} distinct lowercase slug identifiers")
             }
@@ -299,6 +370,24 @@ impl FromValue for Vec<String> {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Patterns(values) => Some(values.iter().map(ToString::to_string).collect()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for Patterns {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Patterns(values) => Some(values.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for String {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Choice(choice) => Some((*choice).to_owned()),
             _ => None,
         }
     }
@@ -960,25 +1049,17 @@ fn parse_value(kind: &Kind, value: &toml::de::DeValue<'_>) -> Result<Value, Prob
             valid_mcp_server_name,
             "expected distinct MCP server names (1-64 chars of A-Z, a-z, 0-9, ., _, -)",
         ),
-        (Kind::Patterns { max_items }, DeValue::Array(items)) => {
+        (Kind::Patterns { max_items, syntax }, DeValue::Array(items)) => {
             if items.len() > *max_items {
                 return Err(Problem::Range);
             }
             items
                 .iter()
                 .map(|item| match item.get_ref() {
-                    DeValue::String(text)
-                        if !text.is_empty()
-                            && text.chars().count() <= MAX_PATTERN_LEN
-                            && !text.chars().any(char::is_control)
-                            && text.matches("**").count() <= MAX_PATTERN_SPANS =>
-                    {
+                    DeValue::String(text) if syntax.accepts(text) => {
                         Ok(std::borrow::Cow::Owned(text.to_string()))
                     }
-                    DeValue::String(text) => Err(Problem::Syntax(format!(
-                        "{:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`",
-                        text.as_ref()
-                    ))),
+                    DeValue::String(text) => Err(Problem::Syntax(syntax.invalid_pattern(text))),
                     _ => Err(Problem::Type),
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -1192,6 +1273,7 @@ pub fn json_schema(scope: Scope) -> serde_json::Value {
                 "accepts": field.kind.describe(),
                 "default": field.default.to_json(),
                 "reload": field.reload,
+                "write_class": field.write_class(),
                 "description": field.doc,
             });
             if let Kind::Choice(options) = field.kind {
@@ -1307,10 +1389,12 @@ pub fn patch_checked(
         .ok_or_else(|| anyhow::anyhow!("invalid changes"))?;
     let mut document: toml::Table = toml::from_str(text.as_deref().unwrap_or("schema = 1\n"))?;
     for (key, value) in changes {
-        anyhow::ensure!(
-            scope.fields().iter().any(|field| field.key == key),
-            "unknown configuration field"
-        );
+        let Some(field) = scope.fields().iter().find(|field| field.key == key) else {
+            anyhow::bail!("unknown configuration field");
+        };
+        if field.write_class() == ConfigWriteClass::OperatorHostOnly {
+            anyhow::bail!("operator_only_setting");
+        }
         let parts: Vec<_> = key.split('.').collect();
         let mut table = &mut document;
         for part in &parts[..parts.len() - 1] {
@@ -1402,96 +1486,6 @@ fn prune_history(history: &Path, scope: Scope) -> std::io::Result<()> {
         std::fs::remove_file(path)?;
     }
     Ok(())
-}
-
-/// The running process's view of its configuration. Live fields follow valid
-/// file edits; restart fields keep their startup values; an invalid edit is
-/// logged and ignored so a typo never changes running behaviour.
-#[derive(Clone)]
-pub struct Handle {
-    current: Arc<parking_lot::RwLock<Arc<Config>>>,
-}
-
-impl Handle {
-    #[must_use]
-    pub fn new(config: Config) -> Self {
-        Self {
-            current: Arc::new(parking_lot::RwLock::new(Arc::new(config))),
-        }
-    }
-
-    #[must_use]
-    pub fn current(&self) -> Arc<Config> {
-        Arc::clone(&self.current.read())
-    }
-
-    #[must_use]
-    pub fn get<T: FromValue>(&self, key: &Key<T>) -> T {
-        self.current.read().get(key)
-    }
-
-    /// Apply a newly read file's report. Returns the changes that were applied
-    /// live and those that wait for a restart.
-    pub fn reload(&self, report: &Report) -> Option<(Vec<Change>, Vec<Change>)> {
-        let Some(next) = &report.config else {
-            tracing::error!(
-                scope = report.scope.as_str(),
-                diagnostics = %report.render_text(),
-                "ignoring invalid configuration edit; the running values are unchanged"
-            );
-            return None;
-        };
-        let mut guard = self.current.write();
-        let changes = guard.changes(next);
-        let (live, restart): (Vec<_>, Vec<_>) = changes
-            .into_iter()
-            .partition(|change| change.reload == Reload::Live);
-        *guard = Arc::new(guard.with_live_fields_from(next));
-        drop(guard);
-        for change in &live {
-            tracing::info!(scope = report.scope.as_str(), key = change.key,
-                before = %change.before, after = %change.after, "configuration applied live");
-        }
-        for change in &restart {
-            tracing::warn!(scope = report.scope.as_str(), key = change.key,
-                after = %change.after, "configuration change waits for the next restart");
-        }
-        Some((live, restart))
-    }
-
-    /// Poll the file and apply valid changes. Polling, not inotify, keeps one
-    /// behaviour on Linux and macOS Devices and survives atomic renames.
-    #[must_use]
-    pub fn watch(&self, scope: Scope, path: PathBuf) -> tokio::task::JoinHandle<()> {
-        let handle = self.clone();
-        tokio::spawn(async move {
-            let mut last = fingerprint(&path);
-            let mut tick = tokio::time::interval(RELOAD_POLL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let now = fingerprint(&path);
-                if now == last {
-                    continue;
-                }
-                last = now;
-                let report = check_file(scope, &path);
-                handle.reload(&report);
-            }
-        })
-    }
-}
-
-fn fingerprint(path: &Path) -> Option<(u64, u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::symlink_metadata(path).ok().map(|metadata| {
-        (
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-        )
-    })
 }
 
 #[cfg(test)]

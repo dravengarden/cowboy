@@ -3,7 +3,8 @@ import { __definePreview as definePreview } from "@storybook/react";
 import addonA11y from "@storybook/addon-a11y";
 import addonDocs from "@storybook/addon-docs";
 import addonAppleDevice from "@columbus/storybook-addon-apple-device";
-import { Box, GlobalStyles } from "@mui/material";
+import { getReviewDevice, isReviewMode } from "@columbus/storybook-addon-apple-device/review";
+import { Box, CssBaseline, GlobalStyles, ThemeProvider } from "@mui/material";
 import { CowboyThemeProvider } from "@cowboy/web/components";
 import { DEFAULT_FONT_ID, FONT_PRESETS, getFontPreset } from "@cowboy/web/fonts";
 import {
@@ -26,6 +27,7 @@ import {
   buildUnifiedScrollbarStyles,
   useUiTokens,
 } from "@cowboy/web/ui";
+import { useThemeMode } from "@cowboy/web/theme";
 import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
 
 installStorybookRuntime();
@@ -108,6 +110,63 @@ function CowboyReadingSettingsBridge({
 function UnifiedScrollbarBridge(): React.JSX.Element {
   const tokens = useUiTokens();
   return <GlobalStyles styles={buildUnifiedScrollbarStyles(tokens)} />;
+}
+
+/**
+ * Storybook Review mode: the app's persisted Settings own theme, font, scale,
+ * padding and line height (the toolbar globals are not bridged), and the
+ * emulated review device owns the surface.
+ */
+const REVIEW_MODE = isReviewMode();
+
+function reviewSurfaceProfile(): SurfaceProfile {
+  const surface =
+    getReviewDevice()?.surface ??
+    globalThis.document?.documentElement.getAttribute("data-sbr-surface");
+  if (surface === "mobile") return MOBILE_SURFACE;
+  if (surface === "tablet") return TABLET_SURFACE;
+  return DESKTOP_SURFACE;
+}
+
+function ReviewAppSettings({
+  surfaceKind,
+  children,
+}: {
+  surfaceKind: SurfaceProfile["kind"];
+  children: React.ReactNode;
+}) {
+  // Same theme source as the production root (web/src/main.tsx).
+  const { theme } = useThemeMode();
+  useLayoutEffect(() => {
+    // Surface geometry, not a Setting: mirrors SurfaceProvider.
+    globalThis.document?.documentElement.style.setProperty(
+      "--cowboy-desktop-size-unit",
+      surfaceKind === "desktop" ? "1rem" : "16px",
+    );
+  }, [surfaceKind]);
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline enableColorScheme />
+      {children}
+    </ThemeProvider>
+  );
+}
+
+function storyStage(Story: () => React.ReactNode): React.ReactElement {
+  return (
+    <Box
+      data-cowboy-storybook-stage="true"
+      sx={{
+        minHeight: "100%",
+        width: "100%",
+        bgcolor: "background.default",
+        color: "text.primary",
+        boxSizing: "border-box",
+      }}
+    >
+      <Story />
+    </Box>
+  );
 }
 
 const preview = definePreview({
@@ -207,6 +266,19 @@ const preview = definePreview({
   },
   decorators: [
     (Story, context) => {
+      if (REVIEW_MODE) {
+        const profile = reviewSurfaceProfile();
+        return (
+          <SurfaceScope profile={profile}>
+            <ServicesProvider services={{ clock: FIXED_STORY_CLOCK }}>
+              <ReviewAppSettings surfaceKind={profile.kind}>
+                <UnifiedScrollbarBridge />
+                {storyStage(Story)}
+              </ReviewAppSettings>
+            </ServicesProvider>
+          </SurfaceScope>
+        );
+      }
       const mode = context.globals.appleDeviceAppearance === "light" ? "light" : "dark";
       const appearance =
         typeof context.globals.cowboyAppearance === "string"
@@ -257,18 +329,7 @@ const preview = definePreview({
                 baseFontSize={baseFontSize}
               >
                 <UnifiedScrollbarBridge />
-                <Box
-                  data-cowboy-storybook-stage="true"
-                  sx={{
-                    minHeight: "100%",
-                    width: "100%",
-                    bgcolor: "background.default",
-                    color: "text.primary",
-                    boxSizing: "border-box",
-                  }}
-                >
-                  <Story />
-                </Box>
+                {storyStage(Story)}
               </CowboyThemeProvider>
             </ServicesProvider>
           </CowboyReadingSettingsBridge>

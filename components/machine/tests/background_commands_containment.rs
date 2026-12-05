@@ -141,6 +141,9 @@ echo "ALL_CONTAINMENT_CHECKS_PASSED"
         output_path: out_path,
         result_path: res_path,
         test_cgroup_root: None,
+        extra_ro_mounts: Vec::new(),
+        argv_override: None,
+        lease_file: None,
     };
 
     let result = run_bg_spec(&spec, &spec_path);
@@ -192,6 +195,9 @@ fn background_commands_containment_enforces_hard_ttl_and_exact_exit_code() {
         output_path: root.path().join("exit.out"),
         result_path: root.path().join("exit.res.json"),
         test_cgroup_root: None,
+        extra_ro_mounts: Vec::new(),
+        argv_override: None,
+        lease_file: None,
     };
     let res_exit = run_bg_spec(&spec_exit, &root.path().join("exit.spec.json"));
     assert_eq!(res_exit.status, TerminalStatus::Failed);
@@ -218,6 +224,9 @@ fn background_commands_containment_enforces_hard_ttl_and_exact_exit_code() {
         output_path: root.path().join("ttl.out"),
         result_path: root.path().join("ttl.res.json"),
         test_cgroup_root: None,
+        extra_ro_mounts: Vec::new(),
+        argv_override: None,
+        lease_file: None,
     };
     let res_ttl = run_bg_spec(&spec_ttl, &root.path().join("ttl.spec.json"));
     assert_eq!(
@@ -279,6 +288,9 @@ echo "SHELL_EXITING_CLEANLY"
         output_path: root.path().join("ext.out"),
         result_path: root.path().join("ext.res.json"),
         test_cgroup_root: None,
+        extra_ro_mounts: Vec::new(),
+        argv_override: None,
+        lease_file: None,
     };
 
     let started = std::time::Instant::now();

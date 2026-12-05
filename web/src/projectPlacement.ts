@@ -27,6 +27,7 @@ export interface ProjectChoice {
   projectId: string;
   name: string;
   hierarchyPath: string[];
+  hidden: boolean;
 }
 
 /** Labels may contain slashes; neither labels nor host paths are route keys. */
@@ -44,6 +45,7 @@ export function projectChoices(
       machineId: machine.id,
       projectId: project.id,
       name: project.display_name,
+      hidden: machine.picker_hidden_workspaces?.includes(project.id) ?? false,
       hierarchyPath: [
         machine.display_name,
         ...project.display_name.split("/").filter(Boolean),

@@ -1,3 +1,4 @@
+import type { MachinePluginInventory } from "@cowboy/provider-ui";
 import type {
   ConfigOption,
   Envelope,
@@ -59,6 +60,21 @@ const BOOT_HEX = Array.from({ length: 16 }, (_, i) =>
 export const STORYBOOK_DATASET_ID = `dataset-${BOOT_HEX}`;
 
 const NOW = Date.UTC(2026, 11, 2, 9, 30, 0);
+
+function installedPlugin(id: string, version: string, digestByte: string): MachinePluginInventory {
+  return {
+    plugin_id: id,
+    plugin_version: version,
+    plugin_kind: "agent_provider",
+    generation_digest: `sha256:${digestByte.repeat(64)}`,
+    contract_fingerprint: `sha256:${digestByte.repeat(64)}`,
+    state: "active",
+    active_session_leases: 1,
+    auth_generation: 1,
+    replica_state: "current",
+    materialization_state: "current",
+  };
+}
 
 export function createDemoMachines(): MachineSummary[] {
   return [
@@ -126,10 +142,10 @@ export function createDemoMachines(): MachineSummary[] {
         },
       ],
       plugins: [
-        { id: "claude-code", version: "2.1.48", generation: "gen-claude-20261202", ready: true },
-        { id: "codex", version: "0.42.0", generation: "gen-codex-20261202", ready: true },
-        { id: "antigravity", version: "2.4.1", generation: "gen-agy-20261202", ready: true },
-        { id: "gemini", version: "1.9.3", generation: "gen-gemini-20261202", ready: true },
+        installedPlugin("claude-code", "2.1.48", "a"),
+        installedPlugin("codex", "0.42.0", "b"),
+        installedPlugin("antigravity", "2.4.1", "c"),
+        installedPlugin("gemini", "1.9.3", "d"),
       ],
       capacity: { max_sessions: 24, draining: false },
       active_sessions: 3,
@@ -186,8 +202,8 @@ export function createDemoMachines(): MachineSummary[] {
         },
       ],
       plugins: [
-        { id: "claude-code", version: "2.1.48", generation: "gen-claude-20261202", ready: true },
-        { id: "antigravity", version: "2.4.1", generation: "gen-agy-20261202", ready: true },
+        installedPlugin("claude-code", "2.1.48", "a"),
+        installedPlugin("antigravity", "2.4.1", "c"),
       ],
       capacity: { max_sessions: 12, draining: false },
       active_sessions: 1,

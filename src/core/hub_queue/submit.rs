@@ -1,7 +1,92 @@
 //! Ordinary and automated prompt admission, including queue deduplication.
 use super::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationDispatchToken {
+    pub run_id: String,
+    pub turn_id: String,
+    pub command_id: String,
+    pub content_digest: String,
+}
+
+static AUTOMATION_DISPATCH_TOKENS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, AutomationDispatchToken>>,
+> = std::sync::LazyLock::new(Default::default);
+
 impl Hub {
+    /// True when `session_id` carries a parentless `automation_run` binding
+    /// (`docs/automations.md` §4.4). Ordinary ingress paths must fail closed.
+    #[must_use]
+    pub fn is_automation_run(&self, session_id: &str) -> bool {
+        self.inner.sessions.lock().get(session_id).is_some_and(|s| {
+            s.meta
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.automation_run().is_some())
+        })
+    }
+
+    /// Register a single-use automation prompt dispatch token bound to exact
+    /// `(session_id, run_id, turn_id, command_id, content_digest)`.
+    pub fn register_automation_dispatch_token(
+        &self,
+        session_id: &str,
+        token: AutomationDispatchToken,
+    ) {
+        AUTOMATION_DISPATCH_TOKENS
+            .lock()
+            .insert(session_id.to_owned(), token);
+    }
+
+    /// Atomically validate and consume the single-use automation dispatch token
+    /// at the shared supervisor delivery boundary.
+    #[must_use]
+    pub fn consume_automation_dispatch_token(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        content_digest: &str,
+    ) -> bool {
+        let mut guard = AUTOMATION_DISPATCH_TOKENS.lock();
+        let matches = guard.get(session_id).is_some_and(|tok| {
+            tok.command_id == command_id && tok.content_digest == content_digest
+        });
+        if matches {
+            guard.remove(session_id);
+        }
+        matches
+    }
+
+    /// Clear any unconsumed dispatch token if launch fails before send.
+    pub fn clear_automation_dispatch_token(&self, session_id: &str) {
+        AUTOMATION_DISPATCH_TOKENS.lock().remove(session_id);
+    }
+
+    /// Enforce single-use dispatch-token authorization at the supervisor prompt
+    /// delivery boundary for `automation_run` sessions.
+    pub fn authorize_automation_prompt(
+        &self,
+        session_id: &str,
+        command: &crate::acp::AgentCommand,
+    ) -> Result<(), String> {
+        let crate::acp::AgentCommand::Prompt(blocks, cmid, _) = command else {
+            return Ok(());
+        };
+        if !self.is_automation_run(session_id) {
+            return Ok(());
+        }
+        let content_bytes = serde_json::to_vec(blocks).unwrap_or_default();
+        let digest = crate::automations::sha256_prefixed(&content_bytes);
+        if cmid
+            .as_deref()
+            .is_some_and(|id| self.consume_automation_dispatch_token(session_id, id, &digest))
+        {
+            Ok(())
+        } else {
+            Err("this session is controlled by a Cowboy Automation run; prompt requires a valid single-use dispatch token".into())
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::core) fn submit_inner(
         &self,
@@ -13,14 +98,22 @@ impl Hub {
         front: bool,
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
-    ) {
+    ) -> bool {
         // One controller owns a managed child conversation: its parent call.
         if !managed && self.is_managed_child(session_id) {
             self.broadcast_error(
                 Some(session_id.to_owned()),
                 "This child conversation is controlled by its parent's managed call".to_owned(),
             );
-            return;
+            return false;
+        }
+        // One controller owns an Automation run session until explicit human handoff.
+        if !managed && self.is_automation_run(session_id) {
+            self.broadcast_error(
+                Some(session_id.to_owned()),
+                "This session is controlled by a Cowboy Automation run".to_owned(),
+            );
+            return false;
         }
 
         let dispatch_origin = crate::prompt_origin::compute_dispatch_origin(
@@ -43,7 +136,7 @@ impl Hub {
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
-                return;
+                return false;
             };
             // Idempotent on cmid: a retry whose original landed in the queue, was
             // handed to a worker, or already echoed into the transcript must not
@@ -59,6 +152,7 @@ impl Hub {
                 // A trashed session keeps admitted work queued (a scheduled
                 // wakeup is preserved, never consumed) until it is restored.
                 && s.meta.trashed_at_ms.is_none()
+                && !s.trash_pending
                 && Self::ready(s, true)
                 && s.queue.is_empty()
                 && self.context_allows_dispatch(session_id, cmid.as_deref())
@@ -120,7 +214,7 @@ impl Hub {
         );
         if let Some(cmid) = duplicate {
             self.confirm_delivered(session_id, &cmid);
-            return;
+            return false;
         }
         match dispatch {
             // Dispatched straight through — never touched a list, so no flicker
@@ -128,6 +222,7 @@ impl Hub {
             Some(req) => self.send_dispatch(req),
             None => self.emit_pending(session_id),
         }
+        true
     }
 
     /// Wake a cleanly dormant (`Exited`) parent whose queue head is a
@@ -148,6 +243,7 @@ impl Hub {
                 || s.meta.paused
                 || s.meta.closing
                 || s.meta.trashed_at_ms.is_some()
+                || s.trash_pending
                 || s.in_flight
                 || s.dispatch_pending.is_some()
                 || s.delivery_hold.is_some()

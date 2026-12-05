@@ -51,6 +51,11 @@ pub(super) enum RecoveryFenceState {
     Failed,
 }
 
+pub(super) enum PendingUndelivered {
+    Notice(PendingUndeliveredNotice),
+    Prompt(super::prompt_tracking::PendingUndeliveredPrompt),
+}
+
 pub(super) struct PendingUndeliveredNotice {
     pub(super) session_id: String,
     pub(super) worker_epoch: String,
@@ -127,6 +132,15 @@ pub(super) fn take_acked_command(
     {
         let _ = waiter.send("unknown".into());
     }
+    if (!accepted || reason == Some("duplicate"))
+        && matches!(command, Some(CoreCommand::CancelAcpTerminal { .. }))
+        && let Some(waiter) = shared
+            .steering
+            .lock()
+            .remove(&(session_id.to_owned(), command_id.to_owned()))
+    {
+        let _ = waiter.send(if accepted { "unknown" } else { "not_delivered" }.into());
+    }
     clear_acked_command(shared, command_id);
     Some((command, false))
 }
@@ -155,20 +169,23 @@ pub(super) fn fail_rejected_recovery_command(
         fence.state = RecoveryFenceState::Failed;
         startups.remove(session_id);
         let mut pending = shared.pending.lock();
-        let mut sent = shared.sent.lock();
-        let mut attempted = shared.attempted_sends.lock();
+        let sent = shared.sent.lock();
+        let attempted = shared.attempted_sends.lock();
         let mut fenced_cmds = shared.fenced_commands.lock();
+        // R3-H2: only extract prompts that have NEVER been sent or attempted
+        // on the transport; retain already-attempted prompts with their attempt
+        // evidence intact for authoritative ACK or ambiguous-delivery settlement.
         let prompt_keys: Vec<String> = pending
             .iter()
-            .filter(|(_, cmd)| {
+            .filter(|(key, cmd)| {
                 matches!(cmd, CoreCommand::Prompt { session_id: owner, .. } if owner == session_id)
+                    && !sent.contains(*key)
+                    && !attempted.contains(*key)
             })
             .map(|(key, _)| key.clone())
             .collect();
         let mut extracted = Vec::with_capacity(prompt_keys.len());
         for key in prompt_keys {
-            sent.remove(&key);
-            attempted.remove(&key);
             fenced_cmds.remove(&key);
             if let Some(cmd) = pending.remove(&key) {
                 extracted.push(cmd);
@@ -281,7 +298,7 @@ pub(super) fn handle_rejected_ack(
     } else {
         requeue_rejected_command(shared, session_id, command, reason);
     }
-    shared.in_flight_prompts.lock().retire_command(command_id);
+    super::prompt_tracking::retire_command(shared, session_id, command_id);
 }
 
 /// Settle a `call-notice:` `UndeliveredPrompt` returned either from an admitted
@@ -294,14 +311,22 @@ pub(super) async fn settle_event_undelivered(
     runtime_seq: u64,
     event: &RuntimeEvent,
     admitted: bool,
-    pending: Option<PendingUndeliveredNotice>,
+    pending: Option<PendingUndelivered>,
 ) -> Result<()> {
     let pending = if admitted {
         pending
     } else {
-        suppressed_undelivered(key, runtime_seq, event, false)
+        suppressed_undelivered(key, runtime_seq, event, false).map(PendingUndelivered::Notice)
     };
-    settle_undelivered_notice(shared, pending).await
+    match pending {
+        None => Ok(()),
+        Some(PendingUndelivered::Notice(notice)) => {
+            settle_undelivered_notice(shared, Some(notice)).await
+        }
+        Some(PendingUndelivered::Prompt(prompt)) => {
+            super::prompt_tracking::settle_undelivered_prompt(shared, prompt).await
+        }
+    }
 }
 
 /// Whether a worker snapshot represents a live, non-draining recipient that
@@ -438,7 +463,7 @@ pub(super) fn project_worker_outcome(
     event: RuntimeEvent,
     idle_guard: Option<u64>,
     auto_permission: Option<(String, String)>,
-) -> Option<PendingUndeliveredNotice> {
+) -> Option<PendingUndelivered> {
     if let Some((request_id, option_id)) = auto_permission {
         tracing::info!(
             session = %session_id,
@@ -459,13 +484,13 @@ pub(super) fn project_worker_outcome(
                 content,
                 error,
             } if is_tracked_notice_cmid(&cid) => {
-                shared.in_flight_prompts.lock().retire_command(&command_id);
+                super::prompt_tracking::retire_command(shared, session_id, &command_id);
                 let text = content
                     .iter()
                     .filter_map(|value| value.get("text").and_then(serde_json::Value::as_str))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Some(PendingUndeliveredNotice {
+                Some(PendingUndelivered::Notice(PendingUndeliveredNotice {
                     session_id: session_id.to_owned(),
                     worker_epoch: key.1.clone(),
                     runtime_seq,
@@ -475,24 +500,24 @@ pub(super) fn project_worker_outcome(
                     content,
                     error,
                     admitted: true,
-                })
+                }))
             }
             RuntimeEvent::UndeliveredPrompt {
                 command_id,
                 cmid,
                 content,
                 error,
-            } => {
-                super::prompt_tracking::handle_undelivered_prompt(
-                    shared,
-                    session_id,
-                    &command_id,
-                    cmid.as_deref(),
+            } => Some(PendingUndelivered::Prompt(
+                super::prompt_tracking::PendingUndeliveredPrompt {
+                    session_id: session_id.to_owned(),
+                    worker_epoch: key.1.clone(),
+                    runtime_seq,
+                    command_id,
+                    cmid,
                     content,
                     error,
-                );
-                None
-            }
+                },
+            )),
             other => {
                 super::apply_event(&shared.hub, session_id, other);
                 None
@@ -566,6 +591,29 @@ pub(super) async fn canonical_notice_payload(
                 return Ok(None);
             };
             if notice.state == NoticeDeliveryState::Consumed {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
+        }
+        Some(NoticeKind::Swarm) => {
+            let Some(notice) = store.swarm_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if notice.state == NoticeDeliveryState::Consumed {
+                return Ok(None);
+            }
+            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
+            Ok(Some((notice.notice_text, content)))
+        }
+        Some(NoticeKind::Workflow) => {
+            let Some(notice) = store.workflow_notice(session_id, cmid).await? else {
+                return Ok(None);
+            };
+            if matches!(
+                notice.state,
+                NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync
+            ) {
                 return Ok(None);
             }
             let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
@@ -1329,7 +1377,7 @@ fn next_id_shared(shared: &Shared, prefix: &str) -> String {
     format!("{prefix}-{n}")
 }
 
-fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64>) {
+pub(super) fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64>) {
     session.adopt_only = true;
     if session.generation.is_empty() {
         session.generation.clone_from(&shared.desired_generation);
@@ -1356,29 +1404,32 @@ fn reset_shared(shared: &Shared, mut session: StartSession, fence_id: Option<u64
         .lock()
         .insert(session_id.clone(), session.clone());
     let ensure_key = format!("ensure:{session_id}");
-    queue_shared(shared, ensure_key, CoreCommand::EnsureSession { session });
-    if same_provider_release {
-        super::queue_persisted_config_for_session(shared, &session_id, true);
-    }
     let command_id = next_id_shared(shared, "reset");
-    shared
-        .active_reset_commands
-        .lock()
-        .insert(session_id.clone(), command_id.clone());
+    let ensure_cmd = CoreCommand::EnsureSession { session };
+    let stop_cmd = CoreCommand::StopSession {
+        session_id: session_id.clone(),
+        command_id: command_id.clone(),
+    };
+    super::snapshot::capture_departing_cleanup_for_command(shared, &ensure_cmd);
+    super::snapshot::capture_departing_cleanup_for_command(shared, &stop_cmd);
     if let Some(target_fence_id) = fence_id
         && let Some(fence) = shared.recovery_fences.lock().get_mut(&session_id)
         && fence.id == target_fence_id
     {
         fence.command_id = Some(command_id.clone());
     }
-    queue_shared(
+    super::reset_admission::stage_reset_commands(
         shared,
-        command_id.clone(),
-        CoreCommand::StopSession {
-            session_id,
-            command_id,
-        },
+        &session_id,
+        ensure_key,
+        ensure_cmd,
+        command_id,
+        stop_cmd,
     );
+    if same_provider_release {
+        super::queue_persisted_config_for_session(shared, &session_id, true);
+    }
+    let _ = shared.notify.send(());
 }
 
 #[cfg(test)]
@@ -1560,6 +1611,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-old".into(),
                 accepted: true,
@@ -1600,6 +1652,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-late".into(),
                 accepted: false,
@@ -1844,6 +1897,83 @@ mod tests {
         assert!(
             cleared.is_none() || cleared == Some(serde_json::Value::Null),
             "machine reconnect must reconcile dispatch_unconfirmed deferred receipt"
+        );
+    }
+
+    #[tokio::test]
+    async fn fail_rejected_recovery_command_retains_already_attempted_prompts() {
+        let hub = crate::core::Hub::new();
+        hub.create_local_session(
+            "r3-h2".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let rt = super::super::RemoteRuntime::for_test(
+            hub,
+            vec![super::super::tests::snapshot("r3-h2")],
+        );
+        rt.shared.recovery_fences.lock().insert(
+            "r3-h2".into(),
+            RecoveryFence {
+                id: 1,
+                pre_recovery_epoch: "epoch-old".into(),
+                state: RecoveryFenceState::AwaitingReplacement,
+                command_id: Some("recover-1".into()),
+            },
+        );
+        let prompt = |cid: &str, text: &str| CoreCommand::Prompt {
+            session_id: "r3-h2".into(),
+            command_id: cid.into(),
+            turn_id: format!("turn-{cid}"),
+            content: vec![serde_json::json!({"type": "text", "text": text})],
+            cmid: Some(format!("cmid-{cid}")),
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        {
+            let mut pending = rt.shared.pending.lock();
+            pending.insert("p-unsent".into(), prompt("p-unsent", "unsent"));
+            pending.insert("p-sent".into(), prompt("p-sent", "sent"));
+            pending.insert("p-attempted".into(), prompt("p-attempted", "attempted"));
+        }
+        rt.shared.sent.lock().insert("p-sent".into());
+        rt.shared
+            .attempted_sends
+            .lock()
+            .insert("p-attempted".into());
+        rt.shared.fenced_commands.lock().insert("p-unsent".into());
+
+        assert!(fail_rejected_recovery_command(
+            &rt.shared,
+            "r3-h2",
+            "recover-1",
+            "recovery refused"
+        ));
+
+        let pending = rt.shared.pending.lock();
+        assert!(
+            pending.get("p-unsent").is_none(),
+            "unattempted prompt must be extracted"
+        );
+        assert!(
+            pending.get("p-sent").is_some(),
+            "R3-H2: sent prompt must remain pending for authoritative ACK"
+        );
+        assert!(
+            pending.get("p-attempted").is_some(),
+            "R3-H2: attempted prompt must remain pending for ambiguous settlement"
+        );
+        assert!(rt.shared.sent.lock().contains("p-sent"));
+        assert!(rt.shared.attempted_sends.lock().contains("p-attempted"));
+        assert_eq!(
+            rt.shared.recovery_fences.lock()["r3-h2"].state,
+            RecoveryFenceState::Failed
         );
     }
 }

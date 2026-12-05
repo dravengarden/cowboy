@@ -19,6 +19,40 @@ Mobile paint budget every widget renders inside), `web/src/desktop/FOCUS.md`
 (keys), [`workspace-documents.md`](workspace-documents.md) (the CAS and
 receipt model Drafts already use).
 
+## JSON-only widget rendering
+
+The Web renders Cowboy-owned components through `@json-render/react`. It
+passes the renderer a host-built tree of element keys. Widget data goes to
+the existing components through their validated props. The app runtimes and
+frame routes have retired. Historical `app`, `dom_app`, `mcp_app` and
+`html_app` nodes show their fallback. Old browser outboxes can still obtain
+receipts for recorded prompts. Previously unrecorded app sends receive
+`app_retired`.
+
+The Controller accepts nested `cowboy.widget/1` and the
+`cowboy.widget/json-render/1` input documented by
+`help("widgets.json_render")`. Both pass the same canonical admission rules.
+The flat input is available on publish and full replace. Read, patch and
+Markdown fences use the nested representation. The raw document and the
+canonical document each have a 24 KiB cap. Control fields such as `on`,
+`repeat` and state bindings are outside the widget contract.
+
+For a generation comparison, pair fresh sessions with identical model,
+effort and case instructions and choose one help topic per arm. The task
+should request publish or full replace. Start with short cases for a status
+report, a comparison table and a choice with fixed values and labels. Keep
+fixtures well below both wire limits. Score the first distinct write attempt
+for schema acceptance and separately check rows, values, option order and
+action intent against the case. Track size refusals and the first repair
+separately. Record the help size and available token usage. The canonical
+equivalence test in `src/widgets/json_render.rs` (server-runtime) checks that
+the two arms render and submit the same content when given correct inputs.
+
+The existing session experiment control plane can assign sessions. A live
+generation comparison also needs an arm to select widget guidance, attempt
+scoring and an operator-approved rollout. The prototype is suitable for
+paired test sessions.
+
 ## Summary
 
 **Problem.** Agents report through Markdown prose. The transcript renders

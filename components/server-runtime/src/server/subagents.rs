@@ -5,7 +5,11 @@
 //! with `subagent_parent_id` + trusted `subagent_policy`) that run in isolated
 //! Git worktrees prepared solely by `execution::sessions::schedule`.
 
+mod cancel;
 pub mod reconcile;
+#[cfg(feature = "test-support")]
+pub use cancel::plan_mode_stop_requests;
+pub use cancel::{stop_subagent_turn, stop_write_subagents_on_plan_mode};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,9 +30,9 @@ use crate::runtime_wire::SubagentLaunchPolicy;
 use crate::store::NoticeDeliveryState;
 use crate::store::subagents::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
-    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentTurnState,
-    SubagentWorkspaceMode, UpsertSubagentDefinition, UpsertSubagentDefinitionOutcome,
-    completion_id_for_subagent_turn,
+    SubagentDefinitionRecord, SubagentSessionRecord, SubagentState, SubagentStopTarget,
+    SubagentTurnState, SubagentWorkspaceMode, UpsertSubagentDefinition,
+    UpsertSubagentDefinitionOutcome, completion_id_for_subagent_turn,
 };
 use crate::supervisor::SessionOwner;
 pub const SUBAGENT_UPDATE: &str = "cowboy_subagent";
@@ -117,6 +121,12 @@ pub struct SubagentView {
     pub enable_mcp_tools: bool,
     pub turns: i64,
     pub active_turn_seq: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_state: Option<SubagentTurnState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_target: Option<SubagentStopTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_state: Option<String>,
     pub report: Option<String>,
     pub error: Option<String>,
     pub created_at_ms: i64,
@@ -141,12 +151,35 @@ impl SubagentView {
             enable_mcp_tools: rec.enable_mcp_tools,
             turns: rec.turn_count,
             active_turn_seq: rec.active_turn_seq,
+            turn_state: None,
+            stop_target: None,
+            cancel_state: None,
             report: rec.last_report.clone(),
             error: rec.last_error.clone(),
             created_at_ms: rec.created_at_ms,
             updated_at_ms: rec.updated_at_ms,
         }
     }
+}
+
+pub async fn subagent_view(
+    store: &crate::store::Store,
+    rec: &SubagentSessionRecord,
+) -> anyhow::Result<SubagentView> {
+    let mut view = SubagentView::from_record(rec);
+    if let Some(turn) = store
+        .subagent_turn(&rec.subagent_id, rec.active_turn_seq)
+        .await?
+    {
+        if turn.state == SubagentTurnState::Running && rec.state == SubagentState::Running {
+            view.stop_target = turn.stop_target();
+        }
+        view.cancel_state = turn.cancel_state;
+        view.turn_state = Some(turn.state);
+        view.report = turn.report;
+        view.error = turn.error;
+    }
+    Ok(view)
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -201,7 +234,7 @@ pub fn parent_supports_subagent_worktrees(state: &AppState, parent_session_id: &
     };
     if info.meta.closing
         || info.meta.trashed_at_ms.is_some()
-        || info.meta.subagent_parent_id.is_some()
+        || info.meta.is_orchestrated_child()
         || state.hub.is_managed_child(parent_session_id)
     {
         return false;
@@ -232,7 +265,7 @@ pub async fn define_subagent(
     parent_session_id: &str,
     req: DefineSubagentRequest,
 ) -> Result<SubagentDefinitionRecord, SubagentError> {
-    if state.hub.is_subagent_child(parent_session_id)
+    if state.hub.is_orchestrated_child(parent_session_id)
         || state.hub.is_managed_child(parent_session_id)
     {
         return Err(SubagentError::new(
@@ -343,19 +376,34 @@ async fn resolve_type(
 
 /// Emit a Controller-projected `SUBAGENT_UPDATE` (`cowboy_subagent`) onto the
 /// parent session so Web/iOS render Tier B children natively in `SubagentCard`.
-pub fn emit_parent_subagent_update(
+pub async fn emit_parent_subagent_update(
     state: &AppState,
     rec: &SubagentSessionRecord,
     terminal_seq: Option<u64>,
 ) {
-    let ui_state = match rec.state {
-        SubagentState::Starting | SubagentState::Running => "running",
-        SubagentState::Idle => "idle",
-        SubagentState::Stopping => "stopping",
-        SubagentState::Failed => "failed",
-        SubagentState::Killed => "killed",
+    let turn = match &state.store {
+        Some(store) => store
+            .subagent_turn(&rec.subagent_id, rec.active_turn_seq)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
     };
-    let cancellable = matches!(rec.state, SubagentState::Starting | SubagentState::Running);
+    let stopping = turn
+        .as_ref()
+        .and_then(|t| t.cancel_state.as_deref())
+        .is_some_and(|status| matches!(status, "requested" | "queued" | "accepted"));
+    let ui_state = match (rec.state, turn.as_ref().map(|turn| turn.state)) {
+        (SubagentState::Killed, _) => "killed",
+        (SubagentState::Stopping, _) => "stopping",
+        (SubagentState::Failed, _) | (_, Some(SubagentTurnState::Failed)) => "failed",
+        (_, Some(SubagentTurnState::Stopped)) => "stopped",
+        (SubagentState::Idle, _) | (_, Some(SubagentTurnState::Completed)) => "idle",
+        (SubagentState::Running, _) if stopping => "stopping",
+        (SubagentState::Starting | SubagentState::Running, _) => "running",
+    };
+    let stop_target = turn.as_ref().and_then(|turn| turn.stop_target());
+    let cancellable = ui_state == "running" && stop_target.is_some();
     let mut update = json!({
         "sessionUpdate": SUBAGENT_UPDATE,
         "sessionId": rec.subagent_id,
@@ -370,12 +418,17 @@ pub fn emit_parent_subagent_update(
         "state": ui_state,
         "cancellable": cancellable,
         "turns": rec.turn_count,
+        "turnSeq": rec.active_turn_seq,
+        "childSessionId": rec.child_session_id,
+        "deliveryWorkerEpoch": stop_target.as_ref().map(|target| &target.delivery_worker_epoch),
+        "deliveryTurnId": stop_target.as_ref().map(|target| &target.delivery_turn_id),
     });
     if let Some(seq) = terminal_seq {
         update["terminalSeq"] = json!(seq);
     }
-    if let Some(err) = rec.last_error.as_deref() {
-        update["error"] = json!(err);
+    if let Some(turn) = &turn {
+        update["result"] = json!(turn.report);
+        update["error"] = json!(turn.error);
     }
     state
         .hub
@@ -574,6 +627,7 @@ pub async fn start_subagent(
 ) -> Result<(SubagentView, bool), SubagentError> {
     let (workspace_mode, parent_meta, parent_binding) =
         validate_start_request(state, parent_session_id, &req)?;
+    refuse_serialized_subagent(state, &parent_meta)?;
     let validated_model =
         validate_requested_model(&state.hub, parent_session_id, req.model.as_deref())?;
     let resolved = resolve_type(state, parent_session_id, req.type_name.as_deref()).await?;
@@ -678,7 +732,7 @@ pub async fn start_subagent(
         ));
     };
 
-    emit_parent_subagent_update(state, &running, None);
+    emit_parent_subagent_update(state, &running, None).await;
 
     let full_prompt = build_turn_1_prompt(
         &resolved,
@@ -934,6 +988,7 @@ pub async fn send_subagent_message(
         .hub
         .session_info(parent_session_id)
         .ok_or_else(|| SubagentError::new("session_not_found", "parent session not found"))?;
+    refuse_serialized_subagent(state, &parent_info.meta)?;
     let confirmed_mode = confirmed_session_mode(&state.hub, parent_session_id);
     if !is_unrestricted_mode(&parent_info.meta.provider, confirmed_mode.as_deref()) {
         return Err(SubagentError::new(
@@ -1025,7 +1080,7 @@ pub async fn send_subagent_message(
         }
     };
 
-    emit_parent_subagent_update(state, &session, None);
+    emit_parent_subagent_update(state, &session, None).await;
     state.hub.submit_automatic(
         &session.child_session_id,
         req.message,
@@ -1138,35 +1193,6 @@ pub async fn read_subagent(
     }
 }
 
-/// Stop a running Tier B subagent's current turn without killing its reusable
-/// session or worktree (`running` -> `idle`). Works even if parent is hibernated.
-pub async fn stop_subagent(
-    state: &Arc<AppState>,
-    parent_session_id: &str,
-    subagent_id: &str,
-) -> Result<SubagentView, SubagentError> {
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| SubagentError::new("storage_unavailable", "durable storage unavailable"))?;
-    let Some(rec) = store
-        .subagent_session(parent_session_id, subagent_id)
-        .await
-        .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
-    else {
-        return Err(SubagentError::new(
-            "subagent_not_found",
-            "durable subagent not found",
-        ));
-    };
-    if rec.state.is_active() {
-        let _ = state
-            .supervisor
-            .send(&rec.child_session_id, AgentCommand::Cancel);
-    }
-    Ok(SubagentView::from_record(&rec))
-}
-
 /// Kill one or all durable subagents owned by `parent_session_id`, transitioning
 /// them to `stopping` and scheduling confirmed Machine `Close` + child deletion.
 pub async fn kill_subagents(
@@ -1209,7 +1235,7 @@ pub async fn kill_subagents(
         let _ = state
             .supervisor
             .send(&rec.child_session_id, AgentCommand::Cancel);
-        emit_parent_subagent_update(state, &rec, None);
+        emit_parent_subagent_update(state, &rec, None).await;
         views.push(SubagentView::from_record(&rec));
         let st = Arc::clone(state);
         tokio::spawn(async move {
@@ -1290,25 +1316,6 @@ pub async fn submit_subagent_notice_if_enqueued(
     );
 }
 
-/// Stop any running write-enabled Tier B subagents when parent enters `plan` mode.
-pub async fn stop_write_subagents_on_plan_mode(state: &Arc<AppState>, parent_session_id: &str) {
-    let Some(store) = state.store.as_ref() else {
-        return;
-    };
-    let Ok(rows) = store.list_subagent_sessions(parent_session_id).await else {
-        return;
-    };
-    for rec in rows {
-        if rec.state.is_active() && rec.enable_write_tools {
-            let _ = state
-                .supervisor
-                .send(&rec.child_session_id, AgentCommand::Cancel);
-        }
-    }
-}
-
-/// Intercept UI `CancelSubagent` for Tier B rows (works even if parent is hibernated).
-/// Returns `Some(result)` if `subagent_id` belongs to a Tier B row of `parent_session_id`.
 #[must_use]
 pub fn is_durable_subagent_id(subagent_id: &str) -> bool {
     subagent_id.len() == 36
@@ -1317,22 +1324,21 @@ pub fn is_durable_subagent_id(subagent_id: &str) -> bool {
             .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Legacy clients must echo the exact Controller task target before Stop.
 pub async fn try_handle_ui_cancel(
     state: &Arc<AppState>,
     parent_session_id: &str,
     subagent_id: &str,
-) -> Option<Result<(), String>> {
-    let store = state.store.as_ref()?;
-    let rec = store
-        .subagent_session(parent_session_id, subagent_id)
+    target: Option<&SubagentStopTarget>,
+    operation: Option<&str>,
+) -> Result<(), String> {
+    let (Some(target), Some(operation)) = (target, operation) else {
+        return Err("stale: reload the task and supply its observed turn target".into());
+    };
+    stop_subagent_turn(state, parent_session_id, subagent_id, target, operation)
         .await
-        .ok()??;
-    if rec.state.is_active() {
-        let _ = state
-            .supervisor
-            .send(&rec.child_session_id, AgentCommand::Cancel);
-    }
-    Some(Ok(()))
+        .map(|_| ())
+        .map_err(|error| format!("{}: {}", error.code, error.message))
 }
 
 /// Mark all non-killed durable subagents of a deleted parent `stopping` and
@@ -1395,6 +1401,30 @@ pub fn format_subagent_notice(
         rec.subagent_id, rec.subagent_id
     ));
     text
+}
+
+/// Tier B inherits the parent's credential scope and requires another
+/// worker. A serialized parent cannot wait for that second account owner.
+fn refuse_serialized_subagent(state: &AppState, parent: &SessionMeta) -> Result<(), SubagentError> {
+    state
+        .machine_control
+        .check_account_admission(
+            &parent.machine_id,
+            &parent.provider,
+            &parent.provider_account_id,
+        )
+        .map_err(|code| SubagentError::new(code, code))?;
+    if state.machine_control.account_is_serialized(
+        &parent.machine_id,
+        &parent.provider,
+        &parent.provider_account_id,
+    ) {
+        return Err(SubagentError::new(
+            "account_busy",
+            "The serialized account belongs to the parent worker; stop it before starting another account operation.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

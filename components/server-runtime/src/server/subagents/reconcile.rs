@@ -71,6 +71,14 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
                                     });
                                 }
                             }
+                            Outbound::Event { envelope }
+                                if matches!(envelope.event, Event::Lifecycle { status: Status::Busy, .. })
+                                    && watcher_state.hub.is_subagent_child(&envelope.session_id) =>
+                            {
+                                let st = Arc::clone(&watcher_state);
+                                let child = envelope.session_id.clone();
+                                tokio::spawn(async move { on_child_turn_started(&st, &child).await; });
+                            }
                             Outbound::ConfigOptions { session_id, .. }
                                 if super::confirmed_session_mode(
                                     &watcher_state.hub,
@@ -114,6 +122,25 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
     watcher.abort();
 }
 
+async fn on_child_turn_started(state: &Arc<AppState>, child: &str) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let Ok(Some(rec)) = store.subagent_session_by_child(child).await else {
+        return;
+    };
+    if rec.state != SubagentState::Running {
+        return;
+    }
+    emit_parent_subagent_update(state, &rec, None).await;
+    if rec.enable_write_tools
+        && super::confirmed_session_mode(&state.hub, &rec.parent_session_id)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("plan"))
+    {
+        super::stop_write_subagents_on_plan_mode(state, &rec.parent_session_id).await;
+    }
+}
+
 async fn reconcile_once(state: &Arc<AppState>) {
     recover_unsettled_notices(state).await;
     let Some(store) = state.store.as_ref() else {
@@ -143,6 +170,19 @@ async fn reconcile_once(state: &Arc<AppState>) {
                 }
             }
             SubagentState::Running => {
+                if let Ok(Some(turn)) = store
+                    .subagent_turn(&rec.subagent_id, rec.active_turn_seq)
+                    .await
+                    && matches!(turn.cancel_state.as_deref(), Some("requested" | "queued"))
+                    && let (Some(target), Some(operation)) =
+                        (turn.stop_target(), turn.cancel_operation_id)
+                {
+                    let st = Arc::clone(state);
+                    let row = rec.clone();
+                    tokio::spawn(async move {
+                        let _ = super::cancel::dispatch(&st, &row, &target, &operation).await;
+                    });
+                }
                 reconcile_running_subagent(state, &rec, now).await;
             }
             SubagentState::Stopping => {
@@ -322,9 +362,11 @@ pub async fn on_child_turn_end(
     else {
         return;
     };
-    emit_parent_subagent_update(state, &settled, terminal_seq);
+    emit_parent_subagent_update(state, &settled, terminal_seq).await;
     let cid = completion_id_for_subagent_turn(&settled.subagent_id, settled.active_turn_seq);
     submit_subagent_notice_if_enqueued(state, &settled.parent_session_id, &cid).await;
+    // A shared runtime-Machine child slot opened up — drain FIFO deferred Swarm wakes too.
+    super::super::swarms::drain_deferred_swarm_wakes(state, &settled.runtime_machine_id).await;
     if settled.state == SubagentState::Failed {
         let st = Arc::clone(state);
         let sub_id = settled.subagent_id.clone();
@@ -532,7 +574,7 @@ pub async fn cleanup_stopping_subagent(state: &Arc<AppState>, rec: &SubagentSess
         .confirm_subagent_killed(&rec.subagent_id, now_ms())
         .await
     {
-        emit_parent_subagent_update(state, &killed, None);
+        emit_parent_subagent_update(state, &killed, None).await;
     }
 }
 
@@ -570,7 +612,7 @@ pub async fn cleanup_aborted_start(
             .await
     };
     if let Ok(Some(row)) = updated {
-        emit_parent_subagent_update(state, &row, None);
+        emit_parent_subagent_update(state, &row, None).await;
     }
 }
 
@@ -595,7 +637,7 @@ pub async fn cleanup_failed_start(
             .mark_subagent_failed_confirmed(subagent_id, error, now_ms())
             .await
     {
-        emit_parent_subagent_update(state, &failed, None);
+        emit_parent_subagent_update(state, &failed, None).await;
     }
 }
 

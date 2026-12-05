@@ -169,6 +169,7 @@ pub(super) async fn prompt_notified(args: PromptArgs) -> Result<()> {
         action: "control.apply".into(),
         arguments: json!({"name": "queue.submit", "input": input}),
         operation: Some(operation),
+        peer_wait_ms: None,
     };
     let reply = exchange(context, action, 0).await;
     println!("{}", serde_json::to_string(&reply)?);

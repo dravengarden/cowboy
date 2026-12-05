@@ -378,7 +378,15 @@ async fn interrupt_once(
             release_hold(state, session, operation).await;
             return refuse("the captured turn could not be cancelled");
         }
-        "cancel_requested" => {}
+        "cancel_requested" => {
+            super::workflows::cancel_workflows_for_parent_ref(
+                state,
+                session,
+                false,
+                "parent_cancelled",
+            )
+            .await;
+        }
         _ => {
             return serde_json::json!({"status":"unknown","error":"Cancellation acknowledgement is unknown; queue held."});
         }
@@ -447,10 +455,10 @@ pub async fn submit(
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if info.meta.subagent_parent_id.is_some() {
+    if info.meta.is_orchestrated_child() {
         return (
             StatusCode::CONFLICT,
-            "durable subagent child sessions do not accept external prompts",
+            "orchestrated child sessions do not accept external prompts",
         )
             .into_response();
     }
@@ -578,10 +586,10 @@ pub async fn receipt(
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if info.meta.subagent_parent_id.is_some() {
+    if info.meta.is_orchestrated_child() {
         return (
             StatusCode::CONFLICT,
-            "durable subagent child sessions do not accept external prompts",
+            "orchestrated child sessions do not accept external prompts",
         )
             .into_response();
     }

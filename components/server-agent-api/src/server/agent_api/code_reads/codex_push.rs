@@ -157,7 +157,9 @@ pub(in crate::server) async fn run(state: Arc<AppState>) {
         let Some(info) = state.hub.session_info(&session) else {
             continue;
         };
-        if !codex(&info.meta.provider)
+        if super::capability_exposure::policy(&state, &info.meta).post_edit
+            == super::PostEditMode::Off
+            || !codex(&info.meta.provider)
             || state.hub.is_managed_child(&session)
             || !state.hub.language_servers_allowed(&session)
         {
@@ -181,6 +183,9 @@ pub(in crate::server) async fn run(state: Arc<AppState>) {
                 tokio::spawn(async move {
                     // Let the watcher record the command's last writes.
                     tokio::time::sleep(SETTLE).await;
+                    if !post_edit_enabled(&state, &session) {
+                        return;
+                    }
                     let paths = shell_changes(&state, &session).await;
                     if !paths.is_empty() {
                         schedule(&state, &push, session, paths, target);
@@ -218,7 +223,9 @@ fn schedule(
             deliver(&state, &session, paths, target).await;
             // The observer the read just started now has a position; later
             // shell commands report only what changed after this point.
-            sync_cursor(&state, &session).await;
+            if post_edit_enabled(&state, &session) {
+                sync_cursor(&state, &session).await;
+            }
             let mut running = push.in_flight.lock();
             let next = running
                 .get_mut(&session)
@@ -232,6 +239,12 @@ fn schedule(
             target = next_target;
         }
     });
+}
+
+fn post_edit_enabled(state: &AppState, session: &str) -> bool {
+    state.hub.session_info(session).is_some_and(|info| {
+        super::capability_exposure::policy(state, &info.meta).post_edit != super::PostEditMode::Off
+    })
 }
 
 fn session_scope(
@@ -352,12 +365,25 @@ async fn deliver(
     let Some(info) = state.hub.session_info(session) else {
         return;
     };
-    let Ok(value) =
-        super::post_edit_value(state, &info.meta, &json!({"paths":relative_paths})).await
+    let policy = super::capability_exposure::policy(state, &info.meta);
+    let Ok((value, observation, start)) = super::post_edit_value(
+        state,
+        &info.meta,
+        &json!({"paths":relative_paths}),
+        policy.post_edit,
+    )
+    .await
     else {
         return;
     };
+    let compute_time = start.elapsed();
+    let record = |delivered| {
+        if let Some(observation) = &observation {
+            super::effectiveness::observe(&info.meta, policy, observation, compute_time, delivered);
+        }
+    };
     let Some(text) = note(&value) else {
+        record(false);
         tracing::info!(
             event_name = "cowboy.code.post_edit_push",
             session,
@@ -371,6 +397,7 @@ async fn deliver(
         super::changed_files(&value),
         super::deliveries::digest(&value),
     ) else {
+        record(false);
         tracing::info!(
             event_name = "cowboy.code.post_edit_push",
             session,
@@ -384,6 +411,7 @@ async fn deliver(
         super::super::super::send_delivery::record_steer_dispatch(state, session, &cmid, &caller)
             .await
     {
+        record(false);
         super::deliveries::finish(
             session,
             &delivery_id,
@@ -420,10 +448,12 @@ async fn deliver(
                 "not_delivered" | "unsupported" => State::Refused,
                 _ => State::Unknown,
             };
+            record(outcome == "injected");
             super::deliveries::finish(session, &delivery_id, state, None);
             tracing::info!(event_name = "cowboy.code.post_edit_push", session, outcome);
         }
         Err(reason) => {
+            record(false);
             state.hub.disarm_pending_echo(session, &cmid);
             super::deliveries::finish(session, &delivery_id, State::Refused, Some(&reason));
             tracing::info!(

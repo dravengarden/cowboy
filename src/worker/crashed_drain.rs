@@ -212,6 +212,8 @@ pub(super) fn initial_snapshot(
         drain_requested: false,
         exit_detail: None,
         background_tasks: Some(0),
+        reports_worker_pins: true,
+        worker_pinned_background_tasks: Some(0),
         native_cycle_id: None,
         native_cycle_active: false,
         incarnation: None,
@@ -335,7 +337,7 @@ pub(super) fn handle_drain_crashed(
             Some("session has active native work")
         } else if !snapshot.pending_permissions.is_empty() {
             Some("session is waiting for a permission decision")
-        } else if snapshot.background_tasks.unwrap_or(0) > 0 {
+        } else if snapshot.has_worker_pins() {
             Some("session has background work in progress")
         } else if snapshot.pending_prompt_count > 0 {
             Some("session has a queued prompt")

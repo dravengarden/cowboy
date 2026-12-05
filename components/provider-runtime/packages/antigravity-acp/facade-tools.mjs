@@ -262,7 +262,10 @@ export const TOOLS = [
             type: "object",
             properties: {
               step: { type: "string" },
-              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+              status: {
+                type: "string",
+                enum: ["pending", "in_progress", "completed", "skipped", "failed"],
+              },
             },
             required: ["step", "status"],
             additionalProperties: false,
@@ -407,6 +410,141 @@ export const WRITABLE_SUBAGENT_TOOLS = Object.freeze([
   "UpdatePlan",
 ]);
 
+export const SWARM_TOOL = Object.freeze({
+  name: "Swarm",
+  description:
+    "Manage a Cowboy-hosted multi-agent Swarm: 'status', 'models', 'add' (spawn workers with brief, workspace inherit/share/branch, optional n/tasks/model/fork/channel), 'model' (switch waiting worker or self), 'kill', 'stop', 'resume', 'title', 'plan', 'close'.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "status",
+          "models",
+          "add",
+          "model",
+          "kill",
+          "stop",
+          "resume",
+          "title",
+          "plan",
+          "close",
+        ],
+      },
+      name: { type: "string", description: "Worker roster name (or base name for n/tasks)" },
+      brief: { type: "string", description: "Worker assignment brief (for add)" },
+      workspace: { type: "string", enum: ["inherit", "share", "branch"] },
+      n: { type: "integer", minimum: 1, maximum: 6 },
+      tasks: { type: "array", items: { type: "string" } },
+      model: { type: "string" },
+      fork: { type: "string", description: "Optional source member or 'coordinator' to snapshot" },
+      channel: { type: "string" },
+      read_only: { type: "boolean" },
+      enable_write_tools: { type: "boolean" },
+      enable_mcp_tools: { type: "boolean" },
+      title: { type: "string" },
+      plan: { type: "object" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+});
+
+export const SWARM_BOARD_TOOL = Object.freeze({
+  name: "SwarmBoard",
+  description:
+    "Shared Swarm message board and task queue: 'post' (channel, body with @name/@coordinator/@all mentions), 'read' (default since=last_read_seq, advances cursor unless peek:true), 'claim' (claim next pending task), 'complete_task' (task_id, summary).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["post", "read", "claim", "complete_task"] },
+      channel: { type: "string" },
+      body: { type: "string" },
+      mentions: { type: "array", items: { type: "string" } },
+      screenshot: { type: "object" },
+      since: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+      peek: { type: "boolean" },
+      task_id: { type: "string" },
+      summary: { type: "string" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+});
+
+export const SWARM_TOOL_NAMES = Object.freeze(["Swarm", "SwarmBoard"]);
+
+export const RUN_WORKFLOW_TOOL = Object.freeze({
+  name: "RunWorkflow",
+  description:
+    "Run a Python workflow script on the workspace Machine with `agent`, `parallel`, `pipeline`, `phase`, `log`, `trajectory`, and `call_tool` primitives. Provide exactly one of Script or ScriptPath. Set WaitMsBeforeAsync (0..10000) to wait synchronously for fast scripts; longer runs continue in the background and deliver a [Cowboy] completion notice.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      Script: { type: "string", description: "Inline Python workflow script source" },
+      ScriptPath: {
+        type: "string",
+        description: "Absolute or workspace-relative path to a Python workflow script",
+      },
+      Description: { type: "string", description: "Brief summary of the workflow goal" },
+      Cwd: { type: "string", description: "Optional working directory inside the workspace" },
+      Args: { type: "object", description: "Optional JSON arguments exposed as `args`" },
+      WaitMsBeforeAsync: {
+        type: "integer",
+        minimum: 0,
+        maximum: 10000,
+        description: "Milliseconds (0..10000) to wait before backgrounding",
+      },
+      TimeoutSeconds: {
+        type: "integer",
+        minimum: 1,
+        maximum: 14400,
+        description: "Maximum workflow runtime in seconds",
+      },
+    },
+    additionalProperties: false,
+  },
+});
+
+export const STOP_WORKFLOW_TOOL = Object.freeze({
+  name: "StopWorkflow",
+  description: "Cancel a running Stage 4 Target-hosted workflow and clean up its child agents.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      workflow_id: { type: "string", description: "Workflow ID returned by RunWorkflow" },
+      reason: { type: "string", description: "Optional cancellation reason" },
+    },
+    required: ["workflow_id"],
+    additionalProperties: false,
+  },
+});
+
+export const WORKFLOW_FINISH_TOOL = Object.freeze({
+  name: "Finish",
+  description:
+    "Submit your final structured or text result for the current workflow agent turn. On writable isolated worktrees, commit all changes to git before calling Finish.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      result: {
+        description: "Final result value (must satisfy the requested JSON Schema when provided)",
+      },
+      head_commit: {
+        type: "string",
+        description: "Optional git HEAD commit SHA (automatically captured on writable worktrees)",
+      },
+    },
+    required: ["result"],
+    additionalProperties: false,
+  },
+});
+
+export const WORKFLOW_ROOT_TOOL_NAMES = Object.freeze(["RunWorkflow", "StopWorkflow"]);
+export const WORKFLOW_CHILD_TOOL_NAMES = Object.freeze(["Finish"]);
+
 // Antigravity (`agy`) silently evicts the largest MCP tools when a server's
 // combined tool declarations exceed ~64 KiB / ~104 tools (which otherwise drops
 // ReadFile, Subagent, and memory_put when many user MCP tools are present).
@@ -430,6 +568,9 @@ export function applyAgyToolBudget(baseTools, extTools, extensions) {
   let usedBytes = 0;
   for (const tool of out) {
     usedBytes += Buffer.byteLength(JSON.stringify(tool), "utf8") + AGY_TOOL_OVERHEAD_BYTES;
+  }
+  if (out.length > AGY_MCP_MAX_TOOLS || usedBytes > AGY_MCP_TOOL_BUDGET_BYTES) {
+    throw new ToolError("Mandatory Antigravity MCP tools exceed the supported tool budget.");
   }
   for (const tool of priority2) {
     if (out.length >= AGY_MCP_MAX_TOOLS) break;

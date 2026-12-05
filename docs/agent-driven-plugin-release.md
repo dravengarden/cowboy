@@ -93,8 +93,12 @@ cowboy operator converge --machine hawk --machine falcon --apply
 The first form is a dry run and prints the plan. The `--machine` order is the
 rollout order and its first entry is the canary: the next Machine is attempted
 only after the previous one's re-read inventory proves it converged, so a bad
-release reaches one host rather than the fleet. With no `--machine`, every
-connected Machine converges in registry order; `--plugin` bounds the run.
+release reaches one host rather than the fleet. The inventory is the Machine's
+own report, which can land moments after an installation completes, so while
+everything left is work the run completed, the re-read waits up to 30 seconds
+for that report; a refused or unknown step ends the wait at once. With no
+`--machine`, every connected Machine converges in registry order; `--plugin`
+bounds the run.
 
 For a Machine declared in
 [the Service-side membership document](machine-plugin-membership.md),

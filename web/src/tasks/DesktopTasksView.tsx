@@ -13,8 +13,12 @@ import { requestDesktopWorkView } from "../desktop/review/desktopWorkView";
 import { callConversationId } from "../managedCalls";
 import { useSubagentTranscript } from "../SubagentTranscript";
 import { taskToneColor } from "../SubagentCard";
-import { taskTone } from "../TaskRow";
+import { TaskStatusSlot, taskTone } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
+import { countSwarmMembers, useSwarm } from "../useSwarm";
+import { countWorkflows, useWorkflows } from "../useWorkflows";
+import { SwarmPanel } from "./SwarmPanel";
+import { WorkflowPanel } from "./WorkflowPanel";
 import { LegacyCallsSwitch } from "./TaskDiagnostics";
 import { dispatchLocateTask, dispatchOpenTaskOriginTool, focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { defaultReaderMode, type TaskReaderContentMode, type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
@@ -23,6 +27,32 @@ import { taskPillLabel } from "./taskTree";
 import { useDesktopTasksCommands, useDesktopTasksController, useDesktopTasksPaneKeyHandler, useDesktopTasksPaneWidth } from "./useDesktopTasksController";
 
 const SPLIT_MIN_WIDTH_PX = 900;
+
+type TasksSection = "tasks" | "swarm" | "workflows";
+
+function TasksSectionSwitch({
+  section,
+  swarmCounts,
+  workflowCounts,
+  onSelect,
+}: {
+  section: TasksSection;
+  swarmCounts: { active: number; total: number } | null;
+  workflowCounts: { active: number; total: number } | null;
+  onSelect: (next: TasksSection) => void;
+}): React.JSX.Element {
+  return (
+    <Stack direction="row" spacing={0.5} alignItems="center" data-desktop-tasks-swarm-switch sx={{ px: 1.25, py: 0.6, borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
+      <Chip size="small" clickable label="Tasks" variant={section === "tasks" ? "filled" : "outlined"} color={section === "tasks" ? "primary" : "default"} onClick={(): void => onSelect("tasks")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      {swarmCounts && (
+        <Chip size="small" clickable label={`Swarm · ${String(swarmCounts.active)}/${String(swarmCounts.total)}`} variant={section === "swarm" ? "filled" : "outlined"} color={section === "swarm" ? "primary" : "default"} onClick={(): void => onSelect("swarm")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      )}
+      {workflowCounts && (
+        <Chip size="small" clickable label={`Workflows · ${String(workflowCounts.active)}/${String(workflowCounts.total)}`} variant={section === "workflows" ? "filled" : "outlined"} color={section === "workflows" ? "primary" : "default"} onClick={(): void => onSelect("workflows")} sx={{ height: 24, fontSize: "0.75rem", fontWeight: 650 }} />
+      )}
+    </Stack>
+  );
+}
 
 function DesktopTasksCompactStrip({
   totalCount,
@@ -46,8 +76,10 @@ function DesktopTasksCompactStrip({
         const isSelected = !showRoster && selectedKey === task.key;
         const tone = taskTone(task.group);
         return (
-          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
-            <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />
+          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: task.watch ? theme.shape.borderRadius : 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
+            {task.watch && task.group === "active"
+              ? <TaskStatusSlot task={task} desktop />
+              : <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />}
             <Typography variant="caption" noWrap sx={{ fontWeight: "inherit", fontSize: "inherit" }}>{taskPillLabel(task)}</Typography>
           </ButtonBase>
         );
@@ -63,6 +95,30 @@ function focusedRosterTask(
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const optionKey = activeEl?.closest<HTMLElement>("[data-desktop-region='tasks.roster'] [data-task-option]")?.dataset["taskOption"];
   return (optionKey ? byKey.get(optionKey) : undefined) ?? fallback;
+}
+
+function stepRoster({
+  root, tasks, current, delta, choose, showRoster,
+}: {
+  root: HTMLElement | null;
+  tasks: readonly TaskSummary[];
+  current: TaskSummary | null;
+  delta: number;
+  choose: (key: string) => void;
+  showRoster: () => void;
+}): void {
+  if (tasks.length === 0) return;
+  const index = tasks.findIndex((task) => task.key === current?.key);
+  const next = tasks[index === -1 ? 0 : (index + delta + tasks.length) % tasks.length];
+  if (!next) return;
+  const focus = (): void => root?.querySelector<HTMLElement>(`[data-task-option="${CSS.escape(next.key)}"]`)?.focus();
+  if (next.watch) {
+    showRoster();
+    requestAnimationFrame(focus);
+  } else {
+    choose(next.key);
+    if (current?.watch) focus();
+  }
 }
 
 function DesktopTasksPanes({
@@ -119,7 +175,7 @@ function DesktopTasksPanes({
   return (
     <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", overflow: "hidden" }}>
       {showRosterPane && (
-        <Box data-desktop-region="tasks.roster" data-desktop-focus-default={!showReaderPane ? "true" : undefined} tabIndex={-1} sx={{ ...(wide ? { width: 236, flexShrink: 0, borderRight: 1, borderColor: "divider" } : { flex: 1 }), minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
+        <Box data-desktop-region="tasks.roster" data-desktop-focus-default={!showReaderPane ? "true" : undefined} tabIndex={-1} sx={{ ...(wide && showReaderPane ? { width: 236, flexShrink: 0, borderRight: 1, borderColor: "divider" } : { flex: 1 }), minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
           <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto", ...desktopScrollbarSx }}>
             <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selected?.key ?? null} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} now={now} />
             <Box sx={{ flex: 1 }} />
@@ -182,6 +238,14 @@ export function DesktopTasksView({
 }): React.JSX.Element {
   const workspace = useDesktopWorkspace();
   const rootRef = useRef<HTMLDivElement>(null);
+  const [section, setSection] = useState<TasksSection>("tasks");
+  const [swarmChannel, setSwarmChannel] = useState<string | undefined>(undefined);
+  const swarm = useSwarm(sessionId, active, swarmChannel);
+  const workflows = useWorkflows(sessionId, active);
+  const hasSwarm = Boolean(swarm.status?.swarm);
+  const hasWorkflows = workflows.workflows.length > 0;
+  const swarmCounts = hasSwarm ? countSwarmMembers(swarm.status?.members ?? []) : null;
+  const workflowCounts = hasWorkflows ? countWorkflows(workflows.workflows) : null;
   const paneWidth = useDesktopTasksPaneWidth(rootRef, active);
   const ctrl = useDesktopTasksController(sessionId, active, providedBackground);
   const { background, summary, visibleTasks, selected } = ctrl;
@@ -189,7 +253,7 @@ export function DesktopTasksView({
   const hasConversation = Boolean(selected && (selected.source === "call" || (selected.source === "subagent" && subagentTranscript.observed)));
   const wide = paneWidth >= SPLIT_MIN_WIDTH_PX;
   const showRosterPane = wide || ctrl.compactShowRoster || !selected;
-  const showReaderPane = wide || (!ctrl.compactShowRoster && Boolean(selected));
+  const showReaderPane = (wide && (selected !== null || visibleTasks.length === 0)) || (!ctrl.compactShowRoster && Boolean(selected));
   const fallbackMode: TaskReaderContentMode = selected ? defaultReaderMode(selected, subagentTranscript.observed) : "result";
   const effectiveMode: TaskReaderViewMode = ctrl.readerMode && selected && ctrl.readerMode.key === selected.key ? ctrl.readerMode.mode : fallbackMode;
 
@@ -229,17 +293,20 @@ export function DesktopTasksView({
   }, [sessionId]);
   const handleAnswerApproval = useCallback((task: TaskSummary): void => { focusTaskApprovalSurface(sessionId, task); }, [sessionId]);
   const chooseAndFocus = useCallback((key: string): void => {
+    const watch = background.byKey.get(key)?.watch;
+    if (watch) {
+      requestDesktopWorkView("conversation");
+      handleOpenChildSession(watch.target);
+      return;
+    }
     setStopTrigger(null);
     const wasCompactRoster = !wide && ctrl.compactShowRoster;
     ctrl.chooseTask(key);
     if (wasCompactRoster) requestAnimationFrame(() => workspace.focusRegion("tasks.reader"));
-  }, [ctrl, wide, workspace]);
-  const stepAndFocus = useCallback((delta: number): void => {
-    setStopTrigger(null);
-    const wasCompactRoster = !wide && ctrl.compactShowRoster;
-    ctrl.stepTask(delta);
-    if (wasCompactRoster) requestAnimationFrame(() => workspace.focusRegion("tasks.reader"));
-  }, [ctrl, wide, workspace]);
+  }, [background.byKey, ctrl, handleOpenChildSession, wide, workspace]);
+  const stepAndFocus = (delta: number): void => {
+    stepRoster({ root: rootRef.current, tasks: visibleTasks, current: focusedRosterTask(background.byKey, selected), delta, choose: chooseAndFocus, showRoster: () => ctrl.setCompactShowRoster(true) });
+  };
 
   const liveOwnerRef = useRef({ active, sessionId, key: selected?.key ?? null });
   liveOwnerRef.current = { active, sessionId, key: selected?.key ?? null };
@@ -287,7 +354,10 @@ export function DesktopTasksView({
     toggleInfo: (task): void => openModeForTask(task, "info"),
     toggleTranscript: (task): void => openModeForTask(task, "transcript"),
     quote: handleQuoteTask,
-    openChild: (task): void => { if (task.source === "call" && task.call) handleOpenChildSession(callConversationId(task.call)); },
+    openChild: (task): void => {
+      if (task.watch) chooseAndFocus(task.key);
+      else if (task.call) handleOpenChildSession(callConversationId(task.call));
+    },
     locate: handleLocateTask,
     stop: (task): void => { if (!task.canStop) return; if (task.key !== selected?.key) ctrl.chooseTask(task.key); revealReader(); setStopTrigger((prev) => ({ key: task.key, nonce: (prev?.nonce ?? 0) + 1 })); },
     escape: (): void => { if (effectiveMode === "info") restoreFromInfo(); else if (ctrl.hideEnded) ctrl.setHideEnded(false); },
@@ -298,10 +368,100 @@ export function DesktopTasksView({
 
   return (
     <Box ref={rootRef} data-desktop-tasks-view={sessionId} data-desktop-tasks-layout={wide ? "split" : "compact"} onKeyDown={handleKeyDown} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-      {!wide && background.tasks.length > 0 && (
-        <DesktopTasksCompactStrip totalCount={background.tasks.length} visibleTasks={visibleTasks} selectedKey={selected?.key ?? null} showRoster={ctrl.compactShowRoster} onToggleRoster={(): void => { setStopTrigger(null); const next = !ctrl.compactShowRoster; ctrl.setCompactShowRoster(next); requestAnimationFrame(() => workspace.focusRegion(next ? "tasks.roster" : "tasks.reader")); }} onSelect={chooseAndFocus} />
-      )}
-      <DesktopTasksPanes sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} hideEnded={ctrl.hideEnded} collapsedKeys={ctrl.collapsedKeys} now={ctrl.now} stopTrigger={stopTrigger} legacySwitch={legacySwitch} onToggleHideEnded={(): void => ctrl.setHideEnded((value) => !value)} onToggleFold={ctrl.toggleFold} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} />
+      {(hasSwarm || hasWorkflows) && <TasksSectionSwitch section={section} swarmCounts={swarmCounts} workflowCounts={workflowCounts} onSelect={setSection} />}
+      <DesktopTasksSectionBody section={section} hasSwarm={hasSwarm} hasWorkflows={hasWorkflows} swarm={swarm} workflows={workflows} swarmChannel={swarmChannel} onSwarmChannelChange={setSwarmChannel} sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} legacySwitch={legacySwitch} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
     </Box>
+  );
+}
+
+function DesktopTasksSectionBody(props: {
+  section: TasksSection;
+  hasSwarm: boolean;
+  hasWorkflows: boolean;
+  swarm: ReturnType<typeof useSwarm>;
+  workflows: ReturnType<typeof useWorkflows>;
+  swarmChannel: string | undefined;
+  onSwarmChannelChange: (channel: string | undefined) => void;
+  sessionId: string;
+  wide: boolean;
+  showRosterPane: boolean;
+  showReaderPane: boolean;
+  effectiveMode: TaskReaderViewMode;
+  selected: TaskSummary | null;
+  background: BackgroundTasks;
+  subagentTranscript: ReturnType<typeof useSubagentTranscript>;
+  summaryExtraActivity: boolean;
+  visibleTasks: readonly TaskSummary[];
+  ctrl: ReturnType<typeof useDesktopTasksController>;
+  stopTrigger: { key: string; nonce: number } | null;
+  legacySwitch: React.JSX.Element;
+  workspace: ReturnType<typeof useDesktopWorkspace>;
+  onSelect: (key: string) => void;
+  onModeChange: (next: TaskReaderViewMode) => void;
+  onAnswerApproval: (task: TaskSummary) => void;
+  onLocate: (task: TaskSummary) => void;
+  onOpenOriginTool: (toolKey: string) => void;
+  onOpenChildSession: (childId: string) => void;
+  onQuoteRequest: (task: TaskSummary) => void;
+  onStopTriggerConsumed: () => void;
+  onClearStopTrigger: () => void;
+}): React.JSX.Element {
+  if (props.hasSwarm && props.section === "swarm") {
+    return (
+      <SwarmPanel
+        swarm={props.swarm}
+        channelFilter={props.swarmChannel}
+        onChannelFilterChange={props.onSwarmChannelChange}
+        onOpenMemberSession={props.onOpenChildSession}
+      />
+    );
+  }
+  if (props.hasWorkflows && props.section === "workflows") {
+    return <WorkflowPanel workflows={props.workflows} onOpenChildSession={props.onOpenChildSession} />;
+  }
+  return (
+    <>
+      {!props.wide && props.selected !== null && (
+        <DesktopTasksCompactStrip
+          totalCount={props.background.tasks.length}
+          visibleTasks={props.visibleTasks}
+          selectedKey={props.selected?.key ?? null}
+          showRoster={props.ctrl.compactShowRoster}
+          onToggleRoster={(): void => {
+            props.onClearStopTrigger();
+            const next = !props.ctrl.compactShowRoster;
+            props.ctrl.setCompactShowRoster(next);
+            requestAnimationFrame(() => props.workspace.focusRegion(next ? "tasks.roster" : "tasks.reader"));
+          }}
+          onSelect={props.onSelect}
+        />
+      )}
+      <DesktopTasksPanes
+        sessionId={props.sessionId}
+        wide={props.wide}
+        showRosterPane={props.showRosterPane}
+        showReaderPane={props.showReaderPane}
+        effectiveMode={props.effectiveMode}
+        selected={props.selected}
+        background={props.background}
+        subagentTranscript={props.subagentTranscript}
+        summaryExtraActivity={props.summaryExtraActivity}
+        hideEnded={props.ctrl.hideEnded}
+        collapsedKeys={props.ctrl.collapsedKeys}
+        now={props.ctrl.now}
+        stopTrigger={props.stopTrigger}
+        legacySwitch={props.legacySwitch}
+        onToggleHideEnded={(): void => props.ctrl.setHideEnded((value) => !value)}
+        onToggleFold={props.ctrl.toggleFold}
+        onSelect={props.onSelect}
+        onModeChange={props.onModeChange}
+        onAnswerApproval={props.onAnswerApproval}
+        onLocate={props.onLocate}
+        onOpenOriginTool={props.onOpenOriginTool}
+        onOpenChildSession={props.onOpenChildSession}
+        onQuoteRequest={props.onQuoteRequest}
+        onStopTriggerConsumed={props.onStopTriggerConsumed}
+      />
+    </>
   );
 }

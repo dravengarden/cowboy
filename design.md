@@ -92,7 +92,7 @@ changes. The Web also renders a predicted next prompt published as
 Desktop, a chip on Mobile; never sent, live only). The adapters predict it only
 for JetBrains AIR clients, which Cowboy does not claim to be; Codex publishes it
 to Cowboy through the Provider's `cowboy-prompt-suggestions` delta (outside
-managed calls), and Claude's stays dormant until the worker reads ACP's
+managed calls; the session's `prompt-suggestions` option switches it off), and Claude's stays dormant until the worker reads ACP's
 `prompt_suggestions_update`.
 
 Cowboy advertises `subagents` too. Adapters then run each subagent as its own

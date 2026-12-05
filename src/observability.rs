@@ -123,6 +123,9 @@ pub struct ObservabilityHealth {
     failed_metric_batches: AtomicU64,
     failed_trace_batches: AtomicU64,
     rejected_export_items: AtomicU64,
+    frontend_performance_accepted: AtomicU64,
+    frontend_performance_refused: AtomicU64,
+    frontend_performance_errors: AtomicU64,
 }
 
 impl ObservabilityHealth {
@@ -143,6 +146,18 @@ impl ObservabilityHealth {
             (
                 "rejected_export_items",
                 self.rejected_export_items.load(Ordering::Relaxed),
+            ),
+            (
+                "frontend_performance_accepted",
+                self.frontend_performance_accepted.load(Ordering::Relaxed),
+            ),
+            (
+                "frontend_performance_refused",
+                self.frontend_performance_refused.load(Ordering::Relaxed),
+            ),
+            (
+                "frontend_performance_errors",
+                self.frontend_performance_errors.load(Ordering::Relaxed),
             ),
         ] {
             let _ = writeln!(
@@ -221,7 +236,8 @@ enum PendingData {
     Legacy(Box<TelemetryBatch>),
     Otlp {
         records: String,
-        export: crate::otlp::Export,
+        export: Option<crate::otlp::Export>,
+        frontend_performance: bool,
     },
 }
 
@@ -240,6 +256,7 @@ pub struct Observability {
     runtime: Arc<Mutex<crate::runtime_telemetry::RuntimeTelemetry>>,
     shutdown: watch::Sender<bool>,
     jobs: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    frontend_performance_available: bool,
 }
 
 impl Observability {
@@ -248,7 +265,7 @@ impl Observability {
         file: impl EvidenceSink + 'static,
         exporter: Option<TelemetryExporter>,
     ) -> Self {
-        Self::start_with_wait_cache(store, file, exporter, None)
+        Self::start_with_wait_cache(store, file, exporter, None, None)
     }
 
     pub fn start_with_wait_cache(
@@ -256,6 +273,7 @@ impl Observability {
         file: impl EvidenceSink + 'static,
         exporter: Option<TelemetryExporter>,
         log_directory: Option<std::path::PathBuf>,
+        frontend_performance: Option<crate::logs::SqliteStore>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -287,6 +305,7 @@ impl Observability {
             )));
             tx
         });
+        let frontend_performance_available = frontend_performance.is_some();
         jobs.push(tokio::spawn(run_writer(
             Box::new(file),
             rx,
@@ -294,6 +313,7 @@ impl Observability {
             incident_tx,
             Arc::clone(&health),
             shutdown_rx,
+            frontend_performance,
         )));
         Self {
             tx,
@@ -302,6 +322,7 @@ impl Observability {
             runtime: Arc::default(),
             shutdown,
             jobs: Arc::new(Mutex::new(jobs)),
+            frontend_performance_available,
         }
     }
 
@@ -378,15 +399,47 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
     ) -> Result<(), &'static str> {
+        self.submit_browser_otlp(principal, signal, batch_id, body, false)
+    }
+
+    pub fn submit_browser_otlp(
+        &self,
+        principal: &str,
+        signal: crate::otlp::Signal,
+        batch_id: &str,
+        body: &[u8],
+        performance_pilot: bool,
+    ) -> Result<(), &'static str> {
         if !valid_token(batch_id, 128) {
             return Err("invalid OTLP batch identity");
         }
         let mut request =
             crate::otlp::Request::decode(signal, body).map_err(|_| "invalid OTLP request")?;
-        request
+        let local_performance = request.local_only().unwrap_or(false);
+        let result = request
             .sanitize(principal)
-            .map_err(|_| "invalid OTLP data")?;
-        self.admit_otlp(principal, signal, batch_id, body, request)
+            .map_err(|_| "invalid OTLP data")
+            .and_then(|()| {
+                self.admit_otlp(
+                    principal,
+                    signal,
+                    batch_id,
+                    body,
+                    request,
+                    performance_pilot,
+                )
+            });
+        if local_performance {
+            let counter = match result {
+                Ok(()) => &self.health.frontend_performance_accepted,
+                Err("frontend performance pilot disabled") => {
+                    &self.health.frontend_performance_refused
+                }
+                Err(_) => &self.health.frontend_performance_errors,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        result
     }
 
     pub fn begin_command_trace(text: &str) -> Option<crate::runtime_trace::SpanTimer> {
@@ -493,6 +546,7 @@ impl Observability {
             record.context.span_id(),
             export.protobuf.as_bytes(),
             request,
+            false,
         );
     }
 
@@ -503,7 +557,17 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
         mut request: crate::otlp::Request,
+        performance_pilot: bool,
     ) -> Result<(), &'static str> {
+        let local_only = request
+            .local_only()
+            .map_err(|_| "mixed OTLP destinations")?;
+        if local_only && (!performance_pilot || !request.allows_desktop_performance()) {
+            return Err("frontend performance pilot disabled");
+        }
+        if local_only && !self.frontend_performance_available {
+            return Err("observability unavailable");
+        }
         let key = scoped_identity(principal, &format!("otlp:{signal:?}"), batch_id);
         let digest = format!("{:x}", Sha256::digest(body));
         let mut admission = self.admission.lock();
@@ -523,7 +587,9 @@ impl Observability {
             self.health.dropped_batches.fetch_add(1, Ordering::Relaxed);
             "observability queue full"
         })?;
-        let candidate = if signal == crate::otlp::Signal::Metrics {
+        // Local analysis sums delta buckets by window. It does not consume
+        // the exporter’s process-lifetime cumulative series.
+        let candidate = if signal == crate::otlp::Signal::Metrics && !local_only {
             let mut candidate = admission.metrics.clone();
             candidate
                 .aggregate(&mut request)
@@ -533,10 +599,12 @@ impl Observability {
             None
         };
         let records = request.records();
-        let export = request.export();
+        let export = (!local_only).then(|| request.export());
         // Protobuf -> JSON can expand; account for actual retained bytes and
         // enforce an individual-record ceiling below the smallest file segment.
-        let bytes = records.len().saturating_add(export.protobuf.len());
+        let bytes = records
+            .len()
+            .saturating_add(export.as_ref().map_or(0, |export| export.protobuf.len()));
         if bytes > 1024 * 1024 || records.lines().any(|line| line.len() > 32 * 1024) {
             return Err("OTLP records too large");
         }
@@ -560,7 +628,11 @@ impl Observability {
             .fetch_add(bytes, Ordering::Relaxed);
         self.health.accepted_batches.fetch_add(1, Ordering::Relaxed);
         permit.send(PendingBatch {
-            batch: PendingData::Otlp { records, export },
+            batch: PendingData::Otlp {
+                records,
+                export,
+                frontend_performance: local_only,
+            },
             bytes,
         });
         Ok(())
@@ -848,6 +920,58 @@ struct ExportItem {
     metrics_delivered: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
+fn writer_payload(
+    batch: PendingData,
+    incident_tx: Option<&mpsc::Sender<TelemetryBatch>>,
+    health: &ObservabilityHealth,
+) -> (String, Option<ExportBatch>, bool) {
+    match batch {
+        PendingData::Otlp {
+            records,
+            export,
+            frontend_performance,
+        } => (
+            records,
+            export.map(|export| ExportBatch {
+                logs: String::new(),
+                metrics: String::new(),
+                otlp: Some(export),
+            }),
+            frontend_performance,
+        ),
+        PendingData::Legacy(batch) => {
+            let batch = *batch;
+            if let Some(tx) = incident_tx
+                && !batch.incidents.is_empty()
+                && tx.try_send(batch.clone()).is_err()
+            {
+                health
+                    .failed_incident_batches
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            let logs = logs_payload(&batch);
+            let records = local_payload(&batch, &logs);
+            // Incident-only submissions are the durable product ledger,
+            // not a second diagnostic export. The client emits their OTel
+            // log independently, including when traces are unsampled.
+            let logs = if batch.logs.is_empty() && batch.metrics.is_empty() {
+                String::new()
+            } else {
+                logs
+            };
+            (
+                records,
+                Some(ExportBatch {
+                    logs,
+                    metrics: metrics_payload(&batch),
+                    otlp: None,
+                }),
+                false,
+            )
+        }
+    }
+}
+
 async fn run_writer(
     file: Box<dyn EvidenceSink>,
     mut rx: mpsc::Receiver<PendingBatch>,
@@ -855,8 +979,11 @@ async fn run_writer(
     incident_tx: Option<mpsc::Sender<TelemetryBatch>>,
     health: Arc<ObservabilityHealth>,
     mut shutdown: watch::Receiver<bool>,
+    frontend_performance: Option<crate::logs::SqliteStore>,
 ) {
     let file = Arc::new(Mutex::new(file));
+    let frontend_performance: Option<Arc<Mutex<Box<dyn EvidenceSink>>>> = frontend_performance
+        .map(|sink| Arc::new(Mutex::new(Box::new(sink) as Box<dyn EvidenceSink>)));
     let mut closing = false;
     let mut maintenance = tokio::time::interval(Duration::from_secs(30));
     loop {
@@ -869,7 +996,13 @@ async fn run_writer(
             }
             _ = maintenance.tick(), if !closing => {
                 let writer = Arc::clone(&file);
-                if !matches!(tokio::task::spawn_blocking(move || writer.lock().maintain(chrono::Utc::now().timestamp_millis())).await, Ok(Ok(()))) {
+                let performance = frontend_performance.clone();
+                if !matches!(tokio::task::spawn_blocking(move || {
+                    let now = crate::logs::now_ms();
+                    let shared = writer.lock().maintain(now);
+                    let local = performance.map_or(Ok(()), |file| file.lock().maintain(now));
+                    shared.and(local)
+                }).await, Ok(Ok(()))) {
                     health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(event_name = "cowboy.logs.maintenance_failed", reason = "local_storage", "local telemetry maintenance failed");
                 }
@@ -880,46 +1013,18 @@ async fn run_writer(
         let Some(PendingBatch { batch, bytes }) = pending else {
             break;
         };
-        let (records, export) = match batch {
-            PendingData::Otlp { records, export } => (
-                records,
-                ExportBatch {
-                    logs: String::new(),
-                    metrics: String::new(),
-                    otlp: Some(export),
-                },
-            ),
-            PendingData::Legacy(batch) => {
-                let batch = *batch;
-                if let Some(tx) = incident_tx.as_ref()
-                    && !batch.incidents.is_empty()
-                    && tx.try_send(batch.clone()).is_err()
-                {
-                    health
-                        .failed_incident_batches
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                let logs = logs_payload(&batch);
-                let records = local_payload(&batch, &logs);
-                // Incident-only submissions are the durable product ledger,
-                // not a second diagnostic export. The client emits their OTel
-                // log independently, including when traces are unsampled.
-                let logs = if batch.logs.is_empty() && batch.metrics.is_empty() {
-                    String::new()
-                } else {
-                    logs
-                };
-                (
-                    records,
-                    ExportBatch {
-                        logs,
-                        metrics: metrics_payload(&batch),
-                        otlp: None,
-                    },
-                )
-            }
+        let (records, export, local_performance) =
+            writer_payload(batch, incident_tx.as_ref(), &health);
+        let writer = if local_performance {
+            // Admission refused local metrics if this private sink was absent.
+            Arc::clone(
+                frontend_performance
+                    .as_ref()
+                    .expect("frontend performance sink"),
+            )
+        } else {
+            Arc::clone(&file)
         };
-        let writer = Arc::clone(&file);
         let written = tokio::task::spawn_blocking(move || {
             writer
                 .lock()
@@ -928,13 +1033,20 @@ async fn run_writer(
         .await;
         if !matches!(written, Ok(Ok(()))) {
             health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
+            if local_performance {
+                health
+                    .frontend_performance_errors
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             tracing::warn!(
                 event_name = "cowboy.logs.write_failed",
                 reason = "local_storage",
+                frontend_performance = local_performance,
                 "local telemetry write failed"
             );
         }
         if let Some(tx) = export_tx.as_ref()
+            && let Some(export) = export
             && tx
                 .try_send(ExportItem {
                     batch: export,
@@ -1545,6 +1657,231 @@ mod tests {
             .collect();
         assert_eq!(points.len(), 2);
         assert_eq!(points[1]["point"]["sum"]["asDouble"], 2.0);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    fn frontend_fixture_histogram(
+        instrument: &str,
+        milestone: &str,
+        sequence: i64,
+    ) -> opentelemetry_proto::tonic::metrics::v1::Metric {
+        use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
+        use opentelemetry_proto::tonic::metrics::v1::{
+            Histogram, HistogramDataPoint, Metric, metric,
+        };
+        let bounds = crate::otlp::PERFORMANCE_TEST_BOUNDS;
+        let mut bucket_counts = vec![0; bounds.len() + 1];
+        bucket_counts[bounds.partition_point(|bound| *bound < 0.12)] = 1;
+        let mut attributes = vec![
+            crate::otlp::test_otlp_text("milestone", milestone),
+            crate::otlp::test_otlp_text("outcome", "completed"),
+            crate::otlp::test_otlp_text("source", "network"),
+            crate::otlp::test_otlp_text("engine", "blink"),
+            crate::otlp::test_otlp_text("build", "cowboy-v1796290000000"),
+            crate::otlp::test_otlp_text("page", "b04e5a9b-27db-4b4b-b969-5fe9c33ca1f9"),
+            crate::otlp::test_otlp_text("session_id", "fixture-private"),
+        ];
+        attributes.extend(
+            [
+                ("sequence", sequence),
+                ("begun", sequence),
+                ("begun_before", sequence - 1),
+                ("ended", sequence),
+                ("dropped_active", 0),
+                ("dropped_active_before", 0),
+                ("dropped_buffer", 0),
+                ("dropped_buffer_before", 0),
+                ("pending", 0),
+                ("pending_before", 0),
+            ]
+            .into_iter()
+            .map(|(key, value)| KeyValue {
+                key: key.into(),
+                value: Some(AnyValue {
+                    value: Some(any_value::Value::IntValue(value)),
+                }),
+                ..Default::default()
+            }),
+        );
+        Metric {
+            name: instrument.into(),
+            unit: "s".into(),
+            data: Some(metric::Data::Histogram(Histogram {
+                aggregation_temporality: 1,
+                data_points: vec![HistogramDataPoint {
+                    count: 1,
+                    sum: Some(0.12),
+                    explicit_bounds: bounds.to_vec(),
+                    bucket_counts,
+                    attributes,
+                    ..Default::default()
+                }],
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn frontend_fixture_surface(
+        request: &mut opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest,
+        surface: &str,
+    ) {
+        request.resource_metrics[0]
+            .resource
+            .as_mut()
+            .unwrap()
+            .attributes = vec![
+            crate::otlp::test_otlp_text("cowboy.platform", "web"),
+            crate::otlp::test_otlp_text("cowboy.surface", surface),
+        ];
+    }
+
+    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 5] = [
+        (crate::otlp::SESSION_SWITCH_DURATION, "history"),
+        (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
+        (
+            "cowboy.client.performance.prompt_input.duration",
+            "typing_frame",
+        ),
+        (
+            "cowboy.client.performance.prompt_long_input.duration",
+            "event_timing",
+        ),
+        (
+            "cowboy.client.performance.transcript_stream.duration",
+            "peak_long_animation_frame",
+        ),
+    ];
+
+    #[test]
+    #[ignore = "local report fixture; invoked by logs-conformance"]
+    fn frontend_performance_report_fixture() {
+        use crate::logs::EvidenceSink as _;
+
+        let directory = std::env::var_os("COWBOY_TEST_LOG_DIRECTORY").expect("fixture directory");
+        let mut store = crate::logs::SqliteStore::open(directory.into(), true).unwrap();
+        let (_, bytes) = crate::otlp::client_fixtures()
+            .into_iter()
+            .find(|(kind, _)| *kind == crate::otlp::Signal::Metrics)
+            .unwrap();
+        let mut request =
+            crate::otlp::Request::decode(crate::otlp::Signal::Metrics, &bytes).unwrap();
+        let crate::otlp::Request::Metrics(metrics) = &mut request else {
+            unreachable!();
+        };
+        frontend_fixture_surface(metrics, "desktop");
+        let now = crate::logs::now_ms();
+        for sequence in 1..=140 {
+            let mut fixture = metrics.clone();
+            fixture.resource_metrics[0].scope_metrics[0].metrics = FRONTEND_FIXTURE_INSTRUMENTS
+                .iter()
+                .flat_map(|(instrument, milestone)| {
+                    [
+                        frontend_fixture_histogram(instrument, milestone, sequence),
+                        frontend_fixture_histogram(instrument, "end", sequence),
+                    ]
+                })
+                .collect();
+            let mut request = crate::otlp::Request::Metrics(fixture);
+            request.sanitize("fixture").unwrap();
+            store.write(&request.records(), now - 1000).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn frontend_histograms_remain_local_and_delta_with_an_exporter() {
+        use std::sync::atomic::AtomicUsize;
+
+        let (path, file) = local_file();
+        let delivery_count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&delivery_count);
+        let exporter: TelemetryExporter = Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { ExportReceipt::default() })
+        });
+        let sqlite_path = path.join("performance");
+        let sqlite = crate::logs::SqliteStore::open(sqlite_path.clone(), true).unwrap();
+        let writer =
+            Observability::start_with_wait_cache(None, file, Some(exporter), None, Some(sqlite));
+        let signal = crate::otlp::Signal::Metrics;
+        let (_, fixture) = crate::otlp::client_fixtures()
+            .into_iter()
+            .find(|(kind, _)| *kind == signal)
+            .unwrap();
+        let crate::otlp::Request::Metrics(mut metrics) =
+            crate::otlp::Request::decode(signal, &fixture).unwrap()
+        else {
+            panic!("metrics fixture");
+        };
+        frontend_fixture_surface(&mut metrics, "desktop");
+        metrics.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .push(frontend_fixture_histogram(
+                crate::otlp::SESSION_SWITCH_DURATION,
+                "history",
+                1,
+            ));
+        let bytes = |metrics: &opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest| {
+            crate::otlp::Request::Metrics(metrics.clone()).export().decode().unwrap().0
+        };
+        assert_eq!(
+            writer.submit_browser_otlp("owner", signal, "mixed", &bytes(&metrics), true),
+            Err("mixed OTLP destinations"),
+        );
+        for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
+            metrics.resource_metrics[0].scope_metrics[0].metrics =
+                vec![frontend_fixture_histogram(instrument, milestone, 1)];
+            let local = bytes(&metrics);
+            assert_eq!(
+                writer.submit_otlp("owner", signal, "off", &local),
+                Err("frontend performance pilot disabled"),
+            );
+            frontend_fixture_surface(&mut metrics, "tablet");
+            assert_eq!(
+                writer.submit_browser_otlp("owner", signal, "tablet", &bytes(&metrics), true),
+                Err("frontend performance pilot disabled"),
+            );
+            frontend_fixture_surface(&mut metrics, "desktop");
+            let batch = format!("batch-{instrument}");
+            writer
+                .submit_browser_otlp("owner", signal, &batch, &local, true)
+                .unwrap();
+            writer
+                .submit_browser_otlp("owner", signal, &batch, &local, true)
+                .unwrap();
+        }
+        writer
+            .submit_otlp("owner", signal, "ordinary", &fixture)
+            .unwrap();
+        writer.drain().await;
+        assert_eq!(delivery_count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            writer.health().duplicate_batches(),
+            FRONTEND_FIXTURE_INSTRUMENTS.len() as u64
+        );
+        let data = std::fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
+        assert!(!data.contains("cowboy.client.performance."));
+        let store = crate::logs::SqliteStore::open(sqlite_path, false).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
+            let query = serde_json::from_value(serde_json::json!({
+                "from_ms": now - 60_000,
+                "to_ms": now + 1_000,
+                "event": instrument,
+                "limit": 10,
+                "include_protobuf": true,
+            }))
+            .unwrap();
+            let page = store.query(&query).unwrap();
+            assert_eq!(page.items.len(), 1);
+            for entry in page.items {
+                assert_eq!(entry.attributes["milestone"], milestone);
+                let request = crate::otlp::Request::decode(signal, &entry.protobuf).unwrap();
+                let record: serde_json::Value = serde_json::from_str(&request.records()).unwrap();
+                let count = &record["point"]["histogram"]["count"];
+                assert!(count.as_u64() == Some(1) || count.as_str() == Some("1"));
+                assert_eq!(record["point"]["aggregation_temporality"], 1);
+            }
+        }
         std::fs::remove_dir_all(path).unwrap();
     }
 

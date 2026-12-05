@@ -158,6 +158,7 @@ impl Broker {
                 // answering the broker's replayed DrainCrashedWorker (R16-M4).
                 if let Some(cid) = aborted_pending_command_id {
                     let _ = ctrl.tx.send(Frame::CommandAck {
+                        busy: None,
                         session_id: session_id.to_owned(),
                         command_id: cid,
                         accepted: false,
@@ -165,7 +166,7 @@ impl Broker {
                     });
                 }
                 let mut snap = worker.snapshot.clone();
-                snap.pending_prompt_count = pending.get(session_id).map_or(0, |commands| {
+                let broker_pending = pending.get(session_id).map_or(0, |commands| {
                     u64::try_from(
                         commands
                             .iter()
@@ -174,6 +175,8 @@ impl Broker {
                     )
                     .unwrap_or(u64::MAX)
                 });
+                snap.pending_prompt_count =
+                    snap.pending_prompt_count.saturating_add(broker_pending);
                 snap.crashed_drain_active = snap.has_connected_owner()
                     && Self::has_crashed_drain_for_epoch_locked(&state, session_id, epoch);
                 snap.incarnation = self.reported_lineage(session_id);
@@ -423,10 +426,15 @@ impl Broker {
                 (sid.clone(), u64::try_from(count).unwrap_or(u64::MAX))
             })
             .collect();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         for worker in workers.values() {
             let mut snap = worker.snapshot.clone();
-            snap.pending_prompt_count = pending_prompts.get(&snap.session_id).copied().unwrap_or(0);
+            let unacked = dispatched.count_unacked_for_epoch(&snap.session_id, &worker.epoch);
+            snap.pending_prompt_count = snap
+                .pending_prompt_count
+                .max(unacked)
+                .saturating_add(pending_prompts.get(&snap.session_id).copied().unwrap_or(0));
             if snap.launch.is_none() {
                 snap.launch = sessions.get(&snap.session_id).cloned();
             }
@@ -519,6 +527,7 @@ impl Broker {
         state: &Inner,
         welcome: &[WorkerSnapshot],
     ) {
+        let terminal_exits = self.terminal_exits.lock().clone();
         for (session_id, session) in sessions.iter() {
             if workers.contains_key(session_id) {
                 continue;
@@ -544,9 +553,11 @@ impl Broker {
                 .get(session_id)
                 .copied()
                 .unwrap_or(WorkerState::Starting);
-            let exit_detail = (dormant_state == WorkerState::Crashed)
-                .then(|| startup_failures.get(session_id).cloned())
-                .flatten();
+            let exit_detail = match dormant_state {
+                WorkerState::Crashed => startup_failures.get(session_id).cloned(),
+                WorkerState::Exited => terminal_exits.get(session_id).cloned(),
+                _ => None,
+            };
             let executable = generation_commands
                 .get(&session.generation)
                 .map(|path| path.display().to_string());
@@ -573,6 +584,8 @@ impl Broker {
                 drain_requested: false,
                 exit_detail,
                 background_tasks: None,
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: self.reported_lineage(session_id),
@@ -627,6 +640,7 @@ impl Broker {
         &self,
         session_id: &str,
         worker: &mut WorkerPeer,
+        runtime_seq: u64,
         state: WorkerState,
         detail: Option<&str>,
     ) {
@@ -637,14 +651,30 @@ impl Broker {
         if matches!(state, WorkerState::Exited | WorkerState::Crashed) {
             worker.snapshot.native_cycle_id = None;
             worker.snapshot.exit_detail = detail.map(str::to_owned);
-            if let Some(detail) = detail {
-                self.startup_failures
-                    .lock()
-                    .insert(session_id.to_owned(), detail.to_owned());
+            worker.validated_terminal_detail =
+                detail.map(|text| (runtime_seq, state, text.to_owned()));
+            if state == WorkerState::Exited {
+                if let Some(detail) = detail {
+                    self.terminal_exits
+                        .lock()
+                        .insert(session_id.to_owned(), detail.to_owned());
+                } else {
+                    self.terminal_exits.lock().remove(session_id);
+                }
+                self.startup_failures.lock().remove(session_id);
+            } else {
+                self.terminal_exits.lock().remove(session_id);
+                if let Some(detail) = detail {
+                    self.startup_failures
+                        .lock()
+                        .insert(session_id.to_owned(), detail.to_owned());
+                }
             }
         } else {
             worker.snapshot.exit_detail = None;
+            worker.validated_terminal_detail = None;
             self.startup_failures.lock().remove(session_id);
+            self.terminal_exits.lock().remove(session_id);
         }
     }
 
@@ -892,6 +922,7 @@ impl Broker {
             }
             if let Some(command_id) = ack_command_id {
                 self.send_controller(Frame::CommandAck {
+                    busy: None,
                     session_id: session_id.to_owned(),
                     command_id,
                     accepted: true,
@@ -1219,9 +1250,11 @@ impl Broker {
                 .get(session_id)
                 .copied()
                 .unwrap_or(WorkerState::Crashed);
-            let exit_detail = (state == WorkerState::Crashed)
-                .then(|| self.startup_failures.lock().get(session_id).cloned())
-                .flatten();
+            let exit_detail = match state {
+                WorkerState::Crashed => self.startup_failures.lock().get(session_id).cloned(),
+                WorkerState::Exited => self.terminal_exits.lock().get(session_id).cloned(),
+                _ => None,
+            };
             let executable = self
                 .generation_commands
                 .lock()
@@ -1263,6 +1296,8 @@ impl Broker {
                 drain_requested: false,
                 exit_detail,
                 background_tasks: None,
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: self.reported_lineage(session_id),

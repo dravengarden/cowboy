@@ -32,6 +32,8 @@ struct Fake {
     rate_limits: parking_lot::Mutex<Option<Value>>,
     /// Sessions/accounts accepted for M2 Antigravity Orchestrator models.
     orchestrator_accepted: parking_lot::Mutex<HashSet<String>>,
+    /// Accepted Antigravity catalog generations (`<version>@<digest>`) per account.
+    orchestrator_accepted_generations: parking_lot::Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl Env for Fake {
@@ -64,6 +66,13 @@ impl Env for Fake {
         self.orchestrator_accepted
             .lock()
             .contains(meta.provider_account_id.as_str())
+    }
+    fn orchestrator_accepted_generations(&self, account: &ProviderAccountId) -> Vec<String> {
+        self.orchestrator_accepted_generations
+            .lock()
+            .get(account.as_str())
+            .cloned()
+            .unwrap_or_default()
     }
     fn models(&self, session: &str) -> Vec<String> {
         self.models
@@ -973,4 +982,42 @@ async fn phase3b_named_claude_account_supports_kill_switch_without_service_admis
 
     settle(&controls).await;
     assert!(controls.stop_confirmed(claude_account.as_str()));
+}
+
+#[tokio::test]
+async fn read_value_exposes_antigravity_orchestrator_accepted_generations_only() {
+    let (fake, controls, _root) = fixture().await;
+    let agy_account: ProviderAccountId = ACCOUNT.parse().unwrap();
+    let claude_account: ProviderAccountId = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+    fake.admitted.lock().insert(agy_account.as_str().into());
+    fake.orchestrator_accepted_generations.lock().insert(
+        agy_account.as_str().into(),
+        vec!["0.2.61@sha256:abcd".into()],
+    );
+    fake.orchestrator_accepted_generations.lock().insert(
+        claude_account.as_str().into(),
+        vec!["3.20.103@sha256:ef01".into()],
+    );
+    controls.refresh().await.unwrap();
+    let read = controls.read_value(&[
+        (agy_account.clone(), "antigravity".into()),
+        (claude_account.clone(), "claude-code".into()),
+    ]);
+    let accounts = read["accounts"].as_array().unwrap();
+    let agy = accounts
+        .iter()
+        .find(|entry| entry["account_id"] == agy_account.as_str())
+        .unwrap();
+    let claude = accounts
+        .iter()
+        .find(|entry| entry["account_id"] == claude_account.as_str())
+        .unwrap();
+    assert_eq!(
+        agy["orchestrator_accepted_generations"],
+        serde_json::json!(["0.2.61@sha256:abcd"])
+    );
+    assert_eq!(
+        claude["orchestrator_accepted_generations"],
+        serde_json::json!([])
+    );
 }

@@ -11,6 +11,36 @@ use tower_http::trace::TraceLayer;
 
 use cowboy_server_agent_api::server::agent_api;
 
+fn start_frontend_performance_store(
+    data_dir: &std::path::Path,
+) -> Option<crate::logs::SqliteStore> {
+    crate::logs::SqliteStore::open_with_policy(
+        data_dir.join("frontend-performance"),
+        true,
+        crate::logs::storage::Policy {
+            retain_seconds: 30 * 86_400,
+            segment_bytes: 1024 * 1024,
+            max_bytes: 16 * 1024 * 1024,
+            ..Default::default()
+        },
+    )
+    .inspect_err(|error| tracing::warn!(%error, "local frontend performance store unavailable"))
+    .ok()
+}
+
+fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
+    match crate::ui_logs::UiLogWriter::start(
+        data_dir.join("ui-logs"),
+        crate::ui_logs::UiLogPolicy::default(),
+    ) {
+        Ok(writer) => writer,
+        Err(error) => {
+            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
+            crate::ui_logs::UiLogWriter::disabled()
+        }
+    }
+}
+
 /// Start the HTTP/WebSocket server and the agent supervisor.
 pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if args.check_startup_admission {
@@ -214,18 +244,10 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             )?,
         },
         Some(log_directory),
+        start_frontend_performance_store(&args.data_dir),
     );
     let telemetry_shutdown = observability.clone();
-    let ui_logs = match crate::ui_logs::UiLogWriter::start(
-        args.data_dir.join("ui-logs"),
-        crate::ui_logs::UiLogPolicy::default(),
-    ) {
-        Ok(writer) => writer,
-        Err(error) => {
-            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
-            crate::ui_logs::UiLogWriter::disabled()
-        }
-    };
+    let ui_logs = start_ui_logs(&args.data_dir);
     let ui_logs_shutdown = ui_logs.clone();
 
     // Background dispatcher: the Hub owns each session's send-queue but can't
@@ -291,6 +313,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             args.execution_runtime_machine,
         )?,
         colocated_machines: args.colocated_machines.iter().cloned().collect(),
+        allow_colocated_trusted_unattended: args.allow_colocated_trusted_unattended,
         zed_adapter_socket: args.zed_adapter_socket,
         observability,
         ui_logs,
@@ -300,6 +323,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         agent_api: Arc::new(agent_api::Bridge),
     });
     let web_push_task = spawn_notifications(&state);
+    let automations_task = automations::engine::spawn(&state);
     let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
     let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
@@ -323,6 +347,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     ControllerTasks {
         hub,
         scheduler_task,
+        automations_task,
         reset_task,
         runtime_reconciliation_task,
         web_push_task,
@@ -360,6 +385,7 @@ async fn serve_axum(
     )?);
     execution::sessions::start_recovery(&state);
     workspace_preparation::start_recovery(&state);
+    colocated_preparation::start_recovery(&state);
     managed_calls::Coordinator::start(&state);
     if let Some(store) = state.store.clone() {
         let hub = state.hub.clone();
@@ -367,6 +393,7 @@ async fn serve_axum(
     }
     let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
     let auth_state = ProductAuthState {
+        service_config: state.service_config.clone(),
         hub: state.hub.clone(),
         store: state.store.clone(),
         rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),
@@ -434,36 +461,8 @@ async fn serve_axum(
         state.shutdown.clone(),
     ));
 
-    let adoption_state = Arc::clone(&state);
     // Aborted together once the server stops serving.
-    let background_tasks = [
-        tokio::spawn(session_provider_updates::run(Arc::clone(&state))),
-        tokio::spawn(execution::reconciler::run(Arc::clone(&state))),
-        tokio::spawn(run_generation_retention(Arc::clone(&state))),
-        tokio::spawn(async move {
-            adopt_shared_provider_authentication(&adoption_state).await;
-        }),
-        tokio::spawn(session_trash::run_retention(Arc::clone(&state))),
-        tokio::spawn(native_conversation_gc::run(Arc::clone(&state))),
-        tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
-        tokio::spawn(run_usage_broadcast(Arc::clone(&state))),
-        tokio::spawn(superagent::run(Arc::clone(&state))),
-        tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
-        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
-            &state.accounts,
-        ))),
-        tokio::spawn(session_context::rollover::observe(Arc::clone(&state))),
-        tokio::spawn(background_commands::reconcile::run_reconciler(
-            Arc::clone(&state),
-            state.shutdown.clone(),
-        )),
-        tokio::spawn(
-            cowboy_server_runtime::server::subagents::reconcile::run_reconciler(
-                Arc::clone(&state),
-                state.shutdown.clone(),
-            ),
-        ),
-    ];
+    let background_tasks = spawn_background_tasks(&state);
     let code_buffers = Arc::clone(&state.code_buffers);
     let result = axum::serve(
         listener,
@@ -475,10 +474,67 @@ async fn serve_axum(
     #[cfg(unix)]
     local_operator.shutdown().await;
     convergence_task.abort();
-    for task in &background_tasks {
+    for task in background_tasks {
         task.abort();
     }
     code_buffers.shutdown().await;
     result?;
     Ok(())
+}
+
+fn spawn_background_tasks(
+    state: &Arc<AppState>,
+) -> impl IntoIterator<Item = tokio::task::JoinHandle<()>> {
+    let adoption_state = Arc::clone(state);
+    // Aborted together once the server stops serving.
+    [
+        tokio::spawn(peer_notices::recover(Arc::clone(state))),
+        tokio::spawn(session_provider_updates::run(Arc::clone(state))),
+        tokio::spawn(execution::reconciler::run(Arc::clone(state))),
+        tokio::spawn(run_generation_retention(Arc::clone(state))),
+        tokio::spawn(async move {
+            adopt_shared_provider_authentication(&adoption_state).await;
+        }),
+        tokio::spawn(session_trash::run_retention(Arc::clone(state))),
+        tokio::spawn(cowboy_server_runtime::server::session_tasks::observe(
+            Arc::clone(state),
+        )),
+        tokio::spawn(native_conversation_gc::run(Arc::clone(state))),
+        tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
+        tokio::spawn(run_usage_broadcast(Arc::clone(state))),
+        tokio::spawn(superagent::run(Arc::clone(state))),
+        tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
+        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
+            &state.accounts,
+        ))),
+        tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
+        tokio::spawn(background_commands::reconcile::run_reconciler(
+            Arc::clone(state),
+            state.shutdown.clone(),
+        )),
+        tokio::spawn(
+            cowboy_server_runtime::server::subagents::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::swarms::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::workflows::reconcile::run_reconciler(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+        tokio::spawn(
+            cowboy_server_runtime::server::experiments_api::run_guardrail_watcher(
+                Arc::clone(state),
+                state.shutdown.clone(),
+            ),
+        ),
+    ]
 }

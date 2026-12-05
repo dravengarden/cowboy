@@ -43,8 +43,12 @@ struct GrantEntry {
     retry_after: Option<Instant>,
 }
 
+mod agent_actions;
+mod astra_gate;
 mod context_only;
+mod fable_gate;
 mod observation;
+mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
@@ -91,26 +95,6 @@ pub struct Coordinator {
     pub retiring: Mutex<HashSet<String>>,
 }
 
-/// Whether `provider`'s image profile can run for this caller's placement.
-async fn images_run(
-    state: &AppState,
-    meta: &crate::core::SessionMeta,
-    machine_id: &str,
-    provider: &str,
-) -> bool {
-    child_runtime(
-        state,
-        meta.owner_user_id.as_deref(),
-        machine_id,
-        Some(meta.machine_id.as_str()),
-        provider,
-        cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
-    )
-    .await
-    .1
-    .available
-}
-
 const NATIVE_COMMAND_HINT: &str = "a managed call instruction is a task, not a native slash command: start it with text, for example \"Follow the /<command> workflow: ...\", and say what the reviewer or agent should do";
 
 /// Whether an instruction begins (after whitespace) with a native slash
@@ -127,7 +111,11 @@ const LIMITS_HELP: &str = "max_per_turn: calls one owner turn of this session ma
     at once.";
 
 pub fn error(code: &str, admission: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}})
+    let mut value = json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}});
+    if code == "account_busy" {
+        value["error"]["retryable"] = json!(true);
+    }
+    value
 }
 
 /// A ledger read failure keeps the schema-1 `capacity` code existing callers
@@ -454,6 +442,9 @@ pub async fn handle(
         // Authorization precedes admission, so a refusal proves non-admission.
         Err(code) => return error(code, "not_submitted"),
     };
+    if !super::super::automations::coordinator_action_allowed(&meta, &action) {
+        return error("automation_scope_denied", "not_submitted");
+    }
     if let Action::Mcp { request } = action {
         return super::super::mcp_bindings::relay::handle(state, connection, &grant, *request)
             .await;
@@ -482,23 +473,8 @@ async fn dispatch(
 ) -> Value {
     match action {
         Action::Mcp { .. } => error("invalid_contract", "not_submitted"),
-        Action::AgentStatus {} => state.agent_api.status(state, meta, grant),
-        Action::AgentInvoke {
-            action,
-            arguments,
-            operation,
-        } => {
-            state
-                .agent_api
-                .invoke(
-                    state,
-                    meta,
-                    ledger,
-                    &action,
-                    arguments,
-                    operation.as_deref(),
-                    super::super::agent_api_bridge::Invocation::of(clear_epoch, grant),
-                )
+        action @ (Action::AgentStatus {} | Action::AgentInvoke { .. }) => {
+            agent_actions::dispatch(state, connection, meta, ledger, grant, action, clear_epoch)
                 .await
         }
         Action::AgentRead {
@@ -548,6 +524,22 @@ pub async fn dispatch_calls_from(
     action: Action,
     origin: &CallOrigin,
 ) -> Value {
+    dispatch_calls_with_options(state, meta, ledger, action, origin, false).await
+}
+
+/// [`dispatch_calls_from`] with optional interactive owner-approval opt-in
+/// (`ask: true`) for restricted presets such as Codex Astra Max.
+pub async fn dispatch_calls_with_options(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    action: Action,
+    origin: &CallOrigin,
+    ask: bool,
+) -> Value {
+    if state.hub.is_orchestrated_child(&meta.id) {
+        return error("orchestrated_child_calls_forbidden", "not_submitted");
+    }
     match super::super::superagent::restricted(state, meta).await {
         Ok(false) => {}
         Ok(true) => return error("superagent_scope_denied", "not_submitted"),
@@ -578,7 +570,7 @@ pub async fn dispatch_calls_from(
                 *request,
                 wait_ms,
                 preset.as_deref(),
-                origin,
+                (origin, ask),
             )
             .await
         }
@@ -752,7 +744,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         if !context
             && native_capabilities.contains(&"image.generate")
             && agent_tools::image_refusal(&policy, &meta.provider, provider).is_none()
-            && images_run(state, meta, &placement.machine_id, provider).await
+            && readiness::images_run(state, meta, &placement.machine_id, provider).await
         {
             image_providers.push(provider);
         }
@@ -817,6 +809,9 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         "enabled": policy.enabled,
         "default": policy.default,
         "review_selection": super::selection::GUIDANCE,
+        "round_budgets": super::selection::round_budgets(),
+        "astra_max_requires_user_approval": true,
+        "fable_requires_user_request": true,
         "review_preferences": policy.review,
         "review_input_reuse": true,
         "quota": quota,
@@ -963,7 +958,7 @@ async fn start(
     request: Request,
     wait_ms: u64,
     preset: Option<&str>,
-    origin: &CallOrigin,
+    (origin, ask): (&CallOrigin, bool),
 ) -> Value {
     // The caller's gateways time this exchange from its receipt; approval,
     // readiness and admission spend the same budget as the observation.
@@ -1062,23 +1057,25 @@ async fn start(
     }) {
         return error("preset_unavailable", "not_submitted");
     }
-    if request.purpose.is_review() {
-        if let Err(refused) = review_routing::route_review(
-            state,
-            meta,
-            ledger,
-            &request,
-            &runnable,
-            &mut target,
-            (&policy.review, &account, owner_turn),
-            preset,
-        )
-        .await
-        {
-            return replay::or_refuse(state, ledger, retry, refused).await;
-        }
-    } else {
-        super::selection::admit_analysis(&request, &runnable, &mut target, preset);
+    let admission_ctx = review_routing::CallAdmissionCtx {
+        origin,
+        requested: submitted,
+        ask,
+    };
+    if let Err(refused) = review_routing::route_call(
+        state,
+        meta,
+        ledger,
+        &request,
+        &runnable,
+        &mut target,
+        (&policy.review, &account, owner_turn),
+        preset,
+        &admission_ctx,
+    )
+    .await
+    {
+        return replay::or_refuse(state, ledger, retry, refused).await;
     }
     let call_id = random_id("call");
     let child_id = state.supervisor.reserve_session_id();
@@ -1088,25 +1085,28 @@ async fn start(
         generation: generation.filter(|_| request.purpose.is_review()),
         owner_turn: Some(owner_turn),
     };
-    // Continuation admission holds the child lifecycle fence while it
-    // rechecks the child and inserts, so retirement cannot interleave.
-    let fence = match &request.conversation {
-        Conversation::Continue { child_session_id } => {
-            let fence = state.managed_calls.child_lifecycle.lock().await;
-            if !readiness::child_continuable_under_fence(state, child_session_id) {
-                return error("conversation_unavailable", "not_submitted");
-            }
-            Some(fence)
-        }
-        Conversation::Fresh {} => None,
+    let fence = match preflight::admission_fence(state, &request.conversation).await {
+        Ok(fence) => fence,
+        Err(refusal) => return refusal,
     };
-    let record = match ledger
-        .admit(&target.agent, &request, &call_id, &child_id, &choice)
-        .await
-    {
+    let admission = preflight::admit(
+        &state.machine_control,
+        ledger,
+        &target.agent,
+        &request,
+        (&call_id, &child_id),
+        &choice,
+    )
+    .await;
+    // The inserted call now protects its child; never hold the fence while
+    // waiting for the call to start or replaying a racing admission.
+    drop(fence);
+    let record = match admission {
         Ok(record) => record,
-        Err(error_detail) => {
-            drop(fence);
+        Err(preflight::AdmitError::Preflight(refusal)) => {
+            return replay::or_refuse(state, ledger, retry, refusal).await;
+        }
+        Err(preflight::AdmitError::Ledger(error_detail)) => {
             return replay::admit_error(
                 state,
                 ledger,
@@ -1118,9 +1118,6 @@ async fn start(
             .await;
         }
     };
-    // The inserted call now protects its child; never hold the fence while
-    // waiting for the call to start.
-    drop(fence);
     // I8: one transcript anchor per accepted Call, after the ledger commit. A
     // crash before this push is repaired at the next start. Only the admission
     // that inserted the record writes it: an identical concurrent admission

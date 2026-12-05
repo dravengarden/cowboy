@@ -1,5 +1,7 @@
 # Widget apps, phase B: full-DOM apps in an opaque sandbox
 
+> Historical design. Executable widgets have retired. See [JSON-only widget rendering](widgets.md#json-only-widget-rendering).
+
 Status: design, revision 5 (2026-11-11). Extends [`widget-apps.md`](widget-apps.md)
 (phase A, interpreter apps), whose consent broker and outbox this phase reuses.
 Owner decisions: 2026-11-09, apps run on a separate site, then 2026-11-11,

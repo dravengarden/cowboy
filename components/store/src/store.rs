@@ -40,17 +40,34 @@ pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
+pub mod automations;
 pub mod background_commands;
 mod browser_devices;
 mod cardea_operations;
+pub mod child_capacity;
 mod context_start;
 mod copy;
 mod core_security;
 pub mod draft_documents;
+pub mod experiments;
+pub mod in_flight_prompts;
+pub use in_flight_prompts::{
+    InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
+    apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
+    parse_persisted_in_flight_state, persisted_in_flight_key,
+};
+pub mod colocated_binding;
+pub mod colocated_recovery;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
+mod provider_reload;
+pub mod serialized_requirements;
+mod session_trash;
 pub mod subagents;
+pub mod swarms;
+pub mod worker_tasks;
+pub mod workflows;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,
@@ -77,6 +94,7 @@ pub mod session_widgets;
 pub mod subagent_events;
 mod workspace_documents;
 pub use core_security::HandoffPoint;
+pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
 mod provider_action_reads;
@@ -1608,6 +1626,14 @@ impl Store {
         dispatch_storage!(self, insert_session(meta))
     }
 
+    pub async fn insert_session_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<experiments::SessionExperimentAssignmentRecord>> {
+        dispatch_storage!(self, insert_session_with_enrollment(meta, enrollment))
+    }
+
     pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
         dispatch_storage!(self, load_settings())
     }
@@ -1663,10 +1689,6 @@ impl Store {
 
     pub async fn update_cwd(&self, session_id: &str, cwd: &str, title: Option<&str>) -> Result<()> {
         dispatch_storage!(self, update_cwd(session_id, cwd, title))
-    }
-
-    pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        dispatch_storage!(self, reload_provider(meta))
     }
 
     pub async fn execution_binding_matches(
@@ -1859,6 +1881,7 @@ impl Store {
         dispatch_storage!(self, runtime_incidents(limit))
     }
 
+    /// Fetch one page plus a lookahead row so callers can determine whether to emit a cursor.
     pub async fn diagnostic_logs(
         &self,
         filter: &DiagnosticLogFilter,
@@ -3345,6 +3368,9 @@ impl PostgresStorage {
                UNION ALL \
                SELECT (substring(session_id FROM 6))::bigint AS n FROM turn_cache_facts \
                WHERE session_id ~ '^sess-[0-9]+$' \
+               UNION ALL \
+               SELECT (substring(session_id FROM 6))::bigint AS n FROM session_cache_events \
+               WHERE session_id ~ '^sess-[0-9]+$' \
              ) AS ids",
         )
         .fetch_one(&self.pool)
@@ -3818,6 +3844,15 @@ impl PostgresStorage {
     /// If the row already exists or the INSERT fails.
     pub async fn insert_session(&self, m: &SessionMeta) -> Result<()> {
         self.insert_session_idempotent(m).await
+    }
+
+    pub async fn insert_session_with_enrollment(
+        &self,
+        m: &SessionMeta,
+        enrollment: Option<&experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<experiments::SessionExperimentAssignmentRecord>> {
+        self.insert_session_idempotent_with_enrollment(m, enrollment)
+            .await
     }
 }
 
@@ -5964,31 +5999,6 @@ impl PostgresStorage {
         .execute(&self.pool)
         .await
         .with_context(|| format!("UPDATE session cwd {session_id}"))?;
-        Ok(())
-    }
-
-    pub async fn reload_provider(&self, meta: &SessionMeta) -> Result<()> {
-        // A named session's write applies only while the row keeps the login
-        // generation the Hub admitted it with, so a committed transition is
-        // never overwritten. Other fields of the input are never persisted.
-        let result = sqlx::query(
-            "UPDATE sessions SET provider_version = $1, provider_generation_digest = $2, provider_behavior = $3, status = $5, updated_at = now() WHERE id = $4 \
-             AND ($7 OR provider_auth_generation IS NOT DISTINCT FROM $6)",
-        )
-        .bind(&meta.provider_version)
-        .bind(&meta.provider_generation_digest)
-        .bind(meta.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-        .bind(&meta.id)
-        .bind(status_to_str(meta.status))
-        .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?)
-        .bind(meta.provider_account_id.is_default())
-        .execute(&self.pool)
-        .await?;
-        anyhow::ensure!(
-            result.rows_affected() == 1 || meta.provider_account_id.is_default(),
-            "session {} login changed; Provider release not persisted",
-            meta.id
-        );
         Ok(())
     }
 

@@ -93,6 +93,26 @@ pub async fn api_session_reload(
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
+    if info.meta.trashed_at_ms.is_some() {
+        return (StatusCode::CONFLICT, session_trash::TRASHED_REFUSAL).into_response();
+    }
+    if super::colocated_preparation::is_colocated(&state.hub, &session_id) {
+        if let Some(refusal) = provider_fence_key_for_session(&state.hub, &session_id)
+            .as_ref()
+            .and_then(|key| state.plugin_lifecycle_fences.read().get(key).copied())
+            .and_then(provider_fence_refusal)
+        {
+            return (StatusCode::CONFLICT, refusal).into_response();
+        }
+        let result = super::colocated_preparation::retry(&state, &session_id).await;
+        return (
+            StatusCode::CONFLICT,
+            result.err().unwrap_or_else(|| {
+                crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE.into()
+            }),
+        )
+            .into_response();
+    }
     let maintenance = match session_maintenance::reload_lease(&state, &session_id) {
         Ok(lease) => lease,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
@@ -368,11 +388,11 @@ pub async fn api_session_cache_protection_disable(
 }
 
 fn reject_prompt_target(state: &AppState, session_id: &str) -> Option<Response> {
-    if state.hub.is_subagent_child(session_id) {
+    if state.hub.is_orchestrated_child(session_id) {
         return Some(
             (
                 StatusCode::CONFLICT,
-                "subagent child sessions reject external prompts",
+                "orchestrated child sessions reject external prompts",
             )
                 .into_response(),
         );
@@ -488,7 +508,11 @@ pub async fn api_session_prompt(
         return (StatusCode::BAD_REQUEST, "empty prompt: no text or content").into_response();
     };
     if delivery == SendDelivery::WrapUp {
-        return submit_wrap_up_prompt(&state, &session_id, &caller, req, &built_blocks);
+        let response = submit_wrap_up_prompt(&state, &session_id, &caller, req, &built_blocks);
+        if response.status() == StatusCode::ACCEPTED {
+            super::colocated_preparation::retry_admitted(&state, &session_id);
+        }
+        return response;
     }
     // API and UI prompts share one durable queue and cold-admission boundary.
     // Resource pressure must not turn an accepted backend wake into a 404.
@@ -504,6 +528,7 @@ pub async fn api_session_prompt(
         {
             return (StatusCode::CONFLICT, refusal).into_response();
         }
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         let Some(queued) =
             state
                 .hub
@@ -524,10 +549,12 @@ pub async fn api_session_prompt(
             state.hub.drain_now(&session_id, &caller);
         }
     } else if req.front {
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         let _ = state
             .hub
             .force_submit(&session_id, req.text, req.content, cmid, false, &caller);
     } else {
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         state
             .hub
             .submit(&session_id, req.text, req.content, cmid, &caller);
@@ -540,7 +567,7 @@ fn submit_wrap_up_prompt(
     session_id: &str,
     caller: &crate::prompt_origin::RequestCaller,
     req: SessionPromptRequest,
-    built_blocks: &[agent_client_protocol::schema::v1::ContentBlock],
+    built_blocks: &[agent_client_protocol::v1::schema::ContentBlock],
 ) -> Response {
     if !caller.is_person() {
         return (
@@ -628,14 +655,36 @@ fn submit_wrap_up_prompt(
     }
 }
 
+/// Internal Agent API creation input. It is deliberately not deserializable
+/// from the HTTP request body.
+#[derive(Clone, Debug)]
+pub struct SessionCreationInheritance {
+    pub source_session_id: String,
+    pub delegated: bool,
+}
+
 pub async fn api_new_session(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
+    Json(req): Json<NewSessionRequest>,
+) -> Response {
+    api_new_session_with_inheritance(State(state), Extension(authenticated), None, Json(req)).await
+}
+
+pub async fn api_new_session_with_inheritance(
+    State(state): State<Arc<AppState>>,
+    Extension(authenticated): Extension<AuthenticatedProductRequest>,
+    inheritance: Option<Extension<SessionCreationInheritance>>,
     Json(mut req): Json<NewSessionRequest>,
 ) -> Response {
     let principal = authenticated.principal.clone();
     if !principal.role.at_least(crate::admin::AdminRole::Operator) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(error) =
+        validate_creation_inheritance(&state, &authenticated, inheritance.as_deref())
+    {
+        return (StatusCode::FORBIDDEN, error).into_response();
     }
     let (provider_account_id, runtime) =
         match resolve_new_session_defaults(&state, &principal, &mut req).await {
@@ -659,8 +708,13 @@ pub async fn api_new_session(
         })).expect("typed creation request");
         request.reserved_id = req.reserved_id;
         request.retained_auth_generation = req.retained_auth_generation;
-        return execution::sessions::create(State(state), Extension(authenticated), Json(request))
-            .await;
+        return execution::sessions::create(
+            State(state),
+            Extension(authenticated),
+            inheritance,
+            Json(request),
+        )
+        .await;
     }
     if req.machine_id == "local" && (req.folder_id.is_some() || req.preset.is_some()) {
         return (
@@ -705,25 +759,174 @@ pub async fn api_new_session(
     if req.machine_id != "local" {
         return create_machine_session(
             &state,
-            &principal,
-            &authenticated.caller,
+            &authenticated,
             req,
             session_id,
             cwd,
             provider_account_id,
+            inheritance.as_deref(),
         )
         .await;
     }
     create_local_session(
         &state,
-        &principal,
-        &authenticated.caller,
+        &authenticated,
         req,
         session_id,
         cwd,
         provider_account_id,
+        inheritance.as_deref(),
     )
     .await
+}
+
+pub(super) fn validate_creation_inheritance(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> Result<(), &'static str> {
+    if let Some(inheritance) = inheritance {
+        if auth.caller != crate::prompt_origin::RequestCaller::agent(&inheritance.source_session_id)
+        {
+            return Err("permission_denied");
+        }
+        inheritance_source(state, &auth.principal, inheritance)?;
+    }
+    Ok(())
+}
+
+fn inheritance_source(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    inheritance: &SessionCreationInheritance,
+) -> Result<crate::core::SessionMeta, &'static str> {
+    state
+        .hub
+        .session_info(&inheritance.source_session_id)
+        .map(|info| info.meta)
+        .filter(|source| {
+            !source.system
+                && !source.closing
+                && source.trashed_at_ms.is_none()
+                && !state.hub.is_managed_child(&source.id)
+                && (!state.product_auth_enabled
+                    || source.owner_user_id.as_deref() == Some(principal.user_id.as_str()))
+        })
+        .ok_or("inheritance_source_unavailable")
+}
+
+/// Apply the creation defaults and then parity before admitting a first
+/// prompt or scheduling preparation. Only delegation supplies inheritance.
+pub async fn apply_creation_settings(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    session_id: &str,
+    folder: Option<&str>,
+    configuration: BTreeMap<String, String>,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> Result<(), String> {
+    let defaults =
+        folder_defaults::apply_created(state, principal, session_id, folder, configuration).await;
+    // A directory error must not leave a child running with the other
+    // Provider's Tools defaults.
+    if let Some(inheritance) = inheritance
+        && let Err(error) = apply_delegation_parity(state, principal, session_id, inheritance)
+    {
+        state
+            .hub
+            .set_status(session_id, Status::Crashed, Some(error.clone()));
+        return Err(error);
+    }
+    defaults
+}
+
+/// Inherit an already authorized planner's effective settings. This is
+/// intentionally separate from continuation inheritance and never copies
+/// the planner's native preferences (including paid cache consent).
+fn apply_delegation_parity(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    session_id: &str,
+    inheritance: &SessionCreationInheritance,
+) -> Result<(), String> {
+    let source = inheritance_source(state, principal, inheritance)?;
+    let target = state
+        .hub
+        .session_info(session_id)
+        .map(|info| info.meta)
+        .filter(|target| {
+            !target.system
+                && !target.closing
+                && target.trashed_at_ms.is_none()
+                && target.owner_user_id == source.owner_user_id
+        })
+        .ok_or("inheritance_target_unavailable")?;
+    let tools = agent_tools::delegated_settings(state, &source, &target.provider);
+    agent_tools::store_session(&state.hub, session_id, Some(serde_json::json!(tools)));
+    capability_exposure::inherit_effective(state, &source, &target);
+    mcp_bindings::defaults::inherit_from_session(&state.hub, &source, &target)?;
+    let package = if inheritance.delegated && target.provider == "codex" {
+        state.provider_catalog.package(
+            &target.provider,
+            &target.provider_version,
+            &target.provider_generation_digest,
+        )
+    } else {
+        None
+    };
+    apply_delegated_prompt_suggestions(&state.hub, &target, inheritance.delegated, package.as_ref())
+}
+
+fn apply_delegated_prompt_suggestions(
+    hub: &Hub,
+    target: &crate::core::SessionMeta,
+    delegated: bool,
+    package: Option<&cowboy_provider_sdk::ProviderPackage>,
+) -> Result<(), String> {
+    if delegated
+        && target.provider == "codex"
+        && package.is_some_and(|package| {
+            matches!(package.manifest.runtime.environment.get("COWBOY_CODEX_PROMPT_SUGGESTIONS"),
+            Some(cowboy_provider_sdk::RuntimeValue::Literal(value)) if value == "1")
+        })
+    {
+        hub.set_config_preference(
+            &target.id,
+            "prompt-suggestions".into(),
+            serde_json::json!("off"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Recovery scans the same preparation set as the explicit scheduler. Hold
+/// its slot while creating an inherited session so no recovery task can
+/// begin between registration and settings initialization.
+pub(super) struct InheritancePreparation<'a> {
+    slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+    session_id: &'a str,
+}
+
+impl<'a> InheritancePreparation<'a> {
+    pub(super) fn hold(
+        slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+        session_id: &'a str,
+        inheritance: Option<&SessionCreationInheritance>,
+    ) -> Result<Option<Self>, &'static str> {
+        if inheritance.is_none() {
+            return Ok(None);
+        }
+        if !slot.lock().insert(session_id.to_owned()) {
+            return Err("Session preparation is already running");
+        }
+        Ok(Some(Self { slot, session_id }))
+    }
+}
+
+impl Drop for InheritancePreparation<'_> {
+    fn drop(&mut self) {
+        self.slot.lock().remove(self.session_id);
+    }
 }
 
 /// Applies the request's directory defaults and resolves its Provider
@@ -821,13 +1024,14 @@ async fn resolve_new_session_defaults(
 /// schedules its workspace preparation.
 async fn create_machine_session(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
-    caller: &crate::prompt_origin::RequestCaller,
+    authenticated: &AuthenticatedProductRequest,
     req: NewSessionRequest,
     session_id: String,
-    mut cwd: Option<String>,
+    cwd: Option<String>,
     provider_account_id: crate::provider_account::ProviderAccountId,
+    inheritance: Option<&SessionCreationInheritance>,
 ) -> Response {
+    let principal = &authenticated.principal;
     if !state
         .project_placement
         .snapshot()
@@ -869,7 +1073,7 @@ async fn create_machine_session(
         Ok(workspace) => workspace.clone(),
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };
-    cwd = Some(selected_workspace.canonical_path.clone());
+    let source_path = selected_workspace.canonical_path.as_str();
     let capacity: crate::machine_protocol::MachineCapacity = machine
         .inventory
         .get("capacity")
@@ -879,15 +1083,7 @@ async fn create_machine_session(
     if capacity.draining {
         return (StatusCode::CONFLICT, "Machine is draining").into_response();
     }
-    let providers = machine
-        .inventory
-        .get("plugins")
-        .or_else(|| machine.inventory.get("providers"))
-        .cloned()
-        .and_then(|value| {
-            serde_json::from_value::<Vec<crate::machine_protocol::PluginInventory>>(value).ok()
-        })
-        .unwrap_or_default();
+    let providers = execution::sessions::providers(&machine);
     let mut provider_generation = match provider_accounts::registration::generation(
         &state.accounts,
         &providers,
@@ -912,13 +1108,6 @@ async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
 
-    let Some(source_path) = cwd.as_deref() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            "remote session requires a trusted workspace",
-        )
-            .into_response();
-    };
     let configuration = match folder_defaults::preset_values(
         state,
         &req.provider,
@@ -967,38 +1156,46 @@ async fn create_machine_session(
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
+    let preparing =
+        match InheritancePreparation::hold(&state.workspace_preparations, &session_id, inheritance)
+        {
+            Ok(preparing) => preparing,
+            Err(error) => return (StatusCode::CONFLICT, error).into_response(),
+        };
     use provider_accounts::registration::register;
     if let Err(error) = register(&state.accounts, registration, scheduling_generation).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
 
-    if let Err(error) = folder_defaults::apply_created(
+    if let Err(error) = apply_creation_settings(
         state,
         principal,
         &session_id,
         req.folder_id.as_deref(),
         configuration,
+        inheritance,
     )
     .await
     {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
-    let eager = req.system;
-    session_maintenance::queue_initial_prompt(
+    let initial_prompt_id = session_maintenance::queue_initial_prompt(
         &state.hub,
         &session_id,
         req.initial_prompt,
         format!("initial:{session_id}"),
-        caller,
+        &authenticated.caller,
     );
     if let Err(error) = session_context::initialized(state, &session_id).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    workspace_preparation::schedule(state, &session_id, &req.machine_id, source_path, eager);
+    drop(preparing);
+    workspace_preparation::schedule(state, &session_id, &req.machine_id, source_path, req.system);
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {
             session_id,
+            initial_prompt_id,
             provider_account_id: provider_account_id.clone(),
             provider_version: provider_generation.version,
             provider_generation_digest: provider_generation.digest,
@@ -1011,13 +1208,14 @@ async fn create_machine_session(
 /// Starts a session on the Controller host runtime.
 async fn create_local_session(
     state: &Arc<AppState>,
-    principal: &ProductPrincipal,
-    caller: &crate::prompt_origin::RequestCaller,
+    authenticated: &AuthenticatedProductRequest,
     req: NewSessionRequest,
     session_id: String,
     cwd: Option<String>,
     provider_account_id: crate::provider_account::ProviderAccountId,
+    inheritance: Option<&SessionCreationInheritance>,
 ) -> Response {
+    let principal = &authenticated.principal;
     if let Err(error) = session_context::initialize_with_prompt(
         state,
         principal,
@@ -1033,13 +1231,22 @@ async fn create_local_session(
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    match state.supervisor.new_session_on_with_id(
+    let initial_prompt_id = req
+        .initial_prompt
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|_| format!("initial:{session_id}"));
+    match state.supervisor.register_session_on_with_id(
         &session_id,
         &req.provider,
         cwd,
         req.origin,
         req.system,
-        &req.machine_id,
+        crate::supervisor::SessionPlacement {
+            machine_id: &req.machine_id,
+            workspace: None,
+            execution_binding: None,
+        },
         crate::supervisor::ProviderGeneration {
             account_id: Some(&provider_account_id),
             version: "",
@@ -1050,13 +1257,34 @@ async fn create_local_session(
         product_session_owner(state.product_auth_enabled, principal),
     ) {
         Ok(session_id) => {
+            if inheritance.is_some()
+                && let Err(error) = apply_creation_settings(
+                    state,
+                    principal,
+                    &session_id,
+                    None,
+                    BTreeMap::new(),
+                    inheritance,
+                )
+                .await
+            {
+                return (StatusCode::BAD_REQUEST, error).into_response();
+            }
+            if let Err(error) = state.supervisor.start_registered_session(&session_id) {
+                return (StatusCode::BAD_REQUEST, error).into_response();
+            }
             if let Some(prompt) = req
                 .initial_prompt
                 .filter(|prompt| !prompt.trim().is_empty())
             {
                 let cmid = format!("initial:{session_id}");
-                if let Err(error) =
-                    send_delivery::record_steer_dispatch(state, &session_id, &cmid, caller).await
+                if let Err(error) = send_delivery::record_steer_dispatch(
+                    state,
+                    &session_id,
+                    &cmid,
+                    &authenticated.caller,
+                )
+                .await
                 {
                     state.hub.set_status(
                         &session_id,
@@ -1092,6 +1320,7 @@ async fn create_local_session(
                 StatusCode::CREATED,
                 Json(NewSessionResponse {
                     session_id,
+                    initial_prompt_id,
                     provider_version: String::new(),
                     provider_generation_digest: String::new(),
                     provider_account_id,
@@ -1234,7 +1463,7 @@ pub async fn api_question_page(
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_positive_u64;
+    use super::{apply_delegated_prompt_suggestions, ensure_positive_u64};
 
     #[test]
     fn ensure_positive_u64_preserves_positive_numbers_and_replaces_invalid_values() {
@@ -1255,5 +1484,39 @@ mod tests {
         assert_eq!(obj["null_val"], serde_json::json!(99));
         assert_eq!(obj["str_val"], serde_json::json!(99));
         assert_eq!(obj["missing"], serde_json::json!(99));
+    }
+
+    #[test]
+    fn delegated_codex_prompt_suggestions_require_the_pinned_package_flag() {
+        use cowboy_provider_sdk::{RuntimeValue, StandardProviderSource, build_package};
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../../../plugins/codex/provider.json")).unwrap();
+        let mut package = build_package(source.compile().unwrap()).unwrap();
+        let hub = crate::core::Hub::new();
+        for (id, provider, delegated, flag, expected) in [
+            ("supported", "codex", true, Some("1"), Some("off")),
+            ("legacy", "codex", true, None, None),
+            ("disabled", "codex", true, Some("0"), None),
+            ("ordinary", "codex", false, Some("1"), None),
+            ("other", "claude-code", true, Some("1"), None),
+        ] {
+            let environment = &mut package.manifest.runtime.environment;
+            let key = "COWBOY_CODEX_PROMPT_SUGGESTIONS";
+            environment.remove(key);
+            if let Some(flag) = flag {
+                environment.insert(key.into(), RuntimeValue::Literal(flag.into()));
+            }
+            let meta =
+                super::capability_exposure::test_support::register(&hub, id, provider, false);
+            apply_delegated_prompt_suggestions(&hub, &meta, delegated, Some(&package)).unwrap();
+            let preferences = hub.config_preferences(id).unwrap();
+            assert_eq!(
+                preferences
+                    .get("prompt-suggestions")
+                    .and_then(serde_json::Value::as_str),
+                expected,
+                "{id}"
+            );
+        }
     }
 }

@@ -4,6 +4,7 @@
 // cache. The Hub's next broadcast replaces it; nothing in it is an obligation
 // and nothing in it is ever sent.
 import { lastContextClearSeq } from "./canonicalTimeline.ts";
+import { projectConfigOptions } from "./configOptionProjection";
 import type {
   ConfigOption,
   Envelope,
@@ -109,11 +110,7 @@ export function decodeReplicaTail(value: unknown): ReplicaTail | null {
     events.push(row as unknown as Envelope);
   }
   const configOptions = Array.isArray(value.configOptions)
-    ? value.configOptions.every((option) =>
-        isRecord(option) && typeof option.id === "string" && Array.isArray(option.options)
-      )
-      ? (value.configOptions as unknown as ConfigOption[])
-      : undefined
+    ? projectConfigOptions(value.configOptions)
     : undefined;
   return {
     receivedAt: value.receivedAt,

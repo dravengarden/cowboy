@@ -1,5 +1,5 @@
 import { useStore as usePreference } from "@cowboy/state-store";
-import { defaultNewSessionProject } from "./newSessionProject";
+import { defaultNewSessionProject, hintedNewSessionProject } from "./newSessionProject";
 import { newSessionProjectPreference } from "./newSessionProjectPreference";
 import { useEffect, useMemo, useState } from "react";
 import { projectAgentPluginInventory } from "@cowboy/provider-ui";
@@ -15,6 +15,7 @@ import {
 import {
   projectChoices,
   projectJson,
+  type ProjectChoice,
   type ProjectPolicies,
 } from "./projectPlacement";
 
@@ -61,6 +62,26 @@ async function readPlacements(
   return value;
 }
 
+/** Capture visibility for automatic selection as projects arrive in an open form. */
+function useDefaultProjectVisibility(open: boolean, projects: readonly ProjectChoice[]) {
+  const [snapshot, setSnapshot] = useState<{
+    open: boolean;
+    hidden: ReadonlyMap<string, boolean>;
+  }>({ open: false, hidden: new Map() });
+  const hidden = open && snapshot.open ? snapshot.hidden : undefined;
+  if (open !== snapshot.open || (open && projects.some((project) => !hidden?.has(project.value)))) {
+    const next = new Map(hidden);
+    if (open) {
+      for (const project of projects) {
+        if (!next.has(project.value)) next.set(project.value, project.hidden);
+      }
+    }
+    setSnapshot({ open, hidden: next });
+    return next;
+  }
+  return hidden;
+}
+
 export function useProjectPlacement(
   open: boolean,
   machines: readonly MachineSummary[],
@@ -78,27 +99,10 @@ export function useProjectPlacement(
     [machines, policies],
   );
   const preferredProject = usePreference(newSessionProjectPreference);
-  const folderProjects = projects.filter((project) =>
-    (!defaults.machine || project.machineId === defaults.machine) &&
-    (!defaults.project || project.projectId === defaults.project ||
-      project.name === defaults.project)
-  );
-  // A directory's latest session fills only fields it leaves unset; `null`
-  // still demands an explicit choice, and an unavailable hint falls back.
-  const hintedProject = hints?.project &&
-      !Object.hasOwn(defaults, "project") && !Object.hasOwn(defaults, "machine")
-    ? projects.find((p) =>
-      p.projectId === hints.project &&
-      (!hints.machine || p.machineId === hints.machine)
-    )
-    : undefined;
-  const defaultProject = defaults.project === null
-    ? undefined
-    : hintedProject ?? defaultNewSessionProject(
-      folderProjects,
-      machines,
-      defaults.project || defaults.machine ? "" : preferredProject,
-    );
+  const hintedProject = hintedNewSessionProject(projects, defaults, hints);
+  const hiddenOnOpen = useDefaultProjectVisibility(open, projects);
+  const defaultProject = hintedProject ??
+    defaultNewSessionProject(projects, machines, preferredProject, defaults, hiddenOnOpen);
   const project = projectKey
     ? projects.find((p) => p.value === projectKey)
     : defaultProject;

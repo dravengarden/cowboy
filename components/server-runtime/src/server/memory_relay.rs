@@ -96,6 +96,7 @@ fn identity(
         session: meta.id,
         machine,
         workspace,
+        surface_id: None,
     })
 }
 
@@ -105,17 +106,190 @@ pub async fn handle(
     session_id: &str,
     request: Request,
 ) -> Response {
+    let started = std::time::Instant::now();
+    let req_is_mcp = request.is_mcp_path();
+    let req_body = request.body.clone();
     match relay(state, machine_id, session_id, request).await {
-        Ok(response) => response,
-        Err(reason) => {
-            tracing::debug!(
-                machine = machine_id,
-                session = session_id,
-                reason,
-                "memory relay refused"
-            );
-            Response::unavailable()
+        Ok((response, bound_assignment, effective_path)) => {
+            if req_is_mcp {
+                record_matrix_relay_telemetry(
+                    state,
+                    session_id,
+                    &effective_path,
+                    &req_body,
+                    &response,
+                    bound_assignment.as_ref(),
+                    started.elapsed(),
+                )
+                .await;
+            }
+            response
         }
+        Err(reason) => {
+            let response = refusal_response(reason);
+            if response.status != 403 {
+                tracing::debug!(
+                    machine = machine_id,
+                    session = session_id,
+                    reason,
+                    "memory relay refused"
+                );
+            }
+            response
+        }
+    }
+}
+
+/// Map relay refusal reasons to HTTP responses. Experiment admission, safety
+/// fence, target-validation, surface-binding, and home-Machine protocol upgrade
+/// denials must return HTTP 403 so the runtime Machine's `MemoryRelay` never
+/// treats them as transient 503 outages eligible for `cached_outage_fallback`.
+fn refusal_response(reason: &str) -> Response {
+    match reason {
+        "capability_fenced_safety"
+        | "surface_binding_mismatch"
+        | "invalid_experiment_surface_target"
+        | "experiment_admission_lookup_failed"
+        | "memory_home_machine_upgrade_required" => Response {
+            status: 403,
+            body: format!(r#"{{"error":"{reason}"}}"#),
+        },
+        _ => Response::unavailable(),
+    }
+}
+
+async fn record_matrix_relay_telemetry(
+    state: &Arc<AppState>,
+    session_id: &str,
+    req_path: &str,
+    req_body: &str,
+    response: &Response,
+    bound_assignment: Option<&crate::store::experiments::SessionExperimentAssignmentRecord>,
+    elapsed: Duration,
+) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let meta = state.hub.session_info(session_id).map(|i| i.meta);
+    let provider = meta
+        .as_ref()
+        .map_or("other", |m| m.provider.as_str())
+        .to_owned();
+    let msg: serde_json::Value = serde_json::from_str(req_body).unwrap_or_default();
+    let rpc_method = msg["method"].as_str().unwrap_or("");
+    let (tool_name, mode, inner_op) = match rpc_method {
+        "initialize" | "tools/list" | "resources/list" | "server/discover" => (
+            "other".to_owned(),
+            crate::store::experiments::McpCallMode::Discovery,
+            "tools.list".to_owned(),
+        ),
+        "tools/call" => {
+            let tool = msg["params"]["name"].as_str().unwrap_or("other");
+            let mode = match tool {
+                "memory_read" => {
+                    if msg["params"]["arguments"]["help"].is_string() {
+                        crate::store::experiments::McpCallMode::Help
+                    } else {
+                        crate::store::experiments::McpCallMode::Code
+                    }
+                }
+                "memory_execute" => crate::store::experiments::McpCallMode::Execute,
+                "memory_receipt" => crate::store::experiments::McpCallMode::Receipt,
+                _ => crate::store::experiments::McpCallMode::Direct,
+            };
+            let op = match tool {
+                "memory_search" => "memory.search",
+                "memory_get" => {
+                    if msg["params"]["arguments"]["ids"].is_array() {
+                        "memory.get_batch"
+                    } else {
+                        "memory.get"
+                    }
+                }
+                "memory_put" => "memory.put",
+                "memory_forget" => "memory.forget",
+                "memory_read" => "memory.read",
+                _ => "other",
+            };
+            (tool.to_owned(), mode, op.to_owned())
+        }
+        _ => return,
+    };
+
+    if response.status == 200
+        && let Some(assign) = bound_assignment
+        && assign.exposure_state == crate::store::experiments::ExposureState::AssignedPending
+    {
+        let _ = store
+            .mark_session_assignment_exposed(
+                &assign.session_id,
+                assign.session_created_at_ms,
+                &assign.experiment_id,
+            )
+            .await;
+    }
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session_created_at_ms = bound_assignment.map_or(0, |a| a.session_created_at_ms);
+    let rpc_id = msg["id"].to_string();
+    let event_id = crate::store::experiments::sha256_hex(&format!(
+        "matrix-relay:{session_id}:{req_path}:{rpc_method}:{rpc_id}:{now_ms}"
+    ))[..32]
+        .to_owned();
+    let resp_json: serde_json::Value = serde_json::from_str(&response.body).unwrap_or_default();
+    let is_error = response.status >= 400
+        || resp_json.get("error").is_some()
+        || resp_json
+            .pointer("/result/isError")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+    let truncated = response.body.contains("\"truncated\":true");
+    let help_topic = if mode == crate::store::experiments::McpCallMode::Help {
+        msg["params"]["arguments"]["help"]
+            .as_str()
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let fact = crate::store::experiments::ExperimentMcpCallFact {
+        session_id: session_id.to_owned(),
+        session_created_at_ms,
+        producer_kind: crate::store::experiments::McpProducerKind::MachineMemoryRelay,
+        event_id,
+        subagent_id: None,
+        occurred_at_ms: now_ms,
+        ingested_at_ms: now_ms,
+        provider,
+        model_bucket: "other".to_owned(),
+        server: crate::store::experiments::McpServerKind::Matrix,
+        tool_name,
+        mode,
+        inner_op,
+        inner_call_bucket: "1".to_owned(),
+        help_topic,
+        is_repeat_help: false,
+        is_paginated: false,
+        discovery_source: if mode == crate::store::experiments::McpCallMode::Discovery {
+            Some(crate::store::experiments::McpDiscoverySource::Live)
+        } else {
+            None
+        },
+        status: if is_error {
+            crate::store::experiments::McpCallStatus::Error
+        } else {
+            crate::store::experiments::McpCallStatus::Ok
+        },
+        error_code: is_error.then(|| "unavailable".to_owned()),
+        truncated,
+        response_bytes: i64::try_from(response.body.len()).unwrap_or(i64::MAX),
+        duration_ms: i64::try_from(elapsed.as_millis()).unwrap_or(0),
+        safety_flag: None,
+    };
+    crate::logs::wait_cache::record_mcp_call(&fact);
+    if bound_assignment.is_some() {
+        let _ = store
+            .insert_experiment_mcp_call_facts_batch(std::slice::from_ref(&fact))
+            .await;
     }
 }
 
@@ -123,20 +297,54 @@ async fn relay(
     state: &Arc<AppState>,
     machine_id: &str,
     session_id: &str,
-    request: Request,
-) -> Result<Response, &'static str> {
+    mut request: Request,
+) -> Result<
+    (
+        Response,
+        Option<crate::store::experiments::SessionExperimentAssignmentRecord>,
+        String,
+    ),
+    &'static str,
+> {
     request.validate().map_err(|_| "invalid request")?;
-    let identity = identity(state, machine_id, session_id)?;
+    let mut identity = identity(state, machine_id, session_id)?;
+    let mut bound_assignment = None;
+    if request.is_mcp_path()
+        && let Some(store) = state.store.as_ref()
+    {
+        // Single-query atomic safety-fence + assignment admission (C3/H6):
+        // eliminates any TOCTOU window where a safety fence commits between two
+        // reads, and fails closed if admission lookup fails or the row is fenced.
+        match store
+            .effective_session_experiment_admission(
+                session_id,
+                crate::store::experiments::ExperimentLayer::MatrixMcp,
+            )
+            .await
+            .map_err(|_| "experiment_admission_lookup_failed")?
+        {
+            crate::store::experiments::SessionExperimentAdmission::Unassigned => {}
+            crate::store::experiments::SessionExperimentAdmission::Fenced => {
+                return Err("capability_fenced_safety");
+            }
+            crate::store::experiments::SessionExperimentAdmission::Active(assign) => {
+                apply_matrix_assignment_target(&assign, &mut identity, &mut request)?;
+                bound_assignment = Some(assign);
+            }
+        }
+    }
+    let effective_path = request.path.clone();
     let home = state
         .service_config
         .get(&crate::config::schema::MEMORY_HOME_MACHINES)
         .into_iter()
         .next()
         .ok_or("no memory home Machine is configured")?;
-    let (connection, _) = state
+    let (connection, home_protocol) = state
         .machine_control
         .connection_protocol(&home)
         .ok_or("the memory home Machine is not connected")?;
+    prepare_home_relay_for_protocol(home_protocol, &mut identity, &request)?;
     let request_id = format!(
         "memory-{}",
         state.extensions.memory.next.fetch_add(1, Ordering::Relaxed)
@@ -170,5 +378,288 @@ async fn relay(
         None
     };
     state.extensions.memory.pending.lock().remove(&request_id);
-    response.ok_or("the memory home Machine did not answer")
+    let response = response.ok_or("the memory home Machine did not answer")?;
+    Ok((response, bound_assignment, effective_path))
+}
+
+/// Validate and apply a session's assigned `matrix_mcp` target to the outbound
+/// relay identity and request path. Fails closed on fenced rows, incomplete or
+/// non-string targets, invalid `(surface_id, mcp_path)` pairs, or cross-surface
+/// path mismatches before forwarding.
+fn apply_matrix_assignment_target(
+    assign: &crate::store::experiments::SessionExperimentAssignmentRecord,
+    identity: &mut Identity,
+    request: &mut Request,
+) -> Result<(), &'static str> {
+    if assign.exposure_state == crate::store::experiments::ExposureState::Fenced {
+        return Err("capability_fenced_safety");
+    }
+    let target = serde_json::from_str::<serde_json::Value>(&assign.resolved_target_json)
+        .map_err(|_| "invalid_experiment_surface_target")?;
+    let surface_id = target
+        .get("surface_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("invalid_experiment_surface_target")?;
+    let expected_path = target
+        .get("mcp_path")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("invalid_experiment_surface_target")?;
+    if crate::store::experiments::matrix_surface_to_path(surface_id).ok() != Some(expected_path) {
+        return Err("invalid_experiment_surface_target");
+    }
+    if request.path == "/mcp" {
+        request.path = expected_path.to_owned();
+    } else if request.path != expected_path {
+        return Err("surface_binding_mismatch");
+    }
+    identity.surface_id = Some(surface_id.to_owned());
+    Ok(())
+}
+
+/// Gate `memory_relay::Identity::surface_id` and `/mcp/direct` against the
+/// memory home Machine's negotiated protocol version so older Machines
+/// (`< EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION`) never receive unknown fields or
+/// unsupported surface paths.
+fn prepare_home_relay_for_protocol(
+    home_protocol: u16,
+    identity: &mut Identity,
+    request: &Request,
+) -> Result<(), &'static str> {
+    if home_protocol >= crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION {
+        return Ok(());
+    }
+    if request.path == "/mcp/direct" {
+        return Err("memory_home_machine_upgrade_required");
+    }
+    if let Some(surface_id) = identity.surface_id.as_deref() {
+        // Only a verified baseline `legacy_hybrid` binding on `/mcp` can omit
+        // `surface_id` safely on a pre-62 home Machine.
+        if surface_id != "legacy_hybrid" || request.path != "/mcp" {
+            return Err("memory_home_machine_upgrade_required");
+        }
+        identity.surface_id = None;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_protocol::{
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, MACHINE_PROTOCOL_VERSION,
+        MEMORY_RELAY_PROTOCOL_VERSION, SWARM_LAUNCH_POLICY_PROTOCOL_VERSION,
+        WORKFLOWS_PROTOCOL_VERSION,
+    };
+
+    fn sample_identity(surface_id: Option<&str>) -> Identity {
+        Identity {
+            provider: "antigravity".to_owned(),
+            session: "sess-1".to_owned(),
+            machine: "hawk".to_owned(),
+            workspace: Some("columbus".to_owned()),
+            surface_id: surface_id.map(str::to_owned),
+        }
+    }
+
+    fn sample_request(path: &str) -> Request {
+        Request {
+            path: path.to_owned(),
+            body: r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_owned(),
+            headers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pre_62_home_machine_strips_baseline_surface_and_rejects_non_baseline_surfaces() {
+        for legacy_protocol in [
+            SWARM_LAUNCH_POLICY_PROTOCOL_VERSION,
+            WORKFLOWS_PROTOCOL_VERSION,
+        ] {
+            // Baseline legacy_hybrid on /mcp strips surface_id cleanly and fits protocol 41.
+            let mut baseline_id = sample_identity(Some("legacy_hybrid"));
+            let baseline_req = sample_request("/mcp");
+            prepare_home_relay_for_protocol(legacy_protocol, &mut baseline_id, &baseline_req)
+                .unwrap();
+            assert!(baseline_id.surface_id.is_none());
+            let cmd = MachineCommand::MemoryRelay {
+                request_id: "mem-1".to_owned(),
+                identity: baseline_id,
+                request: baseline_req,
+            };
+            assert_eq!(cmd.minimum_protocol(), MEMORY_RELAY_PROTOCOL_VERSION);
+
+            // Non-baseline surfaces fail closed before touching the WebSocket.
+            let mut direct_id = sample_identity(Some("direct_v1"));
+            assert_eq!(
+                prepare_home_relay_for_protocol(
+                    legacy_protocol,
+                    &mut direct_id,
+                    &sample_request("/mcp/direct"),
+                ),
+                Err("memory_home_machine_upgrade_required")
+            );
+
+            let mut blitz_id = sample_identity(Some("blitz_lean"));
+            assert_eq!(
+                prepare_home_relay_for_protocol(
+                    legacy_protocol,
+                    &mut blitz_id,
+                    &sample_request("/mcp/blitz"),
+                ),
+                Err("memory_home_machine_upgrade_required")
+            );
+
+            // Even unassigned /mcp/direct is rejected below protocol 62.
+            let mut unassigned_id = sample_identity(None);
+            assert_eq!(
+                prepare_home_relay_for_protocol(
+                    legacy_protocol,
+                    &mut unassigned_id,
+                    &sample_request("/mcp/direct"),
+                ),
+                Err("memory_home_machine_upgrade_required")
+            );
+
+            // Verified unassigned /mcp/blitz passes through unchanged on pre-62 home Machines.
+            let mut unassigned_blitz = sample_identity(None);
+            let blitz_req = sample_request("/mcp/blitz");
+            prepare_home_relay_for_protocol(legacy_protocol, &mut unassigned_blitz, &blitz_req)
+                .unwrap();
+            assert!(unassigned_blitz.surface_id.is_none());
+            let blitz_cmd = MachineCommand::MemoryRelay {
+                request_id: "mem-blitz".to_owned(),
+                identity: unassigned_blitz,
+                request: blitz_req,
+            };
+            assert_eq!(blitz_cmd.minimum_protocol(), MEMORY_RELAY_PROTOCOL_VERSION);
+
+            // legacy_hybrid is only baseline-equivalent on /mcp, never on /mcp/blitz.
+            let mut legacy_on_blitz = sample_identity(Some("legacy_hybrid"));
+            assert_eq!(
+                prepare_home_relay_for_protocol(
+                    legacy_protocol,
+                    &mut legacy_on_blitz,
+                    &sample_request("/mcp/blitz"),
+                ),
+                Err("memory_home_machine_upgrade_required")
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_62_home_machine_preserves_surface_id_and_direct_path() {
+        let mut direct_id = sample_identity(Some("direct_v1"));
+        let direct_req = sample_request("/mcp/direct");
+        prepare_home_relay_for_protocol(MACHINE_PROTOCOL_VERSION, &mut direct_id, &direct_req)
+            .unwrap();
+        assert_eq!(direct_id.surface_id.as_deref(), Some("direct_v1"));
+        let cmd = MachineCommand::MemoryRelay {
+            request_id: "mem-2".to_owned(),
+            identity: direct_id,
+            request: direct_req,
+        };
+        assert_eq!(
+            cmd.minimum_protocol(),
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+        );
+    }
+
+    #[test]
+    fn matrix_assignment_target_refuses_fenced_or_incomplete_targets_before_relay() {
+        use crate::store::experiments::{
+            AssignmentSource, ExperimentLayer, ExposureState, SessionExperimentAssignmentRecord,
+        };
+
+        let make_assign =
+            |exposure_state: ExposureState, target_json: &str| SessionExperimentAssignmentRecord {
+                session_id: "sess-1".to_owned(),
+                session_created_at_ms: 1,
+                experiment_id: "exp-matrix".to_owned(),
+                experiment_revision: 1,
+                layer: ExperimentLayer::MatrixMcp,
+                arm_id: Some("treatment".to_owned()),
+                assignment_prob_bps: Some(5000),
+                assignment_source: AssignmentSource::Randomized,
+                exposure_state,
+                ineligible_reason: None,
+                resolved_target_json: target_json.to_owned(),
+                assigned_at_ms: 1,
+            };
+
+        // Fenced assignment must never forward.
+        let fenced = make_assign(
+            ExposureState::Fenced,
+            r#"{"surface_id":"direct_v1","mcp_path":"/mcp/direct"}"#,
+        );
+        let mut id = sample_identity(None);
+        let mut req = sample_request("/mcp");
+        assert_eq!(
+            apply_matrix_assignment_target(&fenced, &mut id, &mut req),
+            Err("capability_fenced_safety")
+        );
+
+        // Incomplete or mismatched JSON targets must fail closed without falling
+        // through to a pre-62 home Machine as verified unassigned `/mcp/blitz`.
+        for bad_target in [
+            r#"{}"#,
+            r#"{"surface_id":"direct_v1"}"#,
+            r#"{"mcp_path":"/mcp/blitz"}"#,
+            r#"{"surface_id":123,"mcp_path":"/mcp/blitz"}"#,
+            r#"{"surface_id":"legacy_hybrid","mcp_path":"/mcp/blitz"}"#,
+            r#"{"surface_id":"unknown_surface","mcp_path":"/mcp/blitz"}"#,
+        ] {
+            let bad = make_assign(ExposureState::AssignedPending, bad_target);
+            let mut id = sample_identity(None);
+            let mut req = sample_request("/mcp/blitz");
+            assert_eq!(
+                apply_matrix_assignment_target(&bad, &mut id, &mut req),
+                Err("invalid_experiment_surface_target"),
+                "expected refusal for target {bad_target}"
+            );
+            assert!(id.surface_id.is_none());
+        }
+
+        // Valid target rewrites generic `/mcp` and rejects explicit cross-surface paths.
+        let direct = make_assign(
+            ExposureState::AssignedPending,
+            r#"{"surface_id":"direct_v1","mcp_path":"/mcp/direct"}"#,
+        );
+        let mut id = sample_identity(None);
+        let mut req = sample_request("/mcp");
+        apply_matrix_assignment_target(&direct, &mut id, &mut req).unwrap();
+        assert_eq!(id.surface_id.as_deref(), Some("direct_v1"));
+        assert_eq!(req.path, "/mcp/direct");
+
+        let mut wrong_id = sample_identity(None);
+        let mut wrong_req = sample_request("/mcp/blitz");
+        assert_eq!(
+            apply_matrix_assignment_target(&direct, &mut wrong_id, &mut wrong_req),
+            Err("surface_binding_mismatch")
+        );
+    }
+
+    #[test]
+    fn admission_refusals_return_non_cacheable_403_and_outages_return_503() {
+        for reason in [
+            "capability_fenced_safety",
+            "surface_binding_mismatch",
+            "invalid_experiment_surface_target",
+            "experiment_admission_lookup_failed",
+            "memory_home_machine_upgrade_required",
+        ] {
+            let resp = refusal_response(reason);
+            assert_eq!(resp.status, 403, "expected HTTP 403 for {reason}");
+            assert_eq!(resp.body, format!(r#"{{"error":"{reason}"}}"#));
+        }
+
+        for outage in [
+            "the memory home Machine is not connected",
+            "the memory home Machine did not answer",
+            "no memory home Machine is configured",
+            "memory is off for this session",
+        ] {
+            let resp = refusal_response(outage);
+            assert_eq!(resp.status, 503, "expected HTTP 503 for {outage}");
+        }
+    }
 }

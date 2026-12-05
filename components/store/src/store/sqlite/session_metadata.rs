@@ -38,12 +38,22 @@ impl SqliteSessionRow {
             system: self.system,
             subagent_parent_id: None,
             subagent_policy: None,
+            swarm_id: None,
+            swarm_coordinator_id: None,
+            swarm_member_id: None,
+            swarm_member_name: None,
+            swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             paused: false,
             closing: false,
             // Restored last-reported usage (see the PostgreSQL row).
             context_used: last_usage.as_ref().map_or(0, |usage| usage.used),
             context_size: last_usage.as_ref().map_or(0, |usage| usage.size),
             usage: last_usage,
+            awaiting: None,
             attention: crate::model::SessionAttention::default(),
             background_tasks: 0,
             supports_current_turn: false,
@@ -150,6 +160,10 @@ impl SqliteStorage {
             .await?;
             crate::store::subagents::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
                 .await?;
+            crate::store::swarms::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
+                .await?;
+            crate::store::workflows::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
+                .await?;
         }
         if fence.is_some() {
             sqlx::query(
@@ -248,6 +262,18 @@ impl SqliteStorage {
         &self,
         meta: &SessionMeta,
     ) -> Result<()> {
+        let _ = self
+            .insert_session_idempotent_with_enrollment(meta, None)
+            .await?;
+        Ok(())
+    }
+
+    pub(in crate::store) async fn insert_session_idempotent_with_enrollment(
+        &self,
+        meta: &SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
@@ -281,25 +307,30 @@ impl SqliteStorage {
         .bind(meta.owner_user_id.as_deref())
         .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(meta.provider_account_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("INSERT SQLite session {}", meta.id))?;
         if result.rows_affected() == 1 {
-            return Ok(());
+            let assignments =
+                crate::store::experiments::enroll_session_in_tx_sqlite(&mut tx, meta, enrollment)
+                    .await?;
+            tx.commit().await?;
+            return Ok(assignments);
         }
         let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sqlx::query_as(
             "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
              execution_binding, provider_account_id FROM sessions WHERE id = ?1",
         )
         .bind(&meta.id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .with_context(|| format!("verify existing SQLite session {}", meta.id))?;
         if existing
             .as_ref()
             .is_some_and(|row| crate::store::session_metadata::creation_identity_matches(meta, row))
         {
-            return Ok(());
+            tx.commit().await?;
+            return Ok(Vec::new());
         }
         Err(anyhow::Error::new(
             crate::store::SessionInsertConflictError(format!(

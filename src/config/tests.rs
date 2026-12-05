@@ -61,6 +61,22 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_RECLAIM_ON_CAPACITY);
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
+    assert_key(&schema::PROJECTS_PICKER_HIDDEN);
+    assert_key(&schema::CAPABILITIES_COMMANDS);
+    assert_key(&schema::CAPABILITIES_SUBAGENTS);
+    assert_key(&schema::CAPABILITIES_SWARM);
+    assert_key(&schema::CAPABILITIES_WORKFLOWS);
+    assert_key(&schema::CAPABILITIES_CODE_READS);
+    assert_key(&schema::CAPABILITIES_CODE_EXTRAS);
+    assert_key(&schema::CAPABILITIES_POST_EDIT_OBSERVE);
+    assert_key(&schema::CAPABILITIES_POST_EDIT_INJECT);
+    assert_key(&schema::EXPERIMENTS_ENABLED);
+    assert_key(&schema::EXPERIMENTS_MAX_ACTIVE);
+    assert_key(&schema::EXPERIMENTS_AI_CONTROL_POLICY);
+    assert_key(&schema::EXPERIMENTS_FACTS_RETENTION_DAYS);
+    assert_key(&schema::EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM);
+    assert_key(&schema::EXPERIMENTS_HARD_MIN_DAYS);
+    assert_key(&schema::EXPERIMENTS_HARD_SRM_ALPHA);
     assert_key(&schema::DEVICE_MAX_SESSIONS);
     assert_key(&schema::DEVICE_DRAINING);
     assert_key(&schema::DEVICE_BROWSER_IPV4_ONLY);
@@ -88,6 +104,128 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::DEVICE_BROWSER_STAGING_MAX_BYTES);
     assert_key(&schema::DEVICE_BROWSER_MAX_WIDTH);
     assert_key(&schema::DEVICE_BROWSER_MAX_HEIGHT);
+    assert_key(&schema::AUTOMATIONS_ENABLED);
+    assert_key(&schema::AUTOMATIONS_MIN_INTERVAL);
+    assert_key(&schema::AUTOMATIONS_MANUAL_RUN_MIN_INTERVAL);
+    assert_key(&schema::AUTOMATIONS_MAX_PER_OWNER);
+    assert_key(&schema::AUTOMATIONS_MAX_CONCURRENT_RUNS);
+    assert_key(&schema::AUTOMATIONS_MAX_CONCURRENT_PER_ACCOUNT);
+    assert_key(&schema::AUTOMATIONS_DEFAULT_TIMEOUT);
+    assert_key(&schema::AUTOMATIONS_MAX_TIMEOUT);
+    assert_key(&schema::AUTOMATIONS_MAX_CONSECUTIVE_FAILURES);
+    assert_key(&schema::AUTOMATIONS_RUN_LEDGER_RETENTION);
+    assert_key(&schema::AUTOMATIONS_MAX_PENDING_REVISIONS);
+    assert_key(&schema::AUTOMATIONS_MAX_RETAINED_REVISIONS);
+    assert_key(&schema::AUTOMATIONS_MAX_REVISION_STORAGE_BYTES);
+    assert_key(&schema::AUTOMATIONS_MAX_ARTIFACT_STORAGE_BYTES);
+    assert_key(&schema::DEVICE_AUTOMATIONS_ENABLED);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_CONCURRENT_RUNS);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MEMORY_RESERVE);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_MEMORY_MAX);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_CPU_QUOTA);
+    assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_TASKS_MAX);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_BYTES);
+    assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_INODES);
+}
+
+#[test]
+fn capability_exposure_selectors_use_exact_provider_ids_and_modes() {
+    let check = |selectors: &[&str]| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[capabilities]\ncommands = {selectors:?}\n"),
+            None,
+        )
+        .is_valid()
+    };
+    let longest = format!("a{}:native", "-".repeat(63));
+    assert!(check(&[
+        "*:*",
+        "*:remote",
+        "codex-deepseek:*",
+        "antigravity:remote",
+        "grok:native",
+        "1:remote",
+        &longest,
+    ]));
+    let too_long = format!("{}:native", "a".repeat(65));
+    for invalid in [
+        "codex",
+        ":remote",
+        "codex:",
+        "codex:REMOTE",
+        "codex:local",
+        "codex:native:remote",
+        "Codex:native",
+        "codex*:native",
+        "codex_deepseek:remote",
+        "-codex:native",
+        "codex:native ",
+        "é:native",
+        &too_long,
+    ] {
+        assert!(!check(&[invalid]), "{invalid}");
+    }
+    assert!(check(&["*:*"; 32]));
+    assert!(!check(&["*:*"; 33]));
+}
+
+#[test]
+fn picker_hidden_project_patterns_have_a_live_service_schema() {
+    let schema = json_schema(Scope::Service);
+    let field = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "projects.picker_hidden")
+        .unwrap();
+    assert_eq!(field["type"], "array");
+    assert_eq!(field["default"], serde_json::json!([]));
+    assert_eq!(field["reload"], "live");
+    assert!(field["accepts"].as_str().unwrap().contains("single `*`"));
+    assert!(
+        Scope::Device
+            .fields()
+            .iter()
+            .all(|field| field.key != "projects.picker_hidden")
+    );
+}
+
+#[test]
+fn picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixes() {
+    let check = |value: &str| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[projects]\npicker_hidden = {value}\n"),
+            None,
+        )
+    };
+    let report = check(r#"["od-*", "Example_1.2", ".group*"]"#);
+    assert_eq!(
+        report.config.unwrap().get(&schema::PROJECTS_PICKER_HIDDEN),
+        ["od-*", "Example_1.2", ".group*"],
+    );
+    for invalid in [
+        "",
+        "*",
+        "**",
+        "od-**",
+        "od-*-test",
+        "*od",
+        "od-?",
+        "od/1",
+        " od-1",
+        "å",
+    ] {
+        assert_eq!(codes(&check(&format!("[{invalid:?}]"))), ["invalid-value"]);
+    }
+    assert_eq!(codes(&check("[1]")), ["wrong-type"]);
+    let patterns: Vec<_> = (0..65).map(|index| format!("id-{index}")).collect();
+    assert!(check(&serde_json::to_string(&patterns[..64]).unwrap()).is_valid());
+    assert_eq!(
+        codes(&check(&serde_json::to_string(&patterns).unwrap())),
+        ["out-of-range"]
+    );
 }
 
 #[test]
@@ -128,6 +266,40 @@ fn pattern_lists_replace_defaults_and_reject_bad_entries() {
     ] {
         let text = format!("schema = 1\n[file_buffers]\nexcluded = {bad}\n");
         assert!(!check_text(Scope::Device, &text, None).is_valid(), "{bad}");
+    }
+}
+
+#[test]
+fn legacy_glob_pattern_limits_are_preserved_for_each_key() {
+    for (scope, table, key, items) in [
+        (Scope::Device, "file_buffers", "excluded", 256),
+        (
+            Scope::Service,
+            "accounts",
+            "antigravity_orchestrator_grants",
+            64,
+        ),
+    ] {
+        for (patterns, expected) in [
+            (vec!["é".repeat(256)], vec![]),
+            (vec!["é".repeat(257)], vec!["invalid-value"]),
+            (
+                vec!["prefix\u{0001}suffix".to_owned()],
+                vec!["invalid-value"],
+            ),
+            (vec!["**/".repeat(8)], vec![]),
+            (vec!["**/".repeat(9)], vec!["invalid-value"]),
+            (vec!["*.txt".to_owned(); items], vec![]),
+            (vec!["*.txt".to_owned(); items + 1], vec!["out-of-range"]),
+        ] {
+            let encoded = serde_json::to_string(&patterns).unwrap();
+            let text = format!("schema = 1\n[{table}]\n{key} = {encoded}\n");
+            assert_eq!(
+                codes(&check_text(scope, &text, None)),
+                expected,
+                "{table}.{key} = {encoded}"
+            );
+        }
     }
 }
 
@@ -619,4 +791,60 @@ fn device_execution_user_mcp_defaults_and_allowlist_grammar() {
         None,
     );
     assert!(!too_many.is_valid());
+}
+
+#[test]
+fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cowboy-service.toml");
+    // Host-level install (`cowboy config apply --scope service`) succeeds for valid [experiments].
+    let initial = "schema = 1\n\n[experiments]\nenabled = true\nai_control_policy = \"read_only\"\nhard_min_sessions_per_arm = 30\n";
+    let report = install(Scope::Service, &path, initial).unwrap();
+    assert!(report.is_valid(), "{:?}", codes(&report));
+    let cfg = report.config.unwrap();
+    assert_eq!(cfg.get(&schema::EXPERIMENTS_AI_CONTROL_POLICY), "read_only");
+    assert_eq!(cfg.get(&schema::EXPERIMENTS_HARD_MIN_SESSIONS_PER_ARM), 30);
+
+    let rev = editable(Scope::Service, &path).unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Agent/MCP patch_checked must reject value mutations on any experiments.* key.
+    let err_write = patch_checked(
+        Scope::Service,
+        &path,
+        &rev,
+        &serde_json::json!({"experiments.ai_control_policy": "draft_and_pause"}),
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err_write.to_string(), "operator_only_setting");
+
+    // Agent/MCP patch_checked must ALSO reject null resets-to-default on experiments.* keys.
+    let err_reset = patch_checked(
+        Scope::Service,
+        &path,
+        &rev,
+        &serde_json::json!({"experiments.hard_min_sessions_per_arm": null}),
+        || Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err_reset.to_string(), "operator_only_setting");
+
+    // Confirm file stayed untouched.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+
+    // Schema metadata exposes write_class = "operator_host_only" for experiments.* keys.
+    let schema = json_schema(Scope::Service);
+    let fields = schema["fields"].as_array().unwrap();
+    for field in fields {
+        let key = field["key"].as_str().unwrap();
+        let expected_class = if key.starts_with("experiments.") {
+            "operator_host_only"
+        } else {
+            "standard"
+        };
+        assert_eq!(field["write_class"], expected_class, "key={key}");
+    }
 }

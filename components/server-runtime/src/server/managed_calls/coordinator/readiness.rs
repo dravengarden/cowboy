@@ -67,6 +67,26 @@ pub(in crate::server::managed_calls) async fn child_runtime(
     .await
 }
 
+/// Whether `provider`'s image profile can run for this caller's placement.
+pub(super) async fn images_run(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    machine_id: &str,
+    provider: &str,
+) -> bool {
+    child_runtime(
+        state,
+        meta.owner_user_id.as_deref(),
+        machine_id,
+        Some(meta.machine_id.as_str()),
+        provider,
+        cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
+    )
+    .await
+    .1
+    .available
+}
+
 /// `child_runtime`, preferring a runtime whose generation is `pinned` (the
 /// digest admission recorded), so a claim finds the admitted generation
 /// while it is still ready anywhere.
@@ -98,6 +118,12 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
         );
     }
     let local = provider_readiness(state, owner, execution_machine, provider, profile).await;
+    if matches!(
+        local.reason,
+        Some("account_busy" | "broker_capability_missing")
+    ) {
+        return (execution_machine.to_owned(), local);
+    }
     // A context-only adapter starts only with a keeper-backed execution
     // descriptor, which only a split child supplies: never run it locally,
     // and never let a missing local login hide a remote one.
@@ -153,6 +179,12 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
         }
         let readiness =
             runtime_readiness(state, owner, execution_machine, &runtime, provider, profile).await;
+        if matches!(
+            readiness.reason,
+            Some("account_busy" | "broker_capability_missing")
+        ) {
+            return (runtime, readiness);
+        }
         let preferred = if pinned.is_some() {
             on_pin(&readiness)
         } else {
@@ -315,6 +347,9 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
             Err(reason) => return unavailable(reason),
         },
     };
+    if let Err(reason) = account_admission_ready(state, machine, provider, &account, None).await {
+        return unavailable(reason);
+    }
     let resolved = match owner {
         Some(owner) if !account.is_default() => {
             super::super::super::provider_accounts::registration::generation(
@@ -600,6 +635,14 @@ pub(in crate::server::managed_calls) async fn pinned_child_readiness(
     {
         return Err("machine_unavailable");
     }
+    account_admission_ready(
+        state,
+        &child.machine_id,
+        &child.provider,
+        &child.provider_account_id,
+        Some(&child.id),
+    )
+    .await?;
     let package = state.provider_catalog.package(
         &child.provider,
         &child.provider_version,
@@ -637,6 +680,39 @@ pub(in crate::server::managed_calls) async fn pinned_child_readiness(
         structured_output,
         managed_continue,
     ))
+}
+
+async fn account_admission_ready(
+    state: &AppState,
+    machine: &str,
+    provider: &str,
+    account: &crate::provider_account::ProviderAccountId,
+    session: Option<&str>,
+) -> Result<(), &'static str> {
+    state
+        .machine_control
+        .check_account_admission(machine, provider, account)?;
+    if state
+        .machine_control
+        .account_is_serialized(machine, provider, account)
+    {
+        let holder = state
+            .machine_control
+            .query_account_admission(machine, provider, account)
+            .await
+            .map_err(|_| "broker_capability_missing")?;
+        if holder.is_some_and(|holder| {
+            holder.busy.holder_kind
+                != crate::machine_protocol::account_admission::HolderKind::Worker
+                || session.is_none()
+                || holder.session_id.as_deref() != session
+                || holder.state
+                    == crate::machine_protocol::account_admission::AdmissionState::Stopping
+        }) {
+            return Err("account_busy");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

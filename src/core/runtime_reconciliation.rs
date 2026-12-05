@@ -54,6 +54,15 @@ impl Hub {
         interrupted
     }
 
+    /// Whether this restored session still awaits its runtime's snapshots.
+    #[must_use]
+    pub fn session_runtime_reconciliation_pending(&self, session_id: &str) -> bool {
+        self.inner
+            .runtime_reconciliation
+            .lock()
+            .contains(session_id)
+    }
+
     /// Whether restored Busy sessions still await their Machine's snapshots.
     #[must_use]
     pub fn runtime_reconciliation_pending(&self) -> bool {

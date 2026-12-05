@@ -44,6 +44,11 @@ The shared runtime component remains unchanged. This Provider owns the changes
 - (`managed-read-only-profile`, `native-image-profile`) The managed read-only
   and image profiles; see [native capabilities](../../../docs/managed-native-capabilities.md).
 - (`configured-mcp-startup-wait`) The MCP startup wait below.
+- (`cowboy-background-tasks`) ACP v1 publishes the native unified-exec count
+  as `session_info_update._meta.cowboyBackgroundTasks`. The adapter reads
+  `thread/backgroundTerminals/list` after a turn and every 15 seconds while
+  work remains, so Cowboy can guard hibernation and reclaim in both execution
+  modes. See [Codex background commands](../../../docs/claude-autonomous-activity.md#codex-background-commands).
 - (`cowboy-prompt-suggestions`) After a completed turn outside plan mode the
   adapter predicts the next prompt with `thread/sample` (one response on an
   ephemeral fork of the session's thread, so its context is a cache hit) and
@@ -51,8 +56,13 @@ The shared runtime component remains unchanged. This Provider owns the changes
   keeps for JetBrains AIR. Cowboy's composer offers that form (Desktop ghost
   text, a Mobile chip; never sent). The Provider package opts in with
   `COWBOY_CODEX_PROMPT_SUGGESTIONS=1`; a managed call never predicts, and
-  `CODEX_ACP_PROMPT_SUGGESTIONS=false` still turns it off. The worker's ACP
-  schema has no `prompt_suggestions_update`, so the standard form waits for it.
+  `CODEX_ACP_PROMPT_SUGGESTIONS=false` still turns it off. With the opt-in the
+  session also offers a `prompt-suggestions` option (On by default, Off skips
+  the extra high-effort `thread/sample` and clears the held suggestion), so it
+  is switched per session in Run configuration, persisted and replayed like any
+  other option, and settable through folder defaults or Cowboy MCP. AIR clients
+  keep upstream's option list. The worker's ACP schema has no
+  `prompt_suggestions_update`, so the standard form waits for it.
 
 ## Authentication default
 
@@ -84,14 +94,15 @@ honors it only for servers in the request's `mcpServers`. Every server a Cowboy
 Codex session uses comes from native configuration instead: user/project
 `config.toml`, or the launcher's `-c mcp_servers.*` options.
 
-The `configured-mcp-startup-wait` delta extends the wait to the servers the Provider's native bridge
-injects. The launcher computes their exact names with the bridge's own naming
+The `configured-mcp-startup-wait` delta extends the wait to enabled native servers and servers the Provider injects.
+The launcher lists native servers once per ordinary launch, excludes disabled
+and unsupported names, and computes injected names with the bridge's own naming
 rules (`injectedMcpServerNames` in `memory.mjs`): the session Cowboy MCP
 (`cowboy`, or a fresh `cowboy_session*` name when native configuration already
 defines `cowboy`) for executor or call-context sessions, and Matrix when its
-backend tools are enabled. It passes them as a JSON array in
+backend tools are enabled, plus session binding servers. It passes the deduplicated union as a JSON array in
 `COWBOY_CODEX_AWAIT_MCP_SERVERS`. Inherited values are removed and only an
-ordinary launch with the bridge declares any; managed profiles never do, and
+ordinary launch declares any; managed profiles never do, and
 the adapter also ignores the list under a managed profile.
 
 When the metadata asks for a positive wait, `tryCreateSession` adds those names
@@ -100,7 +111,7 @@ events for the thread or global events, after the version read before the
 native request, bounded by the requested timeout. Each failed or cancelled
 server is reported as an `mcp__<server>__startup` tool call; a fork waits but
 publishes nothing. Without the metadata, without names, and for `session/load`
-nothing changes. User-configured servers are not awaited.
+nothing changes. User-configured servers remain enabled and participate in the bounded wait.
 
 Native Codex `0.165.0` reports natively configured servers on the thread. An
 offline probe of the packaged CLI with two `-c mcp_servers.*` servers (one

@@ -186,6 +186,21 @@ async function putSubscription(
     }),
   });
   if (!response.ok) throw new Error("Cowboy could not save this notification subscription.");
+  // Advertise active Service Worker Web Push v2 capability so Automation run
+  // notifications are eligible for delivery on this browser subscription without
+  // overwriting any user-configured Automation notification toggles.
+  try {
+    await fetch("/api/automations/push-preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        advertised_max_payload_version: 2,
+      }),
+    });
+  } catch {
+    // Non-fatal: older servers or offline transient failures do not break session push.
+  }
 }
 
 async function syncWebPushSubscription(): Promise<void> {

@@ -1,13 +1,8 @@
-// `agy-proxy`: the ACP entry of an Antigravity account unit (design "Phase 4:
-// split execution"). The account-sandbox daemon starts it with a closed
-// environment (HOME, PATH, LANG, TZ, TMPDIR, the `agy` variables and
-// CREDENTIALS_DIRECTORY holding the execution descriptor), the runtime store
-// bound read-only, and the policy files bound read-only over the home.
-//
-// Before it answers `initialize` it proves readiness: one execution
-// connection with a finished handshake, the facade's exact tool set, the
-// policy files in place and read-only, and a built projection. Anything else
-// is refused; there is no local fallback.
+// agy-proxy is the Antigravity ACP entry point. The signed Provider profile
+// selects the execution mode, and the worker-private descriptor binds the
+// session to its Cowboy execution target. The proxy validates both before
+// starting agy. Before answering initialize it also checks the target profile,
+// facade tools, hooks and workspace projection.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
@@ -21,6 +16,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   symlink,
   unlink,
   writeFile,
@@ -30,6 +26,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
+import { DIRECT_NATIVE, DIRECT_NATIVE_PROFILE_ENV } from "./direct-native-policy.mjs";
+import { DirectNativeModeFile, DIRECT_NATIVE_MODE_FILE_ENV } from "./direct-native-mode-file.mjs";
 import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
@@ -207,6 +205,58 @@ export async function readDescriptor(credentials, descriptorPath) {
       throw new Error("unsupported execution descriptor subagent_policy");
     }
   }
+  if (descriptor.swarm_policy !== undefined) {
+    if (descriptor.subagent_policy !== undefined) {
+      throw new Error("execution descriptor cannot carry both subagent_policy and swarm_policy");
+    }
+    const policy = descriptor.swarm_policy;
+    const validId = (v) =>
+      typeof v === "string" && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
+    const validName = (v) =>
+      typeof v === "string" &&
+      v.length > 0 &&
+      v.length <= 24 &&
+      /^[a-z0-9][a-z0-9_-]*$/.test(v) &&
+      v !== "all" &&
+      v !== "coordinator" &&
+      !v.startsWith("coordinator-");
+    if (
+      !policy ||
+      typeof policy !== "object" ||
+      Array.isArray(policy) ||
+      !validId(policy.swarm_id) ||
+      !validId(policy.coordinator_session_id) ||
+      !validId(policy.member_id) ||
+      !validName(policy.member_name) ||
+      (policy.depth !== 1 && policy.depth !== 2) ||
+      typeof policy.read_only !== "boolean" ||
+      typeof policy.allow_mcp !== "boolean"
+    ) {
+      throw new Error("unsupported execution descriptor swarm_policy");
+    }
+  }
+  if (descriptor.workflow_agent_policy !== undefined) {
+    if (descriptor.subagent_policy !== undefined || descriptor.swarm_policy !== undefined) {
+      throw new Error(
+        "execution descriptor cannot combine workflow_agent_policy with subagent_policy or swarm_policy",
+      );
+    }
+    const policy = descriptor.workflow_agent_policy;
+    const validId = (v) =>
+      typeof v === "string" && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
+    if (
+      !policy ||
+      typeof policy !== "object" ||
+      Array.isArray(policy) ||
+      !validId(policy.workflow_id) ||
+      !validId(policy.agent_id) ||
+      !validId(policy.parent_session_id) ||
+      typeof policy.read_only !== "boolean" ||
+      typeof policy.allow_mcp !== "boolean"
+    ) {
+      throw new Error("unsupported execution descriptor workflow_agent_policy");
+    }
+  }
   return descriptor;
 }
 
@@ -346,10 +396,33 @@ export async function sweepOldLogs(
 }
 
 const RUNTIME_DIR_RE = /^cowboy-agy-[A-Za-z0-9]{6}$/;
+const DARWIN_RUNTIME_DIR_RE = /^cb-agy-[A-Za-z0-9]{6}$/;
 const LEGACY_BIN_DIR_RE = /^cowboy-agy-bin-[A-Za-z0-9]{6}$/;
 const LEGACY_FACADE_DIR_RE = /^cowboy-facade-[A-Za-z0-9]{6}$/;
 const OWNER_SOCKET_NAME = "owner.sock";
-const MAX_UNIX_SOCKET_BYTES = 107;
+
+export function unixSocketPathFits(path, platform = process.platform) {
+  const capacity = platform === "darwin" ? 104 : 108;
+  return Buffer.byteLength(path) + 1 <= capacity;
+}
+
+export async function createRuntimeDirectory(tmpRoot, platform = process.platform) {
+  // Keep both sockets and their crash-cleanup evidence under the same short
+  // private directory on Darwin, even when the vendor's TMPDIR is long.
+  const prefix = platform === "darwin" ? "/tmp/cb-agy-" : join(tmpRoot, "cowboy-agy-");
+  const directory = await mkdtemp(prefix);
+  try {
+    await chmod(directory, 0o700);
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700) {
+      throw new Error("Antigravity runtime directory must be private and owned by the proxy");
+    }
+    return directory;
+  } catch (error) {
+    await rmdir(directory).catch(() => {});
+    throw error;
+  }
+}
 
 /**
  * Bind an unref'd per-instance owner socket inside `temporary`. While this
@@ -359,9 +432,7 @@ const MAX_UNIX_SOCKET_BYTES = 107;
  */
 export async function openOwnerSocket(temporary) {
   const socketPath = join(temporary, OWNER_SOCKET_NAME);
-  if (Buffer.byteLength(socketPath) > MAX_UNIX_SOCKET_BYTES) {
-    return { socketPath: undefined, close: async () => {} };
-  }
+  if (!unixSocketPathFits(socketPath)) throw new Error("owner socket path is too long");
   const server = createServer((socket) => {
     socket.on("error", () => {});
     socket.end();
@@ -382,7 +453,8 @@ export async function openOwnerSocket(temporary) {
   };
 }
 
-function probeSocketState(socketPath) {
+function probeSocketState(socketPath, platform) {
+  if (!unixSocketPathFits(socketPath, platform)) return Promise.resolve("unknown");
   return new Promise((resolveState) => {
     const connection = createConnection(socketPath);
     const settle = (state) => {
@@ -413,7 +485,7 @@ async function runtimeDirSockets(directory) {
 }
 
 /**
- * Best-effort cleanup of orphaned `cowboy-agy-*` temporary runtime directories
+ * Best-effort cleanup of orphaned temporary runtime directories
  * owned by this UID. Removes a runtime directory ONLY when at least one owner
  * or legacy facade socket inside it proves `ECONNREFUSED` (dead owner) and none
  * is live or unknown. Also reaps legacy `cowboy-agy-bin-*` shim-only dirs from
@@ -427,24 +499,30 @@ export async function sweepStaleRuntimeDirs(
     legacyBinOlderThanMs = 24 * 60 * 60 * 1000,
     now = Date.now(),
     uid = process.getuid?.(),
+    platform = process.platform,
   } = {},
 ) {
   const names = await readdir(tmpRoot).catch(() => []);
+  const isDarwin = platform === "darwin";
+  const runtimeDirPattern = isDarwin ? DARWIN_RUNTIME_DIR_RE : RUNTIME_DIR_RE;
   let removed = 0;
   for (const name of names) {
-    const isRuntime = RUNTIME_DIR_RE.test(name);
-    const isLegacyBin = !isRuntime && LEGACY_BIN_DIR_RE.test(name);
+    const isRuntime = runtimeDirPattern.test(name);
+    const isLegacyBin = !isDarwin && !isRuntime && LEGACY_BIN_DIR_RE.test(name);
     if (!isRuntime && !isLegacyBin) continue;
     const directory = join(tmpRoot, name);
     if (currentDir && directory === currentDir) continue;
     try {
       const info = await lstat(directory);
       if (!info.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
+      if (isDarwin && (info.mode & 0o777) !== 0o700) continue;
       if (isRuntime) {
         if (now - info.mtimeMs < olderThanMs) continue;
         const sockets = await runtimeDirSockets(directory);
         if (sockets.length === 0) continue;
-        const states = await Promise.all(sockets.map(probeSocketState));
+        const states = await Promise.all(
+          sockets.map((socket) => probeSocketState(socket, platform)),
+        );
         if (!states.every((state) => state === "dead")) continue;
       } else {
         if (now - info.mtimeMs < legacyBinOlderThanMs) continue;
@@ -546,11 +624,11 @@ export function resolveDirectAgentCwd(cwd, { emptyDir, avoidRoots = [] } = {}) {
   }
 }
 
-/** Serve the facade to relays over a unit-private socket under $TMPDIR. */
+/** Serve the facade to relays over a socket in the private runtime directory. */
 async function listen(facade, temporary) {
   const directory = await mkdtemp(join(temporary, "cowboy-facade-"));
   const socketPath = join(directory, "facade.sock");
-  if (Buffer.byteLength(socketPath) > 107) throw new Error("facade socket path is too long");
+  if (!unixSocketPathFits(socketPath)) throw new Error("facade socket path is too long");
   const channels = new Map();
   const channelSockets = new Map();
   const server = createServer((socket) => {
@@ -679,8 +757,25 @@ async function connectedRuntime({
     throw new Error("An ordinary Antigravity session cannot carry a managed_session_id");
   }
   const subagentPolicy = descriptor.subagent_policy ?? undefined;
+  const swarmPolicy = descriptor.swarm_policy ?? undefined;
+  const workflowAgentPolicy = descriptor.workflow_agent_policy ?? undefined;
   if (managed && subagentPolicy !== undefined) {
     throw new Error("A managed Antigravity session cannot carry a subagent_policy");
+  }
+  if (managed && swarmPolicy !== undefined) {
+    throw new Error("A managed Antigravity session cannot carry a swarm_policy");
+  }
+  if (managed && workflowAgentPolicy !== undefined) {
+    throw new Error("A managed Antigravity session cannot carry a workflow_agent_policy");
+  }
+  const childPolicyCount =
+    (subagentPolicy !== undefined ? 1 : 0) +
+    (swarmPolicy !== undefined ? 1 : 0) +
+    (workflowAgentPolicy !== undefined ? 1 : 0);
+  if (childPolicyCount > 1) {
+    throw new Error(
+      "An Antigravity session cannot combine subagent_policy, swarm_policy, and workflow_agent_policy",
+    );
   }
   const managedResumeSessionId = managed ? (descriptor.managed_session_id ?? undefined) : undefined;
   const diagnostics =
@@ -701,26 +796,45 @@ async function connectedRuntime({
         : { allowed: false, reason: "Antigravity proxy is not ready." },
     managed,
     subagentPolicy,
+    swarmPolicy,
+    workflowAgentPolicy,
     diagnostics,
-    postEditInlineWaitMs: 350,
+    postEditInlineWaitMs: 0,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const expectedTools = managed
     ? MANAGED_FACADE_TOOLS
-    : subagentPolicy
-      ? subagentPolicy.read_only
-        ? READ_ONLY_SUBAGENT_TOOLS
-        : WRITABLE_SUBAGENT_TOOLS
-      : EXPECTED_TOOLS;
+    : workflowAgentPolicy
+      ? [
+          ...(workflowAgentPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+          "Finish",
+        ]
+      : swarmPolicy
+        ? [
+            ...(swarmPolicy.read_only ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS),
+            ...(swarmPolicy.depth === 1 ? ["Swarm"] : []),
+            "SwarmBoard",
+          ]
+        : subagentPolicy
+          ? subagentPolicy.read_only
+            ? READ_ONLY_SUBAGENT_TOOLS
+            : WRITABLE_SUBAGENT_TOOLS
+          : EXPECTED_TOOLS;
   const listed = facade.tools().map((tool) => tool.name);
   if (JSON.stringify(listed) !== JSON.stringify(expectedTools)) {
     throw new Error("facade tool set differs");
   }
   // Memory's client is local; the worker's extension servers start on
   // their own and the first session waits for them, not `initialize`. A
-  // managed child or a Tier B subagent with allow_mcp=false has neither.
+  // managed child or a Tier B subagent with allow_mcp=false has neither;
+  // Swarm and Stage 4 workflow child agents always keep Extensions open for
+  // Cowboy MCP while gating local Matrix memory on `allow_mcp`.
   const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
-  const memory = disableExtensions
+  const disableMemory =
+    disableExtensions ||
+    swarmPolicy?.allow_mcp === false ||
+    workflowAgentPolicy?.allow_mcp === false;
+  const memory = disableMemory
     ? null
     : await openMemory(connection, descriptor.extensions, {
         home,
@@ -728,8 +842,13 @@ async function connectedRuntime({
       });
   const extensions = disableExtensions
     ? Promise.resolve(undefined)
-    : Extensions.open(connection).then((ready) => {
+    : Extensions.open(connection, {
+        memoryServer: descriptor.extensions?.memory?.tools
+          ? (descriptor.extensions.memory.server_name ?? "matrix")
+          : undefined,
+      }).then((ready) => {
         facade.extensions = ready;
+        facade.tools();
         return ready;
       });
   extensions.catch(() => {});
@@ -755,6 +874,8 @@ async function connectedRuntime({
     connection,
     managed,
     subagentPolicy,
+    swarmPolicy,
+    workflowAgentPolicy,
     urlFetchConfined,
     managedResumeSessionId,
     server,
@@ -789,14 +910,25 @@ async function connectedRuntime({
         probe = startupProbe.probe;
       }
       startupProbe = undefined;
+      const readyExtensions = await extensions;
+      const workflowsEnabled =
+        !managed &&
+        !subagentPolicy &&
+        !swarmPolicy &&
+        !workflowAgentPolicy &&
+        readyExtensions?.supportsWorkflows?.() === true;
       const built = await buildProjection(facade, cwd, {
         ...projecting,
+        workflowsEnabled,
         probe,
         onSkills: (skills) => {
           runtime.skills = skills;
         },
       });
-      return [subagentPolicy ? childProjection(built) : built, extensionGuidance(await extensions)]
+      return [
+        subagentPolicy || swarmPolicy || workflowAgentPolicy ? childProjection(built) : built,
+        extensionGuidance(readyExtensions),
+      ]
         .filter(Boolean)
         .join("\n\n");
     },
@@ -898,11 +1030,27 @@ export function agyEnvironment(
   return closed;
 }
 
-/**
- * Answer the worker without `agy`: every request is refused with `error`
- * (the proxy's unavailable runtime) until its input ends. Exits 1.
- */
-async function refuseAll({ input, output, error }) {
+// The signed ACP launch profile supplies this flag. A descriptor or an
+// ambient setting alone cannot opt a session into a different execution mode.
+function executionMode(args) {
+  const flags = args.filter((arg) => arg.startsWith("--cowboy-execution-mode"));
+  if (flags.length !== 1) {
+    throw new Error("Antigravity ACP requires exactly one --cowboy-execution-mode flag");
+  }
+  switch (flags[0]) {
+    case "--cowboy-execution-mode=split-execution":
+      return "split-execution";
+    case "--cowboy-execution-mode=managed-read-only":
+      return "managed-read-only";
+    case "--cowboy-execution-mode=direct-native":
+      throw new Error("Antigravity direct-native execution is unavailable");
+    default:
+      throw new Error("Unsupported Antigravity execution mode");
+  }
+}
+
+/** Report a startup refusal over ACP without starting agy. */
+async function refuseAll({ input, output, error, status = 1 }) {
   process.stderr.write(`cowboy: Antigravity unavailable: ${error.message}\n`);
   const runtime = Promise.reject(error);
   runtime.catch(() => {});
@@ -914,7 +1062,7 @@ async function refuseAll({ input, output, error }) {
   });
   await new Promise((done) => frames(input, (message) => proxy.fromClient(message), done));
   await proxy.queue;
-  return 1;
+  return status;
 }
 
 /** Run the proxy on this process's stdio. */
@@ -932,17 +1080,25 @@ export async function runProxy({
   // first, and any failure starts no `agy` at all: the worker's requests
   // are refused with its error.
   let descriptor;
+  let mode;
   let launchManaged;
   let hookManaged;
   try {
+    mode = executionMode(args);
     launchManaged = managedArguments(args).managed;
+    if (paths.direct && !environment.COWBOY_EXECUTION_DESCRIPTOR) {
+      throw new Error("Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR");
+    }
     descriptor = await readDescriptor(
       environment.CREDENTIALS_DIRECTORY,
       environment.COWBOY_EXECUTION_DESCRIPTOR,
     );
     hookManaged = launchManagedMode(descriptor.binding, launchManaged);
+    if ((mode === "managed-read-only") !== hookManaged || launchManaged !== hookManaged) {
+      throw new Error("Antigravity execution mode disagrees with its managed profile or binding");
+    }
   } catch (error) {
-    return await refuseAll({ input, output, error });
+    return await refuseAll({ input, output, error, status: 64 });
   }
   if (paths.direct) {
     try {
@@ -951,15 +1107,21 @@ export async function runProxy({
       }
       await checkPolicy(environment.HOME, paths);
     } catch (error) {
+      if (mode === DIRECT_NATIVE) {
+        return await refuseAll({
+          input,
+          output,
+          error: new Error(`hook_configuration_invalid: ${error.message}`, { cause: error }),
+          status: 64,
+        });
+      }
       return await refuseAll({ input, output, error });
     }
   }
   let temporary;
   let owner;
   try {
-    const tmpDir = environment.TMPDIR ?? "/tmp";
-    temporary = await mkdtemp(join(tmpDir, "cowboy-agy-"));
-    await chmod(temporary, 0o700);
+    temporary = await createRuntimeDirectory(environment.TMPDIR ?? "/tmp");
     owner = await openOwnerSocket(temporary);
     let hookBin;
     if (paths.direct) {
@@ -982,6 +1144,21 @@ export async function runProxy({
       pathPrefix: hookBin,
       direct: paths.direct,
     });
+    let directNativeModeFile;
+    if (mode === DIRECT_NATIVE) {
+      try {
+        directNativeModeFile = new DirectNativeModeFile(temporary);
+        env[DIRECT_NATIVE_PROFILE_ENV] = DIRECT_NATIVE;
+        env[DIRECT_NATIVE_MODE_FILE_ENV] = directNativeModeFile.path;
+        directNativeModeFile.validate(
+          join(env.HOME, ".gemini", "config", "hooks.json"),
+          join(hookBin ?? join(paths.archive, "bin"), "agy-hook"),
+          env,
+        );
+      } catch (error) {
+        return await refuseAll({ input, output, error, status: 64 });
+      }
+    }
     const workspaceDir = join(temporary, "workspace");
     await mkdir(workspaceDir, { mode: 0o700 });
     await chmod(workspaceDir, 0o700);
@@ -992,7 +1169,7 @@ export async function runProxy({
     });
     if (paths.direct) {
       sweepOldLogs(environment.HOME, { excludePid: agy.pid }).catch(() => {});
-      sweepStaleRuntimeDirs(env.TMPDIR, { currentDir: temporary }).catch(() => {});
+      sweepStaleRuntimeDirs(dirname(temporary), { currentDir: temporary }).catch(() => {});
     }
     let canaryTraceFile;
     let rawCanaryNonce;
@@ -1047,11 +1224,46 @@ export async function runProxy({
     };
     const proxy = new AcpProxy({
       agent: write(agy.stdin),
+      mode,
+      directNativeModeFile,
+      agentDelivery: (message) =>
+        new Promise((resolve) => {
+          if (agy.stdin.destroyed || agy.stdin.writableEnded || !agy.stdin.writable) {
+            resolve("not_delivered");
+            return;
+          }
+          // The worker needs a transport receipt. agy's cancel is a notification,
+          // and its eventual prompt result is the evidence of turn settlement.
+          agy.stdin.write(`${JSON.stringify(message)}\n`, (error) =>
+            resolve(error ? "unknown" : "delivered"),
+          );
+        }),
       client: write(output),
       runtime,
+      recoveryStateDir:
+        typeof env.HOME === "string" && env.HOME.length > 0
+          ? join(env.HOME, ".cowboy-step-recovery")
+          : undefined,
       log: (line) => process.stderr.write(`cowboy: ${line}\n`),
       // Nothing can show that a subagent `agy` did not stop has stopped: end it.
       terminate: () => agy.kill("SIGKILL"),
+      // Cleanly recycle `agy` at an idle turn boundary when a child hit a local
+      // model-catalog cache miss so the next prompt starts a fresh process.
+      recycle: () => {
+        try {
+          agy.stdin.end();
+        } catch {
+          // stdin may already be closed.
+        }
+        const timer = setTimeout(() => {
+          try {
+            agy.kill("SIGTERM");
+          } catch {
+            // Child already exited.
+          }
+        }, 250);
+        timer.unref?.();
+      },
     });
     let readyRuntime;
     runtime.then(
@@ -1150,6 +1362,7 @@ export async function runProxy({
       });
     }
     ready?.connection.close();
+    if (proxy.recycleRequested && !proxy.hasOpenPrompts()) return 0;
     return signal ? 1 : (code ?? 1);
   } finally {
     if (owner) await owner.close().catch(() => {});

@@ -26,7 +26,17 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+/// How long an applied run waits for the Machine's own inventory report to
+/// show what this run's completed transactions changed. An install response is
+/// written when the durable transaction completes; the inventory the
+/// Controller serves is the Machine's next report, which lands moments later.
+/// Reading it once let the last Plugin of a run look unconverged and stop the
+/// rollout although its installation had completed.
+const REPORT_SETTLE: Duration = Duration::from_secs(30);
+const REPORT_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct CatalogRelease {
@@ -562,16 +572,9 @@ pub(super) async fn run(
             }
             removed.push(remove(client, &machine.id, removal).await?);
         }
-        // Re-read the inventory rather than trusting the submissions: an
-        // accepted request and an installed generation are different facts.
         let remaining = if apply {
-            plan_machine(
-                machine,
-                &releases,
-                &inventory(client, &machine.id).await?,
-                only,
-                membership,
-            )
+            let completed = completed_plugins(&applied, &removed);
+            settled_plan(client, machine, &releases, only, membership, &completed).await?
         } else {
             plan.clone()
         };
@@ -622,6 +625,60 @@ pub(super) async fn run(
         );
     }
     Ok(())
+}
+
+/// Re-read the inventory rather than trusting the submissions: an accepted
+/// request and an installed generation are different facts. While everything
+/// left is something this run completed, wait a bounded time for the Machine's
+/// report instead of declaring the Machine unconverged.
+async fn settled_plan(
+    client: &reqwest::Client,
+    machine: &MachineTarget,
+    releases: &[CatalogRelease],
+    only: &[String],
+    membership: Option<&crate::machine_convergence::MachinePlugins>,
+    completed: &BTreeSet<String>,
+) -> Result<MachinePlan> {
+    let deadline = tokio::time::Instant::now() + REPORT_SETTLE;
+    loop {
+        let installed = inventory(client, &machine.id).await?;
+        let remaining = plan_machine(machine, releases, &installed, only, membership);
+        if !awaiting_report(&remaining, completed) || tokio::time::Instant::now() >= deadline {
+            return Ok(remaining);
+        }
+        tokio::time::sleep(REPORT_POLL).await;
+    }
+}
+
+/// Plugins whose submission completed in this run: an installation answered
+/// with success, or a removal reported itself removed.
+fn completed_plugins(applied: &[Value], removed: &[Value]) -> BTreeSet<String> {
+    let installed = applied.iter().filter(|step| {
+        step.get("http_status")
+            .and_then(Value::as_u64)
+            .is_some_and(|status| (200..300).contains(&status))
+    });
+    let uninstalled = removed
+        .iter()
+        .filter(|result| result.get("removed").and_then(Value::as_bool) == Some(true));
+    installed
+        .chain(uninstalled)
+        .filter_map(|result| result.get("plugin").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the re-read only lags the Machine's report: something is left and
+/// every part of it completed in this run. A refused, unknown or unsubmitted
+/// step never appears by waiting, so it ends the wait at once.
+fn awaiting_report(remaining: &MachinePlan, completed: &BTreeSet<String>) -> bool {
+    let mut left = remaining
+        .steps
+        .iter()
+        .map(|step| &step.plugin)
+        .chain(remaining.removals.iter().map(|removal| &removal.plugin))
+        .peekable();
+    left.peek().is_some() && left.all(|plugin| completed.contains(plugin))
 }
 
 fn removal_failed(results: &[Value]) -> bool {

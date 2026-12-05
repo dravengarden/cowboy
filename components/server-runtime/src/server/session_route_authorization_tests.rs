@@ -55,6 +55,15 @@ async fn status(hub: Hub, who: ProductPrincipal, method: Method, uri: &str) -> S
     Router::new()
         .route("/api/sessions/{id}/prompt", post(reached))
         .route("/api/history/{id}", get(reached))
+        .route("/api/sessions/{id}/tasks", get(reached))
+        .route(
+            "/api/sessions/{id}/tasks/{task_id}/output",
+            get(|| async { StatusCode::IM_A_TEAPOT }),
+        )
+        .route(
+            "/api/sessions/{id}/tasks/{task_id}/stop",
+            post(|| async { StatusCode::IM_A_TEAPOT }),
+        )
         .layer(middleware::from_fn(guard))
         .oneshot(
             axum::http::Request::builder()
@@ -66,6 +75,33 @@ async fn status(hub: Hub, who: ProductPrincipal, method: Method, uri: &str) -> S
         .await
         .unwrap()
         .status()
+}
+
+#[tokio::test]
+async fn session_task_routes_allow_owner_views_and_refuse_viewer_stop() {
+    use crate::admin::AdminRole::{Operator, Viewer};
+    let hub = hub_with_owned_session();
+    let path = "/api/sessions/sess-5/tasks/target_bg_command:bg-1";
+    for uri in ["/api/sessions/sess-5/tasks", &format!("{path}/output")] {
+        assert_eq!(
+            status(hub.clone(), principal("owner", Viewer), Method::GET, uri).await,
+            StatusCode::IM_A_TEAPOT
+        );
+        assert_eq!(
+            status(hub.clone(), principal("other", Operator), Method::GET, uri).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        status(
+            hub,
+            principal("owner", Viewer),
+            Method::POST,
+            &format!("{path}/stop")
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]

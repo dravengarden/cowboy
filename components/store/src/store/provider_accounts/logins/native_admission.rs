@@ -6,7 +6,11 @@ use crate::store::native_conversation_purges::writers::{
 
 enum BindingUse<'a> {
     Latest,
-    Insert(&'a crate::model::SessionMeta),
+    Insert(
+        &'a crate::model::SessionMeta,
+        Option<&'a crate::store::experiments::SessionEnrollmentInput>,
+        Option<&'a mut Vec<crate::store::experiments::SessionExperimentAssignmentRecord>>,
+    ),
     /// Session id and the exact release persisted on its row. A compatible
     /// later release may differ from the login's own (see `native_generation`).
     Existing(&'a str, &'a str, &'a str),
@@ -28,6 +32,29 @@ enum BindingUse<'a> {
 type BoxedUnitFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 type BoxedAsyncAction<'a> = Box<dyn FnOnce() -> BoxedUnitFuture<'a> + Send + 'a>;
+
+// Postgres and SQLite insert the same record and enroll it under the caller's
+// existing native-binding transaction.
+macro_rules! insert_enrolled_native_session {
+    ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path) => {
+        if let BindingUse::Insert(m, enrollment, enrolled_out) = $usage {
+            sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
+                .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
+                .bind(i64::try_from($profile.generation)?)
+                .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
+                .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
+                .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
+                .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
+                .bind(m.system).bind(m.owner_user_id.as_deref())
+                .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
+                .bind(m.provider_account_id.as_str()).execute(&mut *$tx).await?;
+            let enrolled = $enroll_fn(&mut $tx, m, enrollment).await?;
+            if let Some(slot) = enrolled_out {
+                *slot = enrolled;
+            }
+        }
+    };
+}
 
 impl Store {
     /// Call only after the exact Broker readmission ACK. The callback checks
@@ -217,10 +244,39 @@ impl Store {
         session: crate::model::SessionMeta,
         project: impl FnOnce(crate::model::SessionMeta) -> Result<()> + Send,
     ) -> Result<()> {
-        self.insert_native_session(owner, operation, completion, &session)
+        self.register_native_session_with_projection_and_enrollment(
+            owner,
+            operation,
+            completion,
+            session,
+            None,
+            |meta, _| project(meta),
+        )
+        .await
+    }
+
+    pub async fn register_native_session_with_projection_and_enrollment(
+        &self,
+        owner: &str,
+        operation: &str,
+        completion: &NativeCompletion,
+        session: crate::model::SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+        project: impl FnOnce(
+            crate::model::SessionMeta,
+            Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
+        ) -> Result<()>
+        + Send,
+    ) -> Result<()> {
+        let assignments = self
+            .insert_native_session_with_enrollment(
+                owner, operation, completion, &session, enrollment,
+            )
             .await?;
-        self.with_native_login_binding(owner, operation, completion, || project(session))
-            .await
+        self.with_native_login_binding(owner, operation, completion, || {
+            project(session, assignments)
+        })
+        .await
     }
 
     /// Execute one synchronous action against a current native binding. This
@@ -306,6 +362,19 @@ impl Store {
         completion: &NativeCompletion,
         session: &crate::model::SessionMeta,
     ) -> Result<()> {
+        self.insert_native_session_with_enrollment(owner, operation, completion, session, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn insert_native_session_with_enrollment(
+        &self,
+        owner: &str,
+        operation: &str,
+        completion: &NativeCompletion,
+        session: &crate::model::SessionMeta,
+        enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
+    ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
         let profile = &completion.profile;
         anyhow::ensure!(
             session.owner_user_id.as_deref() == Some(owner)
@@ -321,14 +390,16 @@ impl Store {
                 && session.status == crate::agent_model::Status::Starting,
             "native_session_scope_mismatch"
         );
+        let mut enrolled = Vec::new();
         self.native_binding_action(
             owner,
             operation,
             completion,
-            BindingUse::Insert(session),
+            BindingUse::Insert(session, enrollment, Some(&mut enrolled)),
             || std::future::ready(Ok(())),
         )
-        .await
+        .await?;
+        Ok(enrolled)
     }
 
     async fn native_binding_action<T: Send, F: std::future::Future<Output = Result<T>> + Send>(
@@ -373,7 +444,7 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path) => {{
+        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path) => {{
             let mut tx = $db.pool.begin().await?;
             let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx).await?;
@@ -487,28 +558,27 @@ impl Store {
                         .execute(&mut *tx).await?;
                 }
             }
-            if let BindingUse::Insert(m) = usage {
-                sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
-                    .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
-                    .bind(i64::try_from(profile.generation)?)
-                    .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-                    .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
-                    .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
-                    .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
-                    .bind(m.system).bind(m.owner_user_id.as_deref())
-                    .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-                    .bind(m.provider_account_id.as_str()).execute(&mut *tx).await?;
-            }
+            insert_enrolled_native_session!(usage, profile, tx, $enroll_fn);
             let result = action().await?;
             tx.commit().await?;
             result
         }}; }
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                admit!(db, "revoked_at", track_pg);
+                admit!(
+                    db,
+                    "revoked_at",
+                    track_pg,
+                    crate::store::experiments::enroll_session_in_tx_pg
+                );
             }
             StorageBackend::Sqlite(db) => {
-                admit!(db, "revoked_at_ms", track_sq);
+                admit!(
+                    db,
+                    "revoked_at_ms",
+                    track_sq,
+                    crate::store::experiments::enroll_session_in_tx_sqlite
+                );
             }
         }
         Ok(())

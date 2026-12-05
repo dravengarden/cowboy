@@ -137,6 +137,25 @@ impl PendingActions {
 }
 
 impl Hub {
+    /// Ids of the session's pending requests for the human: tool approvals
+    /// (including requests whose kind left the hot tail) and in-session
+    /// questions. Presentation only, never approval authority.
+    #[must_use]
+    pub fn pending_attention_ids(&self, session_id: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let sessions = self.inner.sessions.lock();
+        let session = sessions.get(session_id)?;
+        let mut approvals = Vec::new();
+        let mut questions = Vec::new();
+        for (id, request) in &session.pending_actions.0 {
+            if request.question == Some(true) {
+                questions.push(id.clone());
+            } else {
+                approvals.push(id.clone());
+            }
+        }
+        Some((approvals, questions))
+    }
+
     /// Accepted native snapshots restore requests even when their transcript row
     /// has left the hot tail. This is presentation only, never approval authority.
     pub fn reconcile_session_attention(&self, session_id: &str, ids: &[String]) {

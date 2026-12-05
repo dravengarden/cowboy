@@ -81,6 +81,10 @@ pub struct Client {
     extensions: OnceLock<Arc<ExtensionBroker>>,
     /// Trusted subagent launch policy for durable Tier B subagent workers.
     subagent_policy: OnceLock<crate::runtime_wire::SubagentLaunchPolicy>,
+    /// Trusted Swarm worker launch policy for Stage 3 Cowboy-hosted Swarm workers.
+    swarm_policy: OnceLock<crate::runtime_wire::SwarmLaunchPolicy>,
+    /// Trusted workflow child launch policy for Stage 4 Target-hosted workflows.
+    workflow_agent_policy: OnceLock<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
     /// Relays whose reply the unit is still owed (design L1c).
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
@@ -95,9 +99,30 @@ impl Client {
         let _ = self.subagent_policy.set(policy);
     }
 
+    pub fn set_swarm_policy(&self, policy: crate::runtime_wire::SwarmLaunchPolicy) {
+        let _ = self.swarm_policy.set(policy);
+    }
+
+    pub fn set_workflow_agent_policy(
+        &self,
+        policy: crate::runtime_wire::WorkflowAgentLaunchPolicy,
+    ) {
+        let _ = self.workflow_agent_policy.set(policy);
+    }
+
     #[must_use]
     pub fn subagent_policy(&self) -> Option<&crate::runtime_wire::SubagentLaunchPolicy> {
         self.subagent_policy.get()
+    }
+
+    #[must_use]
+    pub fn swarm_policy(&self) -> Option<&crate::runtime_wire::SwarmLaunchPolicy> {
+        self.swarm_policy.get()
+    }
+
+    #[must_use]
+    pub fn workflow_agent_policy(&self) -> Option<&crate::runtime_wire::WorkflowAgentLaunchPolicy> {
+        self.workflow_agent_policy.get()
     }
 
     #[must_use]
@@ -105,6 +130,22 @@ impl Client {
         self.subagent_policy
             .get()
             .is_some_and(|policy| !policy.enable_write_tools)
+    }
+
+    /// True when a Stage 2 subagent, Stage 3 Swarm worker, or Stage 4 workflow
+    /// child agent has `enable_write_tools == false` and must be gated by
+    /// `read_only_gate`.
+    #[must_use]
+    pub fn read_only_enforced(&self) -> bool {
+        self.subagent_read_only()
+            || self
+                .swarm_policy
+                .get()
+                .is_some_and(|policy| !policy.enable_write_tools)
+            || self
+                .workflow_agent_policy
+                .get()
+                .is_some_and(|policy| !policy.enable_write_tools)
     }
 
     #[must_use]
@@ -135,6 +176,8 @@ impl Client {
             memory: OnceLock::new(),
             extensions: OnceLock::new(),
             subagent_policy: OnceLock::new(),
+            swarm_policy: OnceLock::new(),
+            workflow_agent_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
         })
@@ -755,6 +798,29 @@ impl Endpoint {
                 "allow_mcp": policy.enable_mcp_tools,
             });
         }
+        if let Some(policy) = client.swarm_policy() {
+            descriptor_value["swarm_policy"] = json!({
+                "swarm_id": policy.swarm_id,
+                "coordinator_session_id": policy.coordinator_session_id,
+                "member_id": policy.member_id,
+                "member_name": policy.member_name,
+                "depth": policy.depth,
+                "read_only": !policy.enable_write_tools,
+                "allow_mcp": policy.enable_mcp_tools,
+            });
+        }
+        if let Some(policy) = client.workflow_agent_policy() {
+            descriptor_value["workflow_agent_policy"] = json!({
+                "workflow_id": policy.workflow_id,
+                "parent_session_id": policy.parent_session_id,
+                "agent_id": policy.agent_id,
+                "role": policy.role,
+                "type_name": policy.type_name,
+                "read_only": !policy.enable_write_tools,
+                "allow_mcp": policy.enable_mcp_tools,
+                "system_prompt": policy.system_prompt,
+            });
+        }
         // The Machine's file-buffer settings; absent on older Machines.
         if let Some(policy) = std::env::var_os(crate::config::file_buffers::POLICY_ENV)
             .and_then(|path| path.into_string().ok())
@@ -1054,11 +1120,25 @@ where
 
 use relay::{BrokerConnectionGuard, MutationInflightIds, next_mutation_connection_id};
 
-async fn serve_mutation<S>(
-    mut socket: tokio_tungstenite::WebSocketStream<S>,
-    initialized: Arc<std::sync::atomic::AtomicBool>,
-    client: Arc<Client>,
-) -> Result<()>
+// Reserved worker notification. Backend event payloads cannot emit it.
+const KEEPER_LIFETIME_LOST: &str = "cowboy/keeperLifetimeLost";
+
+fn keeper_lifetime_lost(client: &Client) -> Message {
+    Message::Text(
+        json!({
+            "method": KEEPER_LIFETIME_LOST,
+            "params": {"incarnation": client.binding.environment.incarnation},
+        })
+        .to_string()
+        .into(),
+    )
+}
+
+async fn initialize_mutation<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    initialized: &std::sync::atomic::AtomicBool,
+    client: &Client,
+) -> Result<Option<(u64, bool)>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -1076,11 +1156,40 @@ where
         "execution initialization required"
     );
     initialized.store(true, std::sync::atomic::Ordering::Release);
+    let wants_keeper_loss =
+        first.pointer("/params/clientName").and_then(Value::as_str) == Some("cowboy-claude");
+    let resume = first
+        .pointer("/params/resumeSessionId")
+        .filter(|value| !value.is_null());
     let Response::Ready {
         scope,
         initialization,
         event_cursor,
-    } = client.call(Command::Describe).await?
+    } = (match client.call(Command::Describe).await {
+        Ok(response) => response,
+        Err(error) => {
+            // A reconnect can arrive after the original event stream dropped.
+            // A Describe failure alone cannot establish keeper death.
+            if wants_keeper_loss
+                && resume.is_some()
+                && matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(4),
+                        client.call(Command::Events {
+                            after: 0,
+                            wait_ms: 0
+                        }),
+                    )
+                    .await,
+                    Ok(Ok(Response::Closed))
+                )
+            {
+                send_bounded(socket, keeper_lifetime_lost(client)).await?;
+                return Ok(None);
+            }
+            return Err(error);
+        }
+    })
     else {
         bail!("execution environment unavailable");
     };
@@ -1088,15 +1197,28 @@ where
         scope == Scope::from_binding(&client.binding),
         "execution identity mismatch"
     );
-    let resume = first.pointer("/params/resumeSessionId");
     ensure!(
-        resume
-            .is_none_or(|value| value.is_null() || Some(value) == initialization.get("sessionId")),
+        resume.is_none_or(|value| Some(value) == initialization.get("sessionId")),
         "execution session identity mismatch"
     );
     let init_frame = json!({"id": first["id"], "result": initialization}).to_string();
-    send_bounded(&mut socket, Message::Text(init_frame.into())).await?;
+    send_bounded(socket, Message::Text(init_frame.into())).await?;
+    Ok(Some((event_cursor, wants_keeper_loss)))
+}
 
+async fn serve_mutation<S>(
+    mut socket: tokio_tungstenite::WebSocketStream<S>,
+    initialized: Arc<std::sync::atomic::AtomicBool>,
+    client: Arc<Client>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let Some((event_cursor, wants_keeper_loss)) =
+        initialize_mutation(&mut socket, &initialized, &client).await?
+    else {
+        return Ok(());
+    };
     let (mut writer, mut reader) = socket.split();
     let connection_id = next_mutation_connection_id();
     let mut relays = relay::Relays::new(Arc::clone(&client), connection_id);
@@ -1164,6 +1286,9 @@ where
                 match result? {
                     Response::Events { events: batch, through } => {
                         for event in batch {
+                            if event.message["method"] == KEEPER_LIFETIME_LOST {
+                                continue;
+                            }
                             client.observe_event(&event.message);
                             // The worker's own servers' output never reaches the unit.
                             if ledger::worker_event(&event.message) {
@@ -1185,6 +1310,12 @@ where
                             code: CloseCode::Restart,
                             reason: "Execution event history expired; resume the original session".into(),
                         }))).await;
+                        return Ok(());
+                    }
+                    Response::Closed => {
+                        if wants_keeper_loss {
+                            send_bounded(&mut writer, keeper_lifetime_lost(&client)).await?;
+                        }
                         return Ok(());
                     }
                     _ => bail!("execution events unavailable"),

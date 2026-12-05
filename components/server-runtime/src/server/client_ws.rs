@@ -176,7 +176,21 @@ pub async fn ws_upgrade(
 /// receiving principal's own value; the raw map would replace the client's
 /// array or reveal another user's document titles.
 pub fn fanout_sends_shared_frame(principal: &ProductPrincipal, outbound: &Outbound) -> bool {
-    principal.sees_every_session()
+    let contains_automation_run = match outbound {
+        Outbound::Sessions { sessions } => sessions.iter().any(|m| {
+            m.execution_binding
+                .as_ref()
+                .is_some_and(|b| b.automation_run().is_some())
+        }),
+        Outbound::SessionUpdated { session } => session
+            .execution_binding
+            .as_ref()
+            .is_some_and(|b| b.automation_run().is_some()),
+        Outbound::PeerWatchesUpdated { .. } => return false,
+        _ => false,
+    };
+    !contains_automation_run
+        && principal.sees_every_session()
         && !matches!(outbound, Outbound::AccountUsageChanged { .. })
         && !matches!(outbound, Outbound::SyncPatch { state, .. } if principal_owned_sync_state(state))
 }
@@ -194,18 +208,38 @@ pub fn project_outbound(
         Outbound::Sessions { sessions } => Some(Outbound::Sessions {
             sessions: sessions
                 .into_iter()
-                .filter(|meta| principal.can_see(meta.owner_user_id.as_deref()))
+                .filter(|meta| {
+                    meta.execution_binding
+                        .as_ref()
+                        .is_none_or(|b| b.automation_run().is_none())
+                        && cowboy_server_auth::server::principal_can_see_session_meta(
+                            principal, meta,
+                        )
+                })
                 .collect(),
         }),
-        Outbound::SessionUpdated { ref session } => principal
-            .can_see(session.owner_user_id.as_deref())
-            .then_some(message),
+        Outbound::SessionUpdated { ref session } => {
+            if session
+                .execution_binding
+                .as_ref()
+                .is_some_and(|b| b.automation_run().is_some())
+            {
+                return None;
+            }
+            cowboy_server_auth::server::principal_can_see_session_meta(principal, session)
+                .then_some(message)
+        }
         // Without a FanoutFrame's detached owner metadata, fail closed for
         // non-owners; live fan-out uses `resolve_fanout_delivery` with owner info.
         Outbound::SessionRemoved { .. } => principal.sees_every_session().then_some(message),
         Outbound::Snapshot { ref session_id, .. }
         | Outbound::ConfigOptions { ref session_id, .. }
-        | Outbound::CallApproval { ref session_id, .. } => {
+        | Outbound::CallApproval { ref session_id, .. }
+        | Outbound::SwarmUpdated { ref session_id, .. }
+        | Outbound::SessionTasksUpdated { ref session_id, .. }
+        | Outbound::SessionTaskOutputAvailable { ref session_id, .. }
+        | Outbound::PeerWatchesUpdated { ref session_id }
+        | Outbound::WorkflowUpdated { ref session_id, .. } => {
             session_is_visible(hub, principal, session_id).then_some(message)
         }
         Outbound::Event { ref envelope } => {
@@ -256,7 +290,8 @@ pub fn project_outbound(
                     confirmed,
                     resync,
                 })
-            } else if state == "drafts" || state == "preferences" {
+            } else if state == "drafts" || state == "preferences" || state == "automation_run_seen"
+            {
                 // Another user's document change is not even announced.
                 value
                     .get(&principal.user_id)
@@ -321,6 +356,45 @@ pub async fn principal_still_valid(
         expected,
     )
     .await
+}
+
+async fn send_bootstrap_messages(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    sink: &mut futures::stream::SplitSink<WebSocket, Message>,
+    bootstrap_messages: Vec<Outbound>,
+) -> Result<(), ()> {
+    for message in bootstrap_messages {
+        if send_json(sink, &message).await.is_err() {
+            return Err(());
+        }
+    }
+    // Replay any active pending call approvals (such as deferred MCP Astra Max
+    // approval cards) for visible sessions so newly connected/reconnected
+    // clients immediately show them without waiting for a poll refresh.
+    for session_id in state.managed_calls.approvals.active_parents() {
+        if !session_is_visible(&state.hub, principal, &session_id) {
+            continue;
+        }
+        let Some(info) = state.hub.session_info(&session_id) else {
+            continue;
+        };
+        let Some(approval) = state
+            .managed_calls
+            .approvals
+            .view(&session_id, &info.meta.provider)
+        else {
+            continue;
+        };
+        let message = Outbound::CallApproval {
+            session_id,
+            approval: Some(approval),
+        };
+        if send_json(sink, &message).await.is_err() {
+            return Err(());
+        }
+    }
+    Ok(())
 }
 
 pub async fn handle_ws(
@@ -432,10 +506,11 @@ pub async fn handle_ws(
         connect_bootstrap_with_seq(&state.hub, lazy_bootstrap, &principal, machine_snapshot);
     let legacy_sessions =
         LegacySessionTracker::from_bootstrap(&bootstrap_messages, supports_session_deltas);
-    for message in bootstrap_messages {
-        if send_json(&mut sink, &message).await.is_err() {
-            return;
-        }
+    if send_bootstrap_messages(&state, &principal, &mut sink, bootstrap_messages)
+        .await
+        .is_err()
+    {
+        return;
     }
     // Fan-out task: broadcast events → this socket, plus a periodic app-level
     // heartbeat (Outbound::Ping) so a client can detect a HALF-OPEN socket that
@@ -714,6 +789,19 @@ async fn dispatch_ws_command(
     }
 }
 
+fn decode_inbound(state: &AppState, text: &str) -> Option<Inbound> {
+    match serde_json::from_str(text) {
+        Ok(command) => Some(command),
+        Err(error) => {
+            tracing::warn!(%error, "bad inbound command");
+            state
+                .hub
+                .broadcast_error(None, format!("bad inbound command: {error}"));
+            None
+        }
+    }
+}
+
 pub async fn handle_command(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
@@ -722,15 +810,8 @@ pub async fn handle_command(
     held: &mut HashMap<String, (String, u64)>,
     command_trace: Option<&crate::runtime_trace::SpanTimer>,
 ) -> bool {
-    let cmd: Inbound = match serde_json::from_str(text) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "bad inbound command");
-            state
-                .hub
-                .broadcast_error(None, format!("bad inbound command: {e}"));
-            return false;
-        }
+    let Some(cmd) = decode_inbound(state, text) else {
+        return false;
     };
     // Capture session_id ahead of the match for error attribution. Most
     // commands carry one; NewSession doesn't (the session id is assigned
@@ -740,7 +821,57 @@ pub async fn handle_command(
     {
         return done;
     }
-    let retry_original = resolve_retry_original(state, &cmd).await;
+    let task_result = match &cmd {
+        Inbound::CancelSubagent {
+            session_id,
+            subagent_session_id,
+            expected_target,
+            operation_id,
+        } => {
+            cancel_subagent_command(
+                state,
+                session_id,
+                subagent_session_id,
+                expected_target.as_ref(),
+                operation_id.as_deref(),
+            )
+            .await
+        }
+        Inbound::WatchSessionTaskOutput {
+            session_id,
+            task_id,
+        } => super::session_tasks::watch_output(state, principal, session_id, task_id).await,
+        Inbound::TrashItems {
+            session_ids,
+            folder_ids,
+        } => session_trash::trash(state, principal, folder_ids, session_ids).await,
+        _ => {
+            return handle_synchronous_command(
+                state,
+                principal,
+                caller,
+                held,
+                command_trace,
+                resolve_retry_original(state, &cmd).await,
+                cmd,
+                session_id_for_err,
+            );
+        }
+    };
+    report_ws_result(state, session_id_for_err, task_result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_synchronous_command(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
+    held: &mut HashMap<String, (String, u64)>,
+    command_trace: Option<&crate::runtime_trace::SpanTimer>,
+    retry_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
+    cmd: Inbound,
+    session_id_for_err: Option<String>,
+) -> bool {
     // Serialize runtime admission against Provider lifecycle changes. Holding
     // this read guard through the command match closes the check-then-dispatch
     // race with uninstall's active-turn snapshot.
@@ -784,28 +915,12 @@ pub async fn handle_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
-        Inbound::Cancel { session_id } => state.supervisor.send(&session_id, AgentCommand::Cancel),
-        Inbound::CancelSubagent {
-            session_id,
-            subagent_session_id,
-        } => cancel_subagent_command(state, &session_id, subagent_session_id),
+        Inbound::Cancel { session_id } => cancel_session_command(state, &session_id),
+        Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
+            unreachable!("asynchronous commands settle before synchronous dispatch")
+        }
         Inbound::CancelSubmitted { session_id, cmid } => {
-            if state.hub.withdraw_queued_by_cmid(&session_id, &cmid) {
-                // Explicit acknowledgement for the ACP bridge. Absence of this
-                // event means the prompt crossed the queue→dispatch boundary;
-                // the bridge then waits for its cmid echo and cancels the now-
-                // active turn, avoiding both a false cancellation response and
-                // interruption of another surface's turn.
-                state.hub.push(
-                    &session_id,
-                    Event::Update {
-                        update: serde_json::json!({
-                            "sessionUpdate": "cowboy_prompt_cancelled",
-                            "cmid": cmid,
-                        }),
-                    },
-                );
-            }
+            cancel_submitted_command(state, &session_id, &cmid);
             Ok(())
         }
         Inbound::Permission {
@@ -820,10 +935,6 @@ pub async fn handle_command(
             },
         ),
         Inbound::DeleteSession { session_id } => session_trash::delete_now(state, &session_id),
-        Inbound::TrashItems {
-            session_ids,
-            folder_ids,
-        } => session_trash::trash(state, principal, &folder_ids, &session_ids),
         Inbound::RestoreItems {
             session_ids,
             folder_ids,
@@ -896,6 +1007,42 @@ pub async fn handle_command(
         }
         Inbound::ReorderSessions { order } => apply_visible_reorder(state, principal, &order),
     };
+    report_ws_result(state, session_id_for_err, result)
+}
+
+fn cancel_session_command(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
+    let st = Arc::clone(state);
+    let sid = session_id.to_owned();
+    tokio::spawn(async move {
+        super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_cancelled").await;
+    });
+    state.supervisor.send(session_id, AgentCommand::Cancel)
+}
+
+fn cancel_submitted_command(state: &AppState, session_id: &str, cmid: &str) {
+    if state.hub.withdraw_queued_by_cmid(session_id, cmid) {
+        // Explicit acknowledgement for the ACP bridge. Absence of this
+        // event means the prompt crossed the queue→dispatch boundary;
+        // the bridge then waits for its cmid echo and cancels the now-
+        // active turn, avoiding both a false cancellation response and
+        // interruption of another surface's turn.
+        state.hub.push(
+            session_id,
+            Event::Update {
+                update: serde_json::json!({
+                    "sessionUpdate": "cowboy_prompt_cancelled",
+                    "cmid": cmid,
+                }),
+            },
+        );
+    }
+}
+
+fn report_ws_result(
+    state: &AppState,
+    session_id_for_err: Option<String>,
+    result: Result<(), String>,
+) -> bool {
     if let Err(e) = result {
         tracing::warn!(error = %e, "command failed");
         state
@@ -1282,26 +1429,30 @@ where
     .map_err(|_| ())
 }
 
-fn cancel_subagent_command(
+async fn cancel_subagent_command(
     state: &Arc<AppState>,
     session_id: &str,
-    subagent_session_id: String,
+    subagent_session_id: &str,
+    expected_target: Option<&crate::store::subagents::SubagentStopTarget>,
+    operation_id: Option<&str>,
 ) -> Result<(), String> {
     if subagent_session_id.is_empty() || subagent_session_id.len() > 256 {
         return Err("invalid subagent".to_owned());
     }
-    if super::subagents::is_durable_subagent_id(&subagent_session_id) {
-        let st = Arc::clone(state);
-        let pid = session_id.to_owned();
-        tokio::spawn(async move {
-            let _ = super::subagents::try_handle_ui_cancel(&st, &pid, &subagent_session_id).await;
-        });
-        return Ok(());
+    if super::subagents::is_durable_subagent_id(subagent_session_id) {
+        return super::subagents::try_handle_ui_cancel(
+            state,
+            session_id,
+            subagent_session_id,
+            expected_target,
+            operation_id,
+        )
+        .await;
     }
     state.supervisor.send(
         session_id,
         AgentCommand::CancelSubagent {
-            subagent_session_id,
+            subagent_session_id: subagent_session_id.to_owned(),
         },
     )
 }

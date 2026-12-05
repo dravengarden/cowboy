@@ -171,6 +171,14 @@ pub struct ClaimFile {
     pub purged_at_ms: Option<i64>,
 }
 
+/// Extra host directory bind-mounted read-only (`MS_RDONLY | MS_NOSUID |
+/// MS_NODEV | MS_NOEXEC`) inside private `/tmp` after Stage 1 masks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraRoMount {
+    pub host_dir: PathBuf,
+    pub target_dir: PathBuf,
+}
+
 /// Immutable input specification written by `Manager` and read by `--bg-runner`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerSpecV1 {
@@ -195,6 +203,15 @@ pub struct RunnerSpecV1 {
     /// Optional explicit delegated cgroup root for non-systemd unit tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_cgroup_root: Option<PathBuf>,
+    /// Optional extra read-only directory bind mounts (Stage 4 `/tmp/cowboy-wf/{inputs,bridge,lease}`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ro_mounts: Vec<ExtraRoMount>,
+    /// Optional explicit argv passed directly to `execve(shell, argv, envp)` instead of `[shell, "-c", command]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argv_override: Option<Vec<String>>,
+    /// Optional host-side lease deadline file (epoch ms) checked inside the unit supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_file: Option<PathBuf>,
 }
 
 /// Single-writer terminal result written atomically by `--bg-runner` and
@@ -474,14 +491,24 @@ impl NamespaceStore {
         offset: u64,
         max_bytes: usize,
     ) -> Result<(String, u64)> {
+        let (output, len, _) = self.read_output_slice_cursor(command_id, offset, max_bytes)?;
+        Ok((output, len))
+    }
+
+    pub(super) fn read_output_slice_cursor(
+        &self,
+        command_id: &str,
+        offset: u64,
+        max_bytes: usize,
+    ) -> Result<(String, u64, u64)> {
         let path = self.output_path(command_id)?;
         if !path.exists() {
-            return Ok((String::new(), 0));
+            return Ok((String::new(), 0, offset));
         }
         let mut file = File::open(&path).context("opening bg-command output")?;
         let len = file.metadata()?.len();
         if offset >= len || max_bytes == 0 {
-            return Ok((String::new(), len));
+            return Ok((String::new(), len, offset));
         }
         io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
         let to_read = usize::try_from(len - offset)
@@ -497,7 +524,11 @@ impl NamespaceStore {
             read += n;
         }
         buf.truncate(read);
-        Ok((sanitize_bytes(&buf), len))
+        Ok((
+            sanitize_bytes(&buf),
+            len,
+            offset.saturating_add(read as u64),
+        ))
     }
 
     /// Purge a Controller-confirmed terminal command: remove spec, manifest,

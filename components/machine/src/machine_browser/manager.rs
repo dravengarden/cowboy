@@ -1013,6 +1013,7 @@ impl BrowserManager {
     fn send_result(&self, request_id: String, accepted: bool, detail: Option<String>) {
         if let Some(uplink) = self.uplink.lock().as_ref() {
             let _ = uplink.events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted,
                 detail,

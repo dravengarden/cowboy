@@ -20,20 +20,34 @@ impl Broker {
 /// stops the old worker and relaunches from this declaration. Like a carried
 /// account release it may therefore name a new MCP plan; the execution binding
 /// must still be identical.
+fn active_child_policy_count(session: &StartSession) -> usize {
+    usize::from(session.subagent_policy.is_some())
+        + usize::from(session.swarm_policy.is_some())
+        + usize::from(session.workflow_agent_policy.is_some())
+}
+
 fn adoption_changed(
     session: &StartSession,
     previous: Option<&StartSession>,
     launch: Option<&StartSession>,
 ) -> bool {
+    if active_child_policy_count(session) > 1 {
+        return true;
+    }
     let moved = |old: &StartSession| {
         old.execution_binding != session.execution_binding
+            || old.subagent_policy != session.subagent_policy
+            || old.swarm_policy != session.swarm_policy
+            || old.workflow_agent_policy != session.workflow_agent_policy
             || (!session.adopt_only && old.mcp_plan != session.mcp_plan)
     };
-    session
-        .execution_binding
-        .as_ref()
-        .is_some_and(|binding| binding.decode().is_err() && binding.managed_child().is_none())
-        || previous.is_some_and(moved)
+    session.execution_binding.as_ref().is_some_and(|binding| {
+        binding.decode().is_err()
+            && binding.managed_child().is_none()
+            && binding
+                .automation_run()
+                .is_none_or(|run| run.validate().is_err())
+    }) || previous.is_some_and(moved)
         || launch.is_some_and(moved)
 }
 
@@ -96,6 +110,73 @@ pub(super) async fn ensure_worker_accepts_subagent_policy(worker: &std::path::Pa
     ensure!(
         accepted,
         "this Machine's worker generation does not support durable subagent launch policies"
+    );
+    Ok(())
+}
+
+/// Workers record `--swarm-policy` in their CLI; probe each executable once
+/// and fail closed before spawning a Stage 3 Swarm worker on an older worker.
+pub(super) async fn ensure_worker_accepts_swarm_policy(worker: &std::path::Path) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--swarm-policy");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support Swarm worker launch policies"
+    );
+    Ok(())
+}
+
+/// Workers record `--workflow-agent-policy` in their CLI; probe each executable
+/// once and fail closed before spawning a Stage 4 workflow child agent on an
+/// older worker generation.
+pub(crate) async fn ensure_worker_accepts_workflow_agent_policy(
+    worker: &std::path::Path,
+) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--workflow-agent-policy");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support workflow agent launch policies"
     );
     Ok(())
 }
@@ -181,15 +262,56 @@ pub(super) async fn ensure_worker_supports_managed_resume(worker: &std::path::Pa
 /// seeded from that report; neither `reported` form may drop the declared
 /// switches, without which an MCP launch is refused (2026-11-20,
 /// sess-1795152728753 crashed on reload).
+/// Preserve the broker's incumbent immutable `SessionExtensions.experiment`
+/// when a legacy Controller or worker report redeclares the same session
+/// incarnation without experiment overrides (`extensions: None` or
+/// `extensions: Some(SessionExtensions { experiment: None, .. })`).
+pub(super) fn preserve_incumbent_extensions(
+    incoming: &mut StartSession,
+    incumbent: Option<&StartSession>,
+    preserve_full_when_missing: bool,
+) {
+    let Some(existing_ext) = incumbent.and_then(|d| d.extensions.as_ref()) else {
+        return;
+    };
+    match incoming.extensions.as_mut() {
+        None if preserve_full_when_missing => {
+            incoming.extensions = Some(existing_ext.clone());
+        }
+        Some(incoming_ext)
+            if incoming_ext.experiment.is_none() && existing_ext.experiment.is_some() =>
+        {
+            incoming_ext.experiment = existing_ext.experiment.clone();
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn declare(
     sessions: &mut std::collections::HashMap<String, StartSession>,
     session: &mut StartSession,
     reported: bool,
 ) {
-    if reported && session.extensions.is_none() {
-        session.extensions = sessions
-            .get(&session.session_id)
-            .and_then(|declared| declared.extensions);
+    if let Some(declared) = sessions.get(&session.session_id) {
+        preserve_incumbent_extensions(session, Some(declared), reported);
+        // Never let a stale worker report clear or alter Controller's
+        // trusted launch policy.
+        if reported
+            && (declared.subagent_policy.is_some()
+                || declared.swarm_policy.is_some()
+                || declared.workflow_agent_policy.is_some())
+        {
+            session.subagent_policy = declared.subagent_policy.clone();
+            session.swarm_policy = declared.swarm_policy.clone();
+            session.workflow_agent_policy = declared.workflow_agent_policy.clone();
+        }
+    }
+    if active_child_policy_count(session) > 1 {
+        tracing::error!(
+            session = %session.session_id,
+            "refusing declaration carrying multiple child launch policies"
+        );
+        return;
     }
     sessions.insert(session.session_id.clone(), session.clone());
 }
@@ -238,7 +360,7 @@ impl Broker {
         &self,
         session: &StartSession,
     ) -> Result<Option<String>> {
-        let Some(switches) = session.extensions else {
+        let Some(switches) = session.extensions.clone() else {
             return Ok(None);
         };
         let written = match self.args.call_context_root.clone() {
@@ -248,12 +370,19 @@ impl Broker {
             Some(root) => {
                 let store = Arc::clone(&self.args.provider_store);
                 let session_id = session.session_id.clone();
+                let bound_mcp_path = switches
+                    .experiment
+                    .as_deref()
+                    .and_then(|exp| exp.memory_mcp_path.as_deref());
                 let memory_access = self
                     .args
                     .memory_relay
                     .as_ref()
                     .filter(|_| !session.system)
-                    .map(|relay| relay.session_access(&session.session_id));
+                    .map(|relay| {
+                        relay.register_session_mcp_path(&session.session_id, bound_mcp_path);
+                        relay.session_access(&session.session_id)
+                    });
                 let mcp_plan = session.mcp_plan.clone();
                 tokio::task::spawn_blocking(move || {
                     store.write_session_extensions(
@@ -292,7 +421,13 @@ pub(super) fn requires_launch(session: &StartSession) -> bool {
 }
 
 pub(super) fn binding_matches(previous: &StartSession, incoming: &StartSession) -> bool {
+    if active_child_policy_count(previous) > 1 || active_child_policy_count(incoming) > 1 {
+        return false;
+    }
     account_worker::binding_matches(previous, incoming)
+        && previous.subagent_policy == incoming.subagent_policy
+        && previous.swarm_policy == incoming.swarm_policy
+        && previous.workflow_agent_policy == incoming.workflow_agent_policy
         && previous.mcp_plan == incoming.mcp_plan
         && (previous.mcp_plan.is_none()
             || (previous.provider == incoming.provider
@@ -366,6 +501,7 @@ mod tests {
             schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
             memory_tools: false,
             memory_recall: false,
+            experiment: None,
         });
         assert!(super::relaunchable(&session));
     }

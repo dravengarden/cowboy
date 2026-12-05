@@ -14,7 +14,7 @@ import { mobileSpatialDrawerShadow } from "../mobileDrawerDepth";
 import { MOBILE_SESSION_DRAWER_WIDTH } from "../mobileDrawerMotion";
 import type { SessionMeta } from "../protocol";
 import { DesktopSidebarAction } from "../SessionList";
-import { StatusDot } from "../SessionStatusDot";
+import { SessionRailStatus } from "../SessionRowTitle";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { readerTopEdge } from "../readerTopEdge";
 import { desktopSize } from "../surface/desktopSize";
@@ -379,14 +379,7 @@ export function AppDesktopSidebarChrome(
                 onOpenSettings={(): void => openSettings("settings")}
               />
             }
-            renderStatus={(s: SessionMeta): React.ReactNode => (
-              <StatusDot
-                status={s.status}
-                backgroundTasks={s.background_tasks}
-                providerUpdate={s.provider_update}
-                resourceWait={s.resource_wait}
-              />
-            )}
+            renderStatus={(session: SessionMeta): React.ReactNode => <SessionRailStatus session={session} />}
           />
         </Suspense>
       )}

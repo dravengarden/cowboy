@@ -33,9 +33,7 @@ use crate::provider::{self, LaunchSpec};
 use crate::remote_runtime::RemoteRuntime;
 use crate::runtime_router::RuntimeRouter;
 use crate::runtime_wire::StartSession;
-use crate::workspace::{
-    current_project_checkout, resolve_session_workspace, session_belongs_to_project,
-};
+use crate::workspace::resolve_session_workspace;
 
 /// Stable Machine placement selected for a newly registered session.
 #[derive(Clone, Copy)]
@@ -354,6 +352,9 @@ impl Supervisor {
         if !self.router.connected(machine_id) {
             return Err(format!("machine {machine_id:?} is not connected"));
         }
+        if let Some(runtime) = self.router.runtime(machine_id) {
+            runtime.check_account_admission(provider, &account_id.cloned().unwrap_or_default())?;
+        }
         if digest.is_empty() {
             provider::lookup(provider).ok_or_else(|| format!("unknown provider {provider:?}"))?;
         } else {
@@ -426,6 +427,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
         self.check_registered_launch(&meta)?;
         let resume = self.hub.agent_session_id_for_resume(session_id);
@@ -490,14 +492,15 @@ impl Supervisor {
         cwd: &std::path::Path,
         resume: Option<String>,
     ) -> Result<(), String> {
-        let runtime = self.runtime_for_session(session_id)?;
         let meta = self
             .hub
             .session_list()
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
+        let runtime = self.runtime_for_session(session_id)?;
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
         let mcp_plan = crate::controller_hooks::launch_mcp(&self.hub, &meta)
@@ -538,6 +541,8 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
+            workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
         });
         Ok(())
     }
@@ -550,8 +555,14 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) || self.hub.is_subagent_child(session_id) {
-            return Err("managed and subagent child conversations do not accept steering".into());
+        if self.hub.is_managed_child(session_id)
+            || self.hub.is_orchestrated_child(session_id)
+            || self.hub.is_automation_run(session_id)
+        {
+            return Err(
+                "managed, subagent, swarm, and automation run conversations do not accept steering"
+                    .into(),
+            );
         }
         if self.hub.clear_pending(session_id) {
             return Err("the conversation is being cleared; send after it finishes".into());
@@ -574,11 +585,24 @@ impl Supervisor {
         target: &crate::send_delivery::DeliveryTarget,
         cmid: String,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
-        if self.hub.is_managed_child(session_id) {
-            return Err("managed child is read-only".into());
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
+            return Err("managed child or automation run is controller-owned".into());
         }
         self.runtime_for_session(session_id)?
             .start_cancel_turn(session_id, target, cmid)
+    }
+
+    pub fn start_subagent_cancel_turn(
+        &self,
+        session: &str,
+        target: &crate::send_delivery::DeliveryTarget,
+        command_id: String,
+    ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
+        if !self.hub.is_orchestrated_child(session) {
+            return Err("session is not an orchestrated child".into());
+        }
+        self.runtime_for_session(session)?
+            .start_cancel_turn_with_id(session, target, command_id.clone(), command_id)
     }
 
     pub fn delivery_turn_finished(
@@ -600,7 +624,7 @@ impl Supervisor {
         &self,
         session_id: &str,
     ) -> Option<crate::send_delivery::DeliveryTarget> {
-        if self.hub.is_managed_child(session_id) {
+        if self.hub.is_managed_child(session_id) || self.hub.is_automation_run(session_id) {
             return None;
         }
         self.runtime_for_session(session_id)
@@ -663,6 +687,26 @@ impl Supervisor {
         admission.map(|admit| admit(session_id)).transpose()
     }
 
+    fn authorize_prompt_delivery(
+        &self,
+        session_id: &str,
+        command: &AgentCommand,
+    ) -> Result<(), String> {
+        self.hub.authorize_automation_prompt(session_id, command)?;
+        if let AgentCommand::Prompt(_, cmid, _) = command
+            && !cmid
+                .as_deref()
+                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
+            && self.hub.is_managed_child(session_id)
+        {
+            // Only the parent's managed call controls a child conversation.
+            return Err(
+                "this child conversation is controlled by its parent's managed call".into(),
+            );
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn send_traced_after_execution_recovery(
         &self,
@@ -706,17 +750,8 @@ impl Supervisor {
             );
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
-        if let AgentCommand::Prompt(_, cmid, _) = &command
-            && !cmid
-                .as_deref()
-                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
-            && self.hub.is_managed_child(session_id)
-        {
-            // Only the parent's managed call controls a child conversation.
-            return Err(
-                "this child conversation is controlled by its parent's managed call".into(),
-            );
-        }
+        self.refuse_colocated_launch(session_id)?;
+        self.authorize_prompt_delivery(session_id, &command)?;
         if matches!(command, AgentCommand::Prompt(..))
             && self
                 .runtime_for_session(session_id)?
@@ -788,8 +823,11 @@ impl Supervisor {
             AgentCommand::Steer { .. } | AgentCommand::CancelTurn { .. } => {
                 unreachable!("steering has separate admission")
             }
-            AgentCommand::Cancel => runtime.cancel(session_id),
-            AgentCommand::CancelSubagent { .. } => unreachable!("stopped without a worker"),
+            AgentCommand::Cancel
+            | AgentCommand::CancelSubagent { .. }
+            | AgentCommand::CancelAcpTerminal { .. } => {
+                unreachable!("stopped without a worker")
+            }
             AgentCommand::Permission {
                 request_id,
                 option_id,
@@ -822,6 +860,7 @@ impl Supervisor {
         if self.should_hold_native_restore_failure(session_id) {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
+        self.refuse_colocated_launch(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         if runtime.hibernation_pending(session_id) {
             return Err("Waiting for resources: session is finishing hibernation".into());
@@ -856,6 +895,9 @@ impl Supervisor {
         command: &AgentCommand,
     ) -> Option<Result<(), String>> {
         match command {
+            AgentCommand::CancelAcpTerminal { .. } => {
+                Some(Err("terminal stop is worker-internal".into()))
+            }
             AgentCommand::Cancel => Some(
                 self.runtime_for_session(session_id)
                     .map(|runtime| runtime.cancel(session_id)),
@@ -905,6 +947,7 @@ impl Supervisor {
 
     fn ensure_alive_inner(&self, session_id: &str) -> Result<bool, String> {
         refuse_trashed(&self.hub, session_id)?;
+        self.refuse_colocated_launch(session_id)?;
         // Native restore timeouts are session-local hydrate failures. Open,
         // reconnect, send, and Retry must not recycle the worker and pay the
         // same unbounded resume again. Reload remains the explicit retry.
@@ -972,6 +1015,7 @@ impl Supervisor {
         // Every launch, revive, reset, reload and Provider upgrade builds its
         // declaration here, so this is the one boundary Trash must hold.
         refuse_trashed(&self.hub, session_id)?;
+        self.refuse_colocated_launch(session_id)?;
         self.check_launch_gate(session_id)?;
         if self.hub.execution_lifetime_lost(session_id) {
             return Err(
@@ -1009,6 +1053,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         if let Some(target) = readmission {
             meta.require_native_readmission(target)?;
         } else {
@@ -1016,6 +1061,9 @@ impl Supervisor {
         }
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
+        if let Some(runtime) = self.router.runtime(&meta.machine_id) {
+            runtime.check_account_admission(&meta.provider, &meta.provider_account_id)?;
+        }
         let configuration = session_configuration(&meta);
         let budget = self.managed_context_budget(session_id, &configuration);
         let cache_protection = self.managed_cache_protection(session_id, &configuration);
@@ -1050,6 +1098,8 @@ impl Supervisor {
             mcp_plan,
             native_fork,
             subagent_policy: meta.subagent_policy,
+            swarm_policy: meta.swarm_policy.map(Box::new),
+            workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
         })
     }
 
@@ -1110,6 +1160,14 @@ impl Supervisor {
             .is_ok_and(|runtime| runtime.has_worker(session_id))
     }
 
+    /// Snapshot of the current live worker's `worker_epoch`, if any.
+    pub fn active_worker_epoch(&self, session_id: &str) -> Option<String> {
+        self.runtime_for_session(session_id)
+            .ok()?
+            .worker_snapshot(session_id)
+            .map(|w| w.worker_epoch)
+    }
+
     pub fn observed_configuration(&self, session_id: &str) -> Option<serde_json::Value> {
         self.runtime_for_session(session_id)
             .ok()?
@@ -1138,7 +1196,10 @@ impl Supervisor {
         if meta.status != Status::Running || self.hub.session_has_in_flight_prompt(session_id) {
             return Err("wait for the current turn to finish before hibernating".to_owned());
         }
-        if meta.background_tasks > 0 {
+        if runtime
+            .worker_snapshot(session_id)
+            .is_none_or(|worker| worker.has_worker_pins())
+        {
             return Err("session has background work in progress".to_owned());
         }
         runtime.hibernate(session_id);
@@ -1209,6 +1270,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
         if meta.awaits_workspace_preparation() && !self.has_worker(session_id) {
@@ -1321,6 +1383,7 @@ impl Supervisor {
         carry: Option<&crate::core::NamedReleaseCarry>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        self.refuse_colocated_launch(&expected.id)?;
         let runtime = self.runtime_for_session(&expected.id)?;
         if !runtime.connected() {
             return Err("session Machine is not connected".to_owned());
@@ -1332,6 +1395,10 @@ impl Supervisor {
             .behavior
             .ok_or_else(|| "missing signed Provider behavior".to_owned())?;
         let mut launch = self.start_session(&expected.id)?;
+        // R3-H4: install the runtime reset fence BEFORE begin_provider_reload
+        // publishes the target release in Hub so no live worker snapshot can
+        // race into restart recovery in the interval.
+        let reload_fence = runtime.begin_reload_fence(&expected.id);
         self.hub.begin_provider_reload(
             expected,
             generation.version,
@@ -1346,6 +1413,7 @@ impl Supervisor {
             .clone_into(&mut launch.provider_generation_digest);
         launch.provider_behavior = Some(behavior.clone());
         runtime.reset(launch);
+        reload_fence.disarm();
         Ok(())
     }
 
@@ -1425,57 +1493,6 @@ impl Supervisor {
         self.recycle_session_inner(session_id)?;
         Ok(true)
     }
-
-    /// Reconcile and recycle every session rooted in a Columbus project after
-    /// its checkout was replaced. This is the migration fence for the case
-    /// where the pathname stayed stable but a running worker still owns the old
-    /// directory inode. It preserves Cowboy and native agent session ids.
-    pub fn reconcile_project_sessions(
-        &self,
-        project: &str,
-        dry_run: bool,
-    ) -> Result<Vec<String>, String> {
-        let _lifecycle = self.lifecycle.lock();
-        let columbus = self.workspace_root.join("columbus");
-        current_project_checkout(&columbus, project).ok_or_else(|| {
-            format!(
-                "cannot reconcile Cowboy sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
-                columbus.display()
-            )
-        })?;
-        let sessions: Vec<_> = self
-            .hub
-            .session_list()
-            .into_iter()
-            .filter(|meta| {
-                session_belongs_to_project(&columbus, PathBuf::from(&meta.cwd).as_path(), project)
-            })
-            .collect();
-        let active: Vec<_> = sessions
-            .iter()
-            .filter(|meta| {
-                matches!(meta.status, Status::Busy | Status::Starting)
-                    || self.hub.session_has_in_flight_prompt(&meta.id)
-            })
-            .map(|meta| format!("{} ({:?})", meta.id, meta.status))
-            .collect();
-        if !active.is_empty() {
-            return Err(format!(
-                "cannot migrate Columbus project {project:?} while Cowboy sessions are active: {}. Wait for those turns to finish and retry the migration",
-                active.join(", ")
-            ));
-        }
-        let session_ids: Vec<_> = sessions.into_iter().map(|meta| meta.id).collect();
-        if dry_run {
-            return Ok(session_ids);
-        }
-
-        for session_id in &session_ids {
-            self.resolve_and_persist_cwd(session_id)?;
-            self.recycle_session_inner(session_id)?;
-        }
-        Ok(session_ids)
-    }
 }
 
 #[cfg(test)]
@@ -1539,6 +1556,8 @@ mod tests {
                 mcp_plan: None,
                 native_fork: None,
                 subagent_policy: None,
+                swarm_policy: None,
+                workflow_agent_policy: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),
@@ -1557,6 +1576,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -2820,7 +2841,7 @@ mod tests {
             .send(
                 "s",
                 AgentCommand::Prompt(
-                    vec![agent_client_protocol::schema::v1::ContentBlock::from(
+                    vec![agent_client_protocol::v1::schema::ContentBlock::from(
                         "retry me".to_owned(),
                     )],
                     None,

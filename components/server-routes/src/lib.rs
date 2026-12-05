@@ -47,6 +47,45 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         )
         .route("/api/logs", get(api_diagnostic_logs))
         .route("/api/logs/{id}", get(api_diagnostic_log_detail))
+        .route(
+            "/api/experiments",
+            get(experiments_api::list).post(experiments_api::apply),
+        )
+        .route(
+            "/api/experiments/proposals",
+            get(experiments_api::proposals),
+        )
+        .route(
+            "/api/experiments/proposals/{proposal_id}/approve",
+            post(experiments_api::approve_proposal),
+        )
+        .route(
+            "/api/experiments/proposals/{proposal_id}/reject",
+            post(experiments_api::reject_proposal),
+        )
+        .route("/api/experiments/{id}", get(experiments_api::show))
+        .route(
+            "/api/experiments/{id}/metrics",
+            get(experiments_api::metrics),
+        )
+        .route(
+            "/api/experiments/{id}/assignments",
+            get(experiments_api::assignments),
+        )
+        .route("/api/experiments/{id}/pause", post(experiments_api::pause))
+        .route("/api/experiments/{id}/fence", post(experiments_api::fence))
+        .route(
+            "/api/experiments/{id}/clear-fence",
+            post(experiments_api::clear_fence),
+        )
+        .route(
+            "/api/experiments/{id}/conclude",
+            post(experiments_api::conclude),
+        )
+        .route(
+            "/api/experiments/{id}/debug-session",
+            post(experiments_api::create_debug_session),
+        )
         .route("/metrics", get(prometheus_metrics))
         .route("/api/web-push/config", get(api_web_push_config))
         .route(
@@ -56,6 +95,71 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route(
             "/api/web-push/subscription",
             put(notifications::subscribe).delete(notifications::unsubscribe),
+        )
+        .merge(automation_routes())
+}
+
+fn automation_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/automations", get(automations::api::list))
+        .route("/api/automations/triage", get(automations::api::triage))
+        .route(
+            "/api/automations/push-preferences",
+            put(automations::api::update_push_prefs),
+        )
+        .route("/api/automations/{id}", get(automations::api::get))
+        .route(
+            "/api/automations/{id}/stage",
+            post(automations::api::stage).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/automations/{id}/intents",
+            post(automations::api::create_intent),
+        )
+        .route(
+            "/api/automations/{id}/intents/{intent_id}",
+            get(automations::api::get_intent),
+        )
+        .route(
+            "/api/automations/{id}/challenges",
+            post(automations::api::create_challenge),
+        )
+        .route(
+            "/api/automations/{id}/approve",
+            post(automations::api::approve),
+        )
+        .route(
+            "/api/automations/{id}/reject",
+            post(automations::api::reject),
+        )
+        .route("/api/automations/{id}/pause", post(automations::api::pause))
+        .route(
+            "/api/automations/{id}/resume",
+            post(automations::api::resume),
+        )
+        .route(
+            "/api/automations/{id}/archive",
+            post(automations::api::archive),
+        )
+        .route(
+            "/api/automations/{id}/run-now",
+            post(automations::api::run_now),
+        )
+        .route(
+            "/api/automations/{id}/runs",
+            get(automations::api::list_runs),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}",
+            get(automations::api::get_run),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}/seen",
+            post(automations::api::mark_seen),
+        )
+        .route(
+            "/api/automations/{id}/runs/{run_id}/continue",
+            post(automations::api::continue_run),
         )
 }
 
@@ -69,6 +173,10 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route(
             "/api/provider-accounts/{account_id}/cache-metrics",
             get(cache_metrics_api::account_cache_metrics),
+        )
+        .route(
+            "/api/provider-accounts/cache-heartbeat-report",
+            get(cache_metrics_api::heartbeat::report),
         )
         .route("/api/usage", get(api_usage).post(api_usage_refresh))
         .route("/api/usage/executors", get(api_usage_executors))
@@ -328,6 +436,7 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             post(managed_calls::decide_approval),
         )
         .merge(session_tool_routes(state))
+        .merge(cowboy_server_runtime::server::session_tasks::routes())
         .route("/api/agent-tools", get(agent_tools::list))
         .route(
             "/api/folders",
@@ -379,6 +488,10 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route(
             "/api/sessions/{id}/cache-metrics",
             get(cache_metrics_api::session_cache_metrics),
+        )
+        .route(
+            "/api/sessions/{id}/experiments",
+            get(experiments_api::session_assignments),
         )
         .route(
             "/api/sessions/{id}/context-rollover",
@@ -457,9 +570,15 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/sessions/{id}/tools",
             get(agent_tools::session).put(agent_tools::configure_session),
         )
+        .route(
+            "/api/sessions/{id}/capabilities",
+            get(capability_exposure::session).put(capability_exposure::configure_session),
+        )
         .merge(
             cowboy_server_accounts::server::routes::session_acknowledge_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
         .merge(mcp_bindings::routes())
+        .merge(swarms::http::routes())
+        .merge(workflows::http::routes())
 }

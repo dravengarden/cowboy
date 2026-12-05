@@ -11,12 +11,15 @@
 //! challenge before WebSocket protocol negotiation.
 
 pub mod agent_tools;
+pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
+pub mod capability_exposure;
 pub mod config_revert;
+pub mod experiments_api;
 pub mod model_catalog;
 pub use agent_tools::launch_extensions;
-pub use mcp_bindings::launch_mcp;
+pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;
 pub mod folder_defaults;
 pub mod mcp_bindings;
@@ -26,6 +29,7 @@ pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
 pub use cowboy_server_auth::server::secure_transport;
+pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_configuration;
 pub mod session_context;
@@ -62,7 +66,7 @@ pub use futures::{SinkExt, StreamExt};
 pub use serde::{Deserialize, Serialize};
 pub use sha2::{Digest as _, Sha256};
 
-pub use agent_client_protocol::schema::v1::ContentBlock;
+pub use agent_client_protocol::v1::schema::ContentBlock;
 
 pub use crate::acp::AgentCommand;
 pub use crate::core::{
@@ -94,6 +98,7 @@ mod background_tasks_tests;
 #[cfg(test)]
 mod c_auth_tests;
 pub mod cardea_authorization;
+pub mod session_tasks;
 pub use cowboy_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;
@@ -125,6 +130,8 @@ pub use cowboy_server_accounts::server::{
     provider_inventory_contract_matches, resolve_scheduling_auth_generation,
 };
 pub mod superagent;
+pub mod swarms;
+pub mod workflows;
 pub use plugin_install::api_machine_plugin_install;
 pub mod plugin_history;
 pub use cowboy_server_plugins::server::plugin_uninstall;
@@ -398,6 +405,7 @@ pub const PROVIDER_USAGE_RETENTION_DAYS: i32 = 30;
 /// tick (clears any backlog accrued while the daemon was down), then every 6h.
 /// Errors are logged, never fatal.
 pub async fn run_purge_sweeper(store: Store) {
+    crate::store::cache_events::run(store.clone());
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
     loop {
         tick.tick().await;
@@ -409,6 +417,7 @@ pub async fn run_purge_sweeper(store: Store) {
             }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
         }
+        crate::store::cache_events::prune(&store).await;
         match store.reclaim_free_pages().await {
             Ok(0) => {}
             Ok(bytes) => tracing::info!(bytes, "returned free database pages to the filesystem"),
@@ -998,6 +1007,10 @@ pub struct NewSessionRequest {
 #[derive(Debug, Serialize)]
 pub struct NewSessionResponse {
     pub session_id: String,
+    /// Client message id the creation transaction gave `initial_prompt`, so a
+    /// caller can follow that first turn (`initial:<id>` on these paths).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_prompt_id: Option<String>,
     pub provider_account_id: crate::provider_account::ProviderAccountId,
     pub provider_version: String,
     pub provider_generation_digest: String,
@@ -1245,7 +1258,10 @@ pub fn connect_bootstrap(
 }
 
 pub fn principal_owned_sync_state(state: &str) -> bool {
-    state == "workspace-order" || state == "drafts" || state == "preferences"
+    state == "workspace-order"
+        || state == "drafts"
+        || state == "preferences"
+        || state == "automation_run_seen"
 }
 
 pub const WS_CAPACITY_REQUIRED_CLOSE_CODE: u16 = 4429;

@@ -243,6 +243,34 @@ mod service_catalog {
             agy_build_from_package(&package)
         }
 
+        /// Statically derive the pinned `cowboy-antigravity-acp` adapter version
+        /// from the signed Antigravity Provider package manifest.
+        #[must_use]
+        pub fn antigravity_acp_version(
+            &self,
+            provider_version: &str,
+            generation_digest: &str,
+        ) -> Option<String> {
+            let package = self.package("antigravity", provider_version, generation_digest)?;
+            package
+                .manifest
+                .runtime
+                .dependencies
+                .iter()
+                .find(|dep| dep.id == "cowboy-antigravity-acp")
+                .map(|dep| dep.version.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        }
+
+        /// Whether any signed packages are loaded for `provider_id`.
+        #[must_use]
+        pub fn has_provider_packages(&self, provider_id: &str) -> bool {
+            self.external
+                .read()
+                .keys()
+                .any(|(id, _, _)| id == provider_id)
+        }
+
         pub fn latest_package(
             &self,
             provider_id: &str,
@@ -947,7 +975,7 @@ mod tests {
         let pkg = cowboy_provider_sdk::build_package(parsed.compile().unwrap()).unwrap();
         assert_eq!(
             super::agy_build_from_package(&pkg).as_deref(),
-            Some("1.5.20-6722198040346624")
+            Some("1.5.22")
         );
     }
 }

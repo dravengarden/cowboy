@@ -2,6 +2,8 @@
 // reconciliation authority), Calls (the polled ledger) and pending call
 // admissions. Shared by the transcript rows, the bar and the inspector.
 
+import { stopSessionTask } from "./api/sessionTasks";
+import { mergeUnifiedTasks, refreshUnifiedTasks, useUnifiedTasks } from "./tasks/unifiedTasks";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   applySubagentAuthority,
@@ -31,6 +33,7 @@ import type { Envelope } from "./protocol";
 import { useProviderLabels } from "./providerDisplayName";
 import type { Subagent } from "./subagents";
 import { cancelSubagent, useStoreSelector } from "./store";
+import { usePeerWatches } from "./usePeerWatches";
 
 // ---------------------------------------------------------------------------
 // Stop outcomes (§6.2): Accepted -> Stopping -> the source confirms, or one of
@@ -93,11 +96,24 @@ export const STOP_MESSAGE: Record<StopOutcome, string> = {
  *  stopped: the row keeps the source state until the source confirms. */
 export function requestTaskStop(
   sessionId: string,
-  task: Pick<TaskSummary, "key" | "source" | "subagent" | "call">,
+  task: Pick<TaskSummary, "key" | "source" | "subagent" | "call" | "unified">,
   send: (sessionId: string, child: string) => boolean = cancelSubagent,
 ): void {
   const at = Date.now();
-  if (task.source === "subagent" && task.subagent) {
+  if (task.unified) {
+    if (task.unified.stop_capability !== "supported") return;
+    setStopState(task.key, { outcome: "stopping", message: null, at });
+    void stopSessionTask(sessionId, task.unified, crypto.randomUUID()).then(() => {
+      refreshUnifiedTasks(sessionId);
+    }).catch((error: unknown) => {
+      setStopState(task.key, {
+        outcome: navigator.onLine === false ? "disconnected" : "rejected",
+        message: error instanceof Error ? error.message : null,
+        at: Date.now(),
+      });
+      refreshUnifiedTasks(sessionId);
+    });
+  } else if (task.source === "subagent" && task.subagent) {
     if (!send(sessionId, task.subagent.id)) {
       setStopState(task.key, { outcome: "disconnected", message: null, at });
       return;
@@ -254,6 +270,9 @@ export function useBackgroundTasks(
   const backgroundActivity = useStoreSelector((snapshot) =>
     snapshot.sessions.find((session) => session.id === sessionId)?.background_tasks ?? 0
   );
+  const watches = usePeerWatches(sessionId);
+  const watchTargets = useStoreSelector((snapshot) => watches.length ? snapshot.sessions : undefined);
+  const watchTargetConfigs = useStoreSelector((snapshot) => watches.length ? snapshot.configOptions : undefined);
   const lastError = useStoreSelector((snapshot) => snapshot.lastError);
   const authority = useSessionAuthority(sessionId);
   // Without the transcript's own items (the Composer bar), derive only the
@@ -284,6 +303,7 @@ export function useBackgroundTasks(
     () => new Set(machines.filter((machine) => !machine.connected).map((machine) => machine.id)),
     [machines],
   );
+  const unified = useUnifiedTasks(sessionId);
   const tasks = useMemo(() => {
     const subagents: {
       subagent: Subagent;
@@ -313,9 +333,12 @@ export function useBackgroundTasks(
     const stopping = new Set(
       [...stopStates].filter(([, stop]) => stop.outcome === "stopping").map(([key]) => key),
     );
-    return buildTaskSummaries({
+    return mergeUnifiedTasks(buildTaskSummaries({
       subagents,
       calls,
+      watches,
+      ...(watchTargets ? { watchTargets } : {}),
+      ...(watchTargetConfigs ? { watchTargetConfigs } : {}),
       callAnchors: new Map([...anchors].map(([id, anchor]) => [id, anchor.seq])),
       approval,
       pending,
@@ -323,8 +346,8 @@ export function useBackgroundTasks(
       unreachableMachines,
       callsStale: error !== null && observedAt !== null,
       acknowledged,
-    });
-  }, [items, authority, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog]);
+    }), unified);
+  }, [items, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
   // A rejected subagent Stop surfaces as a session error while it waits.
   useEffect(() => {
     if (!lastError || lastError.sessionId !== sessionId) return;

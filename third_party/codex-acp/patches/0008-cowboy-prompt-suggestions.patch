@@ -18,18 +18,80 @@ Drop-When: Cowboy's worker reads ACP prompt_suggestions_update and codex-acp pub
 Tests: src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index aa6063c5c8f26f22567d0392691ec3f1adca97e3..286fe1f79edfbda7c77515a028796e9b2573b7c2 100644
+index eefa382e50543120aa7ebd24078e5416248ac056..63aacf47884c1d421fbad6eb3137c01d04039389 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
-@@ -210,6 +210,7 @@ import {
+@@ -247,6 +247,12 @@ import {
  import {randomUUID} from "node:crypto";
  import {TitleGenerator} from "./TitleGenerator";
  import {PromptSuggestionGenerator, promptSuggestionsEnabled, promptSuggestionsMeta} from "./PromptSuggestionGenerator";
-+import {cowboyPromptSuggestions} from "./CowboyPromptSuggestions";
++import {
++    cowboyPromptSuggestions,
++    createPromptSuggestionsConfigOption,
++    PROMPT_SUGGESTIONS_CONFIG_ID,
++    promptSuggestionsConfigValue,
++} from "./CowboyPromptSuggestions";
  import {once} from "node:events";
  import {
      AIR_AGENT_FILE_CHANGE_REPORT_KEY,
-@@ -4214,7 +4215,9 @@ export class CodexAcpServer {
+@@ -303,6 +309,8 @@ interface SessionOptionState {
+     fastModeEnabled: boolean;
+     currentModelSupportsFast: boolean;
+     clientCapabilities: ClientCapabilities;
++    /** The session's `prompt-suggestions` option; predictions run unless it is `false`. */
++    promptSuggestionsOn?: boolean;
+ }
+ 
+ type HistoryReplayState = {
+@@ -3503,6 +3511,9 @@ export class CodexAcpServer {
+         if (params.configId === COLLABORATION_MODE_CONFIG_ID) {
+             return this.applyCollaborationModeChange(sessionState, this.stringConfigValue(params));
+         }
++        if (params.configId === PROMPT_SUGGESTIONS_CONFIG_ID) {
++            return this.applyPromptSuggestionsChange(sessionState, params);
++        }
+         this.changeLocalConfigOption(sessionState, params);
+     }
+ 
+@@ -3551,6 +3562,27 @@ export class CodexAcpServer {
+         sessionState.fastModeEnabled = value === FAST_MODE_ON;
+     }
+ 
++    private async applyPromptSuggestionsChange(
++        sessionState: SessionState,
++        params: acp.InitialSessionConfigOption,
++    ): Promise<void> {
++        const enabled = promptSuggestionsConfigValue(params.value);
++        if (!this.promptSuggestionsSwitchable(sessionState) || enabled === undefined) {
++            throw RequestError.invalidParams();
++        }
++        sessionState.promptSuggestionsOn = enabled;
++        // Off drops a prediction in flight and clears the one the client holds.
++        if (!enabled) await sessionState.promptSuggestions?.clear();
++    }
++
++    /**
++     * Cowboy's opt-in always offers the switch, even when upstream's kill switch left no generator, so a persisted
++     * preference never fails Cowboy's configuration fence. AIR keeps upstream's option list unchanged.
++     */
++    private promptSuggestionsSwitchable(_sessionState: SessionOptionState): boolean {
++        return cowboyPromptSuggestions();
++    }
++
+     private stringConfigValue(params: acp.InitialSessionConfigOption): string {
+         if (typeof params.value !== "string") {
+             throw RequestError.invalidParams();
+@@ -4095,6 +4127,9 @@ export class CodexAcpServer {
+             ),
+             createCollaborationModeConfigOption(sessionState.collaborationMode),
+         );
++        if (this.promptSuggestionsSwitchable(sessionState)) {
++            configOptions.push(createPromptSuggestionsConfigOption(sessionState.promptSuggestionsOn !== false));
++        }
+         return configOptions;
+     }
+ 
+@@ -4827,7 +4862,9 @@ export class CodexAcpServer {
      }
  
      private createPromptSuggestions(sessionState: SessionState): PromptSuggestionGenerator | undefined {
@@ -40,16 +102,31 @@ index aa6063c5c8f26f22567d0392691ec3f1adca97e3..286fe1f79edfbda7c77515a028796e9b
          return new PromptSuggestionGenerator(
              this.codexAcpClient.appServerClient,
              async text => {
+@@ -6321,7 +6358,7 @@ export class CodexAcpServer {
+             );
+ 
+             // A predicted follow-up comes after the answer and is skipped in plan mode.
+-            if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
++            if (turnCompleted.turn.status === "completed" && sessionState.collaborationMode !== PLAN_COLLABORATION_MODE && sessionState.promptSuggestionsOn !== false) sessionState.promptSuggestions?.onTurnCompleted(sessionState.sessionId, turnCompleted.turn.id);
+ 
+             return {
+                 stopReason: "end_turn",
 diff --git a/src/CowboyPromptSuggestions.ts b/src/CowboyPromptSuggestions.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..06c2f9bc1fb18aed3811b97d8677b61eabb1df89
+index 0000000000000000000000000000000000000000..b474302d651d939b6cff48c0aa300c56c4bcc6d6
 --- /dev/null
 +++ b/src/CowboyPromptSuggestions.ts
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,47 @@
++import type {SessionConfigOption} from "@agentclientprotocol/sdk/unstable";
 +import {managedProfileActive} from "./CowboyManagedProfile";
 +
 +/** The variable Cowboy's Codex Provider package sets to take predicted prompts. */
 +export const COWBOY_PROMPT_SUGGESTIONS_ENV = "COWBOY_CODEX_PROMPT_SUGGESTIONS";
++
++/** The session option that switches predicted prompts on or off for one session. */
++export const PROMPT_SUGGESTIONS_CONFIG_ID = "prompt-suggestions";
++export const PROMPT_SUGGESTIONS_ON = "on";
++export const PROMPT_SUGGESTIONS_OFF = "off";
 +
 +/**
 + * Cowboy offers a predicted next prompt published as `session_info_update._meta.promptSuggestions`, the form this
@@ -59,12 +136,40 @@ index 0000000000000000000000000000000000000000..06c2f9bc1fb18aed3811b97d8677b61e
 +export function cowboyPromptSuggestions(env: NodeJS.ProcessEnv = process.env): boolean {
 +    return env[COWBOY_PROMPT_SUGGESTIONS_ENV] === "1" && !managedProfileActive();
 +}
++
++/**
++ * Each prediction is one more model response at high effort after every turn, so the user can switch it off per
++ * session. Offered only where the adapter predicts at all; Off skips the sample entirely rather than hiding it.
++ */
++export function createPromptSuggestionsConfigOption(enabled: boolean): SessionConfigOption {
++    return {
++        id: PROMPT_SUGGESTIONS_CONFIG_ID,
++        name: "Prompt suggestions",
++        description: "Predict the next message after each turn (one extra high-effort model response)",
++        type: "select",
++        currentValue: enabled ? PROMPT_SUGGESTIONS_ON : PROMPT_SUGGESTIONS_OFF,
++        options: [
++            {value: PROMPT_SUGGESTIONS_ON, name: "On", description: "Suggest the next message after each turn"},
++            {value: PROMPT_SUGGESTIONS_OFF, name: "Off", description: "No prediction, no extra model response"},
++        ],
++    };
++}
++
++/**
++ * Accepts only the advertised select values. A boolean would be reported back as `on`/`off`, which a client
++ * confirming its exact write would read as a mismatch.
++ */
++export function promptSuggestionsConfigValue(value: unknown): boolean | undefined {
++    if (value === PROMPT_SUGGESTIONS_ON) return true;
++    if (value === PROMPT_SUGGESTIONS_OFF) return false;
++    return undefined;
++}
 diff --git a/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts b/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a13280a72dc3ccba67647f5b8205831f40493e90
+index 0000000000000000000000000000000000000000..fa45c22e01c36683421e4f3a525043acea5ff2b1
 --- /dev/null
 +++ b/src/__tests__/CodexACPAgent/cowboy-prompt-suggestions.test.ts
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,205 @@
 +import {afterEach, describe, expect, it, vi} from "vitest";
 +import {
 +    connectSession,
@@ -75,7 +180,11 @@ index 0000000000000000000000000000000000000000..a13280a72dc3ccba67647f5b8205831f
 +    type PromptSession,
 +} from "./v2-prompt-harness";
 +import type {ThreadItem} from "../../app-server/v2";
-+import {COWBOY_PROMPT_SUGGESTIONS_ENV, cowboyPromptSuggestions} from "../../CowboyPromptSuggestions";
++import {
++    COWBOY_PROMPT_SUGGESTIONS_ENV,
++    cowboyPromptSuggestions,
++    PROMPT_SUGGESTIONS_CONFIG_ID,
++} from "../../CowboyPromptSuggestions";
 +import {MANAGED_PROFILE, MANAGED_PROFILE_ENV} from "../../CowboyManagedProfile";
 +
 +function agentMessage(text: string): ThreadItem {
@@ -101,6 +210,25 @@ index 0000000000000000000000000000000000000000..a13280a72dc3ccba67647f5b8205831f
 +    client.emit(turnCompleted(turnId));
 +    await response;
 +    await client.promptRunFinished(index);
++}
++
++/** The `prompt-suggestions` option of the latest config the session reported (setup or update). */
++function suggestionOption(client: PromptSession): {currentValue: unknown} | undefined {
++    const updates = [...client.setupUpdates, ...client.scopedUpdates.map(({update}) => update)];
++    for (const update of updates.reverse()) {
++        if (update.sessionUpdate !== "config_option_update") continue;
++        const options = (update as {configOptions: Array<{id: string; currentValue: unknown}>}).configOptions;
++        return options.find(option => option.id === PROMPT_SUGGESTIONS_CONFIG_ID);
++    }
++    return undefined;
++}
++
++function setSuggestions(client: PromptSession, value: string) {
++    return client.request("session/set_config_option", {
++        sessionId: "thread-1",
++        configId: PROMPT_SUGGESTIONS_CONFIG_ID,
++        value,
++    });
 +}
 +
 +/** Cowboy is not AIR; its Provider package opts in to the `_meta` form the Web offers. */
@@ -181,5 +309,69 @@ index 0000000000000000000000000000000000000000..a13280a72dc3ccba67647f5b8205831f
 +
 +        expect(suggestionUpdates(client)).toEqual([]);
 +        expect(sampleParams).toEqual([]);
++    });
++
++    it("offers a per-session switch whose Off clears the held suggestion and skips the sample", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "1");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        await runTurn(client, 0, "Fix the bug", "Fixed the bug.");
++        await vi.waitFor(() => expect(suggestionUpdates(client)).toEqual([{suggestions: [{text: "Run the tests"}]}]));
++
++        const off = await setSuggestions(client, "off");
++        expect(off.configOptions.find((option: {id: string}) => option.id === PROMPT_SUGGESTIONS_CONFIG_ID))
++            .toMatchObject({currentValue: "off", options: [{value: "on"}, {value: "off"}]});
++        await vi.waitFor(() => expect(suggestionUpdates(client)).toEqual([
++            {suggestions: [{text: "Run the tests"}]},
++            {suggestions: []},
++        ]));
++        expect(suggestionOption(client)).toMatchObject({currentValue: "off"});
++
++        await runTurn(client, 1, "Run the tests", "Tests pass.");
++        await settle();
++        expect(sampleParams).toHaveLength(1);
++        expect(suggestionUpdates(client)).toHaveLength(2);
++
++        await setSuggestions(client, "on");
++        await runTurn(client, 2, "Commit it", "Committed.");
++        await vi.waitFor(() => expect(sampleParams).toHaveLength(2));
++        expect(sampleParams[1]).toMatchObject({expectedTurnId: "turn-3"});
++    });
++
++    it("accepts only the advertised values", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "1");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        await expect(client.request("session/set_config_option", {
++            sessionId: "thread-1",
++            configId: PROMPT_SUGGESTIONS_CONFIG_ID,
++            value: false,
++        })).rejects.toThrow();
++        expect(suggestionOption(client)?.currentValue ?? "on").toBe("on");
++    });
++
++    it("keeps the switch under the opt-in when upstream's kill switch leaves no generator", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "1");
++        vi.stubEnv("CODEX_ACP_PROMPT_SUGGESTIONS", "false");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        const off = await setSuggestions(client, "off");
++        expect(off.configOptions.find((option: {id: string}) => option.id === PROMPT_SUGGESTIONS_CONFIG_ID))
++            .toMatchObject({currentValue: "off"});
++        await runTurn(client, 0, "Fix the bug", "Fixed the bug.");
++        await settle();
++        expect(sampleParams).toEqual([]);
++    });
++
++    it("offers no switch and refuses one where it never predicts", async () => {
++        vi.stubEnv(COWBOY_PROMPT_SUGGESTIONS_ENV, "0");
++        const client = await connect();
++        closeClient = () => client.connection.close();
++
++        await expect(setSuggestions(client, "off")).rejects.toThrow();
++        expect(suggestionOption(client)).toBeUndefined();
 +    });
 +});

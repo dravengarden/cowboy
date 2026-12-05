@@ -29,6 +29,7 @@ pub const INSERT_ENQUEUED: &str = "INSERT INTO managed_call_notices \
 #[serde(rename_all = "snake_case")]
 pub enum NoticeDeliveryState {
     Enqueued,
+    PendingSync,
     Accepted,
     Consumed,
     Unknown,
@@ -39,15 +40,17 @@ impl NoticeDeliveryState {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Enqueued => "enqueued",
+            Self::PendingSync => "pending_sync",
             Self::Accepted => "accepted",
             Self::Consumed => "consumed",
             Self::Unknown => "unknown",
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "enqueued" => Ok(Self::Enqueued),
+            "pending_sync" => Ok(Self::PendingSync),
             "accepted" => Ok(Self::Accepted),
             "consumed" => Ok(Self::Consumed),
             "unknown" => Ok(Self::Unknown),
@@ -194,12 +197,16 @@ impl NoticeRow {
 const SELECT_COLS: &str = "completion_id, call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
 const BG_SELECT_COLS: &str = "completion_id, command_id AS call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
 const SUBAGENT_SELECT_COLS: &str = "completion_id, subagent_id AS call_id, parent_session_id, state, \
+    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
+    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
+const SWARM_SELECT_COLS: &str = "completion_id, target_participant_id AS call_id, parent_session_id, state, \
+    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
+    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
+const WORKFLOW_SELECT_COLS: &str = "completion_id, workflow_id AS call_id, parent_session_id, state, \
     dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
     echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
 
@@ -212,6 +219,8 @@ fn notice_table(completion_id: &str) -> &'static str {
         NoticeKind::Call => "managed_call_notices",
         NoticeKind::BackgroundCommand => "background_command_notices",
         NoticeKind::Subagent => "subagent_notices",
+        NoticeKind::Swarm => "swarm_notices",
+        NoticeKind::Workflow => "workflow_notices",
     }
 }
 
@@ -220,6 +229,8 @@ fn notice_select_cols(completion_id: &str) -> &'static str {
         NoticeKind::Call => SELECT_COLS,
         NoticeKind::BackgroundCommand => BG_SELECT_COLS,
         NoticeKind::Subagent => SUBAGENT_SELECT_COLS,
+        NoticeKind::Swarm => SWARM_SELECT_COLS,
+        NoticeKind::Workflow => WORKFLOW_SELECT_COLS,
     }
 }
 
@@ -227,17 +238,94 @@ fn notice_echo_like(completion_id: &str) -> &'static str {
     notice_kind_or_call(completion_id).echo_like()
 }
 
-fn notice_echo_table<'a>(
-    completion_id: &str,
-    call_tbl: &'a str,
-    bg_tbl: &'a str,
-    subagent_tbl: &'a str,
-) -> &'a str {
-    match notice_kind_or_call(completion_id) {
-        NoticeKind::Call => call_tbl,
-        NoticeKind::BackgroundCommand => bg_tbl,
-        NoticeKind::Subagent => subagent_tbl,
+fn notice_echo_table(completion_id: &str, is_pg: bool) -> &'static str {
+    if is_pg {
+        return "events AS e";
     }
+    match notice_kind_or_call(completion_id) {
+        NoticeKind::Call => "events AS e INDEXED BY events_call_notice_echo_idx",
+        NoticeKind::BackgroundCommand => "events AS e INDEXED BY events_bg_command_notice_echo_idx",
+        NoticeKind::Subagent => "events AS e INDEXED BY events_subagent_notice_echo_idx",
+        NoticeKind::Swarm => "events AS e INDEXED BY events_swarm_notice_echo_idx",
+        NoticeKind::Workflow => "events AS e INDEXED BY events_workflow_notice_echo_idx",
+    }
+}
+
+fn build_reconcile_only_sql(
+    table: &str,
+    echo_table: &str,
+    like: &str,
+    echo_kind: &str,
+    echo_update: &str,
+    echo_cmid: &str,
+    for_update: &str,
+) -> String {
+    format!(
+        "SELECT 1 FROM {table} \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND state = 'enqueued' \
+           AND dispatch_started_at_ms IS NULL \
+           AND echo_seq IS NULL \
+           AND last_undelivered_key = $3 \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM {echo_table} \
+               WHERE e.session_id = $1 \
+                 AND {echo_kind} = 'update' \
+                 AND {echo_update} = 'user_message_chunk' \
+                 AND {echo_cmid} LIKE '{like}' \
+                 AND {echo_cmid} = $2 \
+           ){for_update}"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_release_claim_sql(
+    table: &str,
+    echo_table: &str,
+    like: &str,
+    max_fn: &str,
+    echo_kind: &str,
+    echo_update: &str,
+    echo_cmid: &str,
+) -> String {
+    format!(
+        "UPDATE {table} \
+         SET state = 'enqueued', reason = NULL, \
+             dispatch_started_at_ms = NULL, \
+             dispatch_command_id = NULL, \
+             dispatch_worker_epoch = NULL, \
+             last_undelivered_key = $7, \
+             updated_at_ms = {max_fn}(updated_at_ms + 1, $8) \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
+           AND echo_seq IS NULL \
+           AND dispatch_started_at_ms IS NOT NULL \
+           AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
+           AND ($4 IS NULL OR dispatch_command_id = $4) \
+           AND ($5 = 0 OR dispatch_worker_epoch = $6) \
+           AND (last_undelivered_key IS NULL OR last_undelivered_key != $7) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM {echo_table} \
+               WHERE e.session_id = $1 \
+                 AND {echo_kind} = 'update' \
+                 AND {echo_update} = 'user_message_chunk' \
+                 AND {echo_cmid} LIKE '{like}' \
+                 AND {echo_cmid} = $2 \
+           )"
+    )
+}
+
+fn build_settle_notice_unknown_sql(table: &str, max_fn: &str) -> String {
+    format!(
+        "UPDATE {table} \
+         SET state = 'unknown', reason = $3, \
+             dispatch_started_at_ms = NULL, \
+             dispatch_command_id = NULL, \
+             dispatch_worker_epoch = NULL, \
+             updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
+         WHERE parent_session_id = $1 AND completion_id = $2 \
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
+    )
 }
 
 macro_rules! dispatch {
@@ -578,9 +666,7 @@ macro_rules! notice_impl {
         $p_update:literal,
         $p_delivery:literal,
         $stop_reason:literal,
-        $echo_table:literal,
-        $echo_table_bg:literal,
-        $echo_table_subagent:literal,
+        $advance_swarm_delivered_fn:path,
         $null_eq:literal,
         $max_fn:literal,
         $update_session_pending_sql:literal,
@@ -988,6 +1074,41 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
+                    && reason == "turn_completed"
+                {
+                    let mut tx = self.pool.begin_with($begin_immediate).await?;
+                    let sql = format!(
+                        "UPDATE {table} \
+                         SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
+                             reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
+                         WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed' \
+                         RETURNING swarm_id, target_participant_id, covered_cursors_json",
+                        $max_fn
+                    );
+                    let updated: Option<(String, String, String)> = sqlx::query_as(&sql)
+                        .bind(parent)
+                        .bind(completion_id)
+                        .bind(echo_seq)
+                        .bind(reason)
+                        .bind(now_ms)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    if let Some((swarm_id, participant_id, covered_json)) = updated {
+                        $advance_swarm_delivered_fn(
+                            &mut tx,
+                            &swarm_id,
+                            &participant_id,
+                            &covered_json,
+                            now_ms,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                        return Ok(true);
+                    }
+                    tx.commit().await?;
+                    return Ok(false);
+                }
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1114,12 +1235,7 @@ macro_rules! notice_impl {
                 parent: &str,
                 completion_id: &str,
             ) -> Result<NoticeEchoEvidence> {
-                let echo_table = notice_echo_table(
-                    completion_id,
-                    $echo_table,
-                    $echo_table_bg,
-                    $echo_table_subagent,
-                );
+                let echo_table = notice_echo_table(completion_id, $is_pg);
                 let like = notice_echo_like(completion_id);
                 let echo_sql = format!(
                     "SELECT MIN(e.seq) FROM {echo_table} \
@@ -1215,25 +1331,17 @@ macro_rules! notice_impl {
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
-                    let echo_table = notice_echo_table(&release.completion_id, $echo_table, $echo_table_bg, $echo_table_subagent);
+                    let echo_table = notice_echo_table(&release.completion_id, $is_pg);
                     let like = notice_echo_like(&release.completion_id);
                     if release.reconcile_only {
-                        let reconcile_sql = format!(
-                            "SELECT 1 FROM {table} \
-                             WHERE parent_session_id = $1 AND completion_id = $2 \
-                               AND state = 'enqueued' \
-                               AND dispatch_started_at_ms IS NULL \
-                               AND echo_seq IS NULL \
-                               AND last_undelivered_key = $3 \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM {echo_table} \
-                                   WHERE e.session_id = $1 \
-                                     AND {} = 'update' \
-                                     AND {} = 'user_message_chunk' \
-                                     AND {} LIKE '{like}' \
-                                     AND {} = $2 \
-                               ){}",
-                            $echo_kind, $echo_update, $echo_cmid, $echo_cmid, $for_update
+                        let reconcile_sql = build_reconcile_only_sql(
+                            table,
+                            echo_table,
+                            like,
+                            $echo_kind,
+                            $echo_update,
+                            $echo_cmid,
+                            $for_update,
                         );
                         let still_reconcilable: Option<(i32,)> = sqlx::query_as(&reconcile_sql)
                             .bind(session_id)
@@ -1245,31 +1353,14 @@ macro_rules! notice_impl {
                             released_any = true;
                         }
                     } else {
-                        let release_sql = format!(
-                            "UPDATE {table} \
-                             SET state = 'enqueued', reason = NULL, \
-                                 dispatch_started_at_ms = NULL, \
-                                 dispatch_command_id = NULL, \
-                                 dispatch_worker_epoch = NULL, \
-                                 last_undelivered_key = $7, \
-                                 updated_at_ms = {}(updated_at_ms + 1, $8) \
-                             WHERE parent_session_id = $1 AND completion_id = $2 \
-                               AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
-                               AND echo_seq IS NULL \
-                               AND dispatch_started_at_ms IS NOT NULL \
-                               AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
-                               AND ($4 IS NULL OR dispatch_command_id = $4) \
-                               AND ($5 = 0 OR dispatch_worker_epoch = $6) \
-                               AND (last_undelivered_key IS NULL OR last_undelivered_key != $7) \
-                               AND NOT EXISTS ( \
-                                   SELECT 1 FROM {echo_table} \
-                                   WHERE e.session_id = $1 \
-                                     AND {} = 'update' \
-                                     AND {} = 'user_message_chunk' \
-                                     AND {} LIKE '{like}' \
-                                     AND {} = $2 \
-                               )",
-                            $max_fn, $echo_kind, $echo_update, $echo_cmid, $echo_cmid
+                        let release_sql = build_release_claim_sql(
+                            table,
+                            echo_table,
+                            like,
+                            $max_fn,
+                            $echo_kind,
+                            $echo_update,
+                            $echo_cmid,
                         );
                         let require_epoch: i64 = i64::from(release.require_worker_epoch_match);
                         let res = sqlx::query(&release_sql)
@@ -1305,18 +1396,7 @@ macro_rules! notice_impl {
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
                 for (completion_id, reason) in settled_notices {
-                    let table = notice_table(completion_id);
-                    let settle_sql = format!(
-                        "UPDATE {table} \
-                         SET state = 'unknown', reason = $3, \
-                             dispatch_started_at_ms = NULL, \
-                             dispatch_command_id = NULL, \
-                             dispatch_worker_epoch = NULL, \
-                             updated_at_ms = {}(updated_at_ms + 1, $4) \
-                         WHERE parent_session_id = $1 AND completion_id = $2 \
-                           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
-                        $max_fn
-                    );
+                    let settle_sql = build_settle_notice_unknown_sql(notice_table(completion_id), $max_fn);
                     sqlx::query(&settle_sql)
                         .bind(session_id)
                         .bind(completion_id)
@@ -1358,9 +1438,7 @@ notice_impl!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "(e.payload ->> 'stop_reason')",
-    "events AS e",
-    "events AS e",
-    "events AS e",
+    crate::store::swarms::advance_delivered_seq_from_covered_pg,
     "IS NOT DISTINCT FROM",
     "GREATEST",
     "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
@@ -1382,9 +1460,7 @@ notice_impl!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "json_extract(e.payload, '$.stop_reason')",
-    "events AS e INDEXED BY events_call_notice_echo_idx",
-    "events AS e INDEXED BY events_bg_command_notice_echo_idx",
-    "events AS e INDEXED BY events_subagent_notice_echo_idx",
+    crate::store::swarms::advance_delivered_seq_from_covered_sqlite,
     "IS",
     "MAX",
     "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",

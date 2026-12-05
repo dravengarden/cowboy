@@ -20,7 +20,6 @@ use crate::mcp_binding::{RelayAction, RelayRequest, TransportRequest};
 pub struct Relay {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     capacity: Arc<Semaphore>,
-    views: view::Views,
 }
 
 impl Default for Relay {
@@ -28,7 +27,6 @@ impl Default for Relay {
         Self {
             sessions: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(32)),
-            views: view::Views::default(),
         }
     }
 }
@@ -209,16 +207,6 @@ async fn handle_inner(
                 Ok(receiver) => receiver,
                 Err(code) => return failure(code),
             };
-            // A signed view's transcript row publishes only into the
-            // transcript this call was made in: capture the generation before
-            // the call runs, so a Clear while it runs refuses the row.
-            let widget_admission = match (&state.store, message["method"].as_str()) {
-                (Some(store), Some("tools/call")) => {
-                    let parent = session.admission.lock().names().0.to_owned();
-                    store.admit_widget_write(&parent).await.ok()
-                }
-                _ => None,
-            };
             let response = tokio::select! {
                 biased;
                 _ = cancelled.changed() => return failure("mcp_authority_ended"),
@@ -232,21 +220,6 @@ async fn handle_inner(
             match response {
                 Ok(value) if value.get("response").is_some() => {
                     flight.completed = true;
-                    let (parent, binding) = {
-                        let admission = session.admission.lock();
-                        let (parent, binding) = admission.names();
-                        (parent.to_owned(), binding.to_owned())
-                    };
-                    if let Some(widget_admission) = widget_admission {
-                        super::apps_rows::after_agent_call(
-                            state,
-                            widget_admission,
-                            &parent,
-                            &binding,
-                            message,
-                            &value,
-                        );
-                    }
                     value
                 }
                 _ => {
@@ -407,4 +380,3 @@ impl Drop for InFlight {
 mod tests;
 
 mod renewal;
-pub mod view;

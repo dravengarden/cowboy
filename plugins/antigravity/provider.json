@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.56",
+  "version": "0.2.69",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.7.1",
+  "sdk_version": "3.8.0",
   "display": {
     "name": "Antigravity",
     "vendor": "Google",
@@ -66,11 +66,20 @@
     {
       "id": "gemini-neon-high",
       "name": "Gemini 4 Neon · High",
-      "detail": "Gemini 4 Neon · High thinking · strongest",
+      "detail": "Gemini 4 Neon · High thinking",
       "is_default": true,
       "values": {
         "model": "gemini-4-neon",
         "thought_level": "high"
+      }
+    },
+    {
+      "id": "orchestrator-neon",
+      "name": "Orchestrator · Neon",
+      "detail": "Gemini Pro Orchestrator (Neon) · plans and delegates to subagents",
+      "is_default": false,
+      "values": {
+        "model": "gemini-pro-orchestrator-neon"
       }
     },
     {
@@ -263,12 +272,14 @@
     },
     "arguments": [
       "acp",
+      "--cowboy-execution-mode=split-execution",
       "--disable-telemetry"
     ],
     "managed_profiles": {
       "read_only_v1": {
         "arguments": [
           "acp",
+          "--cowboy-execution-mode=managed-read-only",
           "--disable-telemetry",
           "--cowboy-managed-profile=read-only-v1",
           "--cowboy-output-contract=v1",
@@ -292,30 +303,30 @@
     "dependencies": [
       {
         "id": "cowboy-antigravity-launch",
-        "version": "1.1.4",
+        "version": "1.1.5",
         "source": "cowboy:components/provider-runtime/packages/antigravity-launch",
-        "integrity": "sha256:877b466550cb57d9cb1b82a925bf60b69d3b0382c0be5b0a0dfde5f1fdcad1ed",
+        "integrity": "sha256:13ae879147bb68e9136a31c6893a537322f212771442428886c186aad53142de",
         "private": true
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.44",
+        "version": "1.0.53",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:3f8e06a23349868c065171ead25d13a8c0b6d448249df3f92a926e521835f5f2",
+        "integrity": "sha256:ecf09f3f08b97642aa6008eb950fbc95b556ebad59b3799cd82e0a3425542218",
         "private": true
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.20",
-        "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/",
-        "integrity": "sha256:7030ccd8490e7e404d5c80a745ef4d3a189dc3856eea4fef30f72ed7f6a45ff5",
+        "version": "1.5.22",
+        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/",
+        "integrity": "sha256:a96634a35b1d2d58aca5e35f5d1ef74d582e864f531ecd0b734b5bb5233b6dff",
         "private": true
       },
       {
         "id": "nodejs",
-        "version": "24.21.0",
-        "source": "https://nodejs.org/dist/v24.21.0/",
-        "integrity": "sha256:d9b4b85b5f62c81463503e58ec20e314509293caa5938fecefd7d0b5a4274c2b",
+        "version": "24.23.0",
+        "source": "https://nodejs.org/dist/v24.23.0/",
+        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
         "private": true
       }
     ],

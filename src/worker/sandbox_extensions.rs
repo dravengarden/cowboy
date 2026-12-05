@@ -146,6 +146,7 @@ pub(super) fn derive(
                 "enable_recall": flag("enable_recall"),
                 "observe": flag("observe"),
                 "tools": !memory_tools.is_empty(),
+                "server_name": memory_server,
             })),
         }),
         plan: ExtensionPlan {

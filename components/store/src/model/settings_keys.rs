@@ -46,6 +46,8 @@ pub const SESSION_HIBERNATED_PREFIX: &str = "session_hibernated:";
 /// Revision of a staged `NextAgent` authored by an interactive Person (paid keepalive consent).
 pub const SESSION_CONTEXT_PAID_CONSENT_PREFIX: &str = "session_context_paid_consent:";
 pub const SESSION_DELIVERY_POLICY_PREFIX: &str = "session_delivery_policy:";
+/// A session's native-first capability override; the session id follows.
+pub const SESSION_CAPABILITIES_PREFIX: &str = "session_capabilities:";
 pub const SESSION_DELIVERY_HOLD_PREFIX: &str = "session_delivery_hold:";
 /// Active/uncertain steer reservations protecting source queue/draft rows across restarts.
 pub const SESSION_STEER_RESERVATIONS_PREFIX: &str = "session_steer_reservations:";
@@ -76,6 +78,8 @@ pub const SESSION_SPAWNED_FROM_PREFIX: &str = "session_spawned_from:";
 /// it was filed; the created id follows. Its messages may start call-budget
 /// turns (docs/managed-agent-calls.md#call-budgets).
 pub const SESSION_CREATED_BY_PREFIX: &str = "session_created_by:";
+/// The task brief metadata of a delegated executor, keyed by the child session.
+pub const DELEGATION_TASK_PREFIX: &str = "delegation_task:";
 /// The creator's messages that started call-budget turns in this session,
 /// newest last; the session id follows.
 pub const SESSION_TURN_GRANTS_PREFIX: &str = "session_turn_grants:";
@@ -114,6 +118,10 @@ pub const SESSION_CONFIG_REVERT_PREFIX: &str = "session_config_revert:";
 /// One-shot request to adopt the installed Provider release once the session
 /// is idle; the session id follows.
 pub const SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX: &str = "session_provider_update_when_idle:";
+/// Durable pre-reload release pin recorded before a cross-release Provider
+/// reload commits so a cancelled or crash-interrupted reload can safely roll
+/// back to the surviving worker; the session id follows.
+pub const SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX: &str = "session_provider_reload_rollback:";
 /// Product-neutral external Trigger run metadata; the session id follows.
 pub const SESSION_TRIGGER_PREFIX: &str = "session_trigger:";
 /// Deferred `call-notice:` undelivered receipts awaiting durable
@@ -123,6 +131,20 @@ pub const SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX: &str = "session_pending_un
 pub const SESSION_SUBAGENT_PARENT_PREFIX: &str = "session_subagent_parent:";
 /// Trusted launch policy JSON of a durable Tier B subagent child; the child id follows.
 pub const SESSION_SUBAGENT_POLICY_PREFIX: &str = "session_subagent_policy:";
+/// Immutable worker identity JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_IDENTITY_PREFIX: &str = "session_swarm_identity:";
+/// Trusted launch policy JSON of a Stage 3 Swarm worker; the worker session id follows.
+pub const SESSION_SWARM_POLICY_PREFIX: &str = "session_swarm_policy:";
+/// Immutable identity JSON of a Stage 4 Workflow child agent; the child session id follows.
+pub const SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX: &str = "session_workflow_agent_identity:";
+/// Trusted launch policy JSON of a Stage 4 Workflow child agent; the child session id follows.
+pub const SESSION_WORKFLOW_AGENT_POLICY_PREFIX: &str = "session_workflow_agent_policy:";
+/// Durable failure/refusal hold surviving repeated clean-exit snapshots and
+/// Controller restarts; cleared only when a new attempt starts (`Starting`/`Busy`).
+pub const SESSION_FAILURE_HOLD_PREFIX: &str = "session_failure_hold:";
+/// Controller-owned in-flight prompts awaiting worker confirmation or salvage;
+/// the session id follows.
+pub const SESSION_IN_FLIGHT_PROMPTS_PREFIX: &str = "session_in_flight_prompts:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -148,6 +170,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_HIBERNATED_PREFIX,
     SESSION_CONTEXT_PAID_CONSENT_PREFIX,
     SESSION_DELIVERY_POLICY_PREFIX,
+    SESSION_CAPABILITIES_PREFIX,
     SESSION_DELIVERY_HOLD_PREFIX,
     SESSION_STEER_RESERVATIONS_PREFIX,
     SESSION_UNCERTAIN_EFFECT_ACK_PREFIX,
@@ -160,6 +183,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_CLEARED_WORKER_PREFIX,
     SESSION_SPAWNED_FROM_PREFIX,
     SESSION_CREATED_BY_PREFIX,
+    DELEGATION_TASK_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
     SESSION_OWNER_TURN_LOST_PREFIX,
     SESSION_CONFIG_REVERT_PREFIX,
@@ -169,8 +193,15 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_TURN_BUDGET_PREFIX,
     SESSION_TRIGGER_PREFIX,
     SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+    SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
     SESSION_SUBAGENT_PARENT_PREFIX,
     SESSION_SUBAGENT_POLICY_PREFIX,
+    SESSION_SWARM_IDENTITY_PREFIX,
+    SESSION_SWARM_POLICY_PREFIX,
+    SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
+    SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
+    SESSION_FAILURE_HOLD_PREFIX,
+    SESSION_IN_FLIGHT_PROMPTS_PREFIX,
 ];
 
 #[must_use]
@@ -188,6 +219,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_HIBERNATED_PREFIX,
             SESSION_CONTEXT_PAID_CONSENT_PREFIX,
             SESSION_DELIVERY_POLICY_PREFIX,
+            SESSION_CAPABILITIES_PREFIX,
             SESSION_DELIVERY_HOLD_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_UNCERTAIN_EFFECT_ACK_PREFIX,
@@ -200,6 +232,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CLEARED_WORKER_PREFIX,
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
+            DELEGATION_TASK_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -213,11 +246,18 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_TRIGGER_PREFIX,
             SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
             SESSION_SUBAGENT_PARENT_PREFIX,
             SESSION_SUBAGENT_POLICY_PREFIX,
+            SESSION_SWARM_IDENTITY_PREFIX,
+            SESSION_SWARM_POLICY_PREFIX,
+            SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
+            SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -242,6 +282,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_HELD_SENDS_PREFIX}sess-1"),
         format!("{SESSION_QUEUE_PAUSED_PREFIX}sess-1"),
         format!("{SESSION_DELIVERY_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_CAPABILITIES_PREFIX}sess-1"),
         format!("{SESSION_DELIVERY_HOLD_PREFIX}sess-1"),
         format!("{SESSION_STEER_RESERVATIONS_PREFIX}sess-1"),
         format!("{SESSION_UNCERTAIN_EFFECT_ACK_PREFIX}sess-1"),
@@ -254,6 +295,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_CLEARED_WORKER_PREFIX}sess-1"),
         format!("{SESSION_SPAWNED_FROM_PREFIX}sess-1"),
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
+        format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
         format!("{SESSION_OWNER_TURN_LOST_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_AUTO_UPDATE_PREFIX}sess-1"),
@@ -267,11 +309,18 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_MCP_BINDINGS_PREFIX}sess-1"),
         format!("{SESSION_MCP_DEFAULT_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX}sess-1"),
+        format!("{SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX}sess-1"),
         format!("{SESSION_CONFIG_REVERT_PREFIX}sess-1"),
         format!("{SESSION_TRIGGER_PREFIX}sess-1"),
         format!("{SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_PARENT_PREFIX}sess-1"),
         format!("{SESSION_SUBAGENT_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_IDENTITY_PREFIX}sess-1"),
+        format!("{SESSION_SWARM_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX}sess-1"),
+        format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}sess-1"),
+        format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
+        format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
     ]
 }
 
@@ -289,6 +338,7 @@ mod tests {
             "unrelated",
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
+            DELEGATION_TASK_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -301,11 +351,23 @@ mod tests {
             SESSION_MCP_BINDINGS_PREFIX,
             SESSION_MCP_DEFAULT_PREFIX,
             SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX,
+            SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
+            SESSION_CAPABILITIES_PREFIX,
             SESSION_TRIGGER_PREFIX,
+            SESSION_FAILURE_HOLD_PREFIX,
+            SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         ] {
             assert!(!is_persisted_setting_key(key), "{key}");
         }
+    }
+
+    #[test]
+    fn capability_exposure_setting_is_session_owned() {
+        let key = format!("{SESSION_CAPABILITIES_PREFIX}sess-1");
+        assert!(is_persisted_setting_key(&key));
+        assert_eq!(session_setting_id(&key), Some("sess-1"));
+        assert!(SESSION_STATE_PREFIXES.contains(&SESSION_CAPABILITIES_PREFIX));
     }
 }

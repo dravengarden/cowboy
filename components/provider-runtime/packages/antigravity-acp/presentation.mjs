@@ -24,6 +24,11 @@ const TOOLS = Object.freeze({
   ManageSubagents: { name: "ManageSubagents", kind: "think" },
   DefineSubagent: { name: "DefineSubagent", kind: "think" },
   StopSubagent: { name: "StopSubagent", kind: "think" },
+  Swarm: { name: "Swarm", kind: "think" },
+  SwarmBoard: { name: "SwarmBoard", kind: "think" },
+  RunWorkflow: { name: "RunWorkflow", kind: "think" },
+  StopWorkflow: { name: "StopWorkflow", kind: "think" },
+  Finish: { name: "Finish", kind: "think" },
   // Shown as the session's plan (`planUpdate`), never as a tool call.
   UpdatePlan: { name: "UpdatePlan", kind: "think" },
 });
@@ -161,6 +166,32 @@ function describe(tool, input, root) {
       return { title: `Define subagent ${text(input.name) ?? ""}`.trim() };
     case "StopSubagent":
       return { title: `Stop subagent ${text(input.subagent_id) ?? ""}`.trim() };
+    case "Swarm": {
+      const action = text(input.action) ?? "status";
+      const target = text(input.name) ?? text(input.title);
+      return { title: target ? line(`Swarm ${action}: ${target}`) : `Swarm (${action})` };
+    }
+    case "SwarmBoard": {
+      const action = text(input.action) ?? "read";
+      const channel = text(input.channel);
+      return {
+        title: channel ? line(`SwarmBoard ${action} #${channel}`) : `SwarmBoard (${action})`,
+      };
+    }
+    case "RunWorkflow": {
+      const desc =
+        text(input.Description)?.trim() ||
+        text(input.description)?.trim() ||
+        text(input.ScriptPath)?.trim() ||
+        text(input.script_path)?.trim();
+      return { title: desc ? line(`RunWorkflow: ${desc}`) : "RunWorkflow" };
+    }
+    case "StopWorkflow":
+      return {
+        title: `Stop workflow ${text(input.workflow_id) ?? text(input.WorkflowId) ?? ""}`.trim(),
+      };
+    case "Finish":
+      return { title: "Finish workflow turn" };
     default:
       return { title: tool };
   }
@@ -290,7 +321,7 @@ export function resultContent(tool, input, result, root) {
 }
 
 /** Plan step statuses, as `UpdatePlan` and ACP's `plan` entries name them. */
-const PLAN_STATUSES = new Set(["pending", "in_progress", "completed"]);
+const PLAN_STATUSES = new Set(["pending", "in_progress", "completed", "skipped", "failed"]);
 
 /** The ACP `plan` update for one `UpdatePlan` input, or `undefined`. */
 export function planUpdate(input) {
@@ -300,9 +331,73 @@ export function planUpdate(input) {
   for (const item of plan) {
     const step = isObject(item) ? text(item.step)?.trim() : undefined;
     if (!step || step.length > 1000 || !PLAN_STATUSES.has(item.status)) return undefined;
-    entries.push({ content: step, priority: "medium", status: item.status });
+    const terminalWithoutSuccess = item.status === "failed" || item.status === "skipped";
+    entries.push({
+      content: terminalWithoutSuccess ? `[${item.status.toUpperCase()}] ${step}` : step,
+      priority: "medium",
+      status: terminalWithoutSuccess ? "completed" : item.status,
+      _meta: { cowboy: { step_status: item.status } },
+    });
   }
   return { sessionUpdate: "plan", entries };
+}
+
+/** Maximum single-line warning length parsed directly for failure corroboration. */
+const AGY_WARNING_MAX_PARSE_CHARS = 2000;
+const AGY_WARNING_SINGLE_LINE =
+  /^\n*\u26a0\ufe0f? ([^\n]+)\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u;
+const AGY_WARNING_MULTILINE_TIMESTAMPED =
+  /^\n*\u26a0\ufe0f? ([\s\S]+?)\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){1,2}$/u;
+
+/**
+ * Sentinel latched on a turn when `agy` emitted a warning envelope whose status
+ * exceeded the safe parse limit or was multi-line/unparseable (R5-M12).
+ */
+export const UNPARSEABLE_AGY_WARNING = "\0unparseable-agy-warning";
+
+/**
+ * Recognize an `agy` warning `agent_message_chunk` envelope separately from
+ * the display/parse length cap (R5-M12). Returns `{ status, unparseable }` for
+ * recognized warning envelopes, or `undefined` for ordinary model text.
+ */
+export function parseAgyWarningEnvelope(update) {
+  if (
+    update?.sessionUpdate !== "agent_message_chunk" ||
+    update.content?.type !== "text" ||
+    typeof update.content.text !== "string"
+  ) {
+    return undefined;
+  }
+  const raw = update.content.text;
+  const single = AGY_WARNING_SINGLE_LINE.exec(raw);
+  if (single) {
+    const status = single[1].trim();
+    if (!status) return { status: "", unparseable: true };
+    if (status.length > AGY_WARNING_MAX_PARSE_CHARS) {
+      return { status: status.slice(0, AGY_WARNING_MAX_PARSE_CHARS), unparseable: true };
+    }
+    return { status, unparseable: false };
+  }
+  const multi = AGY_WARNING_MULTILINE_TIMESTAMPED.exec(raw);
+  if (multi) {
+    const status = multi[1].trim();
+    return {
+      status: status.slice(0, AGY_WARNING_MAX_PARSE_CHARS),
+      unparseable: true,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Extract the raw, untruncated status text from an `agy` warning/status
+ * `agent_message_chunk` (`"\n⚠ <text>\n"`), or `undefined` for ordinary text
+ * or oversized/unparseable warnings.
+ */
+export function agyNoticeRawStatus(update) {
+  const parsed = parseAgyWarningEnvelope(update);
+  if (!parsed || parsed.unparseable) return undefined;
+  return parsed.status || undefined;
 }
 
 /**
@@ -314,22 +409,16 @@ export function planUpdate(input) {
  * line and stay out of the reply and memory. `undefined` for anything else.
  */
 export function agyNotice(update) {
-  if (
-    update?.sessionUpdate !== "agent_message_chunk" ||
-    update.content?.type !== "text" ||
-    typeof update.content.text !== "string"
-  ) {
-    return undefined;
+  const parsed = parseAgyWarningEnvelope(update);
+  if (!parsed || !parsed.status) return undefined;
+  if (parsed.unparseable) {
+    return {
+      sessionUpdate: "notice",
+      severity: "warning",
+      title: `Antigravity: ${line(parsed.status)}`,
+    };
   }
-  // A failed step may carry its timestamps ("Created At: …", "Completed At:
-  // …") in the same chunk; they add nothing to the notice.
-  const match =
-    /^\n*\u26a0\ufe0f? ([^\n]{1,2000})\n+(?:(?:Created|Completed) At: [^\n]{1,64}\n*){0,2}$/u.exec(
-      update.content.text ?? "",
-    );
-  if (!match) return undefined;
-  const status = match[1].trim();
-  if (!status) return undefined;
+  const status = parsed.status;
   const api = /^(API error \(attempt \d+\)): (.+)$/u.exec(status);
   const notice = {
     sessionUpdate: "notice",
@@ -375,6 +464,20 @@ export const UNAVAILABLE_SKILLS_NOTE = [
   `The Antigravity skills and slash commands ${proseList(UNAVAILABLE_COMMANDS)} are`,
   "unavailable in this session: do not invoke them.",
 ].join(" ");
+
+/**
+ * Dynamic unavailable skills note: drops `run-workflow` when Stage 4
+ * Target-hosted workflows (`cowboyWorkflows`) are enabled on the session.
+ */
+export function unavailableSkillsNote({ workflowsEnabled = false } = {}) {
+  const unavailable = workflowsEnabled
+    ? UNAVAILABLE_COMMANDS.filter((name) => name !== "run-workflow")
+    : UNAVAILABLE_COMMANDS;
+  return [
+    `The Antigravity skills and slash commands ${proseList(unavailable)} are`,
+    "unavailable in this session: do not invoke them.",
+  ].join(" ");
+}
 
 /** An `available_commands_update` without the commands that cannot run. */
 export function availableCommands(update) {

@@ -15,10 +15,10 @@ Drop-When: upstream fails the prompt on serverOverloaded
 Tests: src/__tests__/CodexACPAgent/auth-error-events.test.ts src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 
 diff --git a/src/CodexEventHandler.ts b/src/CodexEventHandler.ts
-index 7c9fd2b200c1a26cc03276b8e5ba50979e4259d5..9d193d8275a683d893b442d076f47e43be377c86 100644
+index 7db2e777cab119a0a08ffc57ffb0493fb6a3dc40..39737ab715be34716e8393fa1d39575506afe1f4 100644
 --- a/src/CodexEventHandler.ts
 +++ b/src/CodexEventHandler.ts
-@@ -1231,7 +1231,10 @@ export class CodexEventHandler {
+@@ -1238,7 +1238,10 @@ export class CodexEventHandler {
              this.recordTypedSessionFailure(params);
              return null;
          }
@@ -84,7 +84,7 @@ index 86759831f21cb0f46a030665c1cea6b5c69256fa..661b27acd4268f57194471795f8ef1ad
      }
    ],
 diff --git a/src/__tests__/CodexACPAgent/review-turn-ids.test.ts b/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
-index 0a21ef5610a9b211181984cb9ad02badaac29fe1..6540f54f55ab51e851837f06b7279768c2ef63d5 100644
+index 8e5b5bd889363a822d6b10e0561170490542bfc9..95edc0d124f98c357dcb5fae25ff1da41c44c1dd 100644
 --- a/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 +++ b/src/__tests__/CodexACPAgent/review-turn-ids.test.ts
 @@ -22,6 +22,15 @@ const overloadedError: ErrorNotification["error"] = {

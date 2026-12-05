@@ -1,11 +1,14 @@
 //! The authenticated Machine connection: handshake, writer and runtime tunnel
 //! tasks, per-frame handling, provider authentication sync and presence.
 
-pub use super::*;
+pub mod serialized_admission;
+use super::*;
+use crate::config::schema::PROJECTS_PICKER_HIDDEN;
 use tokio::net::UnixStream;
 
 mod frames;
 mod liveness;
+mod picker_hidden;
 use frames::*;
 pub use liveness::MachineLivenessHandle;
 
@@ -21,7 +24,6 @@ pub struct MachineSnapshots {
     pub desired_plugins: Arc<crate::machine_convergence::PluginDesiredSource>,
     pub product_auth_enabled: bool,
     pub revision: Arc<AtomicU64>,
-    /// Whether a full Machine can still free a slot (`sessions.reclaim_*`).
     pub service_config: crate::config::Handle,
 }
 
@@ -151,33 +153,23 @@ fn annotate_components(
     }
 }
 
+type MachineSessionLoad = (u32, u32, HashMap<String, u64>);
+
 impl MachineSnapshots {
     pub async fn load(&self) -> anyhow::Result<Vec<crate::machine_protocol::MachineSummary>> {
+        self.load_with_picker_hidden(&self.service_config.get(&PROJECTS_PICKER_HIDDEN))
+            .await
+    }
+
+    async fn load_with_picker_hidden(
+        &self,
+        picker_hidden: &[String],
+    ) -> anyhow::Result<Vec<crate::machine_protocol::MachineSummary>> {
         let Some(store) = self.store.as_ref() else {
             return Ok(Vec::new());
         };
         let machines = store.list_machines().await?;
-        // (open sessions, sessions holding a worker slot, open sessions per
-        // Provider). Component occupancy keeps counting every open session;
-        // capacity counts only live Agent processes.
-        let mut session_loads: HashMap<String, (u32, u32, HashMap<String, u64>)> = HashMap::new();
-        for session in self
-            .hub
-            .session_list()
-            .into_iter()
-            .filter(|session| session.status != crate::agent_model::Status::Exited)
-        {
-            let live = holds_worker_slot(&self.runtime_router, &session);
-            let (open_sessions, live_sessions, providers) = session_loads
-                .entry(session.machine_id)
-                .or_insert_with(|| (0, 0, HashMap::new()));
-            *open_sessions = open_sessions.saturating_add(1);
-            if live {
-                *live_sessions = live_sessions.saturating_add(1);
-            }
-            let provider_sessions = providers.entry(session.provider).or_default();
-            *provider_sessions = provider_sessions.saturating_add(1);
-        }
+        let session_loads = self.session_loads();
         let checked_at_ms = now_ms();
         let desired = self.desired_components.current();
         let frozen = self.convergence_freeze.is_frozen();
@@ -186,46 +178,23 @@ impl MachineSnapshots {
             .into_iter()
             .filter(|machine| product_machine_is_visible(machine, self.product_auth_enabled))
             .map(|machine| {
-                let workspaces: Vec<crate::machine_protocol::MachineWorkspace> = machine
-                    .inventory
-                    .get("workspaces")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let workspace_revision = machine
-                    .inventory
+                let inventory = &machine.inventory;
+                let workspaces: Vec<_> =
+                    inventory_field(inventory, "workspaces").unwrap_or_default();
+                let workspace_revision = inventory
                     .get("workspace_revision")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
-                let mut components: Vec<crate::machine_protocol::ComponentInventory> = machine
-                    .inventory
-                    .get("components")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let plugins: Vec<crate::machine_protocol::PluginInventory> = machine
-                    .inventory
-                    .get("plugins")
-                    .or_else(|| machine.inventory.get("providers"))
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let capacity: crate::machine_protocol::MachineCapacity = machine
-                    .inventory
-                    .get("capacity")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
-                let provider_contracts = machine
-                    .inventory
-                    .get("provider_contracts")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok());
-                let plugin_contracts = machine
-                    .inventory
-                    .get("plugin_contracts")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok());
+                let mut components: Vec<_> =
+                    inventory_field(inventory, "components").unwrap_or_default();
+                let plugins: Vec<_> = if inventory.get("plugins").is_some() {
+                    inventory_field(inventory, "plugins")
+                } else {
+                    inventory_field(inventory, "providers")
+                }
+                .unwrap_or_default();
+                let capacity: crate::machine_protocol::MachineCapacity =
+                    inventory_field(inventory, "capacity").unwrap_or_default();
                 let (open_sessions, active_sessions, provider_sessions) = session_loads
                     .get(&machine.id)
                     .map_or((0, 0, None), |(open, live, providers)| {
@@ -298,17 +267,17 @@ impl MachineSnapshots {
                     architecture: machine.architecture,
                     status: machine.status,
                     fingerprint: machine.fingerprint,
+                    picker_hidden_workspaces: picker_hidden::matching_ids(
+                        &workspaces,
+                        picker_hidden,
+                    ),
                     workspaces,
                     workspace_revision,
-                    workspace_owner: machine
-                        .inventory
-                        .get("workspace_owner")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok()),
+                    workspace_owner: inventory_field(inventory, "workspace_owner"),
                     components,
                     plugins,
-                    provider_contracts,
-                    plugin_contracts,
+                    provider_contracts: inventory_field(inventory, "provider_contracts"),
+                    plugin_contracts: inventory_field(inventory, "plugin_contracts"),
                     capacity,
                     active_sessions,
                     resources: self.machine_control.host_resources(&machine_id),
@@ -332,6 +301,31 @@ impl MachineSnapshots {
                 summary
             })
             .collect())
+    }
+
+    fn session_loads(&self) -> HashMap<String, MachineSessionLoad> {
+        // (open sessions, sessions holding a worker slot, open sessions per
+        // Provider). Component occupancy keeps counting every open session;
+        // capacity counts only live Agent processes.
+        let mut session_loads: HashMap<String, MachineSessionLoad> = HashMap::new();
+        for session in self
+            .hub
+            .session_list()
+            .into_iter()
+            .filter(|session| session.status != crate::agent_model::Status::Exited)
+        {
+            let live = holds_worker_slot(&self.runtime_router, &session);
+            let (open_sessions, live_sessions, providers) = session_loads
+                .entry(session.machine_id)
+                .or_insert_with(|| (0, 0, HashMap::new()));
+            *open_sessions = open_sessions.saturating_add(1);
+            if live {
+                *live_sessions = live_sessions.saturating_add(1);
+            }
+            let provider_sessions = providers.entry(session.provider).or_default();
+            *provider_sessions = provider_sessions.saturating_add(1);
+        }
+        session_loads
     }
 
     fn machine_capabilities(
@@ -364,52 +358,81 @@ impl MachineSnapshots {
     }
 
     pub async fn publish(&self) {
+        let _ = self.try_publish().await;
+    }
+
+    /// Return the rule that actually reached the broadcast.
+    async fn try_publish(&self) -> Option<Vec<String>> {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        match self.load().await {
-            Ok(machines) => self.hub.broadcast_machines(revision, machines),
-            Err(error) => tracing::warn!(%error, revision, "publishing Machine snapshot"),
-        }
-    }
-}
-
-pub async fn run_machine_presence_sweeper(
-    store: Store,
-    machine_snapshots: MachineSnapshots,
-    mut shutdown: watch::Receiver<bool>,
-) {
-    loop {
-        match store.expire_machine_reconnects().await {
-            Ok(expired) if expired > 0 => {
-                tracing::warn!(expired, "Machine reconnect grace expired");
-                machine_snapshots.publish().await;
+        let picker_hidden = self.service_config.get(&PROJECTS_PICKER_HIDDEN);
+        match self.load_with_picker_hidden(&picker_hidden).await {
+            Ok(machines) => {
+                self.hub.broadcast_machines(revision, machines);
+                Some(picker_hidden)
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "expiring Machine reconnect grace"),
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL) => {}
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    break;
-                }
+            Err(error) => {
+                tracing::warn!(%error, revision, "publishing Machine snapshot");
+                None
             }
         }
     }
 }
 
-/// Runs the presence sweeper for as long as a durable store exists; without
-/// one there is no recorded reconnect grace to expire.
+fn inventory_field<T: serde::de::DeserializeOwned>(
+    inventory: &serde_json::Value,
+    key: &str,
+) -> Option<T> {
+    inventory
+        .get(key)
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+/// Keep browser Machine snapshots current with reconnect grace and Service
+/// picker policy for as long as the durable registry is available.
 pub fn spawn_machine_presence_sweeper(
     store: Option<&Store>,
     machine_snapshots: &MachineSnapshots,
     shutdown: &watch::Receiver<bool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let store = store?.clone();
-    Some(tokio::spawn(run_machine_presence_sweeper(
-        store,
-        machine_snapshots.clone(),
-        shutdown.clone(),
-    )))
+    let snapshots = machine_snapshots.clone();
+    let mut shutdown = shutdown.clone();
+    let mut config_changes = snapshots.service_config.subscribe_live_changes();
+    let mut picker_hidden = snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN);
+    Some(tokio::spawn(async move {
+        let mut sweep = tokio::time::interval(MACHINE_RECONNECT_SWEEP_INTERVAL);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let presence_changed = tokio::select! {
+                _ = sweep.tick() => match store.expire_machine_reconnects().await {
+                    Ok(expired) => {
+                        if expired > 0 {
+                            tracing::warn!(expired, "Machine reconnect grace expired");
+                        }
+                        expired > 0
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "expiring Machine reconnect grace");
+                        false
+                    }
+                },
+                Ok(()) = config_changes.changed() => false,
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            if (presence_changed
+                || snapshots.service_config.get(&PROJECTS_PICKER_HIDDEN) != picker_hidden)
+                && let Some(published) = snapshots.try_publish().await
+            {
+                picker_hidden = published;
+            }
+        }
+    }))
 }
 
 pub fn is_transient_machine_disconnect(error: &str) -> bool {
@@ -1259,6 +1282,8 @@ fn spawn_machine_reconnect_sync(
         connection.clone(),
     ));
     background_commands::reconcile::on_machine_connected(state, hello.machine_id.clone());
+    state.automations.on_machine_connected(&hello.machine_id);
+    super::colocated_preparation::recover(state, Some(hello.machine_id.clone()));
     let sync_state = Arc::clone(state);
     let machine_id = hello.machine_id.clone();
     tokio::spawn(async move {
@@ -1305,12 +1330,14 @@ async fn register_current_machine_connection(
         );
         return None;
     }
-    let connection = state.machine_control.install(
+    let admission = serialized_admission::latch_hello(handshake).await?;
+    let connection = state.machine_control.install_with_account_admission(
         hello.machine_id.clone(),
         handshake.challenge_id.clone(),
         colocated,
         handshake.protocol,
         machine_command_tx,
+        admission,
     );
     if hibernation_epoch {
         state
@@ -1384,6 +1411,11 @@ fn install_machine_runtime(
         hello.encryption_public_key.clone(),
     );
     runtime.attach_connection(connection.clone());
+    runtime.attach_account_admission(
+        state
+            .machine_control
+            .account_admission_capabilities(connection)?,
+    );
     runtime.attach_highwaters(router.highwaters_for(&machine_id, signing_public_key));
     runtime.set_hibernation_epoch_supported(hibernation_epoch);
     runtime.attach_telemetry(machine_id.clone(), runtime_telemetry);

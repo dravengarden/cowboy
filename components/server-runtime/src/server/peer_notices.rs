@@ -1,11 +1,13 @@
 //! Session completion notices (docs/agent-api.md, "Session completion
 //! notices"). A session that queues a prompt into another session with
-//! `notify:true` gets one Cowboy notice when that prompt's own turn ends, so
-//! it can end its turn instead of polling.
+//! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
+//! gets one Cowboy notice when that prompt's own turn ends, so it can end its
+//! turn instead of polling. While the turn runs, a watch also sends at most
+//! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
+//! Machine outages alert the owner; they never end the watch.
 //!
-//! The watch is Controller-process state: a restart loses pending watches, and
-//! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority, as
-//! `calls.inspect` is for managed calls.
+//! A restart recovers saved watches from the Store's small restart record.
+//! `GET /api/sessions/{id}/prompts/{prompt}` remains the authority on a prompt.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,19 +17,46 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::core::PromptProgress;
+use crate::store::agent_api_operations::peer_watches::PeerWatch;
+use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
+
+mod advisories;
+mod inline;
+mod pending;
+mod recovery;
+mod registry;
+
+pub use inline::{Wait, reply_handed_off};
+pub use recovery::recover;
+use recovery::{SavedReminder, Terminal};
+use tokio::time::Instant as DeadlineClock;
+
+pub(super) use advisories::machine_offline;
+pub(super) use registry::Registry;
+use registry::{Attention, Observation, WatchState};
 
 const POLL: Duration = Duration::from_secs(2);
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_WATCHES: usize = 256;
 const EXCERPT_CHARS: usize = 1200;
+/// A pending approval or in-session question older than this is reported.
+const ATTENTION_REMINDER_AFTER: Duration = Duration::from_secs(2 * 60);
+/// A busy turn with no activity for this long is reported once.
+const IDLE_REMINDER_AFTER: Duration = Duration::from_secs(30 * 60);
+const MAX_REMINDERS: usize = 3;
+/// How long a created session's first prompt may stay unobserved before the
+/// watch treats it as withdrawn (both creation paths queue it synchronously).
+const CREATED_PROMPT_GRACE: Duration = Duration::from_secs(60);
+/// A prompt still queued in a session that stayed crashed this long is
+/// reported as stopped (the prompt stays queued for manual recovery).
+const CRASHED_QUEUED_AFTER: Duration = Duration::from_secs(60);
 /// Longest server-side wait of one progress request, below the CLI's 60 s
 /// HTTP timeout so `cowboy api` can carry it.
 const MAX_LONG_POLL_MS: u64 = 50_000;
 
 static WATCHES: AtomicUsize = AtomicUsize::new(0);
-/// This Controller process. A replayed receipt from another process no
-/// longer has its watch.
+/// This Controller process. Older receipts consult the persisted watch.
 static GENERATION: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
 /// One admitted watch slot, released when its watch ends or is never started.
@@ -52,8 +81,18 @@ pub fn admit(
     sender: &str,
 ) -> Result<Option<Slot>, Value> {
     let target = input["session_id"].as_str().unwrap_or_default().to_owned();
-    if name != "queue.submit" {
+    if name != "queue.submit" && name != "sessions.create" {
         return Ok(None);
+    }
+    if let Some(wait) = input
+        .as_object_mut()
+        .and_then(|map| map.remove("wait_ms_before_async"))
+        && (wait.as_u64().is_none() || input["notify"] != true)
+    {
+        return Err(rejected(
+            "invalid_argument",
+            "wait_ms_before_async requires a non-negative integer and notify:true.",
+        ));
     }
     let Some(notify) = input.as_object_mut().and_then(|map| map.remove("notify")) else {
         return Ok(None);
@@ -63,6 +102,16 @@ pub fn admit(
     };
     if !notify {
         return Ok(None);
+    }
+    if name == "sessions.create" {
+        let prompt = input["body"]["initial_prompt"].as_str();
+        if prompt.is_none_or(|text| text.trim().is_empty()) {
+            return Err(rejected(
+                "notify_requires_initial_prompt",
+                "Give body.initial_prompt to be notified when its turn ends.",
+            ));
+        }
+        return reserve();
     }
     if target == sender {
         return Err(rejected(
@@ -78,12 +127,17 @@ pub fn admit(
     }
     let empty = input["text"].as_str().is_none_or(|t| t.trim().is_empty())
         && input["content"].as_array().is_none_or(Vec::is_empty);
-    if empty || hub.is_managed_child(&target) || hub.is_subagent_child(&target) {
+    if empty || hub.is_managed_child(&target) || hub.is_orchestrated_child(&target) {
         return Err(rejected(
             "notify_unavailable",
             "This prompt cannot run as its own turn of that session.",
         ));
     }
+    reserve()
+}
+
+/// Take one of the process's [`MAX_WATCHES`] watch slots.
+fn reserve() -> Result<Option<Slot>, Value> {
     if WATCHES.fetch_add(1, Ordering::AcqRel) >= MAX_WATCHES {
         WATCHES.fetch_sub(1, Ordering::AcqRel);
         return Err(rejected(
@@ -96,12 +150,13 @@ pub fn admit(
 
 /// After an accepted `queue.submit`, start watching `prompt` (its queue id)
 /// and name it in the receipt with the next step.
-pub fn after_command(
+pub async fn after_command(
     state: &Arc<AppState>,
     slot: Option<Slot>,
     (sender, name, input): (&str, &str, &Value),
     prompt: &str,
     mut receipt: Value,
+    wait: &mut Wait,
 ) -> Value {
     let Some(target) = input["session_id"].as_str() else {
         return receipt;
@@ -123,40 +178,117 @@ pub fn after_command(
             .hub
             .session_info(sender)
             .and_then(|info| info.meta.owner_user_id);
-        tokio::spawn(watch(
-            Arc::clone(state),
-            slot,
-            Watch {
-                sender: sender.to_owned(),
-                owner,
-                target: target.to_owned(),
-                prompt: prompt.to_owned(),
-            },
-        ));
+        let watch = Watch::new(
+            sender.to_owned(),
+            owner,
+            target.to_owned(),
+            prompt.to_owned(),
+            false,
+        );
+        return start_new_watch(state, slot, watch, wait, receipt).await;
     }
     receipt
 }
 
-/// A replayed Agent API operation's receipt, or pending when its outcome was
-/// never recorded. A `queue.submit` whose watch belonged to an earlier
-/// Controller process no longer promises a notice.
-pub fn replayed(receipt: Option<Value>, domain_operation: &str) -> Value {
-    let Some(mut receipt) = receipt else {
-        return json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation});
+/// After a `sessions.create` write, watch the created session's first prompt
+/// when `notify` was admitted. A creation that failed releases the slot; a
+/// created session without a first prompt cannot happen (admission requires
+/// one). The receipt names the watched prompt like a `queue.submit` receipt,
+/// so a replay reports its recovery state the same way.
+pub async fn after_create(
+    state: &Arc<AppState>,
+    slot: Option<Slot>,
+    sender: &str,
+    mut receipt: Value,
+    wait: &mut Wait,
+) -> Value {
+    let Some(slot) = slot else {
+        return receipt;
     };
-    if receipt["notify"] == true && receipt["watch"].as_str() != Some(GENERATION.as_str()) {
-        receipt["notify"] = json!("lost");
-        receipt["next"] = json!(
-            match (receipt["target"].as_str(), receipt["prompt"].as_str()) {
-                (Some(target), Some(prompt)) => format!(
-                    "Cowboy restarted, so no notice will come. Check with: {}",
-                    wait_command(target, prompt)
-                ),
-                _ => "Cowboy restarted, so no notice will come. Read the session.".to_owned(),
-            }
-        );
+    let created = receipt["http_status"]
+        .as_u64()
+        .is_some_and(|status| (200..300).contains(&status));
+    let Some(target) = receipt["result"]["session_id"]
+        .as_str()
+        .filter(|_| created)
+        .map(str::to_owned)
+    else {
+        return receipt;
+    };
+    // The creation handler names the exact id it gave the first prompt; the
+    // probe only covers a handler that predates `initial_prompt_id`.
+    let prompt = receipt["result"]["initial_prompt_id"]
+        .as_str()
+        .map_or_else(|| initial_prompt_cmid(&state.hub, &target), str::to_owned);
+    receipt["prompt"] = json!(prompt);
+    receipt["target"] = json!(target);
+    receipt["notify"] = json!(true);
+    receipt["watch"] = json!(*GENERATION);
+    receipt["next"] = json!(next_step(true, false, ""));
+    let owner = state
+        .hub
+        .session_info(sender)
+        .and_then(|info| info.meta.owner_user_id);
+    let watch = Watch::new(sender.to_owned(), owner, target, prompt, true);
+    start_new_watch(state, slot, watch, wait, receipt).await
+}
+
+/// The id the creation path gave the session's first prompt: the execution
+/// path queues `execution-initial:<id>`, the same-Machine and local paths
+/// `initial:<id>`.
+fn initial_prompt_cmid(hub: &crate::core::Hub, session: &str) -> String {
+    let execution = format!("execution-initial:{session}");
+    if hub.prompt_progress(session, &execution) == PromptProgress::Unknown {
+        format!("initial:{session}")
+    } else {
+        execution
     }
-    receipt
+}
+
+/// A replayed operation, or pending when its outcome was never recorded.
+pub async fn replayed(
+    store: Option<&Store>,
+    sender: &str,
+    receipt: Option<Value>,
+    domain_operation: &str,
+) -> Result<Value, &'static str> {
+    let Some(mut receipt) = receipt else {
+        return Ok(
+            json!({"status":"pending","outcome":"unknown","domain_operation":domain_operation}),
+        );
+    };
+    let generation = receipt["watch"].as_str();
+    if receipt["notify"] != true || generation == Some(GENERATION.as_str()) {
+        return Ok(receipt);
+    }
+    let target = receipt["target"].as_str();
+    let prompt = receipt["prompt"].as_str();
+    let recovering = if let (Some(store), Some(target), Some(prompt), Some(generation)) =
+        (store, target, prompt, generation)
+    {
+        store
+            .peer_watch_exists(sender, target, prompt, generation)
+            .await
+            .map_err(|_| "unavailable")?
+    } else {
+        false
+    };
+    let tracking = if recovering {
+        "restart tracking remains"
+    } else {
+        "no restart tracking remains"
+    };
+    let next = if let (Some(target), Some(prompt)) = (target, prompt) {
+        format!(
+            "Cowboy restarted; {tracking}. Check with: {}",
+            wait_command(target, prompt)
+        )
+    } else {
+        format!("Cowboy restarted; {tracking}. Read the session.")
+    };
+    receipt["notify"] = json!(if recovering { "recovering" } else { "lost" });
+    receipt["next"] = json!(next);
+    Ok(receipt)
 }
 
 /// A blocking wait that works with any installed `cowboy` CLI: each request
@@ -182,10 +314,36 @@ fn next_step(notify: bool, own: bool, wait: &str) -> String {
 }
 
 struct Watch {
-    sender: String,
-    owner: Option<String>,
-    target: String,
-    prompt: String,
+    record: PeerWatch,
+    /// A never-observed first prompt is still expected during this grace.
+    grace: Option<Instant>,
+}
+
+impl Watch {
+    fn new(
+        sender: String,
+        owner: Option<String>,
+        target: String,
+        prompt: String,
+        create: bool,
+    ) -> Self {
+        Self {
+            record: PeerWatch {
+                sender,
+                owner,
+                target,
+                prompt,
+                kind: if create { "create" } else { "submit" }.into(),
+                started_at_ms: chrono::Utc::now().timestamp_millis(),
+                generation: GENERATION.clone(),
+                sender_created_at_ms: None,
+                target_created_at_ms: None,
+                terminal: None,
+                reminders: "[]".into(),
+            },
+            grace: create.then(|| Instant::now() + CREATED_PROMPT_GRACE),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,20 +359,608 @@ enum Outcome {
     Gone,
 }
 
-async fn watch(state: Arc<AppState>, _slot: Slot, watch: Watch) {
-    let started = Instant::now();
-    let mut ran = false;
-    while started.elapsed() < MAX_WATCH {
-        tokio::time::sleep(POLL).await;
-        if state.hub.status(&watch.sender).is_none() {
-            return;
-        }
-        let progress = state.hub.prompt_progress(&watch.target, &watch.prompt);
-        match settle(progress, ran, state.hub.status(&watch.target)) {
-            Ok(outcome) => return notify(&state, &watch, &outcome),
-            Err(now_ran) => ran = now_ran,
+#[derive(Debug, PartialEq, Eq)]
+struct TurnSummary {
+    final_text: String,
+    tool_calls: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ResolvedProgress {
+    progress: PromptProgress,
+    summary: Option<TurnSummary>,
+}
+
+impl From<PromptProgress> for ResolvedProgress {
+    fn from(progress: PromptProgress) -> Self {
+        Self {
+            progress,
+            summary: None,
         }
     }
+}
+
+/// A cold read must cross the write-behind fence, including events already
+/// taken from the queue but not yet committed by the writer. The Hub has no
+/// per-session commit watermark, so conservatively fence any durable fallback.
+async fn flush_prompt_evidence(hub: &Hub) -> anyhow::Result<()> {
+    if !hub.has_store_writer() {
+        return Ok(());
+    }
+    let barrier = hub
+        .store_barrier()
+        .ok_or_else(|| anyhow::anyhow!("prompt evidence barrier unavailable"))?;
+    match tokio::time::timeout(Duration::from_secs(5), barrier).await {
+        Ok(Ok(Ok(true))) => Ok(()),
+        _ => anyhow::bail!("prompt evidence barrier was not acknowledged"),
+    }
+}
+
+/// Shared by live watches, recovered watches and the prompt-progress route.
+/// A failed durable read is not evidence of a withdrawn or ended turn.
+async fn resolve_prompt_progress(
+    state: &AppState,
+    target: &str,
+    prompt: &str,
+) -> anyhow::Result<ResolvedProgress> {
+    resolve_prompt_progress_from(&state.hub, state.store.as_ref(), target, prompt).await
+}
+
+fn hot_progress(hub: &Hub, target: &str, prompt: &str) -> Option<ResolvedProgress> {
+    match hub.prompt_progress(target, prompt) {
+        PromptProgress::Unknown => None,
+        PromptProgress::Finished { echo_seq, .. } => {
+            // The echo may leave the hot tail between the two Hub reads.
+            let turn = hub.hot_turn_summary(target, echo_seq)?;
+            Some(ResolvedProgress {
+                progress: PromptProgress::Finished {
+                    stop_reason: turn.stop_reason,
+                    echo_seq,
+                },
+                summary: Some(TurnSummary {
+                    final_text: turn.final_text,
+                    tool_calls: turn.tool_calls,
+                }),
+            })
+        }
+        progress => Some(progress.into()),
+    }
+}
+
+async fn resolve_prompt_progress_from(
+    hub: &Hub,
+    store: Option<&Store>,
+    target: &str,
+    prompt: &str,
+) -> anyhow::Result<ResolvedProgress> {
+    // A live turn can finish after the durable snapshot was taken. Retry
+    // that observation, not an unavailable Store or failed write barrier.
+    for _ in 0..3 {
+        match read_prompt_progress(hub, store, target, prompt).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(ProgressReadError::SequenceChanged) => {}
+            Err(ProgressReadError::Unavailable(error)) => return Err(error),
+        }
+    }
+    anyhow::bail!("prompt evidence changed during durable read after three attempts")
+}
+
+enum ProgressReadError {
+    SequenceChanged,
+    Unavailable(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ProgressReadError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
+async fn read_prompt_progress(
+    hub: &Hub,
+    store: Option<&Store>,
+    target: &str,
+    prompt: &str,
+) -> Result<ResolvedProgress, ProgressReadError> {
+    if let Some(hot) = hot_progress(hub, target, prompt) {
+        return Ok(hot);
+    }
+    let Some(store) = store else {
+        return Ok(PromptProgress::Unknown.into());
+    };
+    let through = hub.last_event_seq(target);
+    flush_prompt_evidence(hub).await?;
+    let evidence = store.prompt_turn_evidence(target, prompt).await?;
+    let open = if let Some(evidence) = evidence {
+        match evidence.boundary {
+            DurablePromptBoundary::Finished {
+                stop_reason,
+                final_text,
+                tool_calls,
+                ..
+            } => {
+                return Ok(ResolvedProgress {
+                    progress: PromptProgress::Finished {
+                        stop_reason,
+                        echo_seq: evidence.echo_seq,
+                    },
+                    summary: Some(TurnSummary {
+                        final_text,
+                        tool_calls,
+                    }),
+                });
+            }
+            DurablePromptBoundary::Interrupted => {
+                return Ok(PromptProgress::Stopped(Status::Interrupted).into());
+            }
+            DurablePromptBoundary::Open => true,
+        }
+    } else {
+        false
+    };
+    let Some(status) = hub.status(target) else {
+        return Ok(PromptProgress::Gone.into());
+    };
+    let busy = hub.session_has_in_flight_prompt(target)
+        || matches!(status, Status::Busy | Status::Starting);
+    if open {
+        if busy {
+            return Ok(PromptProgress::Running.into());
+        }
+        // A TurnEnd could have arrived after the read snapshot was taken.
+        // Retry rather than reporting an interruption for that completed turn.
+        if hub.last_event_seq(target) != through {
+            return Err(ProgressReadError::SequenceChanged);
+        }
+        return Ok(PromptProgress::Stopped(status).into());
+    }
+    if busy && store.has_unretired_prompt_dispatch(target, prompt).await? {
+        return Ok(PromptProgress::Running.into());
+    }
+    // Likewise, do not mistake a newly persisted echo for a withdrawal.
+    if hub.last_event_seq(target) != through {
+        return Err(ProgressReadError::SequenceChanged);
+    }
+    Ok(hot_progress(hub, target, prompt).unwrap_or_else(|| PromptProgress::Unknown.into()))
+}
+
+async fn start_new_watch(
+    state: &Arc<AppState>,
+    slot: Slot,
+    watch: Watch,
+    wait: &mut Wait,
+    mut receipt: Value,
+) -> Value {
+    let deadline = DeadlineClock::now() + MAX_WATCH;
+    let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
+    if let Some(store) = &state.store {
+        recovery::persist(store, &watch.record).await;
+    }
+    let inline = wait.start(&mut receipt);
+    spawn_watch(state, registration, watch, deadline, false, inline);
+    receipt
+}
+
+fn spawn_watch(
+    state: &Arc<AppState>,
+    registration: registry::Registration,
+    watch: Watch,
+    deadline: DeadlineClock,
+    ran: bool,
+    mut inline: Option<inline::Window>,
+) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let terminal =
+            watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
+        registration.hide();
+        recovery::finish_live(&state, &watch.record, &terminal).await;
+    });
+}
+
+async fn watch_prompt(
+    state: &AppState,
+    registration: &registry::Registration,
+    watch: &Watch,
+    deadline: DeadlineClock,
+    mut ran: bool,
+    inline: &mut Option<inline::Window>,
+) -> Terminal {
+    // Whether the prompt was ever observed (queued, running or echoed). Only
+    // a never-observed first prompt of a created session gets the grace.
+    let mut seen = false;
+    let mut crashed_since: Option<Instant> = None;
+    let mut saved: Vec<SavedReminder> =
+        serde_json::from_str(&watch.record.reminders).unwrap_or_default();
+    let mut reminders = Reminders::from_saved(&saved);
+    let mut offline = advisories::Offline::default();
+    while inline::poll(deadline, inline).await {
+        if state.hub.status(&watch.record.sender).is_none() {
+            return Terminal::Discard;
+        }
+        let now = Instant::now();
+        let resolved = match resolve_prompt_progress(
+            state,
+            &watch.record.target,
+            &watch.record.prompt,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(target = %watch.record.target, prompt = %watch.record.prompt, %error,
+                    "peer watch prompt evidence unavailable; polling will retry");
+                continue;
+            }
+        };
+        let progress = resolved.progress;
+        seen |= matches!(
+            progress,
+            PromptProgress::Queued | PromptProgress::Running | PromptProgress::Finished { .. }
+        );
+        if progress == PromptProgress::Unknown
+            && !seen
+            && watch.grace.is_some_and(|until| now < until)
+        {
+            continue;
+        }
+        let machine_offline = offline.observe(state, &watch.record, now).await;
+        let status = state.hub.status(&watch.record.target);
+        // A session that crashed (for example a failed workspace preparation)
+        // keeps its prompt queued for manual recovery: report it once the
+        // crash has lasted, instead of holding the watch for a day.
+        crashed_since = (progress == PromptProgress::Queued && status == Some(Status::Crashed))
+            .then(|| crashed_since.unwrap_or(now));
+        let outcome = match crashed_since {
+            Some(since) if now.duration_since(since) >= CRASHED_QUEUED_AFTER => {
+                Ok(Outcome::Stopped(Status::Crashed))
+            }
+            _ => settle(progress.clone(), ran, status),
+        };
+        match outcome {
+            Ok(outcome) => {
+                reminders.withdraw_all(&state.hub, &watch.record.sender);
+                return finish_watch(
+                    state,
+                    registration,
+                    watch,
+                    &outcome,
+                    resolved.summary.as_ref(),
+                    inline,
+                )
+                .await;
+            }
+            Err(now_ran) => ran = now_ran,
+        }
+        let mut observed = observe_executor(state, &watch.record.target);
+        if machine_offline || progress != PromptProgress::Running {
+            observed.idle = None;
+        }
+        cache_metrics_api::heartbeat::peer_progress(state, &watch.record, &progress);
+        reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
+        let last_reminder = match reminders.next(&observed, now) {
+            Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
+                let mut notified = false;
+                if watch.record.owner.is_some() {
+                    for id in ids {
+                        if advisories::request(state, &watch.record, &id).await {
+                            notified = true;
+                        } else {
+                            reminders.reminded.remove(&id);
+                        }
+                    }
+                }
+                notified.then_some(kind)
+            }
+            Some((kind @ Reminder::Idle, ids)) => {
+                if let Some(window) = inline.as_mut() {
+                    if let Some(title) = deliverable_title(&state.hub, &watch.record) {
+                        window.remind(reminder_text(
+                            &watch.record.target,
+                            &title,
+                            &watch.record.prompt,
+                            kind,
+                        ));
+                    }
+                    continue;
+                }
+                match send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await {
+                    Ok(reminder) => reminder,
+                    Err(()) => return Terminal::Discard,
+                }
+            }
+            None => None,
+        };
+        let attention = if machine_offline {
+            Some(Attention::Offline)
+        } else if !observed.approvals.is_empty() {
+            Some(Attention::Approval)
+        } else if !observed.questions.is_empty() {
+            Some(Attention::Question)
+        } else {
+            None
+        };
+        registration.observe(
+            Observation {
+                state: if ran {
+                    WatchState::Running
+                } else {
+                    WatchState::Queued
+                },
+                attention,
+            },
+            last_reminder,
+        );
+    }
+    reminders.withdraw_all(&state.hub, &watch.record.sender);
+    Terminal::Discard
+}
+
+async fn finish_watch(
+    state: &AppState,
+    registration: &registry::Registration,
+    watch: &Watch,
+    outcome: &Outcome,
+    summary: Option<&TurnSummary>,
+    inline: &mut Option<inline::Window>,
+) -> Terminal {
+    let (terminal, result) = completion(state, watch, outcome, summary).await;
+    registration.hide();
+    match (inline.take(), result) {
+        (Some(window), Some(result)) => {
+            window
+                .finish(
+                    inline::Delivery {
+                        hub: &state.hub,
+                        store: state.store.as_ref(),
+                        registry: &state.peer_watches,
+                        shutdown: &state.shutdown,
+                    },
+                    watch,
+                    terminal,
+                    result,
+                )
+                .await
+        }
+        _ => terminal,
+    }
+}
+
+fn observe_executor(state: &AppState, target: &str) -> Observed {
+    state
+        .hub
+        .session_info(target)
+        .map(|info| {
+            let (approvals, questions) =
+                state.hub.pending_attention_ids(target).unwrap_or_default();
+            let idle = state
+                .hub
+                .session_last_activity(target)
+                .map_or(Duration::ZERO, |at| at.elapsed());
+            Observed::of(&info.meta, approvals, questions, idle)
+        })
+        .unwrap_or_default()
+}
+
+async fn send_advisory(
+    state: &AppState,
+    watch: &Watch,
+    reminders: &mut Reminders,
+    saved: &mut Vec<SavedReminder>,
+    kind: Reminder,
+    ids: Vec<String>,
+) -> Result<Option<Reminder>, ()> {
+    let Some(title) = deliverable_title(&state.hub, &watch.record) else {
+        return Ok(None);
+    };
+    let key = format!(
+        "{}:{}:r{}",
+        watch.record.target, watch.record.prompt, reminders.sent
+    );
+    let text = reminder_text(&watch.record.target, &title, &watch.record.prompt, kind);
+    let entry = SavedReminder::new(&key, kind, ids);
+    let cmid = entry.cmid.clone();
+    let ids = entry.ids.clone();
+    saved.push(entry);
+    if !recovery::save_reminders(state, &watch.record, saved).await {
+        return Ok(None);
+    }
+    if let Some(store) = &state.store {
+        match recovery::same_recovered_sessions(store, &state.hub, &watch.record).await {
+            Ok(true) => {}
+            Ok(false) => return Err(()),
+            Err(error) => {
+                tracing::warn!(sender = %watch.record.sender, %error, "peer reminder identity check unavailable");
+                return Ok(None);
+            }
+        }
+    }
+    // Ownership may have changed while the durable write was pending.
+    if deliverable_title(&state.hub, &watch.record).is_none() {
+        return Ok(None);
+    }
+    cache_metrics_api::heartbeat::reminder(state, &watch.record, &cmid);
+    let admitted = state
+        .hub
+        .submit_peer_notice(&watch.record.sender, &key, text);
+    reminders.track(kind, ids, Some(cmid));
+    Ok(admitted.then_some(kind))
+}
+
+async fn poll_before(deadline: DeadlineClock) -> bool {
+    let wake = (DeadlineClock::now() + POLL).min(deadline);
+    tokio::time::sleep_until(wake).await;
+    DeadlineClock::now() < deadline
+}
+
+/// What one observation of a running watched turn shows. Not running is the
+/// default: nothing pending and no idle clock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Observed {
+    /// Pending tool approvals (and requests whose kind is unknown) by id.
+    approvals: Vec<String>,
+    /// Pending in-session questions for the human by id.
+    questions: Vec<String>,
+    /// Time since the turn's last activity; `None` while held (paused,
+    /// waiting on a resource or on the human) or not busy.
+    idle: Option<Duration>,
+}
+
+impl Observed {
+    fn of(
+        meta: &crate::core::SessionMeta,
+        approvals: Vec<String>,
+        questions: Vec<String>,
+        idle: Duration,
+    ) -> Self {
+        let held = meta.paused
+            || meta.resource_wait.is_some()
+            || !approvals.is_empty()
+            || !questions.is_empty();
+        Self {
+            approvals,
+            questions,
+            idle: (meta.status == Status::Busy && !held).then_some(idle),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reminder {
+    Approval,
+    Question,
+    Idle,
+}
+
+/// Bounded reminder state of one watch. Each pending request is reminded
+/// once, timed from when the watch first saw that request id; the idle
+/// reminder counts only unheld time and is sent once per watch; never more
+/// than [`MAX_REMINDERS`]. A reminder still queued in the sender when its
+/// condition clears (or the watch ends) is withdrawn, so a stale reminder
+/// never starts a sender turn.
+#[derive(Debug, Default)]
+struct Reminders {
+    sent: usize,
+    first_seen: std::collections::HashMap<String, Instant>,
+    reminded: std::collections::HashSet<String>,
+    unheld_since: Option<Instant>,
+    idle_sent: bool,
+    /// Reminders that may still sit in the sender's queue.
+    outstanding: Vec<(Reminder, Vec<String>, String)>,
+}
+
+impl Reminders {
+    fn from_saved(saved: &[SavedReminder]) -> Self {
+        Self {
+            sent: saved
+                .iter()
+                .filter_map(SavedReminder::index)
+                .max()
+                .unwrap_or(0),
+            reminded: saved
+                .iter()
+                .flat_map(|entry| entry.ids.iter().cloned())
+                .collect(),
+            idle_sent: saved.iter().any(|entry| entry.kind == Reminder::Idle),
+            ..Self::default()
+        }
+    }
+
+    fn next(&mut self, seen: &Observed, now: Instant) -> Option<(Reminder, Vec<String>)> {
+        let pending: std::collections::HashSet<&String> =
+            seen.approvals.iter().chain(&seen.questions).collect();
+        self.first_seen.retain(|id, _| pending.contains(id));
+        for id in &pending {
+            self.first_seen.entry((*id).clone()).or_insert(now);
+        }
+        self.unheld_since = seen.idle.map(|_| self.unheld_since.unwrap_or(now));
+        let due = |ids: &[String], this: &Self| -> Vec<String> {
+            ids.iter()
+                .filter(|id| !this.reminded.contains(*id))
+                .filter(|id| {
+                    this.first_seen
+                        .get(*id)
+                        .is_some_and(|at| now.duration_since(*at) >= ATTENTION_REMINDER_AFTER)
+                })
+                .cloned()
+                .collect()
+        };
+        let (reminder, ids) = {
+            let approvals = due(&seen.approvals, self);
+            let questions = due(&seen.questions, self);
+            if !approvals.is_empty() {
+                (Reminder::Approval, approvals)
+            } else if !questions.is_empty() {
+                (Reminder::Question, questions)
+            } else {
+                // Idle counts only the current unheld stretch.
+                let unheld = self.unheld_since.map(|at| now.duration_since(at));
+                let idle = seen.idle.zip(unheld).map(|(idle, unheld)| idle.min(unheld));
+                if self.sent >= MAX_REMINDERS
+                    || self.idle_sent
+                    || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER)
+                {
+                    return None;
+                }
+                self.idle_sent = true;
+                (Reminder::Idle, Vec::new())
+            }
+        };
+        self.reminded.extend(ids.iter().cloned());
+        self.sent += usize::from(reminder == Reminder::Idle);
+        Some((reminder, ids))
+    }
+
+    fn track(&mut self, reminder: Reminder, ids: Vec<String>, cmid: Option<String>) {
+        if let Some(cmid) = cmid {
+            self.outstanding.push((reminder, ids, cmid));
+        }
+    }
+
+    /// Withdraw queued reminders whose condition no longer holds: every
+    /// request they named was answered, or the idle turn showed activity.
+    fn withdraw_resolved(&mut self, hub: &crate::core::Hub, sender: &str, seen: &Observed) {
+        self.outstanding.retain(|(reminder, ids, cmid)| {
+            let holds = match reminder {
+                Reminder::Approval => ids.iter().any(|id| seen.approvals.contains(id)),
+                Reminder::Question => ids.iter().any(|id| seen.questions.contains(id)),
+                Reminder::Idle => seen.idle.is_some_and(|idle| idle >= IDLE_REMINDER_AFTER),
+            };
+            if !holds {
+                hub.remove_queued_by_cmid(sender, cmid);
+            }
+            holds
+        });
+    }
+
+    fn withdraw_all(&mut self, hub: &crate::core::Hub, sender: &str) {
+        for (_, _, cmid) in self.outstanding.drain(..) {
+            hub.remove_queued_by_cmid(sender, &cmid);
+        }
+    }
+}
+
+fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {
+    let what = match reminder {
+        Reminder::Approval => {
+            "has been waiting over 2 minutes for a tool approval. Only the human can \
+             approve it, in that session; tell them if they should"
+        }
+        Reminder::Question => {
+            "has been waiting over 2 minutes for an answer to a question it asked the \
+             human in that session. Only the human can answer it there"
+        }
+        Reminder::Idle => {
+            "has shown no activity for 30 minutes while busy. It may be stuck; Cowboy \
+             does not stop it"
+        }
+    };
+    format!(
+        "[Cowboy] Reminder: session {target}{title}, running your message {prompt}, {what}. \
+         This is not the end of its turn: your completion notice still follows. Inspect it \
+         with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
 }
 
 /// The watch's decision for one observation: an outcome, or keep waiting
@@ -246,41 +992,81 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
     }
 }
 
-/// Deliver once, rechecking that the sender still exists under the owner
-/// that asked and that the target still belongs to that owner.
-fn notify(state: &AppState, watch: &Watch, outcome: &Outcome) {
-    let Some(sender) = state.hub.session_info(&watch.sender) else {
-        return;
+/// Capture the outcome before retrying notice delivery.
+async fn completion(
+    state: &AppState,
+    watch: &Watch,
+    outcome: &Outcome,
+    summary: Option<&TurnSummary>,
+) -> (Terminal, Option<Value>) {
+    let Some(title) = deliverable_title(&state.hub, &watch.record) else {
+        return (Terminal::Discard, None);
     };
-    if sender.meta.closing || sender.meta.owner_user_id != watch.owner {
-        return;
-    }
-    let target = state.hub.session_info(&watch.target);
-    if target
-        .as_ref()
-        .is_some_and(|info| info.meta.owner_user_id != watch.owner)
-    {
-        return;
-    }
-    let title = target
-        .map(|info| format!(" ({})", info.meta.title.replace(['\n', '\r'], " ")))
-        .unwrap_or_default();
-    let reply = match outcome {
-        Outcome::Finished { echo_seq, .. } => state
-            .hub
-            .managed_turn(&watch.target, *echo_seq)
-            .map(|turn| tail(&turn.final_text)),
-        _ => None,
-    };
-    let text = notice_text(
-        &watch.target,
+    let reply = summary.map(|turn| tail(&turn.final_text));
+    let mut text = notice_text(
+        &watch.record.target,
         &title,
-        &watch.prompt,
+        &watch.record.prompt,
         outcome,
         reply.as_deref(),
     );
-    let key = format!("{}:{}", watch.target, watch.prompt);
-    state.hub.submit_peer_notice(&watch.sender, &key, text);
+    let pending_work = if matches!(outcome, Outcome::Finished { .. }) {
+        pending::line(state, &watch.record.target).await
+    } else {
+        None
+    };
+    if let Some(line) = &pending_work {
+        text.push('\n');
+        text.push_str(line);
+    }
+    let key = format!("{}:{}", watch.record.target, watch.record.prompt);
+    let (code, reason) = match outcome {
+        Outcome::Finished { stop_reason, .. } => ("finished", Some(stop_reason.as_str())),
+        Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
+        Outcome::Ended => ("ended", None),
+        Outcome::Withdrawn => ("withdrawn", None),
+        Outcome::Gone => ("gone", None),
+    };
+    let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&watch.record.target));
+    let mut result = json!({
+        "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
+    });
+    if matches!(outcome, Outcome::Finished { .. })
+        && state.hub.is_delegated_executor(&watch.record.target)
+        && let Some(turn) = summary
+    {
+        text.push_str(&format!("\nTurn facts: {} tool calls.", turn.tool_calls));
+        result["turn_facts"] = json!({"tool_calls": turn.tool_calls});
+    }
+    (Terminal::Notice { key, text }, Some(result))
+}
+
+/// The target's title for a notice, or `None` when the notice must not be
+/// delivered: the sender is gone, closing or no longer owned by the owner that
+/// asked, or the target now belongs to another owner.
+fn deliverable_title(hub: &Hub, record: &PeerWatch) -> Option<String> {
+    let sender = hub.session_info(&record.sender)?;
+    if sender.meta.closing || sender.meta.owner_user_id != record.owner {
+        return None;
+    }
+    let target = hub.session_info(&record.target);
+    if target
+        .as_ref()
+        .is_some_and(|info| info.meta.owner_user_id != record.owner)
+    {
+        return None;
+    }
+    Some(
+        target
+            .map(|info| format!(" ({})", info.meta.title.replace(['\n', '\r'], " ")))
+            .unwrap_or_default(),
+    )
+}
+
+fn read_hint(target: &str) -> String {
+    format!(
+        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
 }
 
 fn notice_text(
@@ -290,9 +1076,7 @@ fn notice_text(
     outcome: &Outcome,
     reply: Option<&str>,
 ) -> String {
-    let read = format!(
-        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
-    );
+    let read = read_hint(target);
     match outcome {
         Outcome::Finished { stop_reason, .. } => {
             let excerpt = reply
@@ -346,7 +1130,9 @@ fn tail(text: &str) -> String {
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+    Router::new()
+        .route("/api/sessions/{id}/prompts/{prompt}", get(progress))
+        .route("/api/sessions/{id}/watches", get(registry::read))
 }
 
 #[derive(serde::Deserialize)]
@@ -365,11 +1151,24 @@ async fn progress(
     Query(query): Query<ProgressQuery>,
 ) -> Response {
     let deadline = Instant::now() + Duration::from_millis(query.wait_ms.min(MAX_LONG_POLL_MS));
-    let mut progress = state.hub.prompt_progress(&session_id, &prompt);
-    while progress.pending() && Instant::now() + POLL / 2 < deadline {
+    let resolved = loop {
+        let resolved = match resolve_prompt_progress(&state, &session_id, &prompt).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "prompt progress evidence unavailable");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "prompt evidence unavailable",
+                )
+                    .into_response();
+            }
+        };
+        if !resolved.progress.pending() || Instant::now() + POLL / 2 >= deadline {
+            break resolved;
+        }
         tokio::time::sleep(POLL / 2).await;
-        progress = state.hub.prompt_progress(&session_id, &prompt);
-    }
+    };
+    let progress = resolved.progress;
     if progress == PromptProgress::Gone {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
@@ -377,12 +1176,9 @@ async fn progress(
     let mut body = json!({"session_id": session_id, "prompt": prompt,
         "state": progress.code(), "status": status});
     match progress {
-        PromptProgress::Finished {
-            stop_reason,
-            echo_seq,
-        } => {
+        PromptProgress::Finished { stop_reason, .. } => {
             body["stop_reason"] = json!(stop_reason);
-            if let Some(turn) = state.hub.managed_turn(&session_id, echo_seq) {
+            if let Some(turn) = resolved.summary {
                 body["reply_tail"] = json!(tail(&turn.final_text));
             }
         }
@@ -393,10 +1189,536 @@ async fn progress(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::core::{Envelope, Event, RestoredSession};
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    use crate::store::LoadedSession;
 
-    fn hub() -> crate::core::Hub {
+    struct UnusedAgentApi;
+
+    impl crate::server::agent_api_bridge::AgentApiBridge for UnusedAgentApi {
+        fn status(
+            &self,
+            _: &Arc<AppState>,
+            _: &crate::core::SessionMeta,
+            _: &crate::managed_calls::protocol::Grant,
+        ) -> Value {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn invoke<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: &'a str,
+            _: Value,
+            _: Option<&'a str>,
+            _: crate::server::agent_api_bridge::Invocation,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn read<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::machine_control::ConnectionToken,
+            _: &'a crate::managed_calls::protocol::Grant,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: crate::server::agent_api_bridge::AgentApiProgram,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn recover_decisions<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+    }
+
+    pub(in crate::server) async fn fixture() -> Fixture {
+        Fixture::new(Arc::new(UnusedAgentApi)).await
+    }
+
+    pub(in crate::server) fn restore_loaded(hub: &Hub, loaded: LoadedSession) {
+        hub.restore_reconciling_runtime(vec![RestoredSession {
+            meta: loaded.meta,
+            log: loaded.events,
+            event_count: loaded.event_count,
+            reached_start: loaded.reached_start,
+            next_seq: loaded.next_seq,
+            queue: loaded.queue,
+            drafts: loaded.drafts,
+            config_options: loaded.config_options,
+            config_preferences: loaded.config_preferences,
+            mobile_review_state: loaded.mobile_review_state,
+            folder_id: loaded.folder_id,
+            last_event_at_ms: loaded.last_event_at_ms,
+        }]);
+    }
+
+    pub(in crate::server) fn worker(id: &str, status: &str) -> crate::runtime_wire::WorkerSnapshot {
+        serde_json::from_value(json!({
+            "session_id": id, "worker_epoch": "test-epoch", "generation": "test-generation",
+            "state": status, "agent_session_id": "native-session"
+        }))
+        .unwrap()
+    }
+
+    pub(in crate::server) fn open_watch(state: &Arc<AppState>, target: &str) -> impl Drop {
+        let watch = Watch::new(
+            "planner".into(),
+            Some(OWNER_ID.into()),
+            target.into(),
+            "brief".into(),
+            false,
+        );
+        registry::Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch)
+    }
+
+    pub(super) const LONG_TOOL_COUNT: usize =
+        cowboy::model::HOT_TAIL + cowboy::model::HOT_TAIL_TRIM_BATCH + 64;
+
+    async fn persisted_dispatch(
+        store: &Store,
+        target: &str,
+    ) -> crate::prompt_origin::PromptDispatchRecord {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+        let origin = DeliveryOrigin::peer("planner");
+        store
+            .record_prompt_dispatch(&PromptDispatchRecord {
+                session_id: target.into(),
+                cmid: "brief".into(),
+                origin: origin.clone(),
+                trigger: origin,
+                dispatched_at_ms: 100,
+                undelivered_retired: false,
+                dispatch_seq: 0,
+            })
+            .await
+            .unwrap();
+        store
+            .prompt_dispatch(target, "brief")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub(super) fn long_turn(target: &str, finished: bool) -> Vec<Envelope> {
+        let update = |seq, cmid: Option<&str>, update| Envelope {
+            session_id: target.to_owned(),
+            seq,
+            cmid: cmid.map(str::to_owned),
+            event: Event::Update { update },
+        };
+        let mut rows = vec![update(
+            0,
+            Some("brief"),
+            json!({"sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"brief"}}),
+        )];
+        rows.extend((1..=LONG_TOOL_COUNT as u64).map(|seq| update(
+            seq,
+            None,
+            json!({"sessionUpdate":"tool_call", "toolCallId":format!("tool-{seq}"), "status":"completed"}),
+        )));
+        if finished {
+            rows.push(update(LONG_TOOL_COUNT as u64 + 1, None,
+                json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"durable final reply"}})));
+            rows.push(Envelope {
+                session_id: target.into(),
+                seq: LONG_TOOL_COUNT as u64 + 2,
+                cmid: None,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            });
+        }
+        rows
+    }
+
+    pub(super) async fn store_long_turn(fixture: &Fixture, target: &str, finished: bool) {
+        fixture.add(target, "codex", false).await;
+        let store = fixture.state.store.as_ref().unwrap();
+        let dispatch = persisted_dispatch(store, target).await;
+        let rows = long_turn(target, finished);
+        store
+            .upsert_event_batch(
+                &rows,
+                &[(target.to_owned(), rows.last().unwrap().seq + 1)].into(),
+            )
+            .await
+            .unwrap();
+        store
+            .update_status(
+                target,
+                if finished {
+                    Status::Running
+                } else {
+                    Status::Busy
+                },
+            )
+            .await
+            .unwrap();
+        let loaded = store
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.meta.id == target)
+            .unwrap();
+        assert!(!loaded.reached_start);
+        restore_loaded(&fixture.state.hub, loaded);
+        fixture.state.hub.hydrate_prompt_dispatches(vec![dispatch]);
+        if !finished {
+            assert!(
+                fixture
+                    .state
+                    .hub
+                    .accept_runtime_snapshot(&worker(target, "busy"))
+            );
+        }
+        assert_eq!(
+            fixture.state.hub.prompt_progress(target, "brief"),
+            PromptProgress::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_watch_live_long_turn_waits_for_durable_reply_and_tools() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let meta = crate::store::fixtures::session("peer");
+        store.insert_session(&meta).await.unwrap();
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, writes) = crate::core::StoreSink::channel(LONG_TOOL_COUNT * 2, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        assert!(hub.project_persisted_session(meta));
+        hub.hydrate_prompt_dispatches(vec![persisted_dispatch(&store, "peer").await]);
+        hub.set_status("peer", Status::Busy, None);
+        let rows = long_turn("peer", true);
+        for (index, row) in rows.into_iter().enumerate() {
+            hub.push_tagged("peer", row.event, row.cmid);
+            if index == 0 {
+                assert_eq!(
+                    hub.prompt_progress("peer", "brief"),
+                    PromptProgress::Running
+                );
+            }
+        }
+        // Even a later busy turn must not mask this turn's durable ending.
+        hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"later"}
+                }),
+            },
+            Some("later".into()),
+        );
+        assert_eq!(hub.status("peer"), Some(Status::Busy));
+        assert_eq!(
+            hub.prompt_progress("peer", "brief"),
+            PromptProgress::Unknown
+        );
+        // No writer was running yet, so even the echo is still uncommitted.
+        // Its barrier must flush through TurnEnd, not read a stale snapshot.
+        assert!(
+            store
+                .prompt_turn_evidence("peer", "brief")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let writer = tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            writes,
+            health,
+            shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        let resolved = resolve_prompt_progress_from(&hub, Some(&store), "peer", "brief")
+            .await
+            .unwrap();
+        assert!(matches!(
+            settle(resolved.progress, true, Some(Status::Busy)),
+            Ok(Outcome::Finished { .. })
+        ));
+        assert_eq!(
+            resolved.summary,
+            Some(TurnSummary {
+                final_text: "durable final reply".into(),
+                tool_calls: LONG_TOOL_COUNT as u32,
+            })
+        );
+        stop.send(true).unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_notice_prompt_progress_reads_a_finished_reply_after_restore() {
+        let fixture = fixture().await;
+        store_long_turn(&fixture, "executor", true).await;
+        let response = progress(
+            State(fixture.state.clone()),
+            Path(("executor".into(), "brief".into())),
+            Query(ProgressQuery { wait_ms: 0 }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["state"], "finished");
+        assert_eq!(body["stop_reason"], "end_turn");
+        assert_eq!(body["reply_tail"], "durable final reply");
+    }
+
+    #[tokio::test]
+    async fn peer_notice_prompt_progress_retries_a_turn_end_racing_the_durable_read() {
+        use crate::core::StoreWrite;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        store
+            .insert_session(&crate::store::fixtures::session("peer"))
+            .await
+            .unwrap();
+        let rows = long_turn("peer", false);
+        store
+            .upsert_event_batch(
+                &rows,
+                &[("peer".to_owned(), rows.last().unwrap().seq + 1)].into(),
+            )
+            .await
+            .unwrap();
+        store.update_status("peer", Status::Busy).await.unwrap();
+        let loaded = store.load_all().await.unwrap().pop().unwrap();
+        assert!(!loaded.reached_start);
+        let (sink, mut writes) = crate::core::StoreSink::channel(
+            64,
+            Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(sink));
+        restore_loaded(&hub, loaded);
+        assert!(hub.accept_runtime_snapshot(&worker("peer", "busy")));
+        assert_eq!(
+            hub.prompt_progress("peer", "brief"),
+            PromptProgress::Unknown
+        );
+
+        let writer = tokio::spawn({
+            let hub = hub.clone();
+            let store = store.clone();
+            async move {
+                let mut pending = Vec::new();
+                let mut barriers = 0;
+                while let Some(write) = writes.recv().await {
+                    match write {
+                        StoreWrite::AppendEvent(event) => pending.push(event),
+                        StoreWrite::Barrier { ack_id: Some(id) } => {
+                            if !pending.is_empty() {
+                                store
+                                    .upsert_event_batch(&pending, &std::collections::HashMap::new())
+                                    .await
+                                    .unwrap();
+                                pending.clear();
+                            }
+                            barriers += 1;
+                            if barriers == 1 {
+                                // These events arrived after the first barrier
+                                // was queued. Its snapshot is still Open, but
+                                // the Hub now shows the turn ended.
+                                hub.push("peer", Event::Update { update: json!({
+                                    "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"raced reply"}
+                                }) });
+                                hub.push(
+                                    "peer",
+                                    Event::TurnEnd {
+                                        stop_reason: "end_turn".into(),
+                                        usage: None,
+                                    },
+                                );
+                                hub.set_status("peer", Status::Running, None);
+                            }
+                            hub.store_ack_sink().complete(id, Ok(true));
+                            if barriers == 2 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                barriers
+            }
+        });
+        let resolved = resolve_prompt_progress_from(&hub, Some(&store), "peer", "brief")
+            .await
+            .expect("a sequence race must not become a 503");
+        assert!(matches!(resolved.progress, PromptProgress::Finished { .. }));
+        assert_eq!(
+            resolved.summary,
+            Some(TurnSummary {
+                final_text: "raced reply".into(),
+                tool_calls: LONG_TOOL_COUNT as u32,
+            })
+        );
+        assert_eq!(
+            writer.await.unwrap(),
+            2,
+            "the second read crossed a new barrier"
+        );
+    }
+
+    #[tokio::test]
+    async fn prompt_progress_uses_durable_dispatch_if_the_hot_history_has_no_echo() {
+        let fixture = fixture().await;
+        fixture.add("executor", "codex", false).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        state.hub.set_status("executor", Status::Busy, None);
+        persisted_dispatch(store, "executor").await;
+        assert_eq!(
+            state.hub.prompt_progress("executor", "brief"),
+            PromptProgress::Unknown
+        );
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "brief")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Running
+        );
+        store
+            .update_pending_with_notice_ops("executor", &[], &[], &[], &[], &["brief".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "brief")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Unknown
+        );
+
+        // A retained echo is conclusive without consulting the Store.
+        state.hub.push_tagged(
+            "executor",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"next"}
+                }),
+            },
+            Some("next".into()),
+        );
+        store
+            .execute_for_test("ALTER TABLE events RENAME TO unavailable_events")
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "next")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_notice_turn_facts_are_only_for_delegated_finished_turns() {
+        let fixture = fixture().await;
+        let state = &fixture.state;
+        fixture.add("planner", "codex", false).await;
+        fixture.add("peer", "codex", false).await;
+        let key = format!("{}peer", crate::core::settings_keys::DELEGATION_TASK_PREFIX);
+        state.hub.set_status("peer", Status::Busy, None);
+        state.hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"text":"brief"}
+                }),
+            },
+            Some("brief".into()),
+        );
+        for (cmid, count) in [("brief", 0), ("second", 2)] {
+            let watch = Watch::new(
+                "planner".into(),
+                Some(OWNER_ID.into()),
+                "peer".into(),
+                cmid.into(),
+                false,
+            );
+            if count != 0 {
+                state.hub.push_tagged(
+                    "peer",
+                    Event::Update {
+                        update: json!({
+                            "sessionUpdate":"user_message_chunk", "content":{"text":"next"}
+                        }),
+                    },
+                    Some(cmid.into()),
+                );
+                for id in ["first", "second"] {
+                    state.hub.push(
+                        "peer",
+                        Event::Update {
+                            update: json!({
+                                "sessionUpdate":"tool_call", "toolCallId":id
+                            }),
+                        },
+                    );
+                }
+            }
+            state.hub.push(
+                "peer",
+                Event::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            );
+            let resolved = resolve_prompt_progress(state, "peer", cmid).await.unwrap();
+            let outcome = settle(resolved.progress, true, Some(Status::Running)).unwrap();
+            for delegated in [false, true] {
+                state.hub.set_setting(
+                    key.clone(),
+                    if delegated {
+                        json!({"task_id":"t"})
+                    } else {
+                        Value::Null
+                    },
+                );
+                let (terminal, receipt) =
+                    completion(state, &watch, &outcome, resolved.summary.as_ref()).await;
+                let Terminal::Notice { text, .. } = terminal else {
+                    panic!("missing notice")
+                };
+                let receipt = receipt.unwrap();
+                assert_eq!(
+                    text.contains(&format!("Turn facts: {count} tool calls.")),
+                    delegated
+                );
+                assert_eq!(
+                    receipt.get("turn_facts").cloned(),
+                    delegated.then(|| json!({"tool_calls":count}))
+                );
+            }
+        }
+    }
+
+    pub(super) fn hub() -> crate::core::Hub {
         let hub = crate::core::Hub::new();
         for (id, provider) in [("me", "codex"), ("peer", "codex"), ("agy", "antigravity")] {
             hub.create_local_session(
@@ -409,6 +1731,24 @@ mod tests {
             );
         }
         hub
+    }
+
+    #[test]
+    fn peer_watch_wait_requires_notify_and_an_integer() {
+        let hub = hub();
+        for name in ["queue.submit", "sessions.create"] {
+            for mut input in [
+                json!({"wait_ms_before_async":20}),
+                json!({"notify":false,"wait_ms_before_async":20}),
+                json!({"notify":true,"wait_ms_before_async":-1}),
+                json!({"notify":true,"wait_ms_before_async":"20"}),
+            ] {
+                assert_eq!(
+                    admit(&hub, name, &mut input, "me").err().unwrap()["error"],
+                    "invalid_argument"
+                );
+            }
+        }
     }
 
     #[test]
@@ -474,6 +1814,194 @@ mod tests {
     }
 
     #[test]
+    fn a_created_session_is_watched_only_with_a_first_prompt() {
+        let hub = hub();
+        let mut input = json!({"body":{"provider":"codex","initial_prompt":"plan"},"notify":true});
+        assert!(
+            admit(&hub, "sessions.create", &mut input, "me")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            input.get("notify").is_none(),
+            "the handler never sees notify"
+        );
+        for body in [json!({"provider":"codex"}), json!({"initial_prompt":"  "})] {
+            let mut input = json!({"body": body, "notify": true});
+            let refusal = admit(&hub, "sessions.create", &mut input, "me")
+                .err()
+                .unwrap();
+            assert_eq!(refusal["error"], "notify_requires_initial_prompt");
+        }
+        let mut plain = json!({"body":{"initial_prompt":"plan"}});
+        assert!(
+            admit(&hub, "sessions.create", &mut plain, "me")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_first_prompt_id_follows_the_creation_path() {
+        let hub = hub();
+        assert_eq!(initial_prompt_cmid(&hub, "peer"), "initial:peer");
+        hub.set_status("peer", Status::Busy, None);
+        hub.submit(
+            "peer",
+            "brief".into(),
+            vec![],
+            Some("execution-initial:peer".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert_eq!(initial_prompt_cmid(&hub, "peer"), "execution-initial:peer");
+    }
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_watch_does_not_poll_at_or_after_its_deadline() {
+        assert!(poll_before(DeadlineClock::now() + POLL * 2).await);
+        assert!(!poll_before(DeadlineClock::now() + POLL / 2).await);
+    }
+
+    #[test]
+    fn peer_watch_resume_preserves_spent_reminders_but_drops_stale_queue_tracking() {
+        let saved = vec![
+            SavedReminder::new("peer:brief:r1", Reminder::Idle, vec![]),
+            SavedReminder::new("peer:brief:r2", Reminder::Approval, ids(&["p1"])),
+        ];
+        let reminders = Reminders::from_saved(&saved);
+        assert_eq!(reminders.sent, 2);
+        assert!(reminders.idle_sent);
+        assert!(reminders.reminded.contains("p1"));
+        assert!(reminders.outstanding.is_empty());
+    }
+
+    #[test]
+    fn each_request_is_reminded_once_from_when_it_appeared() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let approval = |list: &[&str]| Observed {
+            approvals: ids(list),
+            ..Observed::default()
+        };
+        let mut r = Reminders::default();
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(0)),
+            None,
+            "not yet two minutes"
+        );
+        assert_eq!(r.next(&approval(&["p1"]), at(119)), None);
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(120)),
+            Some((Reminder::Approval, ids(&["p1"])))
+        );
+        assert_eq!(
+            r.next(&approval(&["p1"]), at(600)),
+            None,
+            "once per request"
+        );
+        // p1 is answered and p2 replaces it between polls: p2 gets its own
+        // two minutes instead of inheriting p1's clock or its reminder.
+        assert_eq!(r.next(&approval(&["p2"]), at(601)), None);
+        assert_eq!(r.next(&approval(&["p2"]), at(700)), None);
+        assert_eq!(
+            r.next(&approval(&["p2"]), at(721)),
+            Some((Reminder::Approval, ids(&["p2"])))
+        );
+        let question = Observed {
+            questions: ids(&["q1"]),
+            ..Observed::default()
+        };
+        assert_eq!(r.next(&question, at(800)), None);
+        assert_eq!(
+            r.next(&question, at(920)),
+            Some((Reminder::Question, ids(&["q1"])))
+        );
+        assert_eq!(r.sent, 0);
+        assert_eq!(r.next(&approval(&["p3"]), at(1000)), None);
+        assert_eq!(
+            r.next(&approval(&["p3"]), at(1200)),
+            Some((Reminder::Approval, ids(&["p3"])))
+        );
+    }
+
+    #[test]
+    fn idle_counts_only_unheld_time_and_fires_once() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let quiet = |secs: u64| Observed {
+            idle: Some(Duration::from_secs(secs)),
+            ..Observed::default()
+        };
+        let held = Observed::default();
+        let mut r = Reminders::default();
+        // Quiet for 40 minutes, but paused until minute 35: the unheld
+        // stretch is what counts.
+        assert_eq!(r.next(&held, at(0)), None);
+        assert_eq!(r.next(&quiet(35 * 60), at(35 * 60)), None);
+        assert_eq!(r.next(&quiet(40 * 60), at(40 * 60)), None);
+        assert_eq!(
+            r.next(&quiet(65 * 60), at(65 * 60)),
+            Some((Reminder::Idle, Vec::new()))
+        );
+        assert_eq!(r.next(&quiet(90 * 60), at(90 * 60)), None, "once per watch");
+    }
+
+    #[tokio::test]
+    async fn a_reminder_is_withdrawn_once_its_condition_clears() {
+        let hub = hub();
+        hub.set_status("me", Status::Busy, None);
+        let mut r = Reminders::default();
+        hub.submit_peer_notice("me", "peer:op:r1", "approve".into());
+        r.track(
+            Reminder::Approval,
+            ids(&["p1"]),
+            Some("session-notice:peer:op:r1".into()),
+        );
+        let still = Observed {
+            approvals: ids(&["p1"]),
+            ..Observed::default()
+        };
+        r.withdraw_resolved(&hub, "me", &still);
+        assert_eq!(hub.queue_and_drafts("me", |_| true).unwrap().0.len(), 1);
+        r.withdraw_resolved(&hub, "me", &Observed::default());
+        assert!(hub.queue_and_drafts("me", |_| true).unwrap().0.is_empty());
+        assert!(r.outstanding.is_empty());
+    }
+
+    #[test]
+    fn a_held_turn_is_not_idle() {
+        let hub = hub();
+        hub.set_status("peer", Status::Busy, None);
+        let mut meta = hub.session_info("peer").unwrap().meta;
+        let busy = Observed::of(&meta, vec![], vec![], IDLE_REMINDER_AFTER);
+        assert_eq!(busy.idle, Some(IDLE_REMINDER_AFTER));
+        meta.paused = true;
+        assert_eq!(
+            Observed::of(&meta, vec![], vec![], IDLE_REMINDER_AFTER).idle,
+            None
+        );
+        meta.paused = false;
+        let waiting = Observed::of(&meta, ids(&["p1"]), vec![], IDLE_REMINDER_AFTER);
+        assert_eq!(waiting.idle, None, "waiting on the human is not a stall");
+    }
+
+    #[test]
+    fn a_reminder_says_it_is_not_the_end_of_the_turn() {
+        let text = reminder_text("sess-2", " (Land it)", "op-1", Reminder::Approval);
+        assert!(
+            text.starts_with(
+                "[Cowboy] Reminder: session sess-2 (Land it), running your message op-1"
+            )
+        );
+        assert!(text.contains("Only the human can approve it"));
+        assert!(text.contains("your completion notice still follows"));
+    }
+
+    #[test]
     fn the_next_step_fits_the_sender() {
         let wait = wait_command("sess-2", "op-1");
         assert!(wait.contains("cowboy api GET '/api/sessions/sess-2/prompts/op-1?wait_ms=50000'"));
@@ -496,18 +2024,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_replay_from_another_process_admits_the_watch_is_lost() {
-        let current = json!({"status":"accepted","notify":true,"watch":*GENERATION});
-        assert_eq!(replayed(Some(current.clone()), "d"), current);
-        assert_eq!(replayed(None, "d")["status"], "pending");
-        let old = replayed(
-            Some(json!({"status":"accepted","notify":true,"watch":"old",
-            "target":"sess-2","prompt":"op-1"})),
-            "d",
+    #[tokio::test]
+    async fn an_old_receipt_recovers_only_while_its_scoped_watch_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut record = Watch::new(
+            "me".into(),
+            Some("owner".into()),
+            "sess-9".into(),
+            "execution-initial:sess-9".into(),
+            true,
+        )
+        .record;
+        record.generation = "old".into();
+        let receipt = json!({"status":"accepted","notify":true,"watch":"old",
+            "target":record.target,"prompt":record.prompt,"result":{"session_id":"sess-9"}});
+        for id in [&record.sender, &record.target] {
+            store
+                .insert_session(&crate::store::fixtures::session(id))
+                .await
+                .unwrap();
+        }
+        store.insert_peer_watch(&record).await.unwrap();
+        let recovering = replayed(Some(&store), "me", Some(receipt.clone()), "op")
+            .await
+            .unwrap();
+        assert_eq!(recovering["notify"], "recovering");
+        assert_eq!(
+            recovering["next"],
+            format!(
+                "Cowboy restarted; restart tracking remains. Check with: {}",
+                wait_command(&record.target, &record.prompt)
+            )
         );
-        assert_eq!(old["notify"], "lost");
-        assert!(old["next"].as_str().unwrap().contains("prompts/op-1"));
+        let other = replayed(Some(&store), "other", Some(receipt.clone()), "op")
+            .await
+            .unwrap();
+        assert_eq!(other["notify"], "lost");
+        store.delete_peer_watch(&record).await.unwrap();
+        let retired = replayed(Some(&store), "me", Some(receipt), "op")
+            .await
+            .unwrap();
+        assert_eq!(retired["notify"], "lost");
+        assert!(
+            retired["next"]
+                .as_str()
+                .unwrap()
+                .contains("prompts/execution-initial:sess-9")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_current_or_pending_receipt_needs_no_watch_lookup() {
+        let current = json!({"status":"accepted","notify":true,"watch":*GENERATION});
+        assert_eq!(
+            replayed(None, "me", Some(current.clone()), "d")
+                .await
+                .unwrap(),
+            current
+        );
+        assert_eq!(
+            replayed(None, "me", None, "d").await.unwrap()["status"],
+            "pending"
+        );
     }
 
     #[test]

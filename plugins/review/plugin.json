@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "review",
-  "version": "1.0.19",
-  "component_release": "3.172.0",
+  "version": "1.0.23",
+  "component_release": "3.184.0",
   "publisher": "cowboy-first-party",
   "kind": "call_profile",
   "entrypoint": "contract.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.21.0"
+      "version": "1.22.0"
     }
   ]
 }

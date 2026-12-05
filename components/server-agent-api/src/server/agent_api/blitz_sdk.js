@@ -6,6 +6,10 @@ const LIST_KEYS = {
   "calls.list": ["calls"],
   "commands.list": ["commands"],
   "subagents.list": ["subagents"],
+  "workflows.list": ["workflows"],
+  "automations.list": ["automations"],
+  "automations.runs": ["runs"],
+  "automations.triage": ["items"],
   "machines.list": ["machines"],
   "sessions.list": ["sessions"],
   "usage.list": ["accounts"],
@@ -186,6 +190,22 @@ export default function createSdk(rawCall) {
       subagents: namespace("subagents", {
         list: query,
         read: keyed("subagent_id", ["id"]),
+      }),
+      automations: namespace("automations", {
+        list: query,
+        get: keyed("id", ["automation", "slug"]),
+        runs: keyed("id", ["automation", "slug"]),
+        run_detail: keyed("run_id", ["id"]),
+        triage: query,
+      }),
+      swarm: namespace("swarm", {
+        status: none,
+        models: none,
+        read: query,
+      }),
+      workflows: namespace("workflows", {
+        list: none,
+        get: keyed("workflow_id", ["id"]),
       }),
       code: namespace("code", {
         search: (text, q) =>

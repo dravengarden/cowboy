@@ -26,7 +26,16 @@ pub struct ProviderLaunchContext {
     /// Managed profiles in this signed package that require the worker to bind
     /// `managed_session_id` in the sandbox execution descriptor.
     pub managed_continue_profiles: BTreeSet<cowboy_provider_sdk::ManagedRuntimeProfile>,
+    /// Exact portable Service-vault replica evidence that supplied the
+    /// credentials projected into this launch's environment/home.
+    pub portable_auth_evidence: Option<super::account_stop::PortableReplicaCarryEvidence>,
 }
+
+pub(super) type LaunchAccountEnv = (
+    Option<PathBuf>,
+    Option<super::account_stop::PortableReplicaCarryEvidence>,
+    BTreeMap<String, String>,
+);
 
 impl MachinePluginStore {
     /// The account a launch runs on: the daemon launch of an account-sandboxed
@@ -46,6 +55,32 @@ impl MachinePluginStore {
             generation_digest,
             None,
         )
+        .map(|(home, _)| home)
+    }
+
+    pub(super) fn launch_account_with_environment(
+        &self,
+        package: &ProviderPackage,
+        auth_generation: Option<u64>,
+        generation_digest: &str,
+        admission: Option<&super::native_usage::HostAdmission>,
+    ) -> Result<LaunchAccountEnv> {
+        // Serialize portable replica reads + environment.json projection against
+        // concurrent `apply_scoped_auth_blocking` so the captured evidence
+        // matches the exact credentials read into the launch environment.
+        let _auth_guard = self.auth_candidates.lock();
+        let (home, portable_evidence) =
+            self.launch_account(package, auth_generation, generation_digest, admission)?;
+        let mut environment = BTreeMap::new();
+        if let Some(current) = home.as_ref().and_then(|home| home.parent()) {
+            let env_path = current.join("environment.json");
+            if env_path.is_file() {
+                let projected: BTreeMap<String, String> =
+                    serde_json::from_slice(&fs::read(&env_path)?)?;
+                environment.extend(projected);
+            }
+        }
+        Ok((home, portable_evidence, environment))
     }
 
     pub(super) fn launch_account(
@@ -54,23 +89,69 @@ impl MachinePluginStore {
         auth_generation: Option<u64>,
         generation_digest: &str,
         admission: Option<&super::native_usage::HostAdmission>,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<(
+        Option<PathBuf>,
+        Option<super::account_stop::PortableReplicaCarryEvidence>,
+    )> {
         if let Some(detail) = Self::account_sandbox_unavailable(package) {
             anyhow::bail!("{detail}");
         }
         self.ensure_account_not_fenced(&package.manifest.id)?;
         if !package.manifest.authentication.required {
-            return Ok(None);
+            return Ok((None, None));
         }
         let generation = auth_generation.context("session has no Provider auth generation")?;
-        let home = self.prepare_launch_auth_home_admitted(
+        let (home, portable_evidence) = self.prepare_launch_auth_home_admitted(
             &package.manifest.id,
             package,
             generation,
             generation_digest,
             admission,
         )?;
-        Ok(Some(home))
+        Ok((Some(home), portable_evidence))
+    }
+
+    pub(super) fn apply_credential_directory_environment(
+        &self,
+        package: &ProviderPackage,
+        auth_generation: Option<u64>,
+        home: Option<&Path>,
+        admission: Option<&super::native_usage::HostAdmission>,
+        environment: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        // One credential source is shared by every auth-generation runtime
+        // home. Bind its directory so a Provider CLI locks and re-reads
+        // rotations there instead of inside its private generation home.
+        let native =
+            auth_generation.is_some_and(|generation| self.native_session(package, generation));
+        let credential_directories =
+            self.credential_directories(package, native.then_some(home).flatten(), admission)?;
+        if !credential_directories.is_empty() {
+            environment.insert(
+                crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV.to_owned(),
+                serde_json::to_string(&credential_directories)?,
+            );
+            // Plugin hosts (usage collectors) run the same authenticated CLI
+            // without the Provider runtime's value resolution, so resolve the
+            // Plugin's declared variables for them here too.
+            for (name, value) in &package.manifest.runtime.environment {
+                let cowboy_provider_sdk::RuntimeValue::Binding(
+                    cowboy_provider_sdk::RuntimeBinding::CredentialDirectory {
+                        bundle_key,
+                        prefix,
+                        suffix,
+                    },
+                ) = value
+                else {
+                    continue;
+                };
+                let directory = credential_directories
+                    .get(bundle_key)
+                    .context("Provider credential directory binding is unavailable")?;
+                environment.insert(name.clone(), format!("{prefix}{directory}{suffix}"));
+            }
+        }
+        Ok(())
     }
 
     /// Directory of each projected credential file in the one runtime

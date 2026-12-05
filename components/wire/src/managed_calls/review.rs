@@ -77,14 +77,24 @@ pub fn prompt(request: &Request) -> Option<String> {
     let contract = input_contract(base);
     // Wrappers persist the scope in the instruction too: rolling back the
     // Controller must not silently reinterpret an accepted base-bound review.
-    Some(if request.instruction.ends_with(&contract) {
-        request.instruction.clone()
-    } else {
-        format!("{}\n{contract}", request.instruction)
-    })
+    Some(
+        if request.instruction.ends_with(&contract)
+            || request.instruction.ends_with(&input_contract_v1(base))
+        {
+            request.instruction.clone()
+        } else {
+            format!("{}\n{contract}", request.instruction)
+        },
+    )
 }
 
 pub fn input_contract(base: &str) -> String {
+    format!(
+        "Review input contract: compare the current immutable snapshot against base commit {base}. First confirm that commit exists in the snapshot repository; if it does not, stop without reviewing and report review_complete=false and verdict=incomplete naming the missing base. Read files from the current snapshot, not the source checkout. All requirements and evidence must come from this request or the captured files; do not consult mutable external paths or branch refs. Return JSON matching the supplied output schema. Report review_complete=false and verdict=incomplete only when the base commit is missing, the snapshot has no change against it and no files were supplied, or you could not read the changed code. Anything else that is absent never makes the review incomplete — earlier review rounds or findings, call ids, documents or tools the request mentions but did not supply, or checks you cannot run: review what is present, set review_complete=true, name each gap in the summary and return every finding. A completed review may still have findings and verdict=needs-attention."
+    )
+}
+
+fn input_contract_v1(base: &str) -> String {
     format!(
         "Review input contract: compare the current immutable snapshot against base commit {base}. First confirm that commit exists in the snapshot repository; if it does not, stop without reviewing and report review_complete=false and verdict=incomplete naming the missing base. Read files from the current snapshot, not the source checkout. All requirements and external evidence must be supplied in this request or captured files; do not consult mutable external paths or branch refs. Return JSON matching the supplied output schema. Report review_complete=false and verdict=incomplete only if a required input, such as a referenced requirement, design or file, is missing from this request and the captured files, or you could not read the changed code. This is a static review: project toolchains, installed dependencies and browsers may be unavailable in the snapshot, and a check you cannot execute does not make the review incomplete; name it in the summary instead. A completed review may still have findings and verdict=needs-attention."
     )
@@ -206,9 +216,31 @@ mod tests {
             request.labels.get(BASE).map(String::as_str),
         );
         assert_eq!(request.prompt(), request.instruction);
+        assert!(
+            request
+                .instruction
+                .ends_with(&input_contract(&"a".repeat(40)))
+        );
         assert!(!request.instruction.contains("default branch"));
         assert!(!request.instruction.contains("reply exactly: No findings"));
         assert!(request.instruction.contains(&"a".repeat(40)));
+    }
+
+    #[test]
+    fn review_prompt_accepts_both_contract_versions_and_defaults_to_v2() {
+        let mut request = request();
+        let base = request.labels[BASE].clone();
+        let original = request.instruction.clone();
+        let v2 = input_contract(&base);
+        assert_eq!(prompt(&request), Some(format!("{original}\n{v2}")));
+
+        for contract in [input_contract_v1(&base), v2] {
+            request.instruction = format!("{original}\n{contract}");
+            assert_eq!(
+                prompt(&request).as_deref(),
+                Some(request.instruction.as_str())
+            );
+        }
     }
 
     #[test]

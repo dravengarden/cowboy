@@ -58,10 +58,10 @@ export function useDesktopTasksCommands(actions: DesktopTasksCommandActions): vo
     return [
       scoped("tasks.previous", "[", "Previous task", () => a().stepTask(-1), () => target() !== null),
       scoped("tasks.next", "]", "Next task", () => a().stepTask(1), () => target() !== null),
-      scoped("tasks.info", "I", "Toggle task info", () => { const t = target(); if (t) a().toggleInfo(t); }, () => target() !== null),
+      scoped("tasks.info", "I", "Toggle task info", () => { const t = target(); if (t) a().toggleInfo(t); }, () => Boolean(target() && !target()?.watch)),
       scoped("tasks.transcript", "T", "Toggle Result / Transcript", () => { const t = target(); if (t) a().toggleTranscript(t); }, () => { const t = target(); return t !== null && a().canTranscript(t); }),
-      scoped("tasks.quote", "S", "Quote task to Prompt", () => { const t = target(); if (t) a().quote(t); }, () => target() !== null),
-      scoped("tasks.openSession", "O", "Open Call as session", () => { const t = target(); if (t) a().openChild(t); }, () => { const t = target(); return t?.source === "call" && Boolean(t.call); }),
+      scoped("tasks.quote", "S", "Quote task to Prompt", () => { const t = target(); if (t) a().quote(t); }, () => Boolean(target() && !target()?.watch)),
+      scoped("tasks.openSession", "O", "Open task session", () => { const t = target(); if (t) a().openChild(t); }, () => { const t = target(); return Boolean(t?.call || t?.watch); }),
       scoped("tasks.locate", "Shift+L", "Locate task in Conversation", () => { const t = target(); if (t) a().locate(t); }, () => { const t = target(); return t !== null && t.anchorSeq !== null; }),
       scoped("tasks.stop", "X", "Stop selected task", () => { const t = target(); if (t) a().stop(t); }, () => Boolean(target()?.canStop)),
       scoped("tasks.escape", "Escape", "Close info or clear filter", () => a().escape(), () => a().effectiveMode === "info" || a().hideEnded),
@@ -115,7 +115,7 @@ export function useDesktopTasksPaneKeyHandler({
       event.preventDefault();
       event.stopPropagation();
       if (targetTask.source === "approval") handleAnswerApproval(targetTask);
-      else { chooseTask(targetTask.key); requestAnimationFrame(focusReader); }
+      else { chooseTask(targetTask.key); if (!targetTask.watch) requestAnimationFrame(focusReader); }
     }
   }, [active, byKey, chooseTask, focusReader, handleAnswerApproval, rootRef, selected, stepTask]);
 }
@@ -172,17 +172,17 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
   }, [sessionId, summary]);
   useEffect(() => () => clearSessionTasksAvailability(sessionId), [sessionId]);
   useEffect(() => {
-    if (!active || summary.activeCount === 0) return undefined;
+    if (!active || (summary.activeCount === 0 && summary.needsYouCount === 0 && summary.notReportingCount === 0)) return undefined;
     const timer = globalThis.setInterval(() => setNow(Date.now()), 5_000);
     return () => globalThis.clearInterval(timer);
-  }, [active, summary.activeCount]);
+  }, [active, summary.activeCount, summary.needsYouCount, summary.notReportingCount]);
 
   const forest = useMemo(() => buildTaskForest(background.tasks), [background.tasks]);
   const visibleTasks = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }).map((row) => row.task), [forest, collapsedKeys, hideEnded]);
   const selectedKey = useMemo(() => {
     const preferred = localKey ?? (inspector.sessionId === sessionId ? inspector.key : null);
-    if (preferred && background.byKey.has(preferred)) return preferred;
-    return visibleTasks[0]?.key ?? background.tasks[0]?.key ?? null;
+    if (preferred && background.byKey.has(preferred) && !background.byKey.get(preferred)?.watch) return preferred;
+    return visibleTasks.find((task) => !task.watch)?.key ?? background.tasks.find((task) => !task.watch)?.key ?? null;
   }, [inspector.sessionId, inspector.key, localKey, sessionId, background.byKey, visibleTasks, background.tasks]);
   const selected = selectedKey ? background.byKey.get(selectedKey) ?? null : null;
 
@@ -205,7 +205,9 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
     const prev = handledInspectorRef.current;
     if (prev && prev.revision === inspector.revision && prev.key === inspector.key && (prev.resolved || !target)) return;
     handledInspectorRef.current = { revision: inspector.revision, key: inspector.key, resolved: Boolean(target) };
-    if (target) {
+    if (target?.watch) {
+      setCompactShowRoster(true);
+    } else if (target) {
       setLocalKey(target.key);
       setCompactShowRoster(false);
       setReaderMode(null);
@@ -224,13 +226,6 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
     if (picked?.attention === "failed_unseen") acknowledgeTask(sessionId, picked);
   }, [background.byKey, sessionId]);
 
-  const stepTask = useCallback((delta: number): void => {
-    if (visibleTasks.length === 0) return;
-    const index = selected ? visibleTasks.findIndex((item) => item.key === selected.key) : -1;
-    const next = visibleTasks[(index === -1 ? 0 : index + delta + visibleTasks.length) % visibleTasks.length];
-    if (next) chooseTask(next.key);
-  }, [visibleTasks, selected, chooseTask]);
-
   const toggleFold = useCallback((key: string): void => {
     setCollapsedKeys((prev) => {
       const next = new Set(prev);
@@ -240,5 +235,5 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
     });
   }, []);
 
-  return { background, summary, visibleTasks, selected, hideEnded, setHideEnded, collapsedKeys, toggleFold, compactShowRoster, setCompactShowRoster, readerMode, setReaderMode, now, chooseTask, stepTask };
+  return { background, summary, visibleTasks, selected, hideEnded, setHideEnded, collapsedKeys, toggleFold, compactShowRoster, setCompactShowRoster, readerMode, setReaderMode, now, chooseTask };
 }

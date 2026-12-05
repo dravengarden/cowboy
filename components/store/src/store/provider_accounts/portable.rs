@@ -61,6 +61,12 @@ pub enum Use<'a> {
     SignIn(&'a crate::provider_account::NativeIdentity),
     /// Persist a new session row before it is projected or launched.
     Insert(&'a crate::model::SessionMeta),
+    /// Persist a new session row with atomic experiment enrollment before publication.
+    InsertWithEnrollment(
+        &'a crate::model::SessionMeta,
+        &'a crate::store::experiments::SessionEnrollmentInput,
+        &'a mut Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
+    ),
     /// Lock an exact persisted binding for a bounded write or projection.
     Existing(&'a crate::model::SessionMeta),
     /// Admit one bounded usage query or reset dispatch: the account stays
@@ -149,7 +155,7 @@ impl Store {
         action: BoxedAsyncAction<'a>,
     ) -> Result<()> {
         ensure!(!account.is_default(), "named_account_required");
-        if let Use::Insert(m) | Use::Existing(m) = usage {
+        if let Use::Insert(m) | Use::InsertWithEnrollment(m, _, _) | Use::Existing(m) = &usage {
             ensure!(
                 m.owner_user_id.as_deref() == Some(owner)
                     && &m.provider_account_id == account
@@ -160,7 +166,7 @@ impl Store {
                 "portable_session_scope_mismatch"
             );
         }
-        match usage {
+        match &usage {
             Use::Commit => self
                 .mark_portable(owner, account, None, serves, None, &mut || Ok(()))
                 .await
@@ -170,9 +176,12 @@ impl Store {
                     .await
                     .map(drop)?;
             }
-            Use::Insert(_) | Use::Existing(_) | Use::Observe => {}
+            Use::Insert(_)
+            | Use::InsertWithEnrollment(_, _, _)
+            | Use::Existing(_)
+            | Use::Observe => {}
         }
-        macro_rules! admit { ($db:expr) => {{
+        macro_rules! admit { ($db:expr, $enroll_fn:path) => {{
             let mut tx = $db.pool.begin().await?;
             let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx).await?;
@@ -193,7 +202,11 @@ impl Store {
                         ensure!(current.identity_fingerprint.as_ref() == Some(&fingerprint), "native_identity_mismatch");
                     }
                 }
-                Use::Insert(m) => {
+                Use::Insert(m) | Use::InsertWithEnrollment(m, _, _) => {
+                    let (enrollment, enrolled_out) = match usage {
+                        Use::InsertWithEnrollment(_, e, out) => (Some(e), Some(out)),
+                        _ => (None, None),
+                    };
                     ensure!(m.status == crate::agent_model::Status::Starting, "portable_session_scope_mismatch");
                     sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
                         .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
@@ -205,6 +218,10 @@ impl Store {
                         .bind(m.system).bind(m.owner_user_id.as_deref())
                         .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
                         .bind(m.provider_account_id.as_str()).execute(&mut *tx).await?;
+                    let enrolled = $enroll_fn(&mut tx, m, enrollment).await?;
+                    if let Some(slot) = enrolled_out {
+                        *slot = enrolled;
+                    }
                 }
                 Use::Observe => {}
                 Use::Existing(m) => {
@@ -220,8 +237,12 @@ impl Store {
             result
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => admit!(db),
-            StorageBackend::Sqlite(db) => admit!(db),
+            StorageBackend::Postgres(db) => {
+                admit!(db, crate::store::experiments::enroll_session_in_tx_pg);
+            }
+            StorageBackend::Sqlite(db) => {
+                admit!(db, crate::store::experiments::enroll_session_in_tx_sqlite);
+            }
         }
         Ok(())
     }

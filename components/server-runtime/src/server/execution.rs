@@ -34,6 +34,14 @@ pub async fn forward(
         Response::Refused {
             reason: Refusal::EnvironmentLost
         }
+    ) || matches!(
+        (&request.command, &response),
+        (
+            Command::Events { .. },
+            Response::Call {
+                response: crate::execution_protocol::Response::Closed
+            }
+        )
     ) {
         state
             .execution_readiness

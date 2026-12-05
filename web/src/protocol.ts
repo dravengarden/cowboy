@@ -32,6 +32,7 @@ export interface MachineSummary {
     display_name: string;
     canonical_path: string;
   }[];
+  picker_hidden_workspaces?: readonly string[];
   workspace_revision?: string | null;
   workspace_owner?: "host" | "cowboy" | null;
   components: readonly {
@@ -160,7 +161,14 @@ export interface TriggerSessionMeta {
   auto_trash_at_ms?: number;
 }
 
+export interface SessionAwaiting {
+  delegations: number;
+  oldest_started_at_ms: number;
+  needs_owner: boolean;
+}
+
 export interface SessionMeta {
+  awaiting?: SessionAwaiting;
   /** Live human requests, independent of read state and transcript hydration. */
   attention?: { approvals: number; questions: number; other?: number };
   /** Advertised by this running worker, never inferred from installed packages. */
@@ -255,6 +263,11 @@ export interface SessionMeta {
   /** Display username for `owner_user_id`. Absent when the session is unowned
    *  or the username is not yet joined. */
   owner_username?: string;
+  /** Worker-only Stage 3 Swarm identity fields (never present on coordinators). */
+  swarm_id?: string;
+  swarm_coordinator_id?: string;
+  swarm_member_id?: string;
+  swarm_member_name?: string;
 }
 
 // A serialized ACP SessionUpdate. Internally tagged on `sessionUpdate`.
@@ -355,10 +368,9 @@ export interface TurnUsage {
 
 export type Envelope = { session_id: string; seq: number; cmid?: string } & Event;
 
-// A single ACP config option the agent advertises for a session. Shape is
-// stable across mode / model / effort because claude-agent-acp routes them
-// all through one configOptions array. `currentValue` and option values are
-// usually strings, but the protocol allows booleans too — leave wide.
+// A UI-projected ACP config option. Raw ACP options can omit choices
+// (boolean kind) or group them; projectConfigOptions normalizes the wire
+// shape before config options enter the store.
 export interface ConfigOption {
   id: string;
   name: string;
@@ -432,6 +444,8 @@ export type Outbound =
   | { type: "sessions"; sessions: SessionMeta[] }
   | { type: "session_updated"; session: SessionMeta }
   | { type: "session_removed"; session_id: string }
+  | { type: "session_tasks_updated"; session_id: string; controller_boot_epoch: string; controller_watermark_seq: number }
+  | { type: "session_task_output_available"; session_id: string; task_id: string; total_bytes: number; output_evicted: boolean }
   | {
       type: "machines";
       revision: number;
@@ -456,7 +470,7 @@ export type Outbound =
       reached_start: boolean;
     }
   | { type: "event"; envelope: Envelope }
-  | { type: "config_options"; session_id: string; options: ConfigOption[] }
+  | { type: "config_options"; session_id: string; options: unknown }
   // Generic optimistic-sync snapshot patch (state-sync): the absolute
   // `value` of one `state` ("title" map / "order" array / "queue:<sid>" object)
   // at `version`, plus the mutation ids newly confirmed. `resync` = a
@@ -497,6 +511,9 @@ export type Outbound =
       outcome: "not_found" | "rejected" | "stale";
       message: string;
     }
+  | { type: "peer_watches_updated"; session_id: string }
+  | { type: "swarm_updated"; session_id: string; swarm_id: string }
+  | { type: "workflow_updated"; session_id: string; workflow_id: string; state: string }
   // Absent for a global error; Controllers before 2026-11-05 sent null.
   | { type: "error"; session_id?: string | null; message: string };
 
@@ -523,7 +540,8 @@ export type Inbound =
     }
   | { type: "cancel"; session_id: string }
   // Stop one ACP subagent (its child session) while the turn continues.
-  | { type: "cancel_subagent"; session_id: string; subagent_session_id: string }
+  | { type: "cancel_subagent"; session_id: string; subagent_session_id: string; operation_id?: string; expected_target?: { turn_seq: number; delivery_worker_epoch: string; delivery_turn_id: string } }
+  | { type: "watch_session_task_output"; session_id: string; task_id: string }
   // ACP bridge-only: remove exactly one queued prompt by its correlation id.
   | { type: "cancel_submitted"; session_id: string; cmid: string }
   | {

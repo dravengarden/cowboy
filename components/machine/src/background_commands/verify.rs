@@ -17,6 +17,7 @@ pub struct VerifyExpectations<'a> {
     pub state_dir: &'a Path,
     pub passthrough_paths: &'a [PathBuf],
     pub gate_slots_target: &'a Path,
+    pub extra_ro_mounts: &'a [PathBuf],
     pub external_sockets: &'a [PathBuf],
     pub allowed_fds: BTreeSet<i32>,
     pub uid: u32,
@@ -256,6 +257,17 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
         gate_mount.mount_point == gate_str.as_ref() && !gate_mount.is_read_only(),
         "gate-slots mount at {gate_str} must be read-write"
     );
+
+    // Extra read-only directory mounts (e.g. `/tmp/cowboy-wf/{inputs,bridge,lease}`).
+    for ro_target in expect.extra_ro_mounts {
+        let ro_str = ro_target.to_string_lossy();
+        let ro_mount = effective_mount(&child_mounts, &ro_str)
+            .ok_or_else(|| anyhow::anyhow!("missing extra ro mount at {ro_str}"))?;
+        ensure!(
+            ro_mount.mount_point == ro_str.as_ref() && ro_mount.is_read_only(),
+            "extra ro mount at {ro_str} must be mounted read-only"
+        );
+    }
 
     // Sensitive read-only tmpfs masks.
     check_ro_tmpfs_mask(&child_mounts, Path::new("/sys/fs/cgroup"))?;

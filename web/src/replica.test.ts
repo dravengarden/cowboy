@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import type { ProductCache, ProductCacheScope } from "./productSyncDatabase.ts";
-import type { Envelope, SessionMeta } from "./protocol.ts";
+import type { Envelope, MachineSummary, SessionMeta } from "./protocol.ts";
 import {
   createReplica,
   decodeReplicaDelivery,
@@ -83,6 +83,23 @@ test("decoders reject malformed cache records instead of painting them", () => {
   assertEquals(tail?.configOptions, undefined);
   assertEquals(decodeReplicaDelivery({ held: ["a", 1] }), null);
   assertEquals(decodeReplicaDelivery({ held: ["a"] }), { held: ["a"] });
+});
+
+test("machine replica retains the picker visibility projection and accepts older snapshots", async () => {
+  const replica = createReplica(memoryDatabase());
+  const machine = {
+    id: "hawk",
+    display_name: "Hawk",
+    workspaces: [{ id: "od-1", display_name: "Design", canonical_path: "/work/design" }],
+    components: [],
+    capacity: { max_sessions: 8, draining: false },
+  } as MachineSummary;
+  const updated = { ...machine, picker_hidden_workspaces: ["od-1"] };
+  for (const [revision, snapshot] of [[1, machine], [2, updated], [3, machine]] as const) {
+    replica.recordMachines(revision, [snapshot]);
+    await replica.flush();
+    assertEquals((await replica.loadMachines())?.machines, [snapshot]);
+  }
 });
 
 test("replica coalesces bursts into one write and lands immediate checkpoints", async () => {

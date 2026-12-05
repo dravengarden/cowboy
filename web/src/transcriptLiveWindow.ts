@@ -48,16 +48,28 @@ export function typicalTranscriptRowHeight(
     TRANSCRIPT_RECYCLED_ROW_FALLBACK_PX;
 }
 
-/** Keep enough live rows to cover the reading surface. Compact tool cards on a
- *  tall tablet otherwise recycle into a visible blank above the mounted tail. */
+/** Find a measured newest suffix that covers the reading surface. Offscreen
+ * estimates are useful for the spacer but cannot prove viewport coverage. */
 export function liveTranscriptMountedRows(
   viewportHeight: number,
-  typicalRowHeight: number,
-): number {
-  const rowHeight = Math.max(1, typicalRowHeight);
-  const needed = Math.ceil(Math.max(0, viewportHeight) / rowHeight) +
-    TRANSCRIPT_LIVE_VIEWPORT_BUFFER_ROWS;
-  return Math.max(TRANSCRIPT_LIVE_MOUNTED_ROWS, needed);
+  keys: readonly string[],
+  mountedHeights: ReadonlyMap<string, number>,
+  growTo?: number,
+): number | null {
+  if (viewportHeight <= 0) return null;
+  let height = 0;
+  for (let index = keys.length - 1; index >= 0; index--) {
+    height += mountedHeights.get(keys[index]!) ?? 0;
+    if (height >= viewportHeight) {
+      return Math.max(
+        TRANSCRIPT_LIVE_MOUNTED_ROWS,
+        keys.length - index + TRANSCRIPT_LIVE_VIEWPORT_BUFFER_ROWS,
+      );
+    }
+  }
+  // A seeded window can be shorter than the viewport. Grow only after
+  // every mounted row has reported, so missing measurements are not gaps.
+  return growTo !== undefined && keys.every((key) => mountedHeights.has(key)) ? growTo : null;
 }
 
 export function liveTranscriptWindow(

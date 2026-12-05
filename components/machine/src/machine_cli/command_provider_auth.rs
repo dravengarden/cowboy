@@ -50,63 +50,14 @@ pub(super) fn handle(
         MachineCommand::ApplyProviderAuth {
             request_id,
             envelope,
-        } => {
-            if let Some(detail) = named_auth_refusal(&envelope, protocol) {
-                let _ = events.send(MachineEvent::CommandResult {
-                    request_id,
-                    accepted: false,
-                    detail: Some(detail.into()),
-                });
-                return;
-            }
-            tokio::spawn(async move {
-                match providers.apply_auth(&envelope).await {
-                    Ok(receipt) => {
-                        // Before the receipt: once the Controller records it,
-                        // no retry of this generation comes back.
-                        roll_owed_workers(&providers, &runtime_commands, &envelope, &receipt);
-                        let _ = events.send(MachineEvent::ProviderAuthReceipt {
-                            request_id: request_id.clone(),
-                            provider_id: receipt.provider_id,
-                            account_id: envelope.account_id.clone(),
-                            auth_generation: receipt.auth_generation,
-                            replica_state: receipt.replica_state,
-                            materialization_state: receipt.materialization_state,
-                            detail: None,
-                        });
-                        // Applying an authoritative generation can migrate a
-                        // complete legacy refresh into the writable runtime
-                        // projection via an atomic directory rename. Publish
-                        // observations directly instead of relying on a
-                        // platform-specific filesystem event shape.
-                        publish_provider_auth_observations(&providers, &events, true, protocol)
-                            .await;
-                        let _ = events.send(MachineEvent::CommandResult {
-                            request_id,
-                            accepted: true,
-                            detail: None,
-                        });
-                    }
-                    Err(error) => {
-                        let _ = events.send(MachineEvent::ProviderAuthReceipt {
-                            request_id: request_id.clone(),
-                            provider_id: envelope.provider_id.clone(),
-                            account_id: envelope.account_id.clone(),
-                            auth_generation: envelope.auth_generation,
-                            replica_state: crate::machine_protocol::ProviderReplicaState::Failed,
-                            materialization_state:
-                                crate::machine_protocol::ProviderMaterializationState::Failed,
-                            detail: Some(format!("{error:#}")),
-                        });
-                        let _ = events.send(MachineEvent::CommandResult {
-                            request_id,
-                            accepted: false,
-                            detail: Some(format!("{error:#}")),
-                        });
-                    }
-                }
-            });
-        }
+        } => apply_provider_auth(
+            protocol,
+            events,
+            providers,
+            runtime_commands,
+            request_id,
+            envelope,
+        ),
         MachineCommand::FinalizeProviderAuthCandidate {
             request_id,
             provider_id,
@@ -142,6 +93,7 @@ pub(super) fn handle(
                 sessions.remove(&candidate_request_id);
             }
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted: result.is_ok(),
                 detail: result.err().map(|error| format!("{error:#}")),
@@ -165,33 +117,8 @@ pub(super) fn handle(
                 login_request_id,
             ),
         ),
-        MachineCommand::CollectNativeUsage {
-            request_id,
-            profile,
-        } => {
-            let account = profile.account_id.clone();
-            let provider = profile.provider_id.clone();
-            let generation = profile.generation;
-            let invocation = execution.native_usage(*profile);
-            tokio::spawn(async move {
-                let result = if protocol >= crate::machine_protocol::NATIVE_USAGE_PROTOCOL_VERSION {
-                    providers.collect_native_usage(invocation).await
-                } else {
-                    Err(anyhow::anyhow!("machine_usage_update_required"))
-                };
-                let detail = result.as_ref().err().map(|error| {
-                    let code = crate::machine_protocol::native_usage_error_code(&error.to_string());
-                    tracing::warn!(account = account.as_str(), %provider, generation, reason = code, "Native account usage failed");
-                    code.to_owned()
-                });
-                let _ = events.send(MachineEvent::PluginHostResponse {
-                    request_id,
-                    accepted: result.is_ok(),
-                    started: true,
-                    payload: result.ok(),
-                    detail,
-                });
-            });
+        usage @ MachineCommand::CollectNativeUsage { .. } => {
+            collect_native_usage(protocol, events, providers, execution, usage);
         }
         reset @ MachineCommand::ConsumeNativeReset { .. } => {
             consume_native_reset(protocol, events, providers, execution, reset);
@@ -212,6 +139,174 @@ pub(super) fn handle(
             "machine command routed to the wrong family (command_provider_auth)"
         ),
     }
+}
+
+fn apply_provider_auth(
+    protocol: u16,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    providers: Arc<MachinePluginStore>,
+    runtime_commands: tokio::sync::mpsc::UnboundedSender<crate::runtime_wire::Frame>,
+    request_id: String,
+    envelope: Box<crate::machine_protocol::SealedProviderAuth>,
+) {
+    if let Some(detail) = named_auth_refusal(&envelope, protocol) {
+        let _ = events.send(MachineEvent::CommandResult {
+            busy: None,
+            request_id,
+            accepted: false,
+            detail: Some(detail.into()),
+        });
+        return;
+    }
+    let lease = providers.admissions.reserve_for_protocol(
+        protocol,
+        &envelope.provider_id,
+        &envelope.account_id,
+        if envelope.action == crate::machine_protocol::ProviderAuthAction::Wipe {
+            crate::machine_protocol::account_admission::HolderKind::Logout
+        } else {
+            crate::machine_protocol::account_admission::HolderKind::Login
+        },
+        &request_id,
+    );
+    tokio::spawn(async move {
+        let applied = match lease {
+            Ok(lease) => {
+                crate::account_admission::finite(lease, &providers, providers.apply_auth(&envelope))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match applied {
+            Ok(receipt) => {
+                // Before the receipt: once the Controller records it,
+                // no retry of this generation comes back.
+                roll_owed_workers(&providers, &runtime_commands, &envelope, &receipt);
+                let _ = events.send(MachineEvent::ProviderAuthReceipt {
+                    request_id: request_id.clone(),
+                    provider_id: receipt.provider_id,
+                    account_id: envelope.account_id.clone(),
+                    auth_generation: receipt.auth_generation,
+                    replica_state: receipt.replica_state,
+                    materialization_state: receipt.materialization_state,
+                    detail: None,
+                });
+                // Applying an authoritative generation can migrate a
+                // complete legacy refresh into the writable runtime
+                // projection via an atomic directory rename. Publish
+                // observations directly instead of relying on a
+                // platform-specific filesystem event shape.
+                publish_provider_auth_observations(&providers, &events, true, protocol).await;
+                let _ = events.send(MachineEvent::CommandResult {
+                    busy: None,
+                    request_id,
+                    accepted: true,
+                    detail: None,
+                });
+            }
+            Err(error) => {
+                let _ = events.send(MachineEvent::ProviderAuthReceipt {
+                    request_id: request_id.clone(),
+                    provider_id: envelope.provider_id.clone(),
+                    account_id: envelope.account_id.clone(),
+                    auth_generation: envelope.auth_generation,
+                    replica_state: crate::machine_protocol::ProviderReplicaState::Failed,
+                    materialization_state:
+                        crate::machine_protocol::ProviderMaterializationState::Failed,
+                    detail: Some(format!("{error:#}")),
+                });
+                let _ = events.send(MachineEvent::CommandResult {
+                    busy: crate::account_admission::busy(&error),
+                    request_id,
+                    accepted: false,
+                    detail: Some(format!("{error:#}")),
+                });
+            }
+        }
+    });
+}
+
+pub(super) fn reserve_usage(
+    providers: &MachinePluginStore,
+    protocol: u16,
+    provider: &str,
+    account: &crate::provider_account::ProviderAccountId,
+    request_id: &str,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+) -> Option<Option<crate::account_admission::Lease>> {
+    match providers.admissions.reserve_for_protocol(
+        protocol,
+        provider,
+        account,
+        crate::machine_protocol::account_admission::HolderKind::Usage,
+        request_id,
+    ) {
+        Ok(lease) => Some(lease),
+        Err(error) => {
+            let _ = events.send(MachineEvent::PluginHostResponse {
+                request_id: request_id.to_owned(),
+                accepted: false,
+                started: false,
+                payload: None,
+                detail: Some(error.to_string()),
+                busy: crate::account_admission::busy(&error),
+            });
+            None
+        }
+    }
+}
+
+fn collect_native_usage(
+    protocol: u16,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    providers: Arc<MachinePluginStore>,
+    execution: &PluginExecutionScope,
+    command: MachineCommand,
+) {
+    let MachineCommand::CollectNativeUsage {
+        request_id,
+        profile,
+    } = command
+    else {
+        return;
+    };
+    let account = profile.account_id.clone();
+    let provider = profile.provider_id.clone();
+    let generation = profile.generation;
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
+    let invocation = execution.native_usage(*profile);
+    tokio::spawn(async move {
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol >= crate::machine_protocol::NATIVE_USAGE_PROTOCOL_VERSION {
+                providers.collect_native_usage(invocation).await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required"))
+            }
+        })
+        .await;
+        let detail = result.as_ref().err().map(|error| {
+            let code = crate::machine_protocol::native_usage_error_code(&error.to_string());
+            tracing::warn!(account = account.as_str(), %provider, generation, reason = code, "Native account usage failed");
+            code.to_owned()
+        });
+        let _ = events.send(MachineEvent::PluginHostResponse {
+            busy: None,
+            request_id,
+            accepted: result.is_ok(),
+            started: detail.as_deref() != Some("containment_unavailable"),
+            payload: result.ok(),
+            detail,
+        });
+    });
 }
 
 /// Answer `ConsumeNativeReset` with the collector's own reply (success or its
@@ -235,18 +330,33 @@ fn consume_native_reset(
         return;
     };
     let account = profile.account_id.clone();
+    let provider = profile.provider_id.clone();
     let generation = profile.generation;
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
     let invocation = execution.native_usage(*profile);
     tokio::spawn(async move {
-        let result = if protocol >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION {
-            providers
-                .consume_native_reset(invocation, &request, &dispatch)
-                .await
-        } else {
-            Err(anyhow::anyhow!("machine_usage_update_required").into())
-        };
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION {
+                providers
+                    .consume_native_reset(invocation, &request, &dispatch)
+                    .await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required").into())
+            }
+        })
+        .await;
         let event = match result {
             Ok(payload) => MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -264,6 +374,7 @@ fn consume_native_reset(
                     "Native account reset failed"
                 );
                 MachineEvent::PluginHostResponse {
+                    busy: None,
                     request_id,
                     accepted: false,
                     started: failure.started,
@@ -298,13 +409,26 @@ pub(super) fn portable_usage(
     } = context;
     let account = request.account_id.clone();
     let provider = request.plugin_id.clone();
-    let invocation = execution.portable_usage(*request);
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
+    let invocation = execution.portable_usage(*request).with_protocol(protocol);
     tokio::spawn(async move {
-        let result = if protocol >= crate::machine_protocol::PORTABLE_USAGE_PROTOCOL_VERSION {
-            providers.collect_portable_usage(invocation).await
-        } else {
-            Err(anyhow::anyhow!("machine_usage_update_required"))
-        };
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol >= crate::machine_protocol::PORTABLE_USAGE_PROTOCOL_VERSION {
+                providers.collect_portable_usage(invocation).await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required"))
+            }
+        })
+        .await;
         let detail = result.as_ref().err().map(|error| {
             let code = crate::machine_protocol::portable_usage::portable_usage_error_code(
                 &error.to_string(),
@@ -312,10 +436,21 @@ pub(super) fn portable_usage(
             tracing::warn!(account = account.as_str(), %provider, reason = code, "Portable account usage failed");
             code.to_owned()
         });
+        let busy = result
+            .as_ref()
+            .err()
+            .and_then(crate::account_admission::busy);
         let _ = events.send(MachineEvent::PluginHostResponse {
+            busy: (protocol
+                >= crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION)
+                .then_some(busy)
+                .flatten(),
             request_id,
             accepted: result.is_ok(),
-            started: true,
+            started: !matches!(
+                detail.as_deref(),
+                Some("containment_unavailable" | "account_busy")
+            ),
             payload: result.ok(),
             detail,
         });
@@ -344,17 +479,30 @@ pub(super) fn portable_reset(
     } = context;
     let account = request.account_id.clone();
     let provider = request.plugin_id.clone();
-    let invocation = execution.portable_reset(*request);
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
+    let invocation = execution.portable_reset(*request).with_protocol(protocol);
     tokio::spawn(async move {
-        let result = if protocol
-            >= crate::machine_protocol::portable_usage::PORTABLE_RESET_PROTOCOL_VERSION
-        {
-            providers.consume_portable_reset(invocation).await
-        } else {
-            Err(anyhow::anyhow!("machine_usage_update_required").into())
-        };
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol >= crate::machine_protocol::portable_usage::PORTABLE_RESET_PROTOCOL_VERSION
+            {
+                providers.consume_portable_reset(invocation).await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required").into())
+            }
+        })
+        .await;
         let event = match result {
             Ok(payload) => MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -374,6 +522,7 @@ pub(super) fn portable_reset(
                 tracing::warn!(account = account.as_str(), %provider, started = failure.started,
                     reason = code, "Portable account reset failed");
                 MachineEvent::PluginHostResponse {
+                    busy: None,
                     request_id,
                     accepted: false,
                     started: failure.started,
@@ -409,21 +558,35 @@ pub(super) fn portable_renewal(
     } = context;
     let account = request.account_id.clone();
     let provider = request.plugin_id.clone();
-    let invocation = execution.portable_renewal(*request);
+    let Some(lease) = reserve_usage(
+        &providers,
+        protocol,
+        &provider,
+        &account,
+        &request_id,
+        &events,
+    ) else {
+        return;
+    };
+    let invocation = execution.portable_renewal(*request).with_protocol(protocol);
     tokio::spawn(async move {
-        let result = if protocol
-            >= crate::machine_protocol::portable_usage::PORTABLE_RENEWAL_PROTOCOL_VERSION
-        {
-            providers.renew_portable_credential(invocation).await
-        } else {
-            Err(anyhow::anyhow!("machine_usage_update_required").into())
-        };
+        let result = crate::account_admission::finite(lease, &providers, async {
+            if protocol
+                >= crate::machine_protocol::portable_usage::PORTABLE_RENEWAL_PROTOCOL_VERSION
+            {
+                providers.renew_portable_credential(invocation).await
+            } else {
+                Err(anyhow::anyhow!("machine_usage_update_required").into())
+            }
+        })
+        .await;
         let event = match result {
             Ok(payload) => {
                 tracing::info!(account = account.as_str(), %provider,
                     outcome = payload["outcome"].as_str().unwrap_or_default(),
                     "Portable account renewal finished");
                 MachineEvent::PluginHostResponse {
+                    busy: None,
                     request_id,
                     accepted: true,
                     started: true,
@@ -438,6 +601,7 @@ pub(super) fn portable_renewal(
                 tracing::warn!(account = account.as_str(), %provider, started = failure.started,
                     reason = code, "Portable account renewal failed");
                 MachineEvent::PluginHostResponse {
+                    busy: None,
                     request_id,
                     accepted: false,
                     started: failure.started,
@@ -510,6 +674,44 @@ fn observe_native_profile(
             profile,
         });
     });
+}
+
+pub(super) async fn probe_account_refresh(
+    providers: &Arc<MachinePluginStore>,
+    candidate: &crate::machine_plugins::ProviderAuthRefreshCandidate,
+    protocol: u16,
+) -> Option<anyhow::Result<Option<crate::provider_account::NativeIdentity>>> {
+    let lease = providers.admissions.reserve_for_protocol(
+        protocol,
+        &candidate.provider_id,
+        &candidate.account_id,
+        crate::machine_protocol::account_admission::HolderKind::Login,
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    match lease {
+        Ok(lease) => Some(
+            crate::account_admission::finite(
+                lease,
+                providers,
+                providers.validate_auth_refresh_candidate(candidate),
+            )
+            .await,
+        ),
+        Err(_) => None, // busy refresh observation is retried by the ordinary watcher
+    }
+}
+
+pub(super) fn probe_declared_auth(
+    rules: &crate::plugin_auth_probe::CliAuthRuleSet,
+) -> (AuthState, Option<String>) {
+    let outcome = crate::plugin_auth_probe::evaluate(rules);
+    let state = match outcome.state {
+        crate::plugin_auth_probe::CliAuthProbeState::SignedIn => AuthState::SignedIn,
+        crate::plugin_auth_probe::CliAuthProbeState::SignedOut => AuthState::SignedOut,
+        crate::plugin_auth_probe::CliAuthProbeState::Error => AuthState::Error,
+        crate::plugin_auth_probe::CliAuthProbeState::Unsupported => AuthState::Unsupported,
+    };
+    (state, outcome.detail)
 }
 
 #[cfg(test)]

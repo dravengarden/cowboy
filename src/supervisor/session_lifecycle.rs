@@ -3,8 +3,16 @@
 use super::{
     Arc, PathBuf, RemoteRuntime, Status, Supervisor, refuse_trashed, resolve_session_workspace,
 };
+use crate::workspace::{current_project_checkout, session_belongs_to_project};
 
 impl Supervisor {
+    pub(super) fn refuse_colocated_launch(&self, session_id: &str) -> Result<(), String> {
+        if let Some(info) = self.hub.session_info(session_id) {
+            info.meta.require_colocated_admission()?;
+        }
+        Ok(())
+    }
+
     /// Validate a session's persisted cwd before any operation that may reuse a
     /// worker. A migrated cwd or crashed worker fences and replaces exactly that
     /// session's worker; the Cowboy id and native agent session id remain
@@ -19,17 +27,16 @@ impl Supervisor {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
         }
         refuse_trashed(&self.hub, session_id)?;
-        if self
-            .hub
-            .session_info(session_id)
-            .is_some_and(|info| info.meta.execution_binding.is_some())
-        {
-            // Retry must enqueue before launching a split-runtime worker. The
-            // dispatch preflight first asks the target whether its lifetime
-            // survived; only target-proven loss permits a new incarnation.
-            // Eagerly recycling here launches against the stale binding and
-            // can crash before dispatch gets a chance to recover it.
-            return Ok(false);
+        if let Some(info) = self.hub.session_info(session_id) {
+            info.meta.require_colocated_admission()?;
+            if info.meta.execution_binding.is_some() {
+                // Retry must enqueue before launching a split-runtime worker. The
+                // dispatch preflight first asks the target whether its lifetime
+                // survived; only target-proven loss permits a new incarnation.
+                // Eagerly recycling here launches against the stale binding and
+                // can crash before dispatch gets a chance to recover it.
+                return Ok(false);
+            }
         }
         self.prepare_session_inner(session_id)
     }
@@ -83,6 +90,7 @@ impl Supervisor {
             .into_iter()
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
         // Remote paths belong to the selected Machine and are validated by
         // its trusted-workspace boundary. Never reinterpret them against the
@@ -148,5 +156,84 @@ impl Supervisor {
         self.router
             .runtime(&machine_id)
             .ok_or_else(|| format!("machine {machine_id:?} is not connected"))
+    }
+
+    /// Controller-engine-private cancellation of an in-flight Automation turn.
+    /// Ordinary client callers remain blocked by `start_cancel_turn`.
+    pub fn cancel_automation_turn(&self, session_id: &str) -> Result<(), String> {
+        if !self.hub.is_automation_run(session_id) {
+            return Err("session is not an automation run".into());
+        }
+        let runtime = self.runtime_for_session(session_id)?;
+        if runtime.has_worker(session_id) {
+            runtime.cancel(session_id);
+        }
+        Ok(())
+    }
+
+    /// Controller-engine-private hard stop of an Automation run's worker
+    /// without deleting the Hub session or transcript.
+    pub fn stop_automation_worker(&self, session_id: &str) -> Result<bool, String> {
+        if !self.hub.is_automation_run(session_id) {
+            return Err("session is not an automation run".into());
+        }
+        let runtime = self.runtime_for_session(session_id)?;
+        let had_worker = runtime.has_worker(session_id);
+        if had_worker {
+            runtime.cancel(session_id);
+            runtime.stop(session_id);
+        }
+        Ok(had_worker)
+    }
+
+    /// Reconcile and recycle every session rooted in a Columbus project after
+    /// its checkout was replaced. This is the migration fence for the case
+    /// where the pathname stayed stable but a running worker still owns the old
+    /// directory inode. It preserves Cowboy and native agent session ids.
+    pub fn reconcile_project_sessions(
+        &self,
+        project: &str,
+        dry_run: bool,
+    ) -> Result<Vec<String>, String> {
+        let _lifecycle = self.lifecycle.lock();
+        let columbus = self.workspace_root.join("columbus");
+        current_project_checkout(&columbus, project).ok_or_else(|| {
+            format!(
+                "cannot reconcile Cowboy sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
+                columbus.display()
+            )
+        })?;
+        let sessions: Vec<_> = self
+            .hub
+            .session_list()
+            .into_iter()
+            .filter(|meta| {
+                session_belongs_to_project(&columbus, PathBuf::from(&meta.cwd).as_path(), project)
+            })
+            .collect();
+        let active: Vec<_> = sessions
+            .iter()
+            .filter(|meta| {
+                matches!(meta.status, Status::Busy | Status::Starting)
+                    || self.hub.session_has_in_flight_prompt(&meta.id)
+            })
+            .map(|meta| format!("{} ({:?})", meta.id, meta.status))
+            .collect();
+        if !active.is_empty() {
+            return Err(format!(
+                "cannot migrate Columbus project {project:?} while Cowboy sessions are active: {}. Wait for those turns to finish and retry the migration",
+                active.join(", ")
+            ));
+        }
+        let session_ids: Vec<_> = sessions.into_iter().map(|meta| meta.id).collect();
+        if dry_run {
+            return Ok(session_ids);
+        }
+
+        for session_id in &session_ids {
+            self.resolve_and_persist_cwd(session_id)?;
+            self.recycle_session_inner(session_id)?;
+        }
+        Ok(session_ids)
     }
 }

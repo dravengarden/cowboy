@@ -27,7 +27,9 @@ use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
 mod code_scope;
+mod colocated_publication;
 mod context_rollover;
+mod experiments;
 mod mcp_launch;
 mod review_defaults;
 pub use review_defaults::LanguageServerTrust;
@@ -37,29 +39,39 @@ mod session_lineage;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
+pub use hub_config::config_option_accepts;
+use hub_config::reconcile_config_preferences;
 mod hub_dispatch_origin;
+pub use hub_dispatch_origin::RetainedOwnerPrompts;
+mod hub_in_flight;
+pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredPromptSalvage};
 mod hub_subagents;
 mod hub_wrap_up;
-use hub_config::{ConfigPreviews, add_config_choices};
+pub use hub_config::ConfigOptionFilter;
+use hub_config::ConfigPreviews;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
 };
 mod hub_events;
 pub use hub_events::FanoutFrame;
 pub use hub_queue::{
-    DraftTransferReservation, InFlightDispatchCmidGuard, PendingDraftTransferCommit,
-    PendingRecoveryActivationCommit, RecoveryActivationCommitStep, RecoveryActivationReservation,
-    RecoveryReserveErr,
+    AutomationDispatchToken, DraftTransferReservation, InFlightDispatchCmidGuard,
+    PendingDraftTransferCommit, PendingRecoveryActivationCommit, RecoveryActivationCommitStep,
+    RecoveryActivationReservation, RecoveryReserveErr,
 };
 mod hub_managed_calls;
 pub use hub_managed_calls::{
     NoticeClaimGuard, NoticeRequeueRequest, OwnerNoticeWithdrawalOp, OwnerQueueMutation,
     PendingNoticeWithdrawal, PendingRecoveryPark, PendingUndeliveredRequeue, RetainedLogScan,
-    StoreAckSink, UndeliveredRequeue,
+    StoreAckRx, StoreAckSink, UndeliveredRequeue,
 };
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;
 mod hub_provider_pins;
+pub(crate) use hub_provider_pins::{
+    CommitReconcile, PrepareProviderReloadRollback, PreparedProviderReloadRollback,
+    ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
+};
 mod hub_queue;
 pub use context_rollover::KeepaliveInactiveProof;
 pub use hub_queue::{
@@ -83,12 +95,12 @@ pub use runtime_epoch_fence::RuntimeEpoch;
 mod runtime_reconciliation;
 mod session_trash;
 mod session_triggers;
+mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
-pub use session_trash::TRASHED_SESSION_REFUSAL;
+pub use session_trash::{TRASHED_SESSION_REFUSAL, Trashed};
 mod product_permissions;
 pub use product_permissions::ProductPermissionObservation;
 mod persistence_queue;
-pub use crate::model::settings_keys;
 pub use persistence_queue::NORMAL_BYTES as STORE_BATCH_MAX_BYTES;
 pub use persistence_queue::{PersistenceHealth, StoreReceiver, StoreSink};
 
@@ -226,7 +238,7 @@ pub use crate::model::{
     HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES_SQL, ProviderUpdate, ProviderUpdateAvailable,
     ProviderUpdateOffer, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin,
     TriggerSessionMeta, bound_history_page, counts_as_activity, estimated_envelope_bytes,
-    merge_session_order, question_summary_title,
+    merge_session_order, question_summary_title, settings_keys,
 };
 #[cfg(test)]
 pub(crate) use crate::model::{HOT_TAIL_TRIM_BATCH, NON_ACTIVITY_SESSION_UPDATES};
@@ -350,39 +362,6 @@ pub struct NamedReleaseCarry {
     pub digest: String,
 }
 
-/// The release-transition guard needs the Hub-owned [`NamedReleaseCarry`],
-/// so it stays beside the Hub rather than on the session record in `model`.
-pub(crate) trait ProviderReleaseTransition {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String>;
-}
-
-impl ProviderReleaseTransition for SessionMeta {
-    fn require_provider_release_transition(
-        &self,
-        version: &str,
-        digest: &str,
-        carry: Option<&NamedReleaseCarry>,
-    ) -> Result<(), String> {
-        if !self.provider_account_id.is_default()
-            && (self.provider_version != version || self.provider_generation_digest != digest)
-            && !carry.is_some_and(|carry| {
-                carry.session_id == self.id
-                    && self.provider_auth_generation == Some(carry.auth_generation)
-                    && carry.version == version
-                    && carry.digest == digest
-            })
-        {
-            return Err("named account release change requires a verified login transition".into());
-        }
-        Ok(())
-    }
-}
-
 fn configuration_behavior(
     provider: &str,
     behavior: Option<&cowboy_provider_sdk::ProviderBehaviorContract>,
@@ -404,42 +383,6 @@ fn default_config_preferences(
     let mut value = serde_json::to_value(defaults).unwrap_or_else(|_| serde_json::json!({}));
     crate::managed_config::strip_opt_in_defaults(&mut value);
     value
-}
-
-fn projected_config_options(
-    provider: &str,
-    behavior: Option<&cowboy_provider_sdk::ProviderBehaviorContract>,
-    preferences: &serde_json::Value,
-    options: Option<serde_json::Value>,
-) -> Option<serde_json::Value> {
-    let configuration = configuration_behavior(provider, behavior);
-    crate::managed_config::projected_options(&configuration, preferences, options)
-}
-
-fn display_config_options(session: &Session) -> Option<serde_json::Value> {
-    let mut options = stored_config_options(session)?;
-    if session.config_options.is_some()
-        && let Some(dormant) = &session.config_previews.dormant
-        && dormant.applies_to(session)
-    {
-        add_config_choices(&mut options, &dormant.choices);
-    }
-    Some(options)
-}
-
-/// What the Controller treats as the session's options: the agent's last
-/// snapshot, else the signed preview. Never includes dormant display choices.
-fn stored_config_options(session: &Session) -> Option<serde_json::Value> {
-    if let Some(options) = &session.config_options {
-        return Some(options.clone());
-    }
-    let mut options = session.config_previews.initial.clone()?;
-    if let Some(preferences) = session.config_preferences.as_object() {
-        for (id, value) in preferences {
-            set_config_option_current_value(&mut options, id, value);
-        }
-    }
-    Some(options)
 }
 
 /// Immutable attributes assigned when a Cowboy session is registered.
@@ -604,6 +547,8 @@ struct DispatchedPrompt {
 
 /// Per-session state: metadata + the seq-ordered event log.
 struct Session {
+    worker_background: worker_background::WorkerBackground,
+    trash_pending: bool,
     pending_actions: session_attention::PendingActions,
     meta: SessionMeta,
     usage_evidence: Option<context_rollover::UsageEvidence>,
@@ -619,7 +564,8 @@ struct Session {
     runtime_epochs: runtime_epoch_fence::EpochFence,
     /// A user Clear is committing: queued prompts wait and Steer is refused.
     clear_pending: bool,
-    hibernated: bool,
+    exit_flags: hub_queue::ExitFlags,
+    active_turn_id: Option<String>,
     /// Active fork/handoff captures pinning this session against concurrent Clear.
     lineage_pins: usize,
     /// Lowest event seq whose `AppendEvent` was rejected by the store queue
@@ -698,6 +644,10 @@ struct Session {
     explicit: hub_queue::ExplicitIntent,
     /// A channel/preflight-owned prompt has not reached its runtime yet.
     dispatch_pending: Option<u64>,
+    /// Popped queue head retained in durable `sessions.queue` until the atomic
+    /// `(sessions.queue, settings[session_in_flight_prompts:<sid>])` handoff
+    /// transaction commits before wire transmission (R5-H2).
+    durable_handoff_head: Option<(u64, QueuedMessage)>,
     /// Client message ids of prompts this Hub recently handed to a worker. A
     /// reconnecting client resends every unconfirmed submit; between the dispatch
     /// and the persisted user echo only this window knows the prompt already
@@ -786,7 +736,9 @@ pub enum Inbound {
     /// deadline. Heartbeats, agent output, and background refreshes never send it.
     AuthActivity,
     /// Foreground liveness check; never extends the user session idle deadline.
-    ConnectionProbe { nonce: u64 },
+    ConnectionProbe {
+        nonce: u64,
+    },
     /// Start a new agent session.
     NewSession {
         provider: String,
@@ -809,18 +761,31 @@ pub enum Inbound {
         content: Vec<serde_json::Value>,
     },
     /// Cancel a session's current turn.
-    Cancel { session_id: String },
+    Cancel {
+        session_id: String,
+    },
     /// Stop one ACP subagent of the session (its child session
     /// `subagent_session_id`) while the turn and other subagents continue.
     CancelSubagent {
         session_id: String,
         subagent_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_target: Option<crate::store::subagents::SubagentStopTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
+    },
+    WatchSessionTaskOutput {
+        session_id: String,
+        task_id: String,
     },
     /// Cancel a prompt submitted by an ACP bridge before it becomes the active
     /// turn. `cmid` is the bridge-generated correlation id. This deliberately
     /// removes only that queued prompt and never disturbs another surface's
     /// active turn.
-    CancelSubmitted { session_id: String, cmid: String },
+    CancelSubmitted {
+        session_id: String,
+        cmid: String,
+    },
     /// Answer a pending permission request.
     Permission {
         session_id: String,
@@ -831,7 +796,9 @@ pub enum Inbound {
     /// Tear down a session: cancel any in-flight turn, drop the agent thread,
     /// remove the entry from the Hub, and broadcast the updated session list
     /// to every connected client (so other surfaces auto-clear).
-    DeleteSession { session_id: String },
+    DeleteSession {
+        session_id: String,
+    },
     /// Move sessions and folders to Trash (`docs/sessions-folders.md#trash`).
     /// A folder takes everything filed in it. All-or-nothing: a working
     /// session refuses the whole request.
@@ -859,7 +826,10 @@ pub enum Inbound {
     /// Rename a session — the user-customizable title shown in the `AppBar`
     /// and (post-rename) in the sidebar list. Empty title is rejected at
     /// the server before this point.
-    RenameSession { session_id: String, title: String },
+    RenameSession {
+        session_id: String,
+        title: String,
+    },
     /// Compatibility tombstone for pre-removal Web clients. The command is
     /// accepted and ignored so a stale installed PWA cannot re-enable the retired
     /// behavior or surface a protocol error before it updates.
@@ -870,11 +840,18 @@ pub enum Inbound {
     },
     /// User toggle: manually pause/resume the queue drain. Holds the auto-drain
     /// without interrupting the running turn (see [`Hub::set_paused`]).
-    SetPaused { session_id: String, paused: bool },
+    SetPaused {
+        session_id: String,
+        paused: bool,
+    },
     /// Compatibility tombstone for the retired synthetic continuation action.
-    ResumeTurn { session_id: String },
+    ResumeTurn {
+        session_id: String,
+    },
     /// Overlay action: retry an errored/crashed turn (re-run the last prompt).
-    RetryTurn { session_id: String },
+    RetryTurn {
+        session_id: String,
+    },
     /// Compatibility tombstone for retired auto-resume settings.
     SetSetting {
         key: String,
@@ -914,7 +891,9 @@ pub enum Inbound {
     /// agent is already alive), so it's safe to send on every open / reconnect.
     /// Lets a reopened session warm up before the user types (design §7).
     /// Handled in server.rs via [`crate::supervisor::Supervisor::ensure_alive`].
-    OpenSession { session_id: String },
+    OpenSession {
+        session_id: String,
+    },
 
     /// Reset a session's agent context ("clear conversation"). Over ACP, clearing
     /// is the CLIENT's job — Claude/Codex expose no `clear` agent command
@@ -923,7 +902,9 @@ pub enum Inbound {
     /// `agent_session_id` so it does NOT `session/load`), then drops a
     /// `context_cleared` marker into a fresh timeline. Clear is intentionally a
     /// destructive boundary: both agent context and prior transcript are discarded.
-    ResetSession { session_id: String },
+    ResetSession {
+        session_id: String,
+    },
 
     // --- Server-authoritative queue + drafts (synced across all terminals) ----
     //
@@ -977,7 +958,9 @@ pub enum Inbound {
         cmid: Option<String>,
     },
     /// Drop a session's whole queue.
-    ClearQueue { session_id: String },
+    ClearQueue {
+        session_id: String,
+    },
     /// "Send now": move a queued prompt to the front and drain it if the session
     /// can take a turn this instant; otherwise it just becomes next in line.
     RequestSendQueued {
@@ -1002,7 +985,10 @@ pub enum Inbound {
         issued_ms: Option<i64>,
     },
     /// Move a queued prompt back to drafts.
-    QueuedToDraft { session_id: String, id: String },
+    QueuedToDraft {
+        session_id: String,
+        id: String,
+    },
     /// Hold (or release, with `id: null`) the queue head for editing — pauses the
     /// drain on every terminal while one client edits.
     SetQueueEditing {
@@ -1042,7 +1028,9 @@ pub enum Inbound {
         cmid: Option<String>,
     },
     /// Drop a session's whole draft list.
-    ClearDrafts { session_id: String },
+    ClearDrafts {
+        session_id: String,
+    },
     /// Activate one draft: submit it (send-or-queue) and remove it from drafts.
     ActivateDraft {
         session_id: String,
@@ -1059,7 +1047,9 @@ pub enum Inbound {
         editing_token: Option<String>,
     },
     /// Activate every draft, front-to-back.
-    ActivateAllDrafts { session_id: String },
+    ActivateAllDrafts {
+        session_id: String,
+    },
     /// Attach/replace a future fire time on a draft (create it if `id`/`cmid`
     /// match nothing). The server-side scheduler auto-activates it at `fire_at_ms`
     /// — fires even with every client offline. `text`/`content` overwrite the
@@ -1079,7 +1069,10 @@ pub enum Inbound {
         delivery: Delivery,
     },
     /// Strip the schedule off a draft (it stays a plain parked draft).
-    UnscheduleDraft { session_id: String, id: String },
+    UnscheduleDraft {
+        session_id: String,
+        id: String,
+    },
     /// Move a draft to another session's drafts (the "parked it in the wrong
     /// session" fix). The whole message — text + attachments — relocates to the
     /// END of `to_session`'s drafts. `session_id` is the SOURCE.
@@ -1093,7 +1086,9 @@ pub enum Inbound {
     /// Reorder the session list to match `order` (a full list of session ids;
     /// any omitted ids keep their relative order at the end). Persisted +
     /// broadcast so every terminal shows the same arrangement.
-    ReorderSessions { order: Vec<String> },
+    ReorderSessions {
+        order: Vec<String>,
+    },
     /// Reorder one session's send-queue to match `order` (queued message ids).
     ReorderQueue {
         session_id: String,
@@ -1112,21 +1107,43 @@ pub enum Inbound {
 pub enum Outbound {
     /// Per-cookie session deadlines. The server emits this only to the socket
     /// authenticated by that cookie; it never enters Hub broadcast history.
-    AuthSession { session: serde_json::Value },
+    AuthSession {
+        session: serde_json::Value,
+    },
     /// Admission state for this logical interactive client. This is sent
     /// directly while a client waits for, acquires, or loses an active seat;
     /// it is never broadcast to another account or client.
-    ClientCapacity { capacity: serde_json::Value },
+    ClientCapacity {
+        capacity: serde_json::Value,
+    },
     /// Full session list (sent on connect and on global order / bulk changes).
-    Sessions { sessions: Vec<SessionMeta> },
+    Sessions {
+        sessions: Vec<SessionMeta>,
+    },
     /// Incremental metadata update for one created or modified session.
     /// Sent only to WebSockets that negotiate `session_deltas=1`; legacy
     /// clients receive a translated full `Sessions` list instead.
-    SessionUpdated { session: Box<SessionMeta> },
+    SessionUpdated {
+        session: Box<SessionMeta>,
+    },
     /// Incremental removal of one deleted/purged session. Sent only to
     /// WebSockets that negotiate `session_deltas=1`; legacy clients receive a
     /// translated full `Sessions` list instead.
-    SessionRemoved { session_id: String },
+    SessionRemoved {
+        session_id: String,
+    },
+    /// A session task ledger changed; authorized clients refetch its projection.
+    SessionTasksUpdated {
+        session_id: String,
+        controller_boot_epoch: String,
+        controller_watermark_seq: u64,
+    },
+    SessionTaskOutputAvailable {
+        session_id: String,
+        task_id: String,
+        total_bytes: u64,
+        output_evicted: bool,
+    },
     /// Full enrolled-Machine projection. `resync` marks the deterministic
     /// connect snapshot; live revisions are monotonic within one Controller
     /// process so a delayed async projection cannot overwrite newer state.
@@ -1149,7 +1166,9 @@ pub enum Outbound {
         reached_start: bool,
     },
     /// A single live event.
-    Event { envelope: Envelope },
+    Event {
+        envelope: Envelope,
+    },
     /// Application-level heartbeat, sent to each client on a fixed interval.
     /// Browsers don't expose WS protocol ping/pong to JS, so a client can't tell
     /// a live-but-silent (idle) connection from a HALF-OPEN one (TCP alive, no
@@ -1160,7 +1179,9 @@ pub enum Outbound {
     /// server-side. Carries no data; the client only reads its arrival time.
     Ping,
     /// Addressed reply on the requesting socket, never broadcast or persisted.
-    ConnectionProbe { nonce: u64 },
+    ConnectionProbe {
+        nonce: u64,
+    },
     /// Agent-advertised per-session config options (mode / model / effort and
     /// whatever else upstream adds). Sent (a) on client connect for every
     /// session whose options were captured during this daemon's lifetime,
@@ -1199,10 +1220,14 @@ pub enum Outbound {
     },
     /// The Controller's account usage snapshot, including which accounts are
     /// refreshing. Sent whenever it changes so every client shows one state.
-    Usage { snapshot: serde_json::Value },
+    Usage {
+        snapshot: serde_json::Value,
+    },
     /// Owner-scoped invalidation of native account observations and progress.
     /// Clients share one cached read; no credentials enter this notification.
-    AccountUsageChanged { owner_user_id: String },
+    AccountUsageChanged {
+        owner_user_id: String,
+    },
     /// Agent calls a session's agent is waiting for a person to approve, or
     /// `None` once nothing waits. Re-sent while the agent keeps asking, so a
     /// reconnecting client recovers it; it expires after `ttl_ms` otherwise.
@@ -1210,6 +1235,22 @@ pub enum Outbound {
         session_id: String,
         #[serde(default)]
         approval: Option<serde_json::Value>,
+    },
+    /// Lightweight invalidation telling viewers of a Swarm Coordinator session
+    /// that roster, board messages, tasks, or Swarm state changed.
+    SwarmUpdated {
+        session_id: String,
+        swarm_id: String,
+    },
+    PeerWatchesUpdated {
+        session_id: String,
+    },
+    /// Lightweight invalidation telling viewers of a parent session that one of
+    /// its Stage 4 workflows changed state, phase, logs, or child agents.
+    WorkflowUpdated {
+        session_id: String,
+        workflow_id: String,
+        state: String,
     },
     /// An error to surface to the user (bad command, unknown session, ...).
     /// Broadcast to every connected client — cowboy's "one shared progress"
@@ -1291,6 +1332,31 @@ pub enum StoreWrite {
         title: Option<String>,
     },
     ReloadProvider(Box<SessionMeta>),
+    ReloadProviderWithRollback {
+        meta: Box<SessionMeta>,
+        rollback_key: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
+    /// Acknowledged compare-and-set transition of the durable Provider reload
+    /// rollback setting from `BeforeStopAttempt` to `StopAttempted` for the
+    /// exact reload `operation_id`, target release, and `stop_command_id`
+    /// (R3-H10).
+    MarkReloadStopAttempted {
+        session_id: String,
+        rollback_key: String,
+        expected_operation_id: String,
+        expected_target_version: String,
+        expected_target_digest: String,
+        rollback_value: serde_json::Value,
+        ack_id: Option<u64>,
+    },
+    RollbackProvider {
+        meta: Box<SessionMeta>,
+        expected_target_version: String,
+        expected_target_digest: String,
+        ack_id: Option<u64>,
+    },
     SetAgentSessionId {
         session_id: String,
         agent_session_id: Option<String>,
@@ -1356,6 +1422,22 @@ pub enum StoreWrite {
         require_claim_release: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
+    },
+    /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
+    /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
+    UpdatePendingInFlight {
+        session_id: String,
+        queue: Vec<QueuedMessage>,
+        drafts: Vec<QueuedMessage>,
+        op: crate::store::InFlightPromptOp,
+        #[serde(skip)]
+        ack_id: Option<u64>,
+    },
+    /// FIFO retirement of tracked in-flight prompt entries without disturbing
+    /// `seen_receipts` or unrelated commands.
+    MutateInFlightPrompts {
+        session_id: String,
+        mutation: crate::store::InFlightPromptMutation,
     },
     /// Persist the manual session ordering (a `position` per id) so a drag-
     /// arranged list survives a daemon restart.
@@ -1456,6 +1538,16 @@ pub fn estimated_store_write_bytes(write: &StoreWrite) -> usize {
                     }))
             },
         ),
+        StoreWrite::UpdatePendingInFlight {
+            session_id,
+            queue,
+            drafts,
+            op,
+            ..
+        } => hub_in_flight::estimated_in_flight_write_bytes(session_id, queue, drafts, op),
+        StoreWrite::MutateInFlightPrompts { session_id, .. } => {
+            session_id.len().saturating_add(128)
+        }
         StoreWrite::UpsertWakeup {
             session_id, prompt, ..
         } => session_id
@@ -1569,9 +1661,17 @@ struct HubInner {
     /// carries the old values of the rest. Overlaying these keeps that stale
     /// snapshot from flipping the selection back. Lock after `sessions`.
     config_in_flight: Mutex<HashMap<String, InFlightConfig>>,
+    /// Display/outbound config option policy filter installed by Controller.
+    /// Cloned before acquiring `sessions`; never calls back into `Hub`.
+    config_option_filter: Mutex<Option<ConfigOptionFilter>>,
     /// Newer installed Provider releases sessions may adopt, republished by
     /// the Provider update pass. Lock after `sessions`.
     provider_update_offers: Mutex<HashMap<String, ProviderUpdateOffer>>,
+    /// Pre-reload release bindings captured by `begin_provider_reload` so a
+    /// reset cancelled before its stop leaves can restore the surviving worker's
+    /// exact release. Lock after `sessions`.
+    provider_reload_rollbacks:
+        Mutex<HashMap<String, hub_provider_pins::ProviderReloadRollbackSlot>>,
     /// When an unattended Provider update last left a session crashed, by
     /// (Machine, Provider, generation digest). Never held with `sessions`.
     /// When an unattended Provider update last left each session crashed.
@@ -1590,6 +1690,15 @@ struct HubInner {
     /// the bootstrap `subagent_state` and lookups read it beside the store.
     /// Never held with `sessions`.
     background: Mutex<HashMap<String, BackgroundLedger>>,
+    /// Frozen experiment launch overrides cached per session from durable
+    /// `session_experiment_assignments` rows so worker launches carry the exact
+    /// Matrix surface and Cowboy MCP profile synchronously.
+    session_experiment_overrides:
+        Mutex<HashMap<String, crate::runtime_wire::ExperimentExtensionOverrides>>,
+    /// Creation-time experiment debug pins staged for a reserved `session_id`
+    /// exclusively by authorized `experiments.create_debug_session` flows and
+    /// consumed atomically during durable session creation.
+    experiment_debug_pins: Mutex<HashMap<String, crate::store::experiments::DebugPinRequest>>,
     /// Identifies this Controller process to clients. A new epoch tells a
     /// client to replace, never merge, its cached subagent ordering.
     boot_epoch: String,
@@ -1610,6 +1719,7 @@ struct HubInner {
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
+    swarm_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     preference_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
@@ -1651,125 +1761,6 @@ struct HubInner {
     /// transcript sequence. Wall-clock milliseconds make ids restart-safe;
     /// this counter disambiguates multiple errors in the same millisecond.
     next_error_id: AtomicU64,
-}
-
-fn set_config_option_current_value(
-    options: &mut serde_json::Value,
-    config_id: &str,
-    value: &serde_json::Value,
-) -> bool {
-    let Some(options) = options.as_array_mut() else {
-        return false;
-    };
-    let Some(option) = options.iter_mut().find_map(|option| {
-        (option.get("id").and_then(serde_json::Value::as_str) == Some(config_id)).then_some(option)
-    }) else {
-        return false;
-    };
-    let Some(option) = option.as_object_mut() else {
-        return false;
-    };
-    let key = if option.contains_key("current_value") && !option.contains_key("currentValue") {
-        "current_value"
-    } else {
-        "currentValue"
-    };
-    option.insert(key.to_owned(), value.clone());
-    true
-}
-
-fn config_current_value(option: &serde_json::Value) -> Option<&serde_json::Value> {
-    option
-        .get("currentValue")
-        .or_else(|| option.get("current_value"))
-}
-
-pub fn config_option_accepts(option: &serde_json::Value, value: &serde_json::Value) -> bool {
-    option
-        .get("options")
-        .is_none_or(|choices| config_value_list_contains(choices, value))
-}
-
-fn config_value_list_contains(options: &serde_json::Value, value: &serde_json::Value) -> bool {
-    match options {
-        serde_json::Value::Array(options) => options
-            .iter()
-            .any(|option| config_value_list_contains(option, value)),
-        serde_json::Value::Object(option) => {
-            option.get("value") == Some(value)
-                || option
-                    .get("options")
-                    .is_some_and(|nested| config_value_list_contains(nested, value))
-        }
-        _ => options == value,
-    }
-}
-
-/// Reconcile durable selections with the provider's authoritative option
-/// snapshot. A selected value may legitimately differ from `currentValue`
-/// while the provider is applying it, but a value that disappeared from the
-/// advertised choices must never be replayed into a recreated worker.
-fn reconcile_config_preferences(
-    options: Option<&serde_json::Value>,
-    preferences: &mut serde_json::Value,
-) -> bool {
-    let Some(options) = options.and_then(serde_json::Value::as_array) else {
-        return false;
-    };
-    let Some(preferences) = preferences.as_object_mut() else {
-        return false;
-    };
-    let changing_model = options.iter().any(|option| {
-        option.get("category").and_then(serde_json::Value::as_str) == Some("model")
-            && option
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| {
-                    preferences.get(id).is_some_and(|selected| {
-                        config_current_value(option) != Some(selected)
-                            && config_option_accepts(option, selected)
-                    })
-                })
-    });
-    let mut changed = false;
-    for option in options {
-        // A queued model change can still receive snapshots for the prior
-        // model. Its reasoning limits cannot retire the next model's preset.
-        if changing_model
-            && option.get("category").and_then(serde_json::Value::as_str) == Some("thought_level")
-        {
-            continue;
-        }
-        let Some(config_id) = option.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(selected) = preferences.get(config_id).cloned() else {
-            continue;
-        };
-        if config_option_accepts(option, &selected) {
-            continue;
-        }
-        let replacement = config_current_value(option)
-            .filter(|value| {
-                matches!(
-                    value,
-                    serde_json::Value::String(_) | serde_json::Value::Bool(_)
-                )
-            })
-            .cloned();
-        match replacement {
-            Some(replacement) if replacement != selected => {
-                preferences.insert(config_id.to_owned(), replacement);
-                changed = true;
-            }
-            Some(_) => {}
-            None => {
-                preferences.remove(config_id);
-                changed = true;
-            }
-        }
-    }
-    changed
 }
 
 /// Children of one session whose latest observation the Hub keeps for the
@@ -1846,12 +1837,16 @@ impl Hub {
                 runtime_reconciliation: Mutex::new(HashSet::new()),
                 restart_interrupted: Mutex::new(HashSet::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
+                config_option_filter: Mutex::new(None),
                 provider_update_offers: Mutex::new(HashMap::new()),
+                provider_reload_rollbacks: Mutex::new(HashMap::new()),
                 automatic_update_failed_sessions: Mutex::new(HashMap::new()),
                 lost_execution: Mutex::new(HashMap::new()),
                 history_reducer: Mutex::new(EventReducer::default()),
                 runtime_projection: parking_lot::RwLock::new(()),
                 background: Mutex::new(HashMap::new()),
+                session_experiment_overrides: Mutex::new(HashMap::new()),
+                experiment_debug_pins: Mutex::new(HashMap::new()),
                 boot_epoch: {
                     let mut bytes = [0u8; 8];
                     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
@@ -1865,6 +1860,7 @@ impl Hub {
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
                 subagent_start_leases: Mutex::new(HashMap::new()),
+                swarm_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
                 preference_announcements: Mutex::new(HashMap::new()),
@@ -2322,11 +2318,7 @@ impl Hub {
                         Status::Running | Status::Starting => Status::Exited,
                     },
                 };
-                if let Some(agent_session_id) =
-                    runtime.and_then(|worker| worker.agent_session_id.clone())
-                {
-                    meta.agent_session_id = Some(agent_session_id);
-                }
+                worker_background::restore_native_thread(&mut meta, runtime);
                 if was_busy {
                     if defer_missing_busy {
                         self.inner.runtime_reconciliation.lock().insert(id.clone());
@@ -2346,14 +2338,15 @@ impl Hub {
                     &mut reached_start,
                 );
                 let owner_turn_seq = restored_owner_turn(&log, reached_start);
-                let hibernated =
-                    context_rollover::restored_hibernated(self, &id, meta.status, &log);
+                let exit_flags = self.restored_exit_flags(&id, meta.status, &log);
                 for envelope in &log {
                     let _ = history_reducer.reduce(envelope.clone());
                 }
                 sessions_lock.insert(
                     id.clone(),
                     Session {
+                        worker_background: worker_background::WorkerBackground::restored(runtime),
+                        trash_pending: false,
                         pending_actions: session_attention::PendingActions::restored(
                             &log, runtime, &mut meta,
                         ),
@@ -2365,7 +2358,8 @@ impl Hub {
                         machine_lineage: None,
                         runtime_epochs: Default::default(),
                         clear_pending: false,
-                        hibernated,
+                        exit_flags,
+                        active_turn_id: None,
                         lineage_pins: 0,
                         unpersisted_min_seq: None,
                         cancel_handoff_pending: false,
@@ -2390,13 +2384,12 @@ impl Hub {
                         deferred_scheduled_drafts: Vec::new(),
                         steer_reservations: self.restored_steer_reservations(&id),
                         in_flight: (defer_missing_busy && was_busy)
-                            || runtime.is_some_and(|worker| {
-                                worker.current_turn_id.is_some() || worker.pending_prompt_count > 0
-                            }),
+                            || runtime.is_some_and(WorkerSnapshot::owns_in_flight_turn),
                         in_flight_epoch: 0,
                         delivery_hold: self.restored_delivery_hold(&id),
                         explicit,
                         dispatch_pending: None,
+                        durable_handoff_head: None,
                         dispatched_cmids: VecDeque::new(),
                         dispatched_origins: HashMap::new(),
                         dispatched_origin_order: VecDeque::new(),
@@ -2523,55 +2516,6 @@ impl Hub {
         }
     }
 
-    /// Project a worker lifecycle into the Hub. An idle Running snapshot must
-    /// not hide a restart-interruption that just recorded the lost prompt.
-    pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
-        if status == Status::Running && self.status(session_id) == Some(Status::Interrupted) {
-            return;
-        }
-        // A reconnect restates the level of a worker that already crashed.
-        // Appending it again would report the recorded crash as a new one,
-        // unless a detail-less worker death replaces a recoverable step-failure
-        // hold whose worker is no longer alive.
-        if status == Status::Crashed
-            && self.status(session_id) == Some(Status::Crashed)
-            && match detail.as_deref() {
-                None => !self
-                    .latest_crash_detail(session_id)
-                    .as_deref()
-                    .is_some_and(cowboy_store::account_controls::is_step_failure),
-                Some(detail) => self.latest_crash_detail(session_id).as_deref() == Some(detail),
-            }
-        {
-            return;
-        }
-        self.set_status(session_id, status, detail);
-    }
-
-    fn record_restart_interruption(&self, session_id: &str) {
-        self.inner
-            .restart_interrupted
-            .lock()
-            .insert(session_id.to_owned());
-        self.set_status(
-            session_id,
-            Status::Interrupted,
-            Some("turn cut off by a cowboy restart — it never finished".to_owned()),
-        );
-    }
-
-    /// A worker snapshot reflects events the Controller may not have
-    /// received yet. When the restored turn's own end is replayed after
-    /// the snapshot, the turn did finish: undo the restart interruption
-    /// instead of reporting a completed answer as cut off.
-    pub fn settle_restart_interruption(&self, session_id: &str) {
-        if self.inner.restart_interrupted.lock().remove(session_id)
-            && self.status(session_id) == Some(Status::Interrupted)
-        {
-            self.set_status(session_id, Status::Running, None);
-        }
-    }
-
     /// The newest event sequence already assigned in a session, used as a
     /// managed call's cursor before its prompt is submitted.
     #[must_use]
@@ -2680,21 +2624,6 @@ impl Hub {
     pub fn submit_call_notice(&self, session_id: &str, call_id: &str, text: String) {
         let cmid = format!("{}{call_id}", crate::agent_model::CALL_NOTICE_PREFIX);
         self.submit_automatic(session_id, text, cmid, "managed_call");
-    }
-
-    /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
-    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
-        let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
-        self.submit_inner(
-            session_id,
-            text,
-            Vec::new(),
-            Some(cmid),
-            false,
-            false,
-            Some(origin.clone()),
-            origin,
-        );
     }
 
     /// Subscribe to the live event stream.
@@ -3064,9 +2993,19 @@ impl Hub {
             system,
             subagent_parent_id: None,
             subagent_policy: None,
+            swarm_id: None,
+            swarm_coordinator_id: None,
+            swarm_member_id: None,
+            swarm_member_name: None,
+            swarm_policy: None,
+            workflow_id: None,
+            workflow_parent_id: None,
+            workflow_agent_id: None,
+            workflow_agent_policy: None,
             context_used: 0,
             context_size: 0,
             usage: None,
+            awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
             supports_current_turn: false,
@@ -3088,7 +3027,8 @@ impl Hub {
         self.project_new_session(meta, false)
     }
 
-    fn project_new_session(&self, meta: SessionMeta, persist: bool) -> bool {
+    fn project_new_session(&self, mut meta: SessionMeta, persist: bool) -> bool {
+        self.apply_persisted_child_identity(&mut meta);
         let id = meta.id.clone();
         // Managed children take only their parent's preset.
         let config_preferences = if meta
@@ -3109,6 +3049,8 @@ impl Hub {
             sessions.insert(
                 id.clone(),
                 Session {
+                    worker_background: Default::default(),
+                    trash_pending: false,
                     pending_actions: session_attention::PendingActions::default(),
                     meta: meta.clone(),
                     code_incarnation: code_scope::CodeIncarnation::default(),
@@ -3118,7 +3060,8 @@ impl Hub {
                     machine_lineage: None,
                     runtime_epochs: Default::default(),
                     clear_pending: false,
-                    hibernated: false,
+                    exit_flags: hub_queue::ExitFlags::default(),
+                    active_turn_id: None,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
                     cancel_handoff_pending: false,
@@ -3147,6 +3090,7 @@ impl Hub {
                     delivery_hold: None,
                     explicit: hub_queue::ExplicitIntent::default(),
                     dispatch_pending: None,
+                    durable_handoff_head: None,
                     dispatched_cmids: VecDeque::new(),
                     dispatched_origins: HashMap::new(),
                     dispatched_origin_order: VecDeque::new(),
@@ -3220,6 +3164,10 @@ impl Hub {
         };
         if let Some(owner_user_id) = removed_owner {
             self.inner.background.lock().remove(session_id);
+            self.inner
+                .provider_reload_rollbacks
+                .lock()
+                .remove(session_id);
             // The per-session sync states die with the session. Their dedupe
             // sets must not keep growing for ids no client can replay any more.
             {
@@ -3443,7 +3391,10 @@ impl Hub {
                         format!("{}{session_id}", settings_keys::SESSION_QUEUE_PAUSED_PREFIX),
                         serde_json::Value::Bool(paused),
                     );
-                    (true, s.hibernated && s.meta.status == Status::Exited)
+                    (
+                        true,
+                        s.exit_flags.allows_exited_revive() && s.meta.status == Status::Exited,
+                    )
                 }
                 _ => (false, false),
             }
@@ -3463,24 +3414,6 @@ impl Hub {
             match sessions.get_mut(session_id) {
                 Some(s) if s.meta.supports_current_turn != supported => {
                     s.meta.supports_current_turn = supported;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if changed {
-            self.broadcast_session(session_id);
-        }
-    }
-
-    /// Record the worker's live background-task level. Broadcast-only and
-    /// deduped; it never changes dispatch or the transcript.
-    pub fn set_background_tasks(&self, session_id: &str, count: u32) {
-        let changed = {
-            let mut sessions = self.inner.sessions.lock();
-            match sessions.get_mut(session_id) {
-                Some(s) if s.meta.background_tasks != count => {
-                    s.meta.background_tasks = count;
                     true
                 }
                 _ => false,
@@ -3669,16 +3602,16 @@ impl Hub {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
                 s.in_flight = s.dispatch_pending.is_some();
+                let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0
                     || s.meta.usage.is_some()
-                    || s.meta.background_tasks != 0;
+                    || background_changed;
                 s.meta.context_used = 0;
                 s.meta.context_size = 0;
                 s.meta.usage = None;
                 s.usage_evidence = None;
                 s.compaction_usage = context_rollover::CompactionUsage::Idle;
-                s.meta.background_tasks = 0;
                 // Queued under the session lock, ordered with usage writes.
                 if changed && let Some(tx) = self.inner.store_tx.as_ref() {
                     let _ = tx.send(StoreWrite::UpdateSessionUsage {
@@ -3807,6 +3740,15 @@ impl Hub {
             if hub_events::idle_sandbox_loss(was, s.in_flight, status, detail.as_deref()) {
                 (status, detail) = (Status::Exited, None);
             }
+            if let Some(changed) =
+                Self::suppress_clean_recycle_under_failure_hold(s, was, status, detail.as_deref())
+            {
+                drop(sessions);
+                if changed {
+                    self.broadcast_session(session_id);
+                }
+                return true;
+            }
             if status == Status::Busy && was != Status::Busy {
                 s.turn_completion_latched = false;
             }
@@ -3816,6 +3758,9 @@ impl Hub {
                 status,
                 Status::Exited | Status::Crashed | Status::Interrupted
             );
+            if terminated || (completed_turn && s.dispatch_pending.is_none()) {
+                s.active_turn_id = None;
+            }
             if (completed_turn || terminated) && s.dispatch_pending.is_none() {
                 s.in_flight = false;
                 s.dispatch_pending = None;
@@ -3831,7 +3776,7 @@ impl Hub {
                 status,
                 Status::Starting | Status::Exited | Status::Interrupted
             ) {
-                s.meta.background_tasks = 0;
+                s.reset_worker_background(status != Status::Starting);
             }
             let settled_update = (status != Status::Starting)
                 .then(|| s.meta.provider_update.take())
@@ -3844,23 +3789,19 @@ impl Hub {
                         s.meta.provider_generation_digest.clone(),
                     )
                 });
-            let next_hibernated =
-                status == Status::Exited && detail.as_deref() == Some("hibernated");
-            if s.hibernated != next_hibernated {
-                s.hibernated = next_hibernated;
-                self.set_setting(
-                    format!("{}{session_id}", settings_keys::SESSION_HIBERNATED_PREFIX),
-                    if next_hibernated {
-                        serde_json::Value::Bool(true)
-                    } else {
-                        serde_json::Value::Null
-                    },
-                );
-            }
+            let auto_revive_exit =
+                self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
             s.meta.recoverable_live_worker = false;
             s.meta.status = status;
-            settled_update
+            (settled_update, auto_revive_exit)
         };
+        let (settled_update, auto_revive_exit) = settled_update;
+        if status != Status::Starting
+            && !(status == Status::Crashed
+                && self.has_active_or_uncertain_provider_reload_rollback(session_id))
+        {
+            self.clear_provider_reload_rollback(session_id);
+        }
         if let Some((update, machine, provider, digest)) = settled_update {
             let elapsed_ms = now_ms().saturating_sub(update.started_at_ms);
             if status == Status::Crashed {
@@ -3891,10 +3832,9 @@ impl Hub {
                 status,
             });
         }
-        let hibernated_exit = status == Status::Exited && detail.as_deref() == Some("hibernated");
         self.push(session_id, Event::Lifecycle { status, detail });
         self.broadcast_session(session_id);
-        self.drain_head(session_id, hibernated_exit, false, None);
+        self.drain_head(session_id, auto_revive_exit, false, None);
         true
     }
 

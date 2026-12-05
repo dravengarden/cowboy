@@ -32,7 +32,7 @@ impl Broker {
             )
             .unwrap_or(u64::MAX)
         });
-        snap.pending_prompt_count = snap.pending_prompt_count.max(broker_queued);
+        snap.pending_prompt_count = snap.pending_prompt_count.saturating_add(broker_queued);
         snap.crashed_drain_active = crashed_drain_active;
         snap.incarnation = self.reported_lineage(session_id);
         let declared = sessions.get(session_id).map(|s| s.provider.as_str());

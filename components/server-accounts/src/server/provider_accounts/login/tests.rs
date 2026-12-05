@@ -35,6 +35,7 @@ async fn native_usage_rejects_legacy_protocol_and_replaced_connections() {
         control.record_remote(
             &connection,
             crate::machine_protocol::MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -87,6 +88,7 @@ async fn native_usage_reports_closed_reasons_without_forwarding_provider_output(
         control.record_remote(
             &connection,
             crate::machine_protocol::MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: false,
                 started: false,
@@ -162,6 +164,7 @@ async fn binding_preparation_requires_exact_typed_current_connection_receipt() {
         control.record_remote(
             &executor.connection,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: request_id.clone(),
                 accepted: true,
                 detail: None,
@@ -222,6 +225,7 @@ async fn worker_exit_requires_typed_scoped_current_connection_evidence() {
         control.record_remote(
             &executor.connection,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: request_id.clone(),
                 accepted: true,
                 detail: None,
@@ -289,6 +293,7 @@ async fn login_stop_requires_scoped_typed_evidence_on_current_connection() {
         control.record_remote(
             &executor.connection,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: request_id.clone(),
                 accepted: true,
                 detail: None,
@@ -366,6 +371,7 @@ async fn native_logout_requires_typed_matching_reply_on_original_connection() {
         control.record_remote(
             &executor.connection,
             MachineEvent::CommandResult {
+                busy: None,
                 request_id: request_id.clone(),
                 accepted: true,
                 detail: None,
@@ -388,6 +394,7 @@ async fn native_logout_requires_typed_matching_reply_on_original_connection() {
             observation.request.generation += 1;
         }
         let event = MachineEvent::NativeLogoutObserved {
+            busy: None,
             request_id,
             observation: Some(observation),
         };
@@ -440,6 +447,7 @@ async fn native_observation_is_private_correlated_and_rechecks_connection() {
                 control.record_remote(
                     &executor.connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id: request_id.clone(),
                         accepted: true,
                         detail: None,
@@ -922,6 +930,7 @@ async fn cleanup_waits_for_a_matching_receipt_and_can_retry_rejection() {
                 control.record_remote(
                     &executor.connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id: request_id.clone(),
                         accepted,
                         detail: (!accepted).then(|| "retry cleanup".into()),
@@ -1015,6 +1024,7 @@ async fn concurrent_login_completion_dispatches_cleanup_once() {
             control.record_remote(
                 &executor.connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted: true,
                     detail: None,
@@ -1138,6 +1148,7 @@ async fn native_cancel_after_reconnect_requires_current_acceptance_before_retiri
                 control.record_remote(
                     &replacement.connection,
                     crate::machine_protocol::MachineEvent::CommandResult {
+                        busy: None,
                         request_id,
                         accepted,
                         detail: None,
@@ -1186,6 +1197,7 @@ async fn correlated_cancel_ignores_login_ack_and_preserves_refused_request_for_r
                 control.record_remote(
                     &executor.connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id: "login".into(),
                         accepted: true,
                         detail: None,
@@ -1196,6 +1208,7 @@ async fn correlated_cancel_ignores_login_ack_and_preserves_refused_request_for_r
                 control.record_remote(
                     &executor.connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id,
                         accepted,
                         detail: (!accepted).then(|| "cleanup unconfirmed".into()),
@@ -1230,6 +1243,7 @@ async fn correlated_cancel_rechecks_transport_and_registration_after_ack() {
                 control.record_remote(
                     &executor.connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id,
                         accepted: true,
                         detail: None,
@@ -1287,6 +1301,7 @@ async fn interrupted_correlated_cancel_retains_request_and_rejects_old_ack_on_re
             control.record_remote(
                 &executor.connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: old_id,
                     accepted: true,
                     detail: None,
@@ -1297,6 +1312,7 @@ async fn interrupted_correlated_cancel_retains_request_and_rejects_old_ack_on_re
             control.record_remote(
                 &executor.connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted: true,
                     detail: None,

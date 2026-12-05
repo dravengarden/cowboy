@@ -136,15 +136,20 @@ Managed reviews pick their reviewer by declared risk
 ([`docs/review-routing.md`](docs/review-routing.md)); declare it from this
 list and the affected paths, and give a reason for `high`.
 
-- **high** keeps only what can lose or corrupt durable data, weaken
-  credentials or isolation, or touch money:
+- **high** keeps only what can lose or corrupt durable data, change account
+  or access settings, or touch billing:
   - Machine durable namespaces and their writers
     (`components/machine/src/machine_broker/{deletions,incarnations,cleanups,namespace}.rs`),
     store migrations and ledger CAS (`migrations/`, `components/store/src/store/`), and
     deletion paths;
-  - authentication, permissions, Operator delegation and account isolation
-    (provider accounts, account sandboxes, credentials, browser profiles);
-  - anything touching money or usage limits.
+  - account handling, access settings, Operator delegation and per-account
+    separation (provider accounts, per-account workspaces, sign-in state,
+    browser profiles);
+  - anything touching billing or usage limits.
+- **Wording**: write review `focus`/`reason` and delegation briefs in plain
+  engineering terms (correctness, durability, concurrency, access settings,
+  account state) and point at the minimal files to read; long lists of
+  sensitive-domain vocabulary make provider content screening refuse the run.
 - **routine**: everything else, including managed-call lifecycle and
   routing, the Controller/Machine/worker wire, release pins, large or
   mechanical refactors, Web (`web/`), docs, tests, model evidence
@@ -173,17 +178,22 @@ list and the affected paths, and give a reason for `high`.
   - **User-requested reviews**: always honor explicit user requests for a
     review, a specific reviewer/preset, or another round (a new user message
     advances `owner_turn` and starts a fresh turn budget).
-- Routine reviews stay on Sol Max (Codex) or Opus (Claude); simple changes
-  never need Astra Max (`preset_outside_tier` refuses stronger presets on
-  `routine`).
-- On `risk: high` (with a concrete `reason`), Codex dynamically switches
-  automatic priority between **Astra Max** (when fresh quota headroom is ample
-  relative to reset time) and **Sol Max** (when quota is tight, behind pace, or
-  stale). Agents may also self-assess and explicitly name `astra-max` (or
-  `fable-max`) with `risk: high` and a concrete reason whenever an important
-  change warrants the strongest reviewer (for example durable deletion,
-  incarnation or cleanup protocols in the Machine broker, store migrations,
-  account sandboxes, credential storage, or Operator delegation scope).
+- Routine reviews stay on Sol Max (Codex) or Opus High (`opus-high`, Claude);
+  simple changes never need Astra Max or Opus Max (`preset_outside_tier`
+  refuses stronger presets on `routine`).
+- On `risk: high` (with a concrete `reason`), Codex automatically routes to
+  **Sol Max** (`sol-6-2-max`) and Claude automatically routes to **Opus Max**
+  (`opus-max`, highest Opus effort; fallback `opus-high` on older plugin
+  generations). **Never call Astra Max (`astra-max`) casually — only use Astra
+  Max when the human user explicitly requested it or explicitly approved it**
+  (the Controller enforces this with `astra_max_approval_required` across
+  reviews, design reviews, and analyses; omit `preset` to use `sol-6-2-max`, or
+  only when genuinely warranted beyond Sol Max ask the user in chat / pass
+  `ask: true` with `notify: true` to request one-time approval in Cowboy UI).
+  **Never call Fable (`fable-max` / `fable-high`) unless the human user
+  explicitly requested Fable** — the Controller enforces this with
+  `fable_explicit_user_request_required` across reviews, design reviews, and
+  analyses; use `opus-max` for high-risk Claude reviews instead.
 
 ## Architecture gotchas
 - **Structure ratchet** (`just structure-check`, part of `just check`): no

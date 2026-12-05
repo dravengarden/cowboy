@@ -45,7 +45,15 @@ import {
   parsePdfPages,
   READ_ONLY_SUBAGENT_TOOLS,
   Retained,
+  RUN_WORKFLOW_TOOL,
+  STOP_WORKFLOW_TOOL,
   SUBAGENT_TOOL_NAMES,
+  SWARM_BOARD_TOOL,
+  SWARM_TOOL,
+  SWARM_TOOL_NAMES,
+  WORKFLOW_CHILD_TOOL_NAMES,
+  WORKFLOW_FINISH_TOOL,
+  WORKFLOW_ROOT_TOOL_NAMES,
   WRITABLE_SUBAGENT_TOOLS,
   remoteMessage,
   sha256,
@@ -70,6 +78,12 @@ import {
   syncDurableDefinition,
   waitDurableSubagent,
 } from "./subagent-durable.mjs";
+import { handleSwarmBoardTool, handleSwarmTool } from "./swarm-durable.mjs";
+import {
+  handleRunWorkflowTool,
+  handleStopWorkflowTool,
+  handleWorkflowFinishTool,
+} from "./workflow-durable.mjs";
 import { MANAGED_FACADE_TOOLS } from "./managed.mjs";
 import {
   formatPostEditNote,
@@ -78,6 +92,11 @@ import {
   postEditDedupeKey,
 } from "../../post-edit-notes.mjs";
 import { planUpdate } from "./presentation.mjs";
+import {
+  BackgroundCommandInvocations,
+  isCommandResponse,
+  parseCommandReply,
+} from "./background-command-invocations.mjs";
 
 /** The worker endpoint's own request recording an uncertain effect the
  * facade detected (`src/worker_execution/ledger.rs`); never forwarded. */
@@ -202,6 +221,8 @@ export class Facade {
       authorize = () => ({ allowed: true }),
       managed = false,
       subagentPolicy = undefined,
+      swarmPolicy = undefined,
+      workflowAgentPolicy = undefined,
       stopConfirmMs = LIMITS.stopConfirmMs,
       publishTimeoutMs = LIMITS.publishTimeoutMs,
       diagnostics = undefined,
@@ -217,6 +238,8 @@ export class Facade {
     this.now = now;
     this.managed = managed;
     this.subagentPolicy = subagentPolicy;
+    this.swarmPolicy = swarmPolicy;
+    this.workflowAgentPolicy = workflowAgentPolicy;
     this.stopConfirmMs = stopConfirmMs;
     this.publishTimeoutMs = publishTimeoutMs;
     this.diagnostics = diagnostics;
@@ -271,6 +294,7 @@ export class Facade {
     this.nextRelayId = 1;
     /** The session's extension tools (`extensions.mjs`), once started. */
     this.extensions = undefined;
+    this.backgroundInvocations = new BackgroundCommandInvocations();
     /**
      * The proxy's subagent host (`subagents.mjs`): `start(sessionId, {prompt,
      * description})`, `wait(sessionId, id, ms, signal)` and `stop(sessionId,
@@ -305,14 +329,34 @@ export class Facade {
     if (this.subagentPolicy) {
       return {
         isSubagent: true,
+        isSwarmWorker: false,
         readOnly: Boolean(this.subagentPolicy.read_only),
         allowMcp: Boolean(this.subagentPolicy.allow_mcp),
+      };
+    }
+    if (this.workflowAgentPolicy) {
+      return {
+        isSubagent: false,
+        isSwarmWorker: false,
+        isWorkflowAgent: true,
+        readOnly: Boolean(this.workflowAgentPolicy.read_only),
+        allowMcp: Boolean(this.workflowAgentPolicy.allow_mcp),
+      };
+    }
+    if (this.swarmPolicy) {
+      return {
+        isSubagent: false,
+        isSwarmWorker: true,
+        depth: this.swarmPolicy.depth,
+        readOnly: Boolean(this.swarmPolicy.read_only),
+        allowMcp: Boolean(this.swarmPolicy.allow_mcp),
       };
     }
     const local = channelPolicy ?? session?.policy;
     if (local?.isSubagent || session?.parent !== undefined) {
       return {
         isSubagent: true,
+        isSwarmWorker: false,
         readOnly: Boolean(local?.readOnly),
         allowMcp: local?.allowMcp !== false,
       };
@@ -337,6 +381,23 @@ export class Facade {
         );
     }
     const policy = this.effectiveChannelPolicy(undefined, channelPolicy);
+    if (policy?.isWorkflowAgent) {
+      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
+      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
+      base.push(structuredClone(WORKFLOW_FINISH_TOOL));
+      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
+      return applyAgyToolBudget(base, extTools, this.extensions);
+    }
+    if (policy?.isSwarmWorker) {
+      const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
+      const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
+      if (policy.depth === 1) {
+        base.push(structuredClone(SWARM_TOOL));
+      }
+      base.push(structuredClone(SWARM_BOARD_TOOL));
+      const extTools = policy.allowMcp ? (this.extensions?.childTools() ?? []) : [];
+      return applyAgyToolBudget(base, extTools, this.extensions);
+    }
     if (policy?.isSubagent) {
       const allowed = policy.readOnly ? READ_ONLY_SUBAGENT_TOOLS : WRITABLE_SUBAGENT_TOOLS;
       const base = structuredClone(TOOLS).filter((tool) => allowed.includes(tool.name));
@@ -344,6 +405,12 @@ export class Facade {
       return applyAgyToolBudget(base, extTools, this.extensions);
     }
     const base = structuredClone(TOOLS);
+    if (this.extensions?.supportsSwarm?.() === true) {
+      base.push(structuredClone(SWARM_TOOL), structuredClone(SWARM_BOARD_TOOL));
+    }
+    if (this.extensions?.supportsWorkflows?.() === true) {
+      base.push(structuredClone(RUN_WORKFLOW_TOOL), structuredClone(STOP_WORKFLOW_TOOL));
+    }
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
       if (run?.inputSchema?.properties) {
@@ -367,17 +434,34 @@ export class Facade {
           type: "string",
           enum: worktrees ? ["inherit", "share", "branch"] : ["inherit"],
           description: worktrees
-            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated clone)"
+            ? "Workspace mode: 'inherit' (default, in-turn), 'share' (isolated git worktree sharing repo objects), or 'branch' (isolated Git worktree on the Target)"
             : "Workspace mode ('inherit')",
         };
-        sub.inputSchema.properties.background = {
-          type: "boolean",
+        if (worktrees) {
+          sub.inputSchema.properties.background = {
+            type: "boolean",
+            description:
+              "Run across turns in a Target Git worktree; Cowboy delivers a completion notice.",
+          };
+        }
+      }
+      const stop = base.find((tool) => tool.name === "StopSubagent");
+      if (stop?.inputSchema?.properties) {
+        stop.inputSchema.properties.expected_target = {
+          type: "object",
           description:
-            "Run asynchronously across turns as a durable Cowboy subagent; Cowboy delivers a [Cowboy] completion notice when it finishes (requires workspace 'share' or 'branch')",
+            "Required for a durable child. Copy stop_target from ManageSubagents(status).",
+          properties: {
+            turn_seq: { type: "integer", minimum: 1 },
+            delivery_worker_epoch: { type: "string", minLength: 1 },
+            delivery_turn_id: { type: "string", minLength: 1 },
+          },
+          required: ["turn_seq", "delivery_worker_epoch", "delivery_turn_id"],
+          additionalProperties: false,
         };
       }
       const send = base.find((tool) => tool.name === "SendSubagentMessage");
-      if (send?.inputSchema?.properties) {
+      if (worktrees && send?.inputSchema?.properties) {
         send.inputSchema.properties.background = {
           type: "boolean",
           description:
@@ -407,6 +491,8 @@ export class Facade {
         parentTurn: undefined,
         // Relay sockets that were open across an ambiguous turn end; cleared only on verified close.
         ambiguousRelays: new Set(),
+        activeCleanup: null,
+        reportedUncertain: new Set(),
       };
       this.sessions.set(sessionId, session);
     }
@@ -437,6 +523,7 @@ export class Facade {
     if (
       session &&
       !session.turn &&
+      !session.activeCleanup &&
       session.commands.size === 0 &&
       session.quiescedInflight.size === 0
     ) {
@@ -456,6 +543,7 @@ export class Facade {
   }
 
   unregisterRelay(relayId) {
+    this.backgroundInvocations.disconnect(relayId);
     this.relays.delete(relayId);
     this.rootRelayNotifiers.delete(relayId);
     for (const session of this.sessions.values()) {
@@ -475,7 +563,9 @@ export class Facade {
    * gateway is active, notifying open root MCP relays if tool schemas changed.
    */
   async syncCapabilities() {
-    if (this.managed || this.subagentPolicy) return false;
+    if (this.managed || this.subagentPolicy || this.swarmPolicy || this.workflowAgentPolicy) {
+      return false;
+    }
     const changed = await this.extensions?.syncCapabilities?.(this.connection);
     if (changed) {
       this.notifyToolsChanged();
@@ -539,8 +629,9 @@ export class Facade {
     );
   }
 
-  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined } = {}) {
+  beginTurn(sessionId, { wrapUp = null, turnNonce = undefined, workflowTurn = undefined } = {}) {
     const session = this.session(sessionId);
+    session.reportedUncertain?.clear();
     const parentTurn = session.parentTurn;
     const turn = {
       sessionId,
@@ -548,8 +639,10 @@ export class Facade {
       cancelled: Boolean(parentTurn?.cancelled || parentTurn?.ended),
       ended: false,
       uncertain: parentTurn?.uncertain,
+      reportedUncertain: new Set(),
       wrapUp,
       turnNonce: turnNonce ?? randomUUID(),
+      workflowTurn,
       inflight: new Set(),
       openCalls: 0,
       // Aborted when the turn ends or is cancelled: a call waiting on a
@@ -590,6 +683,12 @@ export class Facade {
       }
       turn.abort?.abort();
     }
+    if (session.activeCleanup && (turn === undefined || session.activeCleanup.turn === turn)) {
+      if (cancelled && session.activeCleanup.turn) {
+        session.activeCleanup.turn.cancelled = true;
+      }
+      return await session.activeCleanup.promise;
+    }
     const confirmMs = isRoot ? this.stopConfirmMs : 5000;
     const startWaitMs = isRoot ? this.startWaitMs : 5000;
     const reportMarginMs = 5000;
@@ -599,7 +698,7 @@ export class Facade {
       ? { deadline: this.now() + startWaitMs + confirmMs + reportMarginMs }
       : undefined;
     if (deadlineEntry) this.rootCleanupDeadlines.add(deadlineEntry);
-    const cleanup = (async () => {
+    const runCleanup = async () => {
       try {
         // Bounded start/publish registration phase (joins detached quiesce work too).
         const startDeadline = this.now() + startWaitMs;
@@ -637,10 +736,11 @@ export class Facade {
         // Run start-timeout uncertainty reporting CONCURRENTLY with stopping
         // known commands under a strict 3s request timeout so reporting can
         // never starve termination or wait 185s on a wedged transport.
-        const startReport =
-          isRoot && inflightTimedOut
-            ? this.reportUncertainBounded(sessionId, turn, "process/start", 3000)
-            : Promise.resolve();
+        // Both root and child unresolved mutations fence the turn family so
+        // child recovery can never overlap an unacknowledged start/publish.
+        const startReport = inflightTimedOut
+          ? this.reportUncertainBounded(sessionId, turn, "process/start", 3000)
+          : Promise.resolve();
         const commands = [...session.commands.values()];
         if (deadlineEntry) {
           if (commands.length > 0) {
@@ -678,17 +778,28 @@ export class Facade {
             }
           }),
         ]);
-        if (isRoot && anyUnconfirmed) {
+        if (anyUnconfirmed) {
           await this.reportUncertainBounded(sessionId, turn, "process/terminate", 3000);
         }
+        const unresolved = inflightTimedOut
+          ? "process/start"
+          : anyUnconfirmed
+            ? "process/terminate"
+            : undefined;
+        return { ok: unresolved === undefined, unresolved };
       } finally {
         if (deadlineEntry) this.rootCleanupDeadlines.delete(deadlineEntry);
       }
-    })();
+    };
+    // Publish the single cleanup promise before any callback or RPC executes so
+    // re-entrant cancellation from onLost/onUncertain joins instead of overlapping.
+    const cleanup = Promise.resolve().then(runCleanup);
+    session.activeCleanup = { turn, promise: cleanup };
     this.activeCleanups.add(cleanup);
     try {
-      await cleanup;
+      return await cleanup;
     } finally {
+      if (session.activeCleanup?.promise === cleanup) session.activeCleanup = null;
       this.activeCleanups.delete(cleanup);
     }
   }
@@ -742,7 +853,20 @@ export class Facade {
   /** Report uncertainty with a strict bound and local turn/proxy fallback so
    *  a refused or timed-out report still parks the turn on the trusted worker. */
   async reportUncertainBounded(sessionId, turn, method, timeoutMs = 3000) {
-    if (turn) this.fenceLost(turn, method);
+    const session = this.sessions.get(sessionId);
+    const reported = turn ? (turn.reportedUncertain ??= new Set()) : session?.reportedUncertain;
+    if (reported?.has(method)) return;
+    reported?.add(method);
+    if (turn) {
+      this.fenceLost(turn, method);
+    } else if (session?.parentTurn) {
+      session.parentTurn.uncertain ??= method;
+      try {
+        this.onLost(sessionId, method);
+      } catch {
+        // Turn family still fenced by onUncertain below.
+      }
+    }
     this.onUncertain(sessionId, method);
     try {
       await Promise.race([
@@ -1256,12 +1380,13 @@ export class Facade {
     name,
     args,
     relayId,
-    { signal, commitReply, channelPolicy, callId = undefined },
+    { signal, commitReply, channelPolicy, callId = undefined, invocationId = callId },
   ) {
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     const callTurn = session?.turn;
     if (callTurn) callTurn.openCalls += 1;
-    const call = { sessionId, name, args, ...(callId !== undefined ? { callId } : {}) };
+    const invocation = { streamId: relayId, id: invocationId };
+    const call = { sessionId, name, args, invocation, ...(callId !== undefined ? { callId } : {}) };
     let rawResult;
     try {
       rawResult = await this.answer(call, { signal, channelPolicy });
@@ -1320,6 +1445,7 @@ export class Facade {
       if (delivered) this.postEditDedupe.commit(token);
       else this.postEditDedupe.release(token);
     }
+    if (delivered && !cleanResult?.isError) this.backgroundInvocations.delivered(invocation);
     if (delivered) {
       for (const { file, entry: deferredEntry } of consumedDeferred) {
         if (callTurn?.pendingPostEditNotes?.get(file) === deferredEntry) {
@@ -1425,7 +1551,7 @@ ${WRAP_UP_NOTE}`,
               // Presentation only.
             }
           },
-          { decision, signal },
+          { decision, signal, sessionId, invocation: call.invocation },
         ),
       StopCommand: (decision) => this.stopCommand(session, turn, execArgs, { decision, signal }),
       Subagent: (decision) =>
@@ -1446,6 +1572,43 @@ ${WRAP_UP_NOTE}`,
         this.defineSubagent(sessionId, turn, execArgs, { decision, signal }),
       StopSubagent: (decision) =>
         this.stopSubagent(sessionId, turn, execArgs, { decision, signal }),
+      Swarm: (decision) =>
+        handleSwarmTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      SwarmBoard: (decision) =>
+        handleSwarmBoardTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      RunWorkflow: (decision) =>
+        handleRunWorkflowTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      StopWorkflow: (decision) =>
+        handleStopWorkflowTool(this, execArgs, {
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
+      Finish: (decision) =>
+        handleWorkflowFinishTool(this, execArgs, {
+          workflowTurn: turn?.workflowTurn,
+          turnNonce: turn?.turnNonce,
+          callId: call.callId ?? call.toolCallId,
+          signal,
+          beforeSend: () =>
+            this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal),
+        }),
       // Presentation only (the proxy shows it as the session's plan); it
       // never reaches the target.
       UpdatePlan: async () => {
@@ -1462,9 +1625,67 @@ ${WRAP_UP_NOTE}`,
     if (!Object.hasOwn(handlers, name) && !extension)
       return failure(`Unknown tool ${String(name)}`);
     const effectivePolicy = this.effectiveChannelPolicy(session, channelPolicy);
-    if (effectivePolicy?.isSubagent) {
-      if (SUBAGENT_TOOL_NAMES.includes(name)) {
-        return failure("Subagents cannot use subagent management tools.");
+    if (effectivePolicy?.isWorkflowAgent) {
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        SWARM_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "Workflow child agents cannot start subagents, Swarms, or nested workflows.",
+        );
+      }
+      if (extension) {
+        if (!effectivePolicy.allowMcp) {
+          return failure("This workflow child agent is not permitted to use external MCP tools.");
+        }
+        if (!this.extensions.isChildAllowedTool(name)) {
+          return failure("This workflow child agent is not permitted to call this extension tool.");
+        }
+      } else if (
+        effectivePolicy.readOnly &&
+        !READ_ONLY_SUBAGENT_TOOLS.includes(name) &&
+        !WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "read_only_inherit: This workflow child agent runs in read-only workspace='inherit' mode and cannot modify files or run shell commands.",
+        );
+      }
+    } else if (effectivePolicy?.isSwarmWorker) {
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure("Swarm workers cannot use subagent or workflow tools.");
+      }
+      if (name === "Swarm" && effectivePolicy.depth >= 2) {
+        return failure("Depth-2 Swarm helpers cannot call Swarm management tools.");
+      }
+      if (extension) {
+        if (!effectivePolicy.allowMcp) {
+          return failure("This Swarm worker is not permitted to use external MCP tools.");
+        }
+        if (!this.extensions.isChildAllowedTool(name)) {
+          return failure("This Swarm worker is not permitted to call this extension tool.");
+        }
+      } else if (
+        effectivePolicy.readOnly &&
+        !READ_ONLY_SUBAGENT_TOOLS.includes(name) &&
+        !SWARM_TOOL_NAMES.includes(name)
+      ) {
+        return failure(
+          "This Swarm worker is read-only and cannot modify files or run shell commands.",
+        );
+      }
+    } else if (effectivePolicy?.isSubagent) {
+      if (
+        SUBAGENT_TOOL_NAMES.includes(name) ||
+        SWARM_TOOL_NAMES.includes(name) ||
+        WORKFLOW_ROOT_TOOL_NAMES.includes(name) ||
+        WORKFLOW_CHILD_TOOL_NAMES.includes(name)
+      ) {
+        return failure("Subagents cannot use subagent, Swarm, or workflow tools.");
       }
       if (extension) {
         if (!effectivePolicy.allowMcp) {
@@ -1476,6 +1697,17 @@ ${WRAP_UP_NOTE}`,
       } else if (effectivePolicy.readOnly && !READ_ONLY_SUBAGENT_TOOLS.includes(name)) {
         return failure("This subagent is read-only and cannot modify files or run shell commands.");
       }
+    } else if (WORKFLOW_CHILD_TOOL_NAMES.includes(name)) {
+      return failure("Finish is only available inside a Stage 4 workflow child agent session.");
+    } else if (
+      WORKFLOW_ROOT_TOOL_NAMES.includes(name) &&
+      this.extensions?.supportsWorkflows?.() !== true
+    ) {
+      return failure(
+        "Workflows are not enabled on this session (requires Target and Runtime Machine >= 61).",
+      );
+    } else if (SWARM_TOOL_NAMES.includes(name) && this.extensions?.supportsSwarm?.() !== true) {
+      return failure("Swarm is not enabled on this session (requires runtime Machine >= 59).");
     }
     // Capture call turn lifetime synchronously at admission for UI binding.
     try {
@@ -3306,7 +3538,13 @@ ${WRAP_UP_NOTE}`,
     };
   }
 
-  async runCommand(session, turn, args, progress = () => {}, { decision, signal } = {}) {
+  async runCommand(
+    session,
+    turn,
+    args,
+    progress = () => {},
+    { decision, signal, sessionId, invocation } = {},
+  ) {
     const callStart = this.now();
     const {
       command,
@@ -3332,7 +3570,12 @@ ${WRAP_UP_NOTE}`,
       throw new ToolError(`wait_seconds must be between 0 and ${LIMITS.commandMaxSeconds}`);
     }
     if (background === true || (typeof id === "string" && id.startsWith("bg-"))) {
-      return await this.runBackgroundCommand(session, turn, args, { decision, signal });
+      return await this.runBackgroundCommand(session, turn, args, {
+        decision,
+        signal,
+        sessionId,
+        invocation,
+      });
     }
     let running;
     if (id !== undefined) {
@@ -3560,29 +3803,33 @@ ${WRAP_UP_NOTE}`,
       { action, arguments: argumentsObj, operation },
       { beforeSend: () => this.assertAuthorizedBeforeEffect(session, turn, decision, signal) },
     );
-    const text = Array.isArray(reply?.content)
-      ? reply.content
-          .filter((block) => block?.type === "text" && typeof block.text === "string")
-          .map((block) => block.text)
-          .join("\n")
-      : "";
-    let parsed;
-    try {
-      parsed = text ? JSON.parse(text) : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    if (parsed?.error?.code === "outcome_unknown") {
-      throw new UncertainEffect(action);
-    }
-    if (reply?.isError || parsed?.state === "error") {
-      const msg = parsed?.error?.message ?? parsed?.error?.code ?? (text || `${action} failed`);
-      throw new ToolError(String(msg));
-    }
-    return parsed ?? {};
+    return parseCommandReply(reply, action);
   }
 
-  async runBackgroundCommand(session, turn, args, { decision, signal }) {
+  async observeBackgroundStart(operation, commandId, beforeSend) {
+    const receipt = parseCommandReply(
+      await this.extensions.call(
+        this.connection,
+        "cowboy_receipt",
+        { domain: "commands", operation },
+        { beforeSend },
+      ),
+    );
+    const command = receipt?.status === "committed" ? receipt.command : undefined;
+    if (isCommandResponse(command) && command.status !== "starting") return command;
+    const id = command?.command_id ?? commandId;
+    if (!id || !this.extensions.has("cowboy_read")) return undefined;
+    return parseCommandReply(
+      await this.extensions.call(
+        this.connection,
+        "cowboy_read",
+        { code: `return await cowboy.commands.read(${JSON.stringify(id)}, {max_bytes:1});` },
+        { beforeSend },
+      ),
+    );
+  }
+
+  async runBackgroundCommand(session, turn, args, { decision, signal, sessionId, invocation }) {
     if (this.managed || session.parent !== undefined) {
       throw new ToolError(
         "Background commands are not available inside a subagent or managed call.",
@@ -3634,17 +3881,21 @@ ${WRAP_UP_NOTE}`,
     if (session.shellCwd !== undefined && session.shellCwd !== this.root) {
       startArgs.cwd = session.shellCwd;
     }
-    const operation = `bg-start-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
-    const data = await this.callBackgroundCommand(
-      session,
-      turn,
-      "commands.start",
+    const data = await this.backgroundInvocations.start(
+      sessionId,
+      invocation,
       startArgs,
-      operation,
-      { decision, signal },
+      (operation) =>
+        this.callBackgroundCommand(session, turn, "commands.start", startArgs, operation, {
+          decision,
+          signal,
+        }),
+      (operation, commandId) =>
+        this.observeBackgroundStart(operation, commandId, () =>
+          this.assertAuthorizedBeforeEffect(session, turn, decision, signal),
+        ),
     );
-    const cmdId = data.command_id ?? "unknown";
-    const status = data.status ?? "running";
+    const { command_id: cmdId, status } = data;
     const deadline = data.deadline_ms !== undefined ? ` deadline_ms=${data.deadline_ms}` : "";
     return `Started background command ${cmdId} (status=${status}${deadline}). Cowboy will deliver a [Cowboy] completion notice when it exits; you may end your turn or inspect/stop it with RunCommand/StopCommand.`;
   }
@@ -3668,9 +3919,13 @@ ${WRAP_UP_NOTE}`,
         operation,
         { decision, signal },
       );
-      const status = data.status ?? "stopped";
-      const cleanup = data.cleanup_state ?? "unknown";
-      return `Stopped background command ${id} (status=${status}, cleanup=${cleanup}).`;
+      if (!isCommandResponse(data) || data.command_id !== id) {
+        throw new ToolError("Malformed background command Stop reply.");
+      }
+      const { status, cleanup_state: cleanup } = data;
+      const action =
+        status === "stopped" ? "Stopped" : status === "stopping" ? "Stopping" : "Observed";
+      return `${action} background command ${id} (status=${status}, cleanup=${cleanup ?? "unknown"}).`;
     }
     const running = typeof id === "string" ? session.commands.get(id) : undefined;
     if (!running) throw new ToolError(`No running command ${String(id)}`);
@@ -3777,6 +4032,9 @@ ${WRAP_UP_NOTE}`,
         throw new ToolError(
           'background: true requires an isolated worktree (workspace: "share" or "branch").',
         );
+      }
+      if (typeName && host.definitions && !host.definitions.get(typeName.trim())) {
+        await this.readDurableSubagentList(host, beforeSend);
       }
       const def = host.definitions?.resolve(typeName) ?? {
         name: typeName ?? "self",
@@ -3890,6 +4148,17 @@ ${WRAP_UP_NOTE}`,
     return renderSubagent(id, outcome);
   }
 
+  async readDurableSubagentList(host, beforeSend) {
+    if (this.extensions?.needsCapabilitySync?.()) await this.syncCapabilities();
+    const list = await listDurableSubagents(this, { beforeSend });
+    for (const definition of list.definitions) {
+      if (host.definitions && !host.definitions.get(definition.name)) {
+        host.definitions.define(definition);
+      }
+    }
+    return list;
+  }
+
   async manageSubagents(sessionId, turn, args, { decision, signal } = {}) {
     const { action, subagent_id: singleId, subagent_ids: ids } = args;
     const host = this.subagents;
@@ -3897,26 +4166,28 @@ ${WRAP_UP_NOTE}`,
     const beforeSend = () =>
       this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
     if (action === "list") {
-      if (this.extensions?.needsCapabilitySync?.()) {
-        await this.syncCapabilities();
-      }
       const local = host.listLocal?.(sessionId) ?? [];
-      const durable =
-        this.extensions?.supportsDurableSubagents?.() === true
-          ? (await listDurableSubagents(this, { beforeSend })).map((item) => ({
-              subagent_id: item.subagent_id,
-              type_name: item.type_name,
-              role: item.role,
-              state: item.state,
-              workspace: item.workspace,
-              workspace_path: item.workspace_path,
-              branch: item.branch ?? null,
-              tier: "durable",
-              turns: item.turns ?? 0,
-              active_turn_seq: item.active_turn_seq ?? 0,
-            }))
-          : [];
-      return JSON.stringify({ subagents: [...local, ...durable] }, null, 2);
+      const list = await this.readDurableSubagentList(host, beforeSend);
+      const durable = list.subagents.map((item) => ({
+        subagent_id: item.subagent_id,
+        type_name: item.type_name,
+        role: item.role,
+        state: item.state,
+        workspace: item.workspace,
+        workspace_path: item.workspace_path,
+        branch: item.branch ?? null,
+        tier: "durable",
+        turns: item.turns ?? 0,
+        active_turn_seq: item.active_turn_seq ?? 0,
+      }));
+      return JSON.stringify(
+        {
+          subagents: [...local, ...durable],
+          definitions: host.definitions?.list() ?? list.definitions,
+        },
+        null,
+        2,
+      );
     }
     if (action === "status") {
       const targetId =
@@ -3989,14 +4260,19 @@ ${WRAP_UP_NOTE}`,
     return `Defined subagent type "${def.name}" (enable_write_tools=${def.enableWriteTools}, enable_mcp_tools=${def.enableMcpTools}).`;
   }
 
-  async stopSubagent(sessionId, turn, { subagent_id: id }, { decision, signal } = {}) {
+  async stopSubagent(
+    sessionId,
+    turn,
+    { subagent_id: id, expected_target: target },
+    { decision, signal } = {},
+  ) {
     const host = this.subagents;
     if (host === undefined) throw new ToolError("Subagents are not available in this session.");
     if (typeof id !== "string" || !id) throw new ToolError("Invalid subagent_id");
     if (isDurableSubagentId(id)) {
       const beforeSend = () =>
         this.assertAuthorizedBeforeEffect(this.session(sessionId), turn, decision, signal);
-      return renderSubagent(id, await stopDurableSubagent(this, id, { beforeSend }));
+      return renderSubagent(id, await stopDurableSubagent(this, id, target, { beforeSend }));
     }
     return renderSubagent(id, await host.stop(sessionId, id));
   }
@@ -4009,6 +4285,8 @@ ${WRAP_UP_NOTE}`,
  */
 export function renderSubagent(id, outcome) {
   switch (outcome?.state) {
+    case "stopping":
+      return `Stopping durable subagent ${id}. Inspect its turn with ManageSubagents(action="status").`;
     case "running":
       if (outcome.durable) {
         return outcome.background
@@ -4081,6 +4359,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
   });
   stream.once("end", () => {
     streamEnded = true;
+    facade.backgroundInvocations.disconnect(relayId);
     abortAllCalls();
   });
   stream.once("close", () => {
@@ -4197,6 +4476,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
               commitReply: (buildMessage) => commitFor(entry, id, buildMessage),
               channelPolicy: policyOf(),
               callId: String(id),
+              invocationId: JSON.stringify(id),
             });
           } catch {
             delivered = await commitFor(entry, id, () => ({

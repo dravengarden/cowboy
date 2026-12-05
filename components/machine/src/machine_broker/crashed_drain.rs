@@ -412,6 +412,7 @@ impl Broker {
             // without the original pending command clears its drain marker (R12-M1).
             self.publish_snapshot_after_crashed_flush(&sid, true);
         }
+        self.maybe_cutover(&sid);
     }
 
     pub(super) fn record_crashed_drain_ack(
@@ -700,11 +701,22 @@ impl Broker {
         &self,
         tx: &mpsc::UnboundedSender<Frame>,
         mut worker: Box<WorkerSnapshot>,
+        outer: Option<u16>,
     ) {
+        let workers = self.workers.lock();
         let pending = self.pending_commands.lock();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         let departing = self.departing_cleanup.lock();
-        worker.pending_prompt_count = pending.get(&worker.session_id).map_or(0, |commands| {
+        let worker_pending = workers
+            .get(&worker.session_id)
+            .filter(|peer| peer.epoch == worker.worker_epoch && worker.has_connected_owner())
+            .map_or(0, |peer| {
+                peer.snapshot
+                    .pending_prompt_count
+                    .max(dispatched.count_unacked_for_epoch(&worker.session_id, &peer.epoch))
+            });
+        let broker_pending = pending.get(&worker.session_id).map_or(0, |commands| {
             u64::try_from(
                 commands
                     .iter()
@@ -713,6 +725,7 @@ impl Broker {
             )
             .unwrap_or(u64::MAX)
         });
+        worker.pending_prompt_count = worker_pending.saturating_add(broker_pending);
         worker.crashed_drain_active = worker.has_connected_owner()
             && Self::has_crashed_drain_for_epoch_locked(
                 &state,
@@ -720,15 +733,19 @@ impl Broker {
                 &worker.worker_epoch,
             );
         wrap_up::annotate_departing_snapshot_locked(&departing, &mut worker);
+        super::account_unit::strip_experiment_for_controller_protocol(&mut worker, outer);
         let _ = tx.send(Frame::Snapshot { worker });
     }
 
     /// Atomically serialize rollout cutover admission against crashed-worker
-    /// drain under the shared `workers -> crashed_drains -> replacing` lock
-    /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1).
+    /// drain and unresolved prompt handoffs under the shared
+    /// `workers -> dispatched_prompts -> crashed_drains -> replacing` lock
+    /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1, R5-H4).
     /// Returns the validated Direct PID when a Direct watchdog should be armed.
     pub(super) fn try_admit_rollout_cutover(&self, session_id: &str) -> Option<u32> {
+        let mut admission = self.claim_serialized_cutover(session_id).ok()?;
         let workers = self.workers.lock();
+        let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
         let mut replacing = self.replacing.lock();
         let worker = workers.get(session_id)?;
@@ -743,9 +760,12 @@ impl Broker {
                 .any(|p| p.session_id == session_id && p.epoch == worker.epoch);
         if worker.crashed_drain_fenced
             || has_drain
+            || dispatched.has_unacked_for_epoch(session_id, &worker.epoch)
             || !snapshot.drain_requested
             || snapshot.current_turn_id.is_some()
+            || snapshot.pending_prompt_count > 0
             || !snapshot.pending_permissions.is_empty()
+            || snapshot.has_worker_pins()
             || !matches!(snapshot.state, WorkerState::Running | WorkerState::Draining)
             || replacing.contains_key(session_id)
         {
@@ -757,6 +777,12 @@ impl Broker {
                 command_id: format!("rollout-stop-{session_id}"),
             },
         );
+        if admission
+            .as_ref()
+            .is_some_and(|lease| lease.check().is_err())
+        {
+            return None;
+        }
         if worker
             .tx
             .send(Frame::WorkerCommand {
@@ -766,6 +792,11 @@ impl Broker {
             .is_err()
         {
             return None;
+        }
+        if let Some(lease) = admission.take() {
+            self.serialized_cutovers
+                .lock()
+                .insert(session_id.to_owned(), lease);
         }
         replacing.insert(session_id.to_owned(), snapshot.generation.clone());
         if self.args.spawn_mode == SpawnMode::Direct {
@@ -1163,6 +1194,7 @@ impl Broker {
         }
         self.awaiting_reconnect.lock().remove(session_id);
         self.replacing.lock().remove(session_id);
+        self.serialized_cutovers.lock().remove(session_id);
         if let Some(entry) = retry_entry {
             let mut snapshot = peer.snapshot.clone();
             snapshot.state = WorkerState::Crashed;
@@ -1391,7 +1423,7 @@ fn worker_snapshot_idle_for_crashed_drain(
 ) -> bool {
     snapshot.current_turn_id.is_none()
         && snapshot.pending_permissions.is_empty()
-        && snapshot.background_tasks.unwrap_or(0) == 0
+        && !snapshot.has_worker_pins()
         && !snapshot.native_cycle_active
         && snapshot.native_cycle_id.is_none()
         && snapshot.pending_prompt_count == 0
@@ -1505,6 +1537,7 @@ mod tests {
                 },
                 true,
                 None,
+                false,
             )
             .unwrap();
         let mut workers = broker.workers.lock();
@@ -2405,6 +2438,7 @@ mod tests {
             "70-1",
             1,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s-r12-m1".into(),
                 command_id: "dc-refuse".into(),
                 accepted: false,
@@ -2726,6 +2760,7 @@ mod tests {
                 command_id,
                 accepted,
                 reason,
+                ..
             } => {
                 assert_eq!(session_id, "s-b");
                 assert_eq!(command_id, "dc-b");
@@ -2921,6 +2956,7 @@ mod tests {
                 },
                 true,
                 Some(("dc-1".into(), RetiredLaunch::VerifiedNone)),
+                false,
             )
             .unwrap();
         let res = broker
@@ -3056,6 +3092,7 @@ mod tests {
             "ep-1",
             1,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s-timeout".into(),
                 command_id: "dc-1".into(),
                 accepted: true,

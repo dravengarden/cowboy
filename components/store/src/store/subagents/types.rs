@@ -230,6 +230,13 @@ pub struct SubagentTurnRecord {
     pub error: Option<String>,
     pub created_at_ms: i64,
     pub finished_at_ms: Option<i64>,
+    pub delivery_worker_epoch: Option<String>,
+    pub delivery_turn_id: Option<String>,
+    pub delivery_cmid: Option<String>,
+    pub cancel_operation_id: Option<String>,
+    pub cancel_requested_at_ms: Option<i64>,
+    pub cancel_state: Option<String>,
+    pub cancel_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -72,6 +72,11 @@ pub(super) fn context_route(
             "/api/provider-accounts/{account}/cache-metrics",
             get(web::cache_metrics_api::account_cache_metrics),
         ),
+        "cache.heartbeat_report" => (
+            "GET",
+            "/api/provider-accounts/cache-heartbeat-report",
+            get(web::cache_metrics_api::heartbeat::report),
+        ),
         _ => return None,
     })
 }

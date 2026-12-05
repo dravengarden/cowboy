@@ -4,10 +4,10 @@ import type { ProviderUpdate, Status } from "./protocol.ts";
  *  it started (a backgrounded shell, a Monitor) and will resume on its result.
  *  The session is idle for dispatch, but not settled for the person watching. */
 export function waitingOnBackground(
-  status: Status,
+  _status: Status,
   backgroundTasks: number | undefined,
 ): boolean {
-  return status === "running" && (backgroundTasks ?? 0) > 0;
+  return (backgroundTasks ?? 0) > 0;
 }
 
 export function backgroundTasksLabel(backgroundTasks: number): string {

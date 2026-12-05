@@ -152,7 +152,7 @@ pub(super) fn fail_config_startup(shared: &Shared, session_id: &str, reason: &st
         if recovery_fences.contains_key(session_id) {
             return;
         }
-        take_pending_prompts(shared, session_id)
+        take_unattempted_pending_prompts(shared, session_id)
     };
     for command in rejected {
         notice_recovery::requeue_rejected_command(
@@ -162,6 +162,33 @@ pub(super) fn fail_config_startup(shared: &Shared, session_id: &str, reason: &st
             Some(reason.to_owned()),
         );
     }
+}
+
+/// Withdraw only prompts for `session_id` that have never been sent or
+/// attempted on the transport (`pending -> sent -> attempted_sends`).
+/// Prompts already sent/attempted remain pending for ACK, completion, or
+/// ambiguous-delivery handling so cancelling a reload never replays an
+/// already-delivered prompt under a new command ID (R2-H3).
+pub(super) fn take_unattempted_pending_prompts(
+    shared: &Shared,
+    session_id: &str,
+) -> Vec<CoreCommand> {
+    let mut pending = shared.pending.lock();
+    let sent = shared.sent.lock();
+    let attempted = shared.attempted_sends.lock();
+    let mut rejected = Vec::new();
+    pending.retain(|key, command| {
+        if matches!(command, CoreCommand::Prompt { session_id: owner, .. } if owner == session_id)
+            && !sent.contains(key)
+            && !attempted.contains(key)
+        {
+            rejected.push(command.clone());
+            false
+        } else {
+            true
+        }
+    });
+    rejected
 }
 
 pub(super) fn take_pending_prompts(shared: &Shared, session_id: &str) -> Vec<CoreCommand> {

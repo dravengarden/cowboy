@@ -13,6 +13,7 @@ import { SubagentDetail, SubagentStopConfirm } from "../SubagentCard";
 import { SubagentConversation, type SubagentTranscriptState } from "../SubagentTranscript";
 import { TaskChip } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
+import { TaskOutput } from "./TaskOutput";
 import { TaskDiagnostics } from "./TaskDiagnostics";
 import { quoteTaskToPrompt, rememberCallDetail, rememberTaskReaderScroll, savedTaskReaderScroll } from "./taskEvents";
 import { callVerdictLabel, isTaskEnded, taskTimeLabel } from "./taskTree";
@@ -142,7 +143,7 @@ function TaskReaderHeader({
             <Tooltip title="Quote to Prompt (S)">
               <IconButton size="small" aria-label="Quote to Prompt" data-task-quote-prompt onClick={onQuote}><FormatQuoteOutlined fontSize="small" /></IconButton>
             </Tooltip>
-            {task.source === "call" && task.call && (
+            {(task.call || task.unified?.child_session_id) && (
               <Tooltip title="Open as session (O)">
                 <IconButton size="small" aria-label="Open as session" data-task-open-session onClick={onOpenChild}><OpenInNew fontSize="small" /></IconButton>
               </Tooltip>
@@ -348,8 +349,8 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
     else quoteTaskToPrompt(sessionId, task, onQuoted);
   };
   const openChild = (): void => {
-    if (!task.call) return;
-    const childId = callConversationId(task.call);
+    const childId = task.unified?.child_session_id ?? (task.call ? callConversationId(task.call) : null);
+    if (!childId) return;
     if (onOpenChildSession) onOpenChildSession(childId);
     else setActiveSessionId(childId);
   };
@@ -374,7 +375,13 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
       )}
       {activeMode === "result" && (
         <Box ref={resultScrollRef} data-task-reader-scroll="result" onScroll={(event): void => recordScroll("result", event.currentTarget.scrollTop)} sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: 2, py: 1.5, pb: paneInset, ...desktopScrollbarSx }}>
+          {task.unified?.output_capability === "stream_offset"
+            ? <TaskOutput sessionId={sessionId} taskId={task.unified.task_id} active={!isTaskEnded(task)} />
+            : (
           <TaskReaderSummaryBody task={task} desktop={desktop} hasConversation={hasConversation} originKey={originKey} callDetail={callQuery.detail} callError={callQuery.error} onAnswerApproval={onAnswerApproval} onOpenTranscript={(): void => setMode("transcript")} onQuote={quoteToPrompt} onOpenOriginTool={onOpenOriginTool} />
+            )}
+          {task.unified?.outcome_detail && <Typography variant="body2">{task.unified.outcome_detail}</Typography>}
+          {task.unified?.child_session_id && <Button size="small" onClick={openChild}>Open child session</Button>}
           <ScrollEdges />
         </Box>
       )}

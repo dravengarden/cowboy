@@ -107,6 +107,51 @@ test("unrecognized failures keep their original detail beside the shortcut", () 
   );
 });
 
+test("named-account sessions never offer the default-vault Sign in shortcut", () => {
+  const named: SessionMeta = {
+    ...session,
+    id: "sess-named",
+    provider_account_id: "5f5f8e08-c104-4982-be58-717f0be79f01",
+  };
+  for (const state of [null, "signed_out", "expired"] as const) {
+    for (
+      const message of [
+        "command failed: Antigravity Orchestrator models require Provider release >= 0.2.54 (current: 0.2.53)",
+        "Authentication required",
+      ]
+    ) {
+      assertEquals(
+        sessionProviderAuthShortcut(
+          { sessionId: named.id, message },
+          [named],
+          catalog(state),
+        ),
+        null,
+      );
+    }
+  }
+});
+
+test("default provider_account_id still offers the default-vault shortcut", () => {
+  const explicitDefault: SessionMeta = {
+    ...session,
+    id: "sess-default",
+    provider_account_id: "default",
+  };
+  assertEquals(
+    sessionProviderAuthShortcut(
+      { sessionId: explicitDefault.id, message: "Authentication required" },
+      [explicitDefault],
+      catalog("signed_out"),
+    ),
+    {
+      providerId: "grok",
+      actionLabel: "Sign in",
+      message: "Grok Build needs sign-in before this session can start.",
+    },
+  );
+});
+
 test("the error snackbar opens the focused Provider sign-in flow", () => {
   assertEquals(appSource.includes("sessionProviderAuthShortcut("), true);
   assertEquals(

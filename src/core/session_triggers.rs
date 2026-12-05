@@ -135,7 +135,8 @@ impl Hub {
                     || meta.system
                     || session.in_flight
                     || meta.status == Status::Busy
-                    || meta.background_tasks > 0
+                    || (meta.status != Status::Exited
+                        && session.worker_background.worker_pins() != Some(0))
                     || !session.queue.is_empty()
                 {
                     return None;
@@ -195,6 +196,8 @@ mod tests {
         let hub = Hub::new();
         add_session(&hub, "s1");
         add_session(&hub, "s2");
+        hub.set_background_tasks("s1", 0);
+        hub.set_background_tasks("s2", 0);
         hub.set_session_trigger("s1", Some(trigger(Some("ep-disk"), "escalated", Some(500))));
         hub.set_session_trigger("s2", Some(trigger(Some("ep-done"), "resolved", Some(500))));
 

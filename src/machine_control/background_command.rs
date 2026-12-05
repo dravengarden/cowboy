@@ -103,7 +103,12 @@ impl MachineControl {
                     "machine_offline".into(),
                 ));
             };
-            if conn.protocol < BACKGROUND_COMMANDS_PROTOCOL_VERSION {
+            let required = if matches!(command, Command::WatchProgress { .. }) {
+                crate::machine_protocol::BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION
+            } else {
+                BACKGROUND_COMMANDS_PROTOCOL_VERSION
+            };
+            if conn.protocol < required {
                 return Err(BackgroundCommandRpcError::NotDispatched(
                     "machine_upgrade_required".into(),
                 ));

@@ -25,6 +25,107 @@ pub(super) fn accepts_source_alias(intent: &PreparationV1, binding: &BindingV1) 
     resolved.accepts(binding)
 }
 
+pub(super) fn owns_managed_child(
+    manager: &Manager,
+    child: &crate::execution_environment::ManagedChildV1,
+    session: &crate::runtime_wire::StartSession,
+) -> bool {
+    if manager.service_id.is_none()
+        || !child.accepts(&session.session_id, &manager.machine_id, &session.cwd)
+    {
+        return false;
+    }
+    let directory = manager.root.join("managed").join(&child.session_id);
+    let workspace = directory.join("workspace");
+    let marker = directory.join("snapshot.json");
+    if Path::new(&child.cwd) != workspace
+        || directory.canonicalize().ok().as_ref() != Some(&directory)
+        || workspace.canonicalize().ok().as_ref() != Some(&workspace)
+    {
+        return false;
+    }
+    for path in [&directory, &marker] {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o077 != 0
+            || (path == &directory && !metadata.is_dir())
+            || (path == &marker && (!metadata.is_file() || metadata.len() > 16384))
+        {
+            return false;
+        }
+    }
+    std::fs::read(marker)
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<crate::execution_environment::ManagedChildV1>(&bytes).ok()
+        })
+        .as_ref()
+        == Some(child)
+}
+
+impl Manager {
+    pub(super) async fn handle_managed_input(
+        &self,
+        action: Action,
+        workspaces: &[MachineWorkspace],
+    ) -> Response {
+        use crate::managed_calls::snapshot;
+        if self.service_id.is_none() || self.machine_id == "local" {
+            return Response::Refused {
+                reason: Refusal::InvalidRequest,
+            };
+        }
+        let roots = self.worktrees.clone();
+        let sources: Vec<PathBuf> = workspaces
+            .iter()
+            .map(|workspace| PathBuf::from(&workspace.canonical_path))
+            .collect();
+        let round = match action {
+            Action::PreflightManagedRound { preflight } => {
+                return match snapshot::preflight(*preflight, roots, sources).await {
+                    Ok(()) => Response::ManagedRoundPreflight { refused: None },
+                    // An infrastructure failure is not invalid input.
+                    Err("git_unavailable" | "snapshot_timeout") => Response::Refused {
+                        reason: Refusal::Unavailable,
+                    },
+                    Err(code) => Response::ManagedRoundPreflight {
+                        refused: Some(code.into()),
+                    },
+                };
+            }
+            Action::DeliverManagedArtifact { delivery } => {
+                return match snapshot::deliver(&self.managed_root(), &self.machine_id, &delivery) {
+                    Ok(path) => Response::ManagedArtifact { path },
+                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
+                };
+            }
+            Action::PrepareManagedRound { round } if round.validate() => round,
+            _ => {
+                return Response::Refused {
+                    reason: Refusal::InvalidRequest,
+                };
+            }
+        };
+        if std::fs::create_dir_all(&self.root)
+            .and_then(|()| {
+                std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
+            })
+            .is_err()
+        {
+            return Response::ManagedRoundRefused {
+                code: "preparation_failed".into(),
+            };
+        }
+        let managed = self.managed_root();
+        match snapshot::prepare(&managed, &self.machine_id, &round, &roots, &sources).await {
+            Ok(prepared) => Response::ManagedRound { prepared },
+            Err(code) => Response::ManagedRoundRefused { code: code.into() },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,3 +1,4 @@
+import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
 
 /** Providers whose adapter fork Cowboy verified; the server enforces the same. */
@@ -217,7 +218,7 @@ export async function duplicateOptions(
     record = {};
   }
   if (response.ok && Array.isArray(record.options)) {
-    return record.options as ConfigOption[];
+    return projectConfigOptions(record.options);
   }
   const error = typeof record.error === "string" ? record.error : text.trim();
   throw new Error(error || `Options unavailable (HTTP ${String(response.status)})`);

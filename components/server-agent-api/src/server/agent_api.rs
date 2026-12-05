@@ -26,11 +26,13 @@ use crate::managed_calls::service::Ledger;
 #[cfg(test)]
 use crate::agent_api::MAX_REPLY_BYTES;
 
+mod experiments_runtime;
 mod sandbox;
 use sandbox::Sandbox;
 mod account_actions;
 mod actions;
 mod admission;
+mod automation_actions;
 mod bridge;
 pub use bridge::Bridge;
 mod code_reads;
@@ -44,6 +46,8 @@ mod manifest;
 mod observations;
 mod result_window;
 mod subagent_actions;
+mod swarm_actions;
+mod workflow_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
@@ -69,54 +73,10 @@ fn error(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code}})
 }
 
-/// The compact status: no program, no runtime start.
-pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -> Value {
-    let Some(info) = state.hub.session_info(&meta.id) else {
-        return error("not_found");
-    };
-    let mut value = status_view(
-        &info,
-        super::agent_tools::effective(state, meta).calls.enabled,
-        grant,
-    );
-    value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
-    value["commands"] = json!({"enabled": command_actions::commands_enabled(state, meta)});
-    value["subagents"] = json!({
-        "enabled": subagent_actions::subagents_enabled(state, meta),
-        "worktrees": subagent_actions::subagents_worktrees(state, meta),
-    });
-    value["orchestrator_accepted"] =
-        json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
-    value
-}
-
-fn control_supported(state: &AppState, meta: &SessionMeta) -> bool {
-    state
-        .runtime_router
-        .runtime(&meta.machine_id)
-        .and_then(|runtime| runtime.managed_call_authority(&state.service_id, meta).ok())
-        .and_then(|authority| {
-            state
-                .machine_control
-                .connection_protocol(&authority.placement().machine_id)
-        })
-        .is_some()
-}
-
-fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant) -> Value {
-    json!({
-        "schema": 1,
-        "state": "ok",
-        "api": API_VERSION,
-        "revision": crate::agent_api::revision(),
-        "blitz_manifest_revision": manifest::revision(),
-        // The authenticated grant describes the execution Machine. The
-        // session's runtime Machine can have a different protocol version.
-        "actions": grant.agent_actions,
-        "session": session_view(info),
-        "calls": {"enabled": calls_enabled},
-    })
-}
+use manifest::control_supported;
+pub(super) use manifest::status;
+#[cfg(test)]
+use manifest::status_view;
 
 pub(super) async fn read(
     state: &Arc<AppState>,
@@ -126,6 +86,12 @@ pub(super) async fn read(
     ledger: &Ledger,
     mut program: Program,
 ) -> Value {
+    let started = tokio::time::Instant::now();
+    let (cowboy_mcp_profile, active_assignment) =
+        match experiments_runtime::resolve_cowboy_mcp_context(state, meta).await {
+            Ok(ctx) => ctx,
+            Err(code) => return error(code),
+        };
     let admission = &*admission::ADMISSION;
     let wait = admission::Admission::wait_budget(program.timeout_ms);
     let _slot = match admission.acquire(&meta.id, wait).await {
@@ -157,6 +123,11 @@ pub(super) async fn read(
         grant,
         meta,
         ledger,
+        cowboy_mcp_profile,
+        exposure: manifest::exposure(state, meta),
+        observed_ops: parking_lot::Mutex::new(Vec::new()),
+        observed_help_topic: parking_lot::Mutex::new(None),
+        observed_paginated: std::sync::atomic::AtomicBool::new(false),
         reserved_relays: parking_lot::Mutex::new(Vec::new()),
         unresolved_notice_settlements: parking_lot::Mutex::new(Vec::new()),
     };
@@ -170,6 +141,20 @@ pub(super) async fn read(
             json!(unresolved),
         );
     }
+    let observed_ops = host.observed_ops.lock().clone();
+    let observed_help_topic = host.observed_help_topic.lock().clone();
+    experiments_runtime::record_cowboy_read_telemetry(
+        state,
+        meta,
+        observed_ops,
+        observed_help_topic,
+        host.observed_paginated
+            .load(std::sync::atomic::Ordering::Relaxed),
+        active_assignment.as_ref(),
+        &value,
+        started.elapsed(),
+    )
+    .await;
     value
 }
 
@@ -219,6 +204,11 @@ struct SessionHost<'a> {
     grant: &'a Grant,
     meta: &'a SessionMeta,
     ledger: &'a Ledger,
+    cowboy_mcp_profile: String,
+    exposure: crate::agent_api::HelpExposure,
+    observed_ops: parking_lot::Mutex<Vec<String>>,
+    observed_help_topic: parking_lot::Mutex<Option<String>>,
+    observed_paginated: std::sync::atomic::AtomicBool,
     reserved_relays: parking_lot::Mutex<Vec<String>>,
     unresolved_notice_settlements: parking_lot::Mutex<Vec<String>>,
 }
@@ -292,25 +282,6 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
-fn help(args: &Value) -> Result<Value, String> {
-    only_keys(args, &["topic"])?;
-    let topic = arg_str(args, "topic")?;
-    // Model evidence ships with the Controller, not the shared SDK crate.
-    if topic == "models" || topic.starts_with("models.") {
-        return Ok(super::model_catalog::help());
-    }
-    if matches!(topic, "blitz" | "manifest") {
-        return Ok(manifest::blitz_help());
-    }
-    let mut value = crate::agent_api::help(topic).ok_or("invalid_help")?;
-    if topic == "index"
-        && let Some(topics) = value["help"].as_array_mut()
-    {
-        topics.push(Value::from("models"));
-    }
-    Ok(value)
-}
-
 fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
     let Value::Object(map) = args else {
         return Err("invalid_argument: options must be an object".to_owned());
@@ -334,6 +305,20 @@ impl Host for SessionHost<'_> {
         // Programs can run for a minute. A parent may close, change owner or
         // lose its account while a preceding operation is awaiting a reply.
         actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
+        if self.meta.swarm_member_id.is_some() {
+            let allowed = match op {
+                "swarm.status" | "swarm.models" | "swarm.read" | "session.info" => true,
+                "api.help" => args
+                    .get("topic")
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| matches!(t, "swarm" | "index")),
+                _ => false,
+            };
+            if !allowed {
+                return Err("swarm_worker_read_forbidden".to_owned());
+            }
+        }
         if let Some(value) = self.discovery(op, &args).await? {
             return Ok(value);
         }
@@ -546,6 +531,11 @@ impl Host for SessionHost<'_> {
             "commands.read" => command_actions::read_one(self.state, self.meta, &args).await,
             "subagents.list" => subagent_actions::read_list(self.state, self.meta, &args).await,
             "subagents.read" => subagent_actions::read_one(self.state, self.meta, &args).await,
+            "swarm.status" => swarm_actions::read_status(self.state, self.meta, &args).await,
+            "swarm.models" => swarm_actions::read_models(self.state, self.meta, &args).await,
+            "swarm.read" => swarm_actions::read_board_peek(self.state, self.meta, &args).await,
+            "workflows.list" => workflow_actions::read_list(self.state, self.meta, &args).await,
+            "workflows.get" => workflow_actions::read_get(self.state, self.meta, &args).await,
             "sessions.list" => {
                 session_reads::list(&self.state.hub, self.meta.owner_user_id.as_deref(), &args)
             }
@@ -580,6 +570,7 @@ impl Host for SessionHost<'_> {
         remaining: Duration,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if op == "calls.result" {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
             return self.stage_call_result(&args, budget).await;
@@ -593,6 +584,7 @@ impl Host for SessionHost<'_> {
         args: &Value,
         reply: &Value,
     ) -> Result<(), String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if op != "calls.result" {
             return Ok(());
         }
@@ -721,15 +713,27 @@ impl SessionHost<'_> {
         args: &Value,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
-        only_keys(args, &["call_id", "offset", "chars"])?;
+        only_keys(args, &["call_id", "offset", "chars", "compact"])?;
+        self.observed_ops.lock().push("calls.result".to_owned());
+        if args.get("offset").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            self.observed_paginated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let mut effective_args = args.clone();
+        if self.cowboy_mcp_profile == "v2_compact"
+            && effective_args.get("compact").is_none()
+            && let Some(obj) = effective_args.as_object_mut()
+        {
+            obj.insert("compact".to_owned(), Value::Bool(true));
+        }
         super::managed_calls::prepare_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, args),
+            |result| result_window(result, &effective_args),
         )
         .await
     }
@@ -739,19 +743,32 @@ impl SessionHost<'_> {
         args: &Value,
         budget: Option<&cowboy_codeact_runtime::CallBudget<'_>>,
     ) -> Result<Value, String> {
-        only_keys(args, &["call_id", "offset", "chars"])?;
+        only_keys(args, &["call_id", "offset", "chars", "compact"])?;
+        self.observed_ops.lock().push("calls.result".to_owned());
+        if args.get("offset").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            self.observed_paginated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let call_id = arg_str(args, "call_id")?.to_owned();
+        let mut effective_args = args.clone();
+        if self.cowboy_mcp_profile == "v2_compact"
+            && effective_args.get("compact").is_none()
+            && let Some(obj) = effective_args.as_object_mut()
+        {
+            obj.insert("compact".to_owned(), Value::Bool(true));
+        }
         super::managed_calls::read_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, args),
+            |result| result_window(result, &effective_args),
         )
         .await
     }
     async fn discovery(&self, op: &str, args: &Value) -> Result<Option<Value>, String> {
+        automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if super::superagent::restricted(self.state, self.meta).await?
             && !matches!(
                 op,
@@ -760,7 +777,15 @@ impl SessionHost<'_> {
         {
             return Err("superagent_scope_denied".into());
         }
+        self.observed_ops.lock().push(op.to_owned());
         Ok(Some(match op {
+            "automations.list"
+            | "automations.get"
+            | "automations.runs"
+            | "automations.run_detail"
+            | "automations.triage" => {
+                automation_actions::read(self.state, self.meta, op, args.clone()).await?
+            }
             "superagent.catalog" | "superagent.document" | "superagent.context" => {
                 super::superagent::read(self.state, self.meta, op, args.clone()).await?
             }
@@ -772,7 +797,12 @@ impl SessionHost<'_> {
             | "configuration.schema"
             | "configuration.read"
             | "usage.diagnostics" => observations::read(self.state, self.meta, op, args).await?,
-            "api.help" => help(args)?,
+            "api.help" => {
+                if let Some(topic) = args.get("topic").and_then(Value::as_str) {
+                    *self.observed_help_topic.lock() = Some(topic.to_owned());
+                }
+                manifest::help(args, &self.cowboy_mcp_profile, &self.exposure, self.meta)?
+            }
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
             }
@@ -1291,7 +1321,12 @@ fn call_error(op: &str, echo: &str, error: String) -> Value {
                 bounded(echo, 300)
             )
         }
-        "invalid_help" => format!("; topics: {}", crate::agent_api::HELP_TOPICS.join(", ")),
+        "invalid_preset" => "; give the preset as provider/preset".to_owned(),
+        "invalid_task_id" => {
+            "; use 1 to 64 letters, digits, dots, underscores or hyphens".to_owned()
+        }
+        "invalid_base" => "; give a full commit SHA or a valid branch name".to_owned(),
+        "invalid_help" => "; see cowboy_read({help:\"index\"})".to_owned(),
         "unknown_operation" => "; discover names with cowboy.control.list(domain)".to_owned(),
         "selection_too_large" => {
             "; pass {describe:true} first, then a deeper path or smaller limit/chars".to_owned()

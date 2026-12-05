@@ -32,7 +32,7 @@ pub fn review_instruction(design: bool, focus: &str, base: Option<&str>) -> Stri
         format!("\nFocus: {focus}")
     };
     let result = format!(
-        "{task}{focus}\nReport actionable correctness, security, data-loss or contract problems, most severe first. Each finding needs path:line, trigger, impact and a concrete fix. Be concise; omit praise, restated diff and style nits. Do not omit distinct serious findings to meet a count or length target. If blocked or incomplete, say so and identify the missing evidence."
+        "{task}{focus}\nReport actionable correctness, durability, access-setting, compatibility or contract defects, most severe first. Each finding needs path:line, condition, effect and a concrete fix. Be concise; omit praise, restated diff and style nits. Do not omit distinct serious findings to meet a count or length target. If blocked or incomplete, say so and identify the missing evidence."
     );
     match base {
         Some(base) => format!("{result}\n{}", review::input_contract(base)),

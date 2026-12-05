@@ -61,6 +61,18 @@ impl ContainmentIdentity {
         self.owner.boot
     }
 
+    /// Passive exit proof for a retired launch. Never signal a populated
+    /// group. Once empty, remove the exact group just as terminate does, so
+    /// an outstanding pre-exec membership FD cannot revive the lifetime.
+    pub fn confirm_empty(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::confirm_empty(self)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(io::Error::other("native process containment unavailable"))
+    }
+
     /// Caller must own explicit stop authority for this exact launch. A missing
     /// group on the original boot is safe only because rmdir closes membership:
     /// no child can subsequently join through a previously opened descriptor.
@@ -97,6 +109,28 @@ impl Containment {
         #[cfg(target_os = "linux")]
         {
             linux::prepare(command)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = command;
+            Err(io::Error::other("native process containment unavailable"))
+        }
+    }
+
+    /// Attach another command belonging to this same operation (e.g. a
+    /// collector with a sidecar), through the original opened group only.
+    pub fn attach(&self, command: &mut tokio::process::Command) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            let membership = openat(
+                &self.directory,
+                "cgroup.procs",
+                OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            linux::attach_before_exec(command, membership.into());
+            Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {

@@ -97,6 +97,7 @@ fn reply(control: &MachineControl, connection: &ConnectionToken, request_id: Str
     control.record_remote(
         connection,
         MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: true,
             detail: None,
@@ -140,6 +141,7 @@ async fn rejection_is_shared_but_later_repair_is_a_new_request() {
     control.record_remote(
         &connection,
         MachineEvent::CommandResult {
+            busy: None,
             request_id: id.clone(),
             accepted: false,
             detail: Some("fixture projection refused".into()),

@@ -145,7 +145,7 @@ macro_rules! bg_impl {
                 let session_sql = concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ",
                     $deleted_col,
-                    " IS NULL",
+                    " IS NULL AND trashed_at_ms IS NULL",
                     $for_share
                 );
                 let session_ok: Option<String> = sqlx::query_scalar(session_sql)

@@ -7,6 +7,7 @@ import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
 import { FolderDefaultsView } from "./FolderDefaultsSheet";
 import { DirectorySessionsView } from "./DirectorySessionsSheet";
+import { ReviewDirectoryPicker } from "./ReviewDirectoryPicker";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import type { SessionFoldersValue } from "./sessionFolders";
 
@@ -38,6 +39,7 @@ const machine = {
   plugins: [],
   capacity: { max_sessions: 8, draining: false },
   active_sessions: 0,
+  picker_hidden_workspaces: ["od-1"],
   workspaces: [
     {
       id: "columbus",
@@ -51,6 +53,8 @@ const machine = {
     })),
     { id: "suger", display_name: "suger", canonical_path: "/work/suger" },
     { id: "cowboy", display_name: "cowboy", canonical_path: "/work/cowboy" },
+    { id: "od-1", display_name: "open-design", canonical_path: "/work/design" },
+    { id: "shared", display_name: "open-design/shared", canonical_path: "/work/design/shared" },
   ],
 } as MachineSummary;
 const session = (id: string): SessionMeta => ({
@@ -76,6 +80,15 @@ const button = (text: string) =>
 const click = async (element: HTMLElement | null | undefined) => {
   check(element, "expected visible control");
   flushSync(() => element!.click());
+  await tick();
+};
+const typeSearch = async (label: string, value: string) => {
+  const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+      .set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   await tick();
 };
 
@@ -187,20 +200,21 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
         document.querySelector('[data-default-value="argus"]'),
         "registered child projects are visible in hierarchy",
       );
+      const project = (id: string) => document.querySelector<HTMLElement>(`[data-default-value="${id}"]`);
+      const toggle = (label: string) =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((item) => item.textContent?.trim() === label);
+      check(!project("od-1") && project("shared"), "hidden folder project does not hide visible descendants");
+      await click(toggle("Show 1 hidden project"));
+      check(project("od-1")?.textContent?.includes("Hidden"), "folder reveal labels hidden project");
+      await click(toggle("Hide hidden projects"));
+      check(!project("od-1"), "folder project can be concealed again");
       await click(document.querySelector('[aria-label="Collapse columbus"]'));
       check(
         !document.querySelector('[data-default-value="argus"]'),
         "collapsing parent hides its children",
       );
-      const input = document.querySelector<HTMLInputElement>(
-        'input[aria-label="Search defaults"]',
-      )!;
-      flushSync(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
-          .set!.call(input, "argus");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await tick();
+      await typeSearch("Search defaults", "argus");
       await click(document.querySelector('[data-default-value="argus"]'));
       check(
         document.querySelector('[data-default-field="project"]')?.textContent
@@ -212,6 +226,10 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
         "overview preserves inheritance provenance",
       );
       await click(document.querySelector('[data-default-field="project"]'));
+      await typeSearch("Search defaults", "open-design");
+      await click(project("od-1"));
+      await click(document.querySelector('[data-default-field="project"]'));
+      check(project("od-1")?.classList.contains("Mui-selected"), "selected hidden folder default stays visible");
       await click(document.querySelector('[data-default-mode="clear"]'));
       check(
         document.querySelector('[data-default-field="project"]')?.textContent
@@ -221,6 +239,7 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
     } finally {
       defaults.close();
     }
+    await checkHiddenReviewDirectory(mobile);
     const batch = renderDirectoryUxPreview("sessions", mobile);
     try {
       await tick();
@@ -232,10 +251,10 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
       batch.addSession();
       await tick();
       check(
-        button("Delete (2)"),
+        button("Move to Trash (2)"),
         "new sessions never join an existing selection",
       );
-      await click(button("Delete (2)"));
+      await click(button("Move to Trash (2)"));
       check(
         batch.calls.length === 0,
         "opening confirmation sends no destructive request",
@@ -245,8 +264,8 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
         batch.calls.length === 0,
         "cancelling sends no destructive request",
       );
-      await click(button("Delete (2)"));
-      await click(button("Delete 2 sessions"));
+      await click(button("Move to Trash (2)"));
+      await click(button("Move 2 to Trash"));
       await tick();
       check(
         batch.calls.length === 2 && batch.calls.includes("a") &&
@@ -258,12 +277,12 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
         "failed item retains actionable error",
       );
       check(
-        button("Delete (1)"),
+        button("Move to Trash (1)"),
         "only retained failure stays selected after success disappears",
       );
       batch.allowRetry();
-      await click(button("Delete (1)"));
-      await click(button("Delete 1 sessions"));
+      await click(button("Move to Trash (1)"));
+      await click(button("Move 1 to Trash"));
       check(
         batch.calls.join(",") === "b,a,b",
         "retry never resends a successful deletion",
@@ -275,8 +294,8 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
     await tick();
     detached.pause();
     await click(button("Select all in directory (2)"));
-    await click(button("Delete (2)"));
-    await click(button("Delete 2 sessions"));
+    await click(button("Move to Trash (2)"));
+    await click(button("Move 2 to Trash"));
     detached.close();
     detached.resume();
     await tick();
@@ -284,5 +303,65 @@ export async function runDirectoryUxBrowserChecks(): Promise<void> {
       detached.backgroundFailures.join(",") === "1",
       "closing a running batch still reports its failures globally",
     );
+  }
+}
+
+async function checkHiddenReviewDirectory(mobile: boolean) {
+  const container = document.createElement("div");
+  container.style.width = mobile ? "320px" : "720px";
+  document.body.append(container);
+  const root = createRoot(container);
+  const profile = classifySurface({
+    finePointer: !mobile,
+    hover: !mobile,
+    tabletWidth: false,
+    touchCapable: mobile,
+    desktopHost: !mobile,
+  });
+  const designSession: SessionMeta = {
+    ...session("design-session"),
+    workspace_id: "od-1",
+    cwd: "/worktrees/design-session",
+  };
+  function Fixture() {
+    const [value, setValue] = useState<string | null>();
+    return (
+      <SurfaceContext.Provider value={profile}>
+        <BrowserProductTheme>
+          <ReviewDirectoryPicker
+            machines={[machine]}
+            sessions={[designSession]}
+            value={value}
+            inherited={undefined}
+            onChange={setValue}
+          />
+        </BrowserProductTheme>
+      </SurfaceContext.Provider>
+    );
+  }
+  const row = (id: string) =>
+    container.querySelector<HTMLElement>(`[data-review-directory="${id}"]`);
+  const project = () => row("workspace::hawk::od-1");
+  const worktree = () => row("session::design-session");
+  const toggle = (label: string) =>
+    [...container.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find((item) => item.textContent?.trim() === label);
+  try {
+    flushSync(() => root.render(<Fixture />));
+    check(!project() && worktree() && row("workspace::hawk::shared"), "Review keeps sessions and visible descendants of hidden projects");
+    await click(worktree());
+    await click(toggle("Show 1 hidden project"));
+    check(project()?.textContent?.includes("Hidden"), "Review reveal labels hidden project");
+    await click(container.querySelector('[aria-label="Collapse open-design"]'));
+    check(worktree()?.classList.contains("Mui-selected"), "selected Review worktree stays reachable when its project collapses");
+    await click(toggle("Hide hidden projects"));
+    await typeSearch("Find a Review directory", "/work/design");
+    check(project()?.textContent?.includes("Hidden"), "Review search finds hidden project by path");
+    await click(project());
+    await typeSearch("Find a Review directory", "");
+    check(project()?.classList.contains("Mui-selected"), "selected hidden Review project stays visible");
+  } finally {
+    flushSync(() => root.unmount());
+    container.remove();
   }
 }

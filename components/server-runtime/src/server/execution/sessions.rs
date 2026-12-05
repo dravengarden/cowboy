@@ -2,8 +2,9 @@
 //! preparation and a storage compare-and-set. Recovery reuses the same identity.
 
 use super::super::{
-    AppState, AuthenticatedProductRequest, SchedulingAuthentication, product_session_owner,
-    provider_accounts, resolve_machine_workspace, resolve_provider_generation_with_auth,
+    AppState, AuthenticatedProductRequest, SchedulingAuthentication, SessionCreationInheritance,
+    product_session_owner, provider_accounts, resolve_machine_workspace,
+    resolve_provider_generation_with_auth,
 };
 use crate::core::Status;
 use crate::execution_environment::{BindingV1, ExecutionBinding, PreparationV1};
@@ -157,6 +158,7 @@ pub struct CreateRequest {
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
+    inheritance: Option<Extension<SessionCreationInheritance>>,
     Json(request): Json<CreateRequest>,
 ) -> axum::response::Response {
     if !authenticated
@@ -166,9 +168,21 @@ pub async fn create(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match create_checked(&state, &authenticated, request).await {
+    if let Err(error) = super::super::session_api::validate_creation_inheritance(
+        &state,
+        &authenticated,
+        inheritance.as_deref(),
+    ) {
+        return (StatusCode::FORBIDDEN, error).into_response();
+    }
+    let has_initial_prompt = request
+        .initial_prompt
+        .as_ref()
+        .is_some_and(|text| !text.trim().is_empty());
+    match create_checked(&state, &authenticated, request, inheritance.as_deref()).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,
             "provider_account_id":meta.provider_account_id,
@@ -182,6 +196,7 @@ async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
     mut request: CreateRequest,
+    inheritance: Option<&SessionCreationInheritance>,
 ) -> Result<crate::core::SessionMeta, String> {
     use super::super::folder_defaults;
     let provider_account_id =
@@ -335,14 +350,18 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
+    use super::super::session_api::{InheritancePreparation, apply_creation_settings};
+    let preparing =
+        InheritancePreparation::hold(&state.execution_preparations, &session_id, inheritance)?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
-    folder_defaults::apply_created(
+    apply_creation_settings(
         state,
         &authenticated.principal,
         &session_id,
         request.folder_id.as_deref(),
         configuration,
+        inheritance,
     )
     .await?;
     crate::server::session_maintenance::queue_initial_prompt(
@@ -353,6 +372,7 @@ async fn create_checked(
         &authenticated.caller,
     );
     super::super::session_context::initialized(state, &session_id).await?;
+    drop(preparing);
     schedule(state, &session_id);
     state
         .hub
@@ -492,10 +512,15 @@ pub(crate) fn schedule(state: &Arc<AppState>, session_id: &str) {
         let prepared = prepare(&state, &session_id).await;
         if prepared.is_ok() {
             let skip_mcp_defaults = state.hub.session_info(&session_id).is_some_and(|info| {
-                info.meta.subagent_parent_id.is_some()
+                info.meta.is_orchestrated_child()
                     && !info
                         .meta
                         .subagent_policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.enable_mcp_tools)
+                    && !info
+                        .meta
+                        .swarm_policy
                         .as_ref()
                         .is_some_and(|policy| policy.enable_mcp_tools)
             });
@@ -565,15 +590,32 @@ impl From<&str> for Failure {
     }
 }
 
-/// Fail closed if a durable Tier B subagent child did not receive an isolated
-/// Git worktree distinct from its parent's working tree.
-fn verify_subagent_isolation(
+/// Fail closed if a durable Tier B subagent child or write-capable Swarm worker
+/// did not receive an isolated Git worktree distinct from its parent/coordinator.
+fn verify_orchestrated_child_isolation(
     state: &AppState,
     session_id: &str,
-    subagent_parent_id: Option<&str>,
+    meta: &cowboy::core::SessionMeta,
     binding: &BindingV1,
 ) -> Result<(), Failure> {
-    let Some(parent_id) = subagent_parent_id else {
+    let parent_id = if let Some(parent_id) = meta.subagent_parent_id.as_deref() {
+        Some(parent_id)
+    } else if meta
+        .swarm_policy
+        .as_ref()
+        .is_some_and(|p| p.enable_write_tools)
+    {
+        meta.swarm_coordinator_id.as_deref()
+    } else if meta
+        .workflow_agent_policy
+        .as_ref()
+        .is_some_and(|p| p.enable_write_tools)
+    {
+        meta.workflow_parent_id.as_deref()
+    } else {
+        None
+    };
+    let Some(parent_id) = parent_id else {
         return Ok(());
     };
     let parent_cwd = state.hub.session_info(parent_id).and_then(|parent| {
@@ -589,7 +631,7 @@ fn verify_subagent_isolation(
         || parent_cwd.as_deref() == Some(binding.workspace.cwd.as_str())
     {
         return Err(Failure::permanent(
-            "workspace_not_isolated: durable subagent requires an isolated Git worktree.",
+            "workspace_not_isolated: orchestrated child requires an isolated Git worktree.",
         ));
     }
     Ok(())
@@ -603,6 +645,7 @@ async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
     let expected = info
         .meta
         .execution_binding
+        .clone()
         .ok_or("No execution preparation")?;
     let intent = expected.preparation().ok_or("No execution preparation")?;
     let store = state
@@ -700,12 +743,7 @@ async fn prepare(state: &AppState, session_id: &str) -> Result<(), Failure> {
         }
         resolved_source = Some(binding.workspace.source_path.clone());
     }
-    verify_subagent_isolation(
-        state,
-        session_id,
-        info.meta.subagent_parent_id.as_deref(),
-        &binding,
-    )?;
+    verify_orchestrated_child_isolation(state, session_id, &info.meta, &binding)?;
     let prepared = ExecutionBinding::from_record(
         serde_json::to_value(binding).map_err(|_| "Invalid execution binding")?,
     );
@@ -796,8 +834,8 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         .hub
         .session_info(session_id)
         .ok_or("Session no longer exists")?;
-    if info.meta.subagent_parent_id.is_some() {
-        return Err("subagent child sessions are managed by their parent session".into());
+    if info.meta.is_orchestrated_child() {
+        return Err("orchestrated child sessions are managed by their parent session".into());
     }
     let record = info
         .meta
@@ -855,12 +893,29 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
     let closures = Arc::clone(&state.execution_closures);
     let bg_store = state.store.clone();
     let bg_coord = Arc::clone(&state.background_commands);
+    let wf_service_id = state.service_id.clone();
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
-        let exec_closed = matches!(
-            control.execution_request(&machine, request).await,
-            Ok(Response::Closed)
-        );
+        // Stop and confirm active Target workflows and workflow child agents
+        // BEFORE closing the parent's execution environment so live workflow
+        // and `inherit` child worktree access is fenced first.
+        let wf_stopped = crate::server::workflows::stop_for_session_delete(
+            bg_store.as_ref(),
+            &control,
+            &supervisor,
+            &hub,
+            &wf_service_id,
+            &session_id,
+        )
+        .await;
+        let exec_closed = if wf_stopped {
+            matches!(
+                control.execution_request(&machine, request).await,
+                Ok(Response::Closed)
+            )
+        } else {
+            false
+        };
         let bg_stopped = crate::server::background_commands::stop_for_session_delete(
             bg_store.as_ref(),
             &control,
@@ -869,14 +924,15 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         )
         .await;
         if let Some(store) = bg_store.as_ref() {
+            let now_ms = chrono::Utc::now().timestamp_millis();
             let _ = store
-                .mark_all_subagents_stopping_for_parent(
-                    &session_id,
-                    chrono::Utc::now().timestamp_millis(),
-                )
+                .mark_all_subagents_stopping_for_parent(&session_id, now_ms)
+                .await;
+            let _ = store
+                .mark_swarm_closing_for_coordinator(&session_id, now_ms)
                 .await;
         }
-        if exec_closed && bg_stopped {
+        if wf_stopped && exec_closed && bg_stopped {
             supervisor.delete_session(&session_id);
             hub.delete_session(&session_id);
         } else {
@@ -897,27 +953,36 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
 pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id: &str) -> bool {
     let maybe_info = state.hub.session_info(session_id);
     if let Some(info) = maybe_info {
-        let maybe_action = info.meta.execution_binding.as_ref().and_then(|record| {
-            if let Some(preparation) = record.preparation() {
-                Some((
-                    preparation.machine_id.clone(),
-                    Action::AbandonPreparation {
-                        session_id: session_id.to_owned(),
-                        preparation: Box::new(preparation),
-                    },
-                ))
-            } else {
-                record.decode().ok().map(|binding| {
-                    (
+        let maybe_action = match info.meta.execution_binding.as_ref() {
+            None => None,
+            Some(record) => {
+                if let Some(preparation) = record.preparation() {
+                    Some((
+                        preparation.machine_id.clone(),
+                        Action::AbandonPreparation {
+                            session_id: session_id.to_owned(),
+                            preparation: Box::new(preparation),
+                        },
+                    ))
+                } else if let Ok(binding) = record.decode() {
+                    Some((
                         binding.environment.machine_id.clone(),
                         Action::Close {
                             session_id: session_id.to_owned(),
                             binding: Box::new(binding),
                         },
-                    )
-                })
+                    ))
+                } else {
+                    // Fail closed on undecodable execution_binding: keep unconfirmed
+                    // rather than falsely confirming cleanup of an unknown remote resource.
+                    tracing::warn!(
+                        session = %session_id,
+                        "undecodable execution_binding blocks confirmed child cleanup"
+                    );
+                    return false;
+                }
             }
-        });
+        };
         state.hub.set_closing(session_id, true);
         if let Some((machine, action)) = maybe_action {
             let request = Request {
@@ -939,6 +1004,8 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
         }
         state.supervisor.delete_session(session_id);
         state.hub.delete_session(session_id);
+    } else if state.supervisor.has_live_worker(session_id) {
+        state.supervisor.delete_session(session_id);
     }
     if let Some(store) = state.store.as_ref()
         && let Err(error) = store.delete_session(session_id).await

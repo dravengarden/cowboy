@@ -234,7 +234,7 @@ fn call_occurrence(next: &Record) -> Option<crate::task_notifications::Occurrenc
 }
 
 macro_rules! implementation {
-    ($backend:ty) => {
+    ($backend:ty, $begin:literal, $for_share:literal) => {
         impl $backend {
             async fn review_input_source(&self, parent: &str, call: &str) -> Result<Option<Record>> {
                 let owner: Option<(String,)> = sqlx::query_as("SELECT source_call_id FROM managed_review_sources WHERE parent_session_id = $1 AND call_id = $2")
@@ -369,13 +369,19 @@ macro_rules! implementation {
                     .labels
                     .get(crate::managed_calls::review::NOTIFY)
                     .is_some_and(|value| value == "parent");
+                let mut tx = self.pool.begin_with($begin).await?;
+                let state: Option<Option<i64>> = sqlx::query_scalar(concat!(
+                    "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
+                )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
+                ensure!(state.flatten().is_none(), "parent session is in Trash");
                 sqlx::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
                     .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
                     .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))
                     .bind(&request_document).bind(&record.child_session_id).bind(record.state.code())
                     .bind(owner_turn)
                     .bind(request_notify_parent)
-                    .execute(&self.pool).await?;
+                    .execute(&mut *tx).await?;
+                tx.commit().await?;
                 let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
                     .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
                 ensure!(existing.request_digest == record.request_digest && existing.provider == record.provider
@@ -430,8 +436,8 @@ macro_rules! implementation {
     };
 }
 
-implementation!(PostgresStorage);
-implementation!(SqliteStorage);
+implementation!(PostgresStorage, "BEGIN", " FOR SHARE");
+implementation!(SqliteStorage, "BEGIN IMMEDIATE", "");
 
 #[cfg(test)]
 mod tests {

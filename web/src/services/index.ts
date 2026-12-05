@@ -20,3 +20,5 @@ export {
 } from "./context";
 export { SurfaceScope } from "../surface/SurfaceProfile";
 export type { SurfaceProfile } from "../surface/SurfaceProfile";
+export { createPerformanceMonitor } from "./performanceMonitor";
+export type { PerformanceMonitor, PerformanceSample } from "./performanceMonitor";
