@@ -223,7 +223,7 @@ mod tests {
     use super::*;
     use crate::server::capability_exposure::test_support::Fixture;
     use crate::store::subagents::{
-        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode, cancel_command_id,
     };
 
     #[tokio::test]
@@ -286,6 +286,22 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+        assert!(
+            store
+                .mark_subagent_running("sub-existing", 1, None, None, 1_000_001)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store
+            .record_subagent_turn_delivery(
+                &child.id,
+                "subagent-turn:sub-existing:1",
+                "worker-existing",
+                "turn-existing",
+            )
+            .await
+            .unwrap();
         assert_eq!(
             read_list(state, &parent, &json!({})).await.unwrap()["subagents"]
                 .as_array()
@@ -293,16 +309,42 @@ mod tests {
                 .len(),
             1
         );
+        let existing = read_one(state, &parent, &json!({"subagent_id":"sub-existing"}))
+            .await
+            .unwrap();
+        assert_eq!(existing["subagent_id"], "sub-existing");
         assert_eq!(
-            read_one(state, &parent, &json!({"subagent_id":"sub-existing"}))
-                .await
-                .unwrap()["subagent_id"],
-            "sub-existing"
+            existing["stop_target"],
+            json!({"turn_seq":1,"delivery_worker_epoch":"worker-existing","delivery_turn_id":"turn-existing"})
         );
+        let stop = json!({"subagent_id":"sub-existing","expected_target":existing["stop_target"]});
+        let operation = "old-stop";
+        // This Controller-only fixture has no live worker. Policy must allow
+        // the Stop to be durably admitted without reporting unconfirmed ACP
+        // delivery as success.
+        let unconfirmed = execute_stop(state, &parent, stop.clone(), operation)
+            .await
+            .unwrap();
+        assert_eq!(unconfirmed["error"]["code"], "not_delivered");
+        let turn = store
+            .subagent_turn("sub-existing", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(turn.cancel_operation_id.as_deref(), Some(operation));
+        // A confirmed worker receipt makes the identical operation replayable
+        // even though native-first policy refuses new subagent work.
+        store
+            .record_subagent_cancel_outcome(
+                &child.id,
+                &cancel_command_id(&parent.id, "sub-existing", 1, operation),
+                "accepted",
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(
-            execute_stop(state, &parent, json!({"subagent_id":"sub-existing"}))
-                .await
-                .unwrap()["state"],
+            execute_stop(state, &parent, stop, operation).await.unwrap()["state"],
             "ok"
         );
         assert_eq!(
