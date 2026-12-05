@@ -7,6 +7,7 @@ import {
   type CowboyUiTokens,
   type UiTone,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
@@ -96,7 +97,7 @@ function TabCount({ count, tokens }: { count: string; tokens: CowboyUiTokens }):
       component="span"
       sx={{
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: uiSize(9.5),
+        fontSize: UI_TYPE.xs,
         fontWeight: 650,
         fontVariantNumeric: "tabular-nums",
         color: tokens.text.muted,
@@ -234,7 +235,7 @@ function TabStripTab({
           sx={{
             flex: "1 1 auto",
             textAlign: "left",
-            fontSize: uiSize(11.5),
+            fontSize: UI_TYPE.md,
             fontWeight: active ? 640 : 500,
             fontStyle: item.preview ? "italic" : "normal",
             overflow: "hidden",
@@ -251,7 +252,7 @@ function TabStripTab({
             sx={{
               color: tokens.accent.main,
               fontWeight: 700,
-              fontSize: uiSize(10.5),
+              fontSize: UI_TYPE.sm,
               flexShrink: 0,
             }}
           >
@@ -278,7 +279,7 @@ function TabStripTab({
             mr: uiSize(3),
             borderRadius: "4px",
             color: tokens.text.muted,
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             flexShrink: 0,
             "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
           }}
@@ -372,7 +373,7 @@ function TabOverflowMenu({
                 ) : item.icon ? (
                   <Box
                     component="span"
-                    sx={{ display: "inline-flex", fontSize: uiSize(13.5), flexShrink: 0 }}
+                    sx={{ display: "inline-flex", fontSize: UI_TYPE.lg, flexShrink: 0 }}
                   >
                     {item.icon}
                   </Box>
@@ -382,7 +383,7 @@ function TabOverflowMenu({
                   sx={{
                     flex: 1,
                     minWidth: 0,
-                    fontSize: uiSize(11.5),
+                    fontSize: UI_TYPE.md,
                     fontWeight: active ? 650 : 500,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
@@ -406,7 +407,7 @@ function TabOverflowMenu({
                     mr: uiSize(4),
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     color: tokens.text.muted,
-                    fontSize: uiSize(11.5),
+                    fontSize: UI_TYPE.md,
                     flexShrink: 0,
                     "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.panel },
                   }}
@@ -455,7 +456,7 @@ function TabOverflowButton({
         border: `1px solid ${tokens.border.subtle}`,
         color: tokens.text.secondary,
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: uiSize(10.5),
+        fontSize: UI_TYPE.sm,
         fontWeight: 600,
         flexShrink: 0,
         "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },

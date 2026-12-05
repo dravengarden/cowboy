@@ -1,4 +1,4 @@
-import { uiSize } from "../tokens/designTokens";
+import { uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { type ReactNode, useCallback, useRef } from "react";
 import { useUiTokens } from "./useUiTokens";
@@ -90,7 +90,7 @@ export function Collection<T extends CollectionItem>({
           px: uiSize(12),
           textAlign: "center",
           color: tokens.text.muted,
-          fontSize: uiSize(11.5),
+          fontSize: UI_TYPE.md,
         }}
       >
         {empty ?? "Nothing here yet."}

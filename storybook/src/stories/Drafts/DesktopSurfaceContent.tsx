@@ -35,6 +35,7 @@ import {
   useUiTokens,
   type DocAnnotation,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
@@ -185,7 +186,7 @@ export function DesktopSurfaceContent({
         }
       >
         <Stack gap="md">
-          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: uiSize(18) }}>
+          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: UI_TYPE["2xl"] }}>
             {`Reply #${seq} · ${metas.conv.label}`}
           </Text>
           <Text role="reading">{text}</Text>
@@ -252,7 +253,7 @@ export function DesktopSurfaceContent({
           <ButtonBase
             onClick={onAction}
             sx={{
-              fontSize: uiSize(9.5),
+              fontSize: UI_TYPE.xs,
               fontWeight: 620,
               color: tokens.accent.main,
               px: uiSize(4),
@@ -572,7 +573,7 @@ export function DesktopSurfaceContent({
         <Surface
           variant="subtle"
           radius="control"
-          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: uiSize(11.5) }}
+          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.md }}
         >
           {diffLines.map((line) => (
             <ButtonBase

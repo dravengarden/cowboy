@@ -61,6 +61,7 @@ import {
   type RunConfigSummaryItem,
   uiSize,
   FirstLineGlyph,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import {
   INITIAL_PLAN_STEPS,
@@ -394,7 +395,7 @@ export function DesktopPromptPane({
     bgcolor: tokens.surface.panel,
     border: `1px solid ${tokens.border.subtle}`,
     color: tokens.text.secondary,
-    fontSize: uiSize(10.5),
+    fontSize: UI_TYPE.sm,
     fontWeight: 580,
     lineHeight: 1,
     whiteSpace: "nowrap",
@@ -976,7 +977,7 @@ export function DesktopPromptPane({
                       : active
                         ? tokens.accent.main
                         : tokens.text.secondary,
-                    fontSize: uiSize(10.5),
+                    fontSize: UI_TYPE.sm,
                     fontWeight: active || isDropTarget ? 650 : 540,
                   }}
                 >
@@ -1032,7 +1033,7 @@ export function DesktopPromptPane({
                   truncate
                   sx={{
                     textDecoration: step.done ? "line-through" : "none",
-                    fontSize: uiSize(10.5),
+                    fontSize: UI_TYPE.sm,
                   }}
                 >
                   {step.label}
@@ -1134,7 +1135,7 @@ export function DesktopPromptPane({
               >
                 <FirstLineGlyph>
                   <DragIndicatorOutlined
-                    sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, cursor: "grab" }}
+                    sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, cursor: "grab" }}
                   />
                 </FirstLineGlyph>
                 <ButtonBase
@@ -1170,7 +1171,7 @@ export function DesktopPromptPane({
                     height: uiSize(20),
                     borderRadius: `${String(UI_RADIUS.tail)}px`,
                     color: tokens.text.muted,
-                    fontSize: uiSize(9.5),
+                    fontSize: UI_TYPE.xs,
                     "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                   }}
                 >
@@ -1247,7 +1248,7 @@ export function DesktopPromptPane({
               >
                 <FirstLineGlyph>
                   <DragIndicatorOutlined
-                    sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, cursor: "grab" }}
+                    sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, cursor: "grab" }}
                   />
                 </FirstLineGlyph>
                 <ButtonBase
@@ -1281,7 +1282,7 @@ export function DesktopPromptPane({
                     height: uiSize(20),
                     borderRadius: `${String(UI_RADIUS.tail)}px`,
                     color: tokens.accent.main,
-                    fontSize: uiSize(9.5),
+                    fontSize: UI_TYPE.xs,
                     fontWeight: 620,
                     "&:hover": { bgcolor: tokens.accent.softBg },
                   }}
@@ -1350,7 +1351,7 @@ export function DesktopPromptPane({
                   border: `1px solid ${tokens.border.subtle}`,
                   bgcolor: tokens.surface.panel,
                   color: tokens.text.secondary,
-                  fontSize: uiSize(9.5),
+                  fontSize: UI_TYPE.xs,
                   fontWeight: 600,
                   "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
                 }}
@@ -1376,7 +1377,7 @@ export function DesktopPromptPane({
                   border: `1px solid ${tokens.border.subtle}`,
                   bgcolor: tokens.surface.panel,
                   color: tokens.text.secondary,
-                  fontSize: uiSize(9.5),
+                  fontSize: UI_TYPE.xs,
                   fontWeight: 600,
                   "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
                 }}
@@ -1402,7 +1403,7 @@ export function DesktopPromptPane({
                 border: `1px solid ${tokens.tones.error.border}`,
                 bgcolor: tokens.tones.error.bg,
                 color: tokens.tones.error.fg,
-                fontSize: uiSize(9.5),
+                fontSize: UI_TYPE.xs,
                 fontWeight: 600,
                 "&:hover": { filter: "brightness(1.08)" },
               }}
@@ -1424,7 +1425,7 @@ export function DesktopPromptPane({
                 border: `1px solid ${tokens.border.subtle}`,
                 bgcolor: tokens.surface.panel,
                 color: tokens.text.secondary,
-                fontSize: uiSize(9.5),
+                fontSize: UI_TYPE.xs,
                 fontWeight: 600,
                 "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
               }}
@@ -1450,7 +1451,7 @@ export function DesktopPromptPane({
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
                 <ButtonBase
                   onClick={onClearCitation}
-                  sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}
+                  sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}
                 >
                   Clear
                 </ButtonBase>
@@ -1458,7 +1459,7 @@ export function DesktopPromptPane({
               <Text
                 role="mono"
                 tone="secondary"
-                sx={{ fontSize: uiSize(10.5), whiteSpace: "pre-wrap" }}
+                sx={{ fontSize: UI_TYPE.sm, whiteSpace: "pre-wrap" }}
               >
                 {stagedCitation}
               </Text>
@@ -1640,7 +1641,7 @@ export function DesktopPromptPane({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: sourceMode ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-            fontSize: sourceMode ? uiSize(11.5) : uiSize(12.5),
+            fontSize: sourceMode ? UI_TYPE.md : UI_TYPE.base,
             lineHeight: 1.55,
             padding: `${uiSize(10)} ${uiSize(14)}`,
           }}

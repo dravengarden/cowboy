@@ -4,6 +4,7 @@ import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { shedKeycapsBelow } from "./ChromeAction";
 
 export interface PaneHeaderProps {
   title: ReactNode;
@@ -45,12 +46,7 @@ export function PaneHeader({
           flexShrink: 0,
           minWidth: 0,
           overflow: "hidden",
-          // Tight headers shed keycaps (kept in tooltips) before the title
-          // loses its space (FOCUS.md "Tight headers shed keycaps").
-          containerType: "inline-size",
-          [`@container (max-width: ${uiSize(420)})`]: {
-            "& [data-ui-chrome-action] [data-ui-keycap]": { display: "none" },
-          },
+          ...shedKeycapsBelow(420),
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}

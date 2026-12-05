@@ -18,6 +18,7 @@ import {
   useUiTokens,
   type DocAnnotation,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import type { PlanParagraph } from "./cockpitFixtures";
 
@@ -266,7 +267,7 @@ export function DesktopDocReview({
                   multiline
                   minRows={2}
                   fullWidth
-                  sx={{ mt: uiSize(4), fontSize: uiSize(11.5), color: tokens.text.primary }}
+                  sx={{ mt: uiSize(4), fontSize: UI_TYPE.md, color: tokens.text.primary }}
                 />
                 <Stack direction="row" justify="flex-end" gap="xs" sx={{ mt: uiSize(6) }}>
                   <Keycap keys="Esc" size="xs" />
@@ -389,7 +390,10 @@ export function DesktopDocReview({
       >
         <Stack gap="md">
           <Stack gap="xs">
-            <Text role="title" sx={{ fontSize: uiSize(18), fontFamily: UI_FONT_FAMILY.reading }}>
+            <Text
+              role="title"
+              sx={{ fontSize: UI_TYPE["2xl"], fontFamily: UI_FONT_FAMILY.reading }}
+            >
               {title}
             </Text>
             <Text role="caption" tone="muted">

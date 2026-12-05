@@ -29,6 +29,7 @@ import {
   type DocAnnotation,
   type TabStripItem,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import {
   isWritableSurface,
@@ -262,7 +263,7 @@ export function DesktopTilingWorkStage({
                         alignItems: "center",
                         justifyContent: "center",
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: uiSize(9.5),
+                        fontSize: UI_TYPE.xs,
                         fontWeight: 740,
                         flexShrink: 0,
                       }}
@@ -289,7 +290,7 @@ export function DesktopTilingWorkStage({
                         gap: uiSize(5),
                         borderRadius: `${String(UI_RADIUS.inset)}px`,
                         color: tokens.text.primary,
-                        fontSize: uiSize(10.5),
+                        fontSize: UI_TYPE.sm,
                         fontWeight: 640,
                         minWidth: 0,
                         maxWidth: "100%",
@@ -312,7 +313,7 @@ export function DesktopTilingWorkStage({
                         {currentTabMeta?.label ?? pane.surface}
                       </Box>
                       <KeyboardArrowDownOutlined
-                        sx={{ fontSize: uiSize(12.5), color: tokens.text.muted, flexShrink: 0 }}
+                        sx={{ fontSize: UI_TYPE.base, color: tokens.text.muted, flexShrink: 0 }}
                       />
                     </ButtonBase>
 
@@ -662,7 +663,7 @@ export function DesktopTilingWorkStage({
               }
               setSurfaceMenu(null);
             }}
-            sx={{ gap: uiSize(8), fontSize: uiSize(11.5) }}
+            sx={{ gap: uiSize(8), fontSize: UI_TYPE.md }}
           >
             {item.icon ? (
               <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>

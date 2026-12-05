@@ -1,6 +1,6 @@
 import { Box, Tooltip } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface MicroBadgeSpec {
@@ -49,7 +49,7 @@ export function MicroBadge({
         bgcolor: tone === "neutral" ? tokens.surface.hover : palette.bg,
         color: tone === "neutral" ? tokens.text.secondary : palette.fg,
         fontFamily: UI_FONT_FAMILY.ui,
-        fontSize: uiSize(9.5),
+        fontSize: UI_TYPE.xs,
         fontWeight: 620,
         lineHeight: 1,
         fontVariantNumeric: "tabular-nums",

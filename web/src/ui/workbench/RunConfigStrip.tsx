@@ -1,6 +1,13 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type UiTone,
+  uiSize,
+  UI_TYPE,
+} from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -72,7 +79,7 @@ function RunConfigPill({
       <Box
         component="span"
         sx={{
-          fontSize: uiSize(10.5),
+          fontSize: UI_TYPE.sm,
           fontWeight: 620,
           overflow: "hidden",
           textOverflow: "ellipsis",
@@ -82,10 +89,7 @@ function RunConfigPill({
       >
         {brief.map((i) => i.value).join(" · ")}
       </Box>
-      <Box
-        component="span"
-        sx={{ fontSize: uiSize(10.5), color: tokens.text.muted, flexShrink: 0 }}
-      >
+      <Box component="span" sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted, flexShrink: 0 }}>
         ▾
       </Box>
     </ButtonBase>
@@ -125,7 +129,7 @@ function RunConfigCompact({
           bgcolor: tokens.surface.panel,
           border: `1px solid ${dirty ? tokens.accent.softBorder : tokens.border.subtle}`,
           color: tokens.text.secondary,
-          fontSize: uiSize(9.5),
+          fontSize: UI_TYPE.xs,
           fontWeight: 580,
           whiteSpace: "nowrap",
           "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
@@ -136,7 +140,7 @@ function RunConfigCompact({
       {icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", fontSize: uiSize(12.5), color: tokens.accent.main }}
+          sx={{ display: "inline-flex", fontSize: UI_TYPE.base, color: tokens.accent.main }}
         >
           {icon}
         </Box>
@@ -236,7 +240,7 @@ export function RunConfigStrip({
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             lineHeight: 1.35,
           }}
         >
@@ -275,7 +279,7 @@ export function RunConfigStrip({
         {shortcut ? (
           <Keycap keys={shortcut} size="xs" state={dirty ? "active" : "available"} />
         ) : null}
-        <Box component="span" sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}>
+        <Box component="span" sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
           ▾
         </Box>
       </Box>

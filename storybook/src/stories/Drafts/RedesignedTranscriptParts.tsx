@@ -38,6 +38,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import { toolResult } from "@cowboy/web/tools/result";
 import { DEFAULT_HOST_CONTEXT } from "../../fixtures/providers";
@@ -121,7 +122,7 @@ function MicroSegmentedControl<T extends string>({
               borderRadius: `${String(UI_RADIUS.tail)}px`,
               bgcolor: active ? tokens.surface.elevated : "transparent",
               color: active ? tokens.text.primary : tokens.text.muted,
-              fontSize: uiSize(9.5),
+              fontSize: UI_TYPE.xs,
               fontWeight: active ? 660 : 500,
               lineHeight: 1,
               whiteSpace: "nowrap",
@@ -273,7 +274,7 @@ function CodeSectionFrame({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(9.5),
+            fontSize: UI_TYPE.xs,
             fontWeight: 700,
             letterSpacing: "0.06em",
             textTransform: "uppercase",
@@ -319,7 +320,7 @@ function CodeSectionFrame({
           whiteSpace: wrapped ? "pre-wrap" : "pre",
           overflowWrap: wrapped ? "anywhere" : "normal",
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: uiSize(10.5),
+          fontSize: UI_TYPE.sm,
           lineHeight: 1.55,
           color: isError ? tokens.tones.error.fg : tokens.text.primary,
         }}
@@ -446,9 +447,9 @@ export function RedesignedToolDetailPanel({
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
           <TerminalOutlined
-            sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, flexShrink: 0 }}
+            sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, flexShrink: 0 }}
           />
-          <Text role="mono" tone="secondary" truncate sx={{ fontSize: uiSize(9.5) }}>
+          <Text role="mono" tone="secondary" truncate sx={{ fontSize: UI_TYPE.xs }}>
             {`${provider} · ${item.toolName}`}
           </Text>
           <StatusGlyph status={glyphStatusFromWord(statusLabel) ?? "waiting"} label={statusLabel} />
@@ -548,7 +549,7 @@ export function RedesignedEmptyState({
           ? {
               icon: (
                 <CleaningServicesOutlined
-                  sx={{ fontSize: uiSize(15), color: tokens.tones.info.fg }}
+                  sx={{ fontSize: UI_TYPE.xl, color: tokens.tones.info.fg }}
                 />
               ),
               title: "Conversation cleared",
@@ -630,7 +631,7 @@ export function RedesignedEmptyState({
 
       <Stack gap="xxs" align="center" sx={{ maxWidth: uiSize(460) }}>
         <Stack direction="row" gap="xs" align="center">
-          <Text role="section" weight={660} sx={{ fontSize: uiSize(15) }}>
+          <Text role="section" weight={660} sx={{ fontSize: UI_TYPE.xl }}>
             {meta.title}
           </Text>
           <StatusBadge label={meta.badge} tone={meta.tone} size="xs" />
@@ -656,7 +657,7 @@ export function RedesignedEmptyState({
         }}
       >
         <StatusDot tone={meta.tone === "error" ? "error" : "success"} size={6} />
-        <Text role="mono" tone="secondary" sx={{ fontSize: uiSize(10.5) }}>
+        <Text role="mono" tone="secondary" sx={{ fontSize: UI_TYPE.sm }}>
           {[context.provider, context.project, context.machine].filter(Boolean).join(" · ")}
         </Text>
         <Box sx={{ width: "1px", height: uiSize(12), bgcolor: tokens.border.subtle, mx: "2px" }} />
@@ -672,7 +673,7 @@ export function RedesignedEmptyState({
             height: uiSize(20),
             borderRadius: "999px",
             color: tokens.accent.main,
-            fontSize: uiSize(9.5),
+            fontSize: UI_TYPE.xs,
             fontWeight: 620,
             "&:hover": { bgcolor: tokens.accent.softBg },
           }}
@@ -715,7 +716,7 @@ export function RedesignedEmptyState({
             gap: uiSize(5),
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             color: tokens.text.muted,
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             fontWeight: 560,
             "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
           }}
@@ -723,7 +724,7 @@ export function RedesignedEmptyState({
           <span>Tools &amp; memory</span>
           <Box
             component="span"
-            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: uiSize(9.5), opacity: 0.75 }}
+            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, opacity: 0.75 }}
           >
             3 active
           </Box>
@@ -860,7 +861,7 @@ export function RedesignedWidgetCard({
         </Stack>
 
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
-          <Text role="mono" tone="muted" sx={{ fontSize: uiSize(9.5) }}>
+          <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>
             {`#${handle}`}
           </Text>
           <Text role="micro" tone="muted">
@@ -877,7 +878,7 @@ export function RedesignedWidgetCard({
               bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
               border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
               color: open ? tokens.accent.main : tokens.text.secondary,
-              fontSize: uiSize(9.5),
+              fontSize: UI_TYPE.xs,
               fontWeight: 620,
               "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
             }}
@@ -934,7 +935,7 @@ export function RedesignedWidgetCard({
               <Text
                 role="mono"
                 tone={c.tone === "success" ? "secondary" : "muted"}
-                sx={{ fontSize: uiSize(9.5), fontWeight: 650, flexShrink: 0 }}
+                sx={{ fontSize: UI_TYPE.xs, fontWeight: 650, flexShrink: 0 }}
               >
                 {c.value}
               </Text>

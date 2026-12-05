@@ -17,6 +17,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import {
   TRANSCRIPT_PROVIDER_PRESETS,
@@ -83,7 +84,7 @@ function ChipRow({
 }): React.JSX.Element {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(5) }}>
-      <Text role="overline" tone="muted" sx={{ fontSize: uiSize(9.5), letterSpacing: "0.08em" }}>
+      <Text role="overline" tone="muted" sx={{ fontSize: UI_TYPE.xs, letterSpacing: "0.08em" }}>
         {label}
       </Text>
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(4) }}>{children}</Box>
@@ -115,7 +116,7 @@ function LabPill({
         bgcolor: active ? tokens.accent.softBg : tokens.surface.subtle,
         border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
         color: active ? tokens.accent.main : tokens.text.secondary,
-        fontSize: uiSize(9.5),
+        fontSize: UI_TYPE.xs,
         fontWeight: active ? 660 : 520,
         whiteSpace: "nowrap",
         transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
@@ -359,14 +360,14 @@ export function PrototypeDevWidget({
         }}
       >
         <DragIndicatorOutlined
-          sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, ml: "-2px" }}
+          sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, ml: "-2px" }}
         />
         <ScienceOutlined sx={{ fontSize: uiSize(11.5), color: tokens.accent.main }} />
         <Box
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(9.5),
+            fontSize: UI_TYPE.xs,
             fontWeight: 680,
             letterSpacing: "0.02em",
           }}

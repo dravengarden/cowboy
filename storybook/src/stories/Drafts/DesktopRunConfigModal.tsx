@@ -27,6 +27,7 @@ import {
   type RunConfigSummaryItem,
   uiSize,
   FirstLineGlyph,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 
 import {
@@ -648,7 +649,7 @@ export function DesktopRunConfigModal({
                         <Text
                           role="mono"
                           tone="warning"
-                          sx={{ fontSize: uiSize(9.5) }}
+                          sx={{ fontSize: UI_TYPE.xs }}
                         >{`was ${savedVal}`}</Text>
                       ) : null}
                     </Box>
@@ -684,7 +685,7 @@ export function DesktopRunConfigModal({
                               color: selected ? tokens.accent.main : tokens.text.secondary,
                               fontFamily:
                                 row.key === "model" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-                              fontSize: uiSize(10.5),
+                              fontSize: UI_TYPE.sm,
                               fontWeight: selected ? 680 : 520,
                             }}
                           >
@@ -872,7 +873,7 @@ export function DesktopRunConfigModal({
                       border: `1px solid ${idx === turnLimitIdx ? tokens.accent.softBorder : tokens.border.subtle}`,
                       color: idx === turnLimitIdx ? tokens.accent.main : tokens.text.secondary,
                       fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: uiSize(10.5),
+                      fontSize: UI_TYPE.sm,
                       fontWeight: 650,
                     }}
                   >
@@ -1000,11 +1001,11 @@ export function DesktopRunConfigModal({
                       )}
                       {linked ? (
                         <CheckBoxOutlined
-                          sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }}
+                          sx={{ fontSize: UI_TYPE.lg, color: tokens.accent.main }}
                         />
                       ) : (
                         <CheckBoxOutlineBlankOutlined
-                          sx={{ fontSize: uiSize(13.5), color: tokens.text.muted }}
+                          sx={{ fontSize: UI_TYPE.lg, color: tokens.text.muted }}
                         />
                       )}
                     </FirstLineGlyph>
@@ -1106,7 +1107,7 @@ export function DesktopRunConfigModal({
                                   bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
                                   border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
                                   color: active ? tokens.accent.main : tokens.text.secondary,
-                                  fontSize: uiSize(10.5),
+                                  fontSize: UI_TYPE.sm,
                                   fontWeight: active ? 660 : 520,
                                 }}
                               >

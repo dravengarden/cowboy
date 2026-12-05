@@ -51,6 +51,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import type {
   AttachedChildSession,
@@ -605,7 +606,7 @@ export function DesktopWorkspaceSidebar({
                   variant="subtle"
                   icon={<RestoreFromTrashOutlined sx={{ fontSize: uiSize(12.5) }} />}
                   onClick={() => onRestoreTrashItem(item)}
-                  sx={{ minHeight: uiSize(24), px: uiSize(6), fontSize: uiSize(9.5) }}
+                  sx={{ minHeight: uiSize(24), px: uiSize(6), fontSize: UI_TYPE.xs }}
                 >
                   Restore
                 </Action>
@@ -739,12 +740,12 @@ export function DesktopWorkspaceSidebar({
                       <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5), flexShrink: 0 }} />
                     )}
                     <FolderOutlined
-                      sx={{ fontSize: uiSize(12.5), color: tokens.accent.main, flexShrink: 0 }}
+                      sx={{ fontSize: UI_TYPE.base, color: tokens.accent.main, flexShrink: 0 }}
                     />
                     <Box
                       component="span"
                       sx={{
-                        fontSize: uiSize(10.5),
+                        fontSize: UI_TYPE.sm,
                         fontWeight: 680,
                         color: tokens.text.primary,
                         overflow: "hidden",
@@ -758,7 +759,7 @@ export function DesktopWorkspaceSidebar({
                       component="span"
                       sx={{
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: uiSize(9.5),
+                        fontSize: UI_TYPE.xs,
                         color: tokens.text.muted,
                         flexShrink: 0,
                       }}
@@ -1121,7 +1122,7 @@ export function DesktopWorkspaceSidebar({
                                     {child.relation === "forked" ? (
                                       <CallSplitOutlined
                                         sx={{
-                                          fontSize: uiSize(11.5),
+                                          fontSize: UI_TYPE.md,
                                           color: tokens.tones.warning.fg,
                                           flexShrink: 0,
                                         }}
@@ -1131,7 +1132,7 @@ export function DesktopWorkspaceSidebar({
                                     ) : (
                                       <SubdirectoryArrowRightOutlined
                                         sx={{
-                                          fontSize: uiSize(11.5),
+                                          fontSize: UI_TYPE.md,
                                           color: tokens.text.muted,
                                           flexShrink: 0,
                                         }}

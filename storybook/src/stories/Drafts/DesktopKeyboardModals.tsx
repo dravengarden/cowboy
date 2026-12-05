@@ -35,6 +35,7 @@ import {
   uiSize,
   StatusGlyph,
   glyphStatusFromWord,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import { ALL_PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
@@ -159,7 +160,7 @@ function SegmentedChoice<T extends string>({
               bgcolor: active ? tokens.accent.softBg : "transparent",
               color: active ? tokens.accent.main : tokens.text.secondary,
               border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
-              fontSize: uiSize(10.5),
+              fontSize: UI_TYPE.sm,
               fontWeight: active ? 660 : 520,
               whiteSpace: "nowrap",
               "&:hover": { color: tokens.text.primary },
@@ -448,7 +449,7 @@ export function DesktopWorkspaceModal({
                     bgcolor: active ? tokens.accent.softBg : "transparent",
                     border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                     color: active ? tokens.accent.main : tokens.text.secondary,
-                    fontSize: uiSize(10.5),
+                    fontSize: UI_TYPE.sm,
                     fontWeight: active ? 660 : 530,
                     whiteSpace: "nowrap",
                     flexShrink: 0,
@@ -505,7 +506,7 @@ export function DesktopWorkspaceModal({
                       bgcolor: active ? tokens.accent.softBg : "transparent",
                       border: `1px solid ${active && focusCol === "rail" ? tokens.accent.softBorder : "transparent"}`,
                       color: active ? tokens.accent.main : tokens.text.secondary,
-                      fontSize: uiSize(10.5),
+                      fontSize: UI_TYPE.sm,
                       fontWeight: active ? 650 : 520,
                       "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
                     }}
@@ -858,7 +859,7 @@ export function DesktopWorkspaceModal({
                       background: tokens.surface.canvas,
                       color: tokens.text.primary,
                       fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: uiSize(10.5),
+                      fontSize: UI_TYPE.sm,
                       lineHeight: 1.5,
                       resize: "vertical",
                       outline: "none",
@@ -1083,7 +1084,7 @@ export function DesktopWorkspaceModal({
                               <Text role="caption" weight={680}>
                                 {manifest.display.name}
                               </Text>
-                              <Text role="mono" tone="muted" sx={{ fontSize: uiSize(9.5) }}>
+                              <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>
                                 {`v${effectiveVersion}`}
                               </Text>
                               <StatusGlyph

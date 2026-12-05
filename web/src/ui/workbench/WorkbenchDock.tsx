@@ -8,6 +8,7 @@ import {
   type CowboyUiTokens,
   type UiTone,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -113,14 +114,14 @@ function SlotRailTile({
           <StatusDot tone={slot.statusTone} size={5} />
         </Box>
       ) : null}
-      <Box component="span" sx={{ display: "inline-flex", fontSize: uiSize(15), lineHeight: 1 }}>
+      <Box component="span" sx={{ display: "inline-flex", fontSize: UI_TYPE.xl, lineHeight: 1 }}>
         {slot.running ? <LoadingMark tone="accent" size={14} /> : slot.icon}
       </Box>
       <Box
         component="span"
         sx={{
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: uiSize(9.5),
+          fontSize: UI_TYPE.xs,
           fontWeight: active ? 700 : 580,
           fontStyle: isLive ? "italic" : "normal",
           lineHeight: 1,
@@ -227,7 +228,7 @@ function TacticalRow({
           <Box
             component="span"
             sx={{
-              fontSize: uiSize(11.5),
+              fontSize: UI_TYPE.md,
               fontWeight: 650,
               color: tokens.text.primary,
               overflow: "hidden",
@@ -239,7 +240,7 @@ function TacticalRow({
           </Box>
           <Box
             component="span"
-            sx={{ fontSize: uiSize(10.5), color: tokens.text.muted, flexShrink: 0 }}
+            sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted, flexShrink: 0 }}
           >
             ▴
           </Box>
@@ -248,7 +249,7 @@ function TacticalRow({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(9.5),
+            fontSize: UI_TYPE.xs,
             color: armedWrite
               ? tokens.tones.error.fg
               : externalContext
@@ -281,11 +282,11 @@ function TacticalRow({
           justifyContent: "center",
           gap: "2px",
           boxShadow: tokens.shadow.control,
-          fontSize: uiSize(9.5),
+          fontSize: UI_TYPE.xs,
           fontWeight: 700,
         }}
       >
-        <Box component="span" sx={{ display: "inline-flex", fontSize: uiSize(15), lineHeight: 1 }}>
+        <Box component="span" sx={{ display: "inline-flex", fontSize: UI_TYPE.xl, lineHeight: 1 }}>
           {triggerIcon}
         </Box>
         <span>{triggerLabel}</span>
@@ -380,7 +381,7 @@ function SlotRailStrip({
             border: `1px solid ${tokens.border.subtle}`,
             color: tokens.text.secondary,
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(9.5),
+            fontSize: UI_TYPE.xs,
             fontWeight: 680,
           }}
         >
@@ -399,7 +400,7 @@ function SlotRailStrip({
             bgcolor: tokens.surface.subtle,
             border: `1px solid ${tokens.border.subtle}`,
             color: tokens.text.primary,
-            fontSize: uiSize(18),
+            fontSize: UI_TYPE["2xl"],
             fontWeight: 600,
           }}
         >
@@ -423,7 +424,7 @@ function SlotRailStrip({
             justifyContent: "center",
             gap: uiSize(4),
             boxShadow: tokens.shadow.control,
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             fontWeight: 700,
           }}
         >
@@ -579,7 +580,7 @@ export function MobileAgentCapsuleRail({
             : tone !== "neutral"
               ? palette.fg
               : tokens.text.secondary,
-          fontSize: uiSize(10.5),
+          fontSize: UI_TYPE.sm,
           fontWeight: 620,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
@@ -588,7 +589,7 @@ export function MobileAgentCapsuleRail({
       >
         {item.running ? <LoadingMark tone={tone} size={11} /> : null}
         <span>{item.label}</span>
-        <Box component="span" sx={{ fontSize: uiSize(10.5), opacity: 0.72 }}>
+        <Box component="span" sx={{ fontSize: UI_TYPE.sm, opacity: 0.72 }}>
           {item.kind === "workbench" ? "›" : "▴"}
         </Box>
       </ButtonBase>

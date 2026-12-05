@@ -661,6 +661,12 @@ for relationships (fork, spawned worker), a target mark for the Prompt
 target (a lock when pinned) — and the word lives in the tooltip and the
 accessible name. Counts stay as a quiet number without a box. Facts in rows are glyph badges (see "Row badges").
 
+**Row badge rule.** List rows (pickers, menus, settings lists) render their
+badge through `RowLeadingGlyph` / `RowTrailingBadge`: exactly one leading
+glyph (the kind icon, or the status glyph when the row has no kind); a status
+word becomes a `StatusGlyph` and is not repeated trailing; a `␣…` shortcut
+becomes a keycap; only data (versions, counts) keeps a compact pill.
+
 **Top tabs.** Every visible top tab shows its digit: `␣1`…`␣9`, `␣0` for the
 tenth. Compact inactive tabs draw the bare digit; the active tab the full
 slot.
@@ -1224,6 +1230,11 @@ glyphs therefore scale together with the user's global font size: a chip never
 outgrows its keycap, and text never floats in an oversized control. Borders,
 hairlines, radii and shadows stay in px. User-dragged pane widths stay in px.
 
+Text sizes are written as semantic tokens (`fontSize: UI_TYPE.md`), never as a
+number; `uiSize(n)` for text is reserved for parametric metrics. Icon glyph
+sizes may use `uiSize(n)`. `web/src/ui/designSystem.test.ts` fails on any
+hard-coded px/rem text size or fixed px chrome length in the design system.
+
 Type uses one scale, `UI_TYPE_STEPS` (9.5 · 10.5 · 11.5 · 12.5 · 13.5 · 15 · 18
 · 22 · 28 px at the default scale; `UI_TYPE.xs…display`). Nothing is smaller
 than 9.5px. Do not invent intermediate sizes; pick the nearest step.
@@ -1244,7 +1255,8 @@ Avatar-sized tiles that span both lines (provider logos) may centre.
 Pane headers are container queries. When a header is narrower than ~420px
 (design width), its `ChromeAction` chips drop their keycaps — the shortcut stays
 in the tooltip and accessible name — and the title keeps a minimum width. The
-title never disappears behind actions; keycaps never stack.
+title never disappears behind actions; keycaps never stack. Any toolbar gets
+the same behaviour by spreading `shedKeycapsBelow(designPx)` into its `sx`.
 
 The main Prompt editor is a flat pane surface with no nested card outline,
 focus halo or outer reading-width gutter. The pane header and status line own

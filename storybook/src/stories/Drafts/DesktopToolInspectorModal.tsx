@@ -25,6 +25,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import { RedesignedToolDetailPanel } from "./RedesignedTranscriptParts";
 
@@ -219,7 +220,7 @@ export function DesktopToolInspectorModal({
                   >
                     Next
                   </Action>
-                  <Text role="mono" tone="muted" sx={{ fontSize: uiSize(10.5), ml: uiSize(4) }}>
+                  <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.sm, ml: uiSize(4) }}>
                     {`${String(toolIdx + 1)} / ${String(payload.tools.length)}`}
                   </Text>
                 </>
@@ -305,15 +306,15 @@ export function DesktopToolInspectorModal({
                       <Box sx={{ mt: "2px", flexShrink: 0, display: "inline-flex" }}>
                         {item.status === "failed" ? (
                           <ErrorOutlineOutlined
-                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.error.fg }}
+                            sx={{ fontSize: UI_TYPE.base, color: tokens.tones.error.fg }}
                           />
                         ) : item.status === "in_progress" ? (
                           <HourglassEmptyOutlined
-                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.info.fg }}
+                            sx={{ fontSize: UI_TYPE.base, color: tokens.tones.info.fg }}
                           />
                         ) : (
                           <CheckCircleOutlineOutlined
-                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.success.fg }}
+                            sx={{ fontSize: UI_TYPE.base, color: tokens.tones.success.fg }}
                           />
                         )}
                       </Box>
@@ -336,7 +337,7 @@ export function DesktopToolInspectorModal({
                           sx={{
                             display: "block",
                             fontFamily: UI_FONT_FAMILY.mono,
-                            fontSize: uiSize(9.5),
+                            fontSize: UI_TYPE.xs,
                           }}
                         >
                           {item.title}
@@ -378,7 +379,7 @@ export function DesktopToolInspectorModal({
                 <Text
                   role="mono"
                   tone="muted"
-                  sx={{ fontSize: uiSize(10.5) }}
+                  sx={{ fontSize: UI_TYPE.sm }}
                 >{`#${payload.handle}`}</Text>
               </Stack>
               <Box
@@ -400,7 +401,7 @@ export function DesktopToolInspectorModal({
                       borderRadius: `${String(UI_RADIUS.tail)}px`,
                       bgcolor: widgetView === m ? tokens.surface.elevated : "transparent",
                       color: widgetView === m ? tokens.text.primary : tokens.text.muted,
-                      fontSize: uiSize(10.5),
+                      fontSize: UI_TYPE.sm,
                       fontWeight: widgetView === m ? 660 : 500,
                     }}
                   >
@@ -457,7 +458,7 @@ export function DesktopToolInspectorModal({
                   bgcolor: tokens.surface.canvas,
                   border: `1px solid ${tokens.border.subtle}`,
                   fontFamily: UI_FONT_FAMILY.mono,
-                  fontSize: uiSize(10.5),
+                  fontSize: UI_TYPE.sm,
                   lineHeight: 1.55,
                   color: tokens.text.secondary,
                   overflow: "auto",

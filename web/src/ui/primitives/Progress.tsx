@@ -1,5 +1,5 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface ProgressProps {
@@ -90,7 +90,7 @@ export function Progress({
             component="span"
             sx={{
               fontFamily: UI_FONT_FAMILY.mono,
-              fontSize: uiSize(10.5),
+              fontSize: UI_TYPE.sm,
               fontWeight: 620,
               fontVariantNumeric: "tabular-nums",
               color:
@@ -127,7 +127,7 @@ export function Progress({
         >
           <Box
             component="span"
-            sx={{ fontSize: uiSize(10.5), color: tokens.text.secondary, fontWeight: 520 }}
+            sx={{ fontSize: UI_TYPE.sm, color: tokens.text.secondary, fontWeight: 520 }}
           >
             {label}
           </Box>
@@ -136,7 +136,7 @@ export function Progress({
               component="span"
               sx={{
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: uiSize(10.5),
+                fontSize: UI_TYPE.sm,
                 fontWeight: 620,
                 fontVariantNumeric: "tabular-nums",
                 color: tokens.text.primary,

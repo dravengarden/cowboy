@@ -21,6 +21,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 import {
   EMPTY_STATE_CONTEXT,
@@ -234,7 +235,7 @@ export function RealTranscriptFeed({
                 <ButtonBase
                   onClick={onOpenSideFork}
                   sx={{
-                    fontSize: uiSize(9.5),
+                    fontSize: UI_TYPE.xs,
                     fontWeight: 620,
                     color: tokens.accent.main,
                     px: uiSize(4),

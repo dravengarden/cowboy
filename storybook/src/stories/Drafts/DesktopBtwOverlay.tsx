@@ -16,6 +16,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  UI_TYPE,
 } from "@cowboy/web/ui";
 
 export interface BtwExchange {
@@ -118,7 +119,7 @@ export function DesktopBtwOverlay({
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
           <HelpOutlineOutlined
-            sx={{ fontSize: uiSize(13.5), color: tokens.accent.main, flexShrink: 0 }}
+            sx={{ fontSize: UI_TYPE.lg, color: tokens.accent.main, flexShrink: 0 }}
           />
           <Text role="caption" weight={700}>
             BTW · Side Question
@@ -137,7 +138,7 @@ export function DesktopBtwOverlay({
               bgcolor: tokens.accent.softBg,
               border: `1px solid ${tokens.accent.softBorder}`,
               color: tokens.accent.main,
-              fontSize: uiSize(9.5),
+              fontSize: UI_TYPE.xs,
               fontWeight: 640,
               "&:hover": { filter: "brightness(1.08)" },
             }}
@@ -255,7 +256,7 @@ export function DesktopBtwOverlay({
             background: tokens.surface.canvas,
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: uiSize(11.5),
+            fontSize: UI_TYPE.md,
             outline: "none",
           }}
         />

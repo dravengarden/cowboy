@@ -7,6 +7,7 @@ import {
   type CowboyUiTokens,
   type UiDensity,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
@@ -79,7 +80,7 @@ function RowSlots({
         <Box
           component="span"
           sx={{
-            fontSize: isTouch ? uiSize(13.5) : uiSize(11.5),
+            fontSize: isTouch ? UI_TYPE.lg : UI_TYPE.md,
             fontWeight: selected ? 640 : 520,
             color: selected
               ? tokens.text.primary
@@ -98,7 +99,7 @@ function RowSlots({
           <Box
             component="span"
             sx={{
-              fontSize: isTouch ? uiSize(11.5) : uiSize(10.5),
+              fontSize: isTouch ? UI_TYPE.md : UI_TYPE.sm,
               fontWeight: 450,
               color: tokens.text.muted,
               lineHeight: 1.25,
@@ -119,7 +120,7 @@ function RowSlots({
             gap: uiSize(6),
             flexShrink: 0,
             color: kind === "kv" ? tokens.text.primary : tokens.text.secondary,
-            fontSize: isTouch ? uiSize(11.5) : uiSize(11.5),
+            fontSize: isTouch ? UI_TYPE.md : UI_TYPE.md,
             fontVariantNumeric: "tabular-nums",
           }}
         >

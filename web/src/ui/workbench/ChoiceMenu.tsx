@@ -1,7 +1,7 @@
 import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
 import { CheckRounded, KeyboardArrowDownRounded } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
@@ -221,7 +221,7 @@ export function ChoiceMenu<T extends string>({
                 tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
                   ? UI_FONT_FAMILY.mono
                   : UI_FONT_FAMILY.ui,
-              fontSize: tone === "neutral" ? uiSize(9.5) : uiSize(10.5),
+              fontSize: tone === "neutral" ? UI_TYPE.xs : UI_TYPE.sm,
               fontWeight: tone === "neutral" ? 640 : 660,
               color: tone === "neutral" ? tokens.text.primary : "inherit",
               overflow: "hidden",
@@ -236,7 +236,7 @@ export function ChoiceMenu<T extends string>({
         {/* A command menu (no current value) is just glyph + key: no caret. */}
         {current ? (
           <KeyboardArrowDownRounded
-            sx={{ fontSize: uiSize(13.5), color: tokens.text.muted, ml: "-2px" }}
+            sx={{ fontSize: UI_TYPE.lg, color: tokens.text.muted, ml: "-2px" }}
           />
         ) : null}
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />

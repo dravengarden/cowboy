@@ -1,6 +1,6 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_MOTION, UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -83,7 +83,7 @@ export function ChromeAction({
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
         color: palette.fg,
-        fontSize: uiSize(10.5),
+        fontSize: UI_TYPE.sm,
         fontWeight: 620,
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
@@ -98,7 +98,7 @@ export function ChromeAction({
     >
       <Box
         component="span"
-        sx={{ position: "relative", display: "inline-flex", fontSize: uiSize(13.5), lineHeight: 0 }}
+        sx={{ position: "relative", display: "inline-flex", fontSize: UI_TYPE.lg, lineHeight: 0 }}
       >
         {icon}
         {dot ? (
@@ -126,4 +126,20 @@ export function ChromeAction({
       />
     </ButtonBase>
   );
+}
+
+/**
+ * Spread into the `sx` of any toolbar or header that holds `ChromeAction`s:
+ * below `designPx` (at the default font scale) of its own width, the chips
+ * shed their keycaps — the shortcut stays in the tooltip and accessible name —
+ * so the title keeps its room and keycaps never stack (FOCUS.md "Tight headers
+ * shed keycaps").
+ */
+export function shedKeycapsBelow(designPx: number): Record<string, unknown> {
+  return {
+    containerType: "inline-size",
+    [`@container (max-width: ${uiSize(designPx)})`]: {
+      "& [data-ui-chrome-action] [data-ui-keycap]": { display: "none" },
+    },
+  };
 }

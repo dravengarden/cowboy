@@ -6,6 +6,7 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -53,7 +54,7 @@ function SplitterReadoutPill({
         boxShadow: tokens.shadow.overlay,
         color: tokens.text.primary,
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: uiSize(9.5),
+        fontSize: UI_TYPE.xs,
         fontWeight: 680,
         whiteSpace: "nowrap",
         pointerEvents: "none",
@@ -69,7 +70,7 @@ function SplitterReadoutPill({
           <Keycap keys={isVertical ? "L" : "J"} size="xs" state="active" />
           <Box
             component="span"
-            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: uiSize(9.5) }}
+            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: UI_TYPE.xs }}
           >
             · ⇧Fast · 0 Reset · Tab · Esc
           </Box>

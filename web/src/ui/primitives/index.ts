@@ -38,3 +38,4 @@ export {
 } from "./StatusGlyph";
 export { MicroBadge, MicroBadgeLine, type MicroBadgeSpec } from "./MicroBadge";
 export { FirstLineGlyph, type FirstLineGlyphProps } from "./FirstLineGlyph";
+export { RowLeadingGlyph, RowTrailingBadge, type RowBadgeSource } from "./RowBadge";

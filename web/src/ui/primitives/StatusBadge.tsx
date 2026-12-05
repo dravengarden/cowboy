@@ -1,6 +1,13 @@
 import { Box, ButtonBase, keyframes, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type UiTone,
+  uiSize,
+  UI_TYPE,
+} from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 const spinKeyframes = keyframes`
@@ -136,7 +143,7 @@ export function StatusBadge({
           border: `1px solid ${palette.border}`,
           color: palette.fg,
           fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-          fontSize: size === "xs" ? uiSize(9.5) : uiSize(10.5),
+          fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.sm,
           fontWeight: 620,
           lineHeight: 1,
           letterSpacing: mono ? "0.01em" : "0.005em",
@@ -201,7 +208,7 @@ export function Tag({
     bgcolor: selected ? tokens.accent.softBg : palette.bg,
     border: `1px solid ${selected ? tokens.accent.softBorder : palette.border}`,
     color: selected ? tokens.accent.main : palette.fg,
-    fontSize: uiSize(10.5),
+    fontSize: UI_TYPE.sm,
     fontWeight: selected ? 640 : 540,
     lineHeight: 1,
     whiteSpace: "nowrap",
@@ -254,7 +261,7 @@ export function Tag({
             width: uiSize(16),
             height: uiSize(16),
             borderRadius: "4px",
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             color: tokens.text.muted,
             "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
           }}

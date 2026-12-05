@@ -7,13 +7,14 @@ import {
   type CowboyUiTokens,
   type UiTone,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
-import { LoadingMark, StatusBadge, StatusDot } from "../primitives/StatusBadge";
-import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
+import { StatusBadge } from "../primitives/StatusBadge";
+import { RowLeadingGlyph, RowTrailingBadge } from "../primitives/RowBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
 import {
   formatRecentAge,
@@ -134,12 +135,12 @@ function FuzzyPickerPreview({
         }}
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(7), minWidth: 0 }}>
-          <PickerLeadingGlyph item={item} />
+          <RowLeadingGlyph row={item} />
           <Text role="section" truncate>
             {item.title}
           </Text>
         </Box>
-        <PickerTrailingBadge item={item} />
+        <RowTrailingBadge row={item} />
       </Box>
 
       <Surface variant="subtle" radius="control" padding="sm">
@@ -154,13 +155,13 @@ function FuzzyPickerPreview({
           <Text role="micro" tone="muted">
             Scope
           </Text>
-          <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
+          <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
             {item.category ?? item.scope}
           </Text>
           <Text role="micro" tone="muted">
             Last used
           </Text>
-          <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
+          <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
             {formatRecentAge(item.lastUsedAt, now)}
           </Text>
           {item.previewMeta?.map((meta) => (
@@ -168,7 +169,7 @@ function FuzzyPickerPreview({
               <Text role="micro" tone="muted">
                 {meta.label}
               </Text>
-              <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
+              <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
                 {meta.value}
               </Text>
             </Box>
@@ -189,7 +190,7 @@ function FuzzyPickerPreview({
           <Text
             role="reading"
             tone="secondary"
-            sx={{ fontSize: uiSize(12.5), whiteSpace: "pre-wrap" }}
+            sx={{ fontSize: UI_TYPE.base, whiteSpace: "pre-wrap" }}
           >
             {item.previewBody}
           </Text>
@@ -268,7 +269,7 @@ function FuzzyPickerFooter({
           </Box>
         ))}
       </Box>
-      <Text role="mono" tone="muted" sx={{ fontSize: uiSize(10.5) }}>
+      <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.sm }}>
         {`${String(count)}/${String(total)} · ${sortMode === "recent" ? "MRU order" : "Similarity order"}`}
       </Text>
     </Box>
@@ -343,7 +344,7 @@ function FuzzyPickerResultsList({
                   color: selected ? tokens.accent.main : tokens.text.muted,
                 }}
               >
-                <PickerLeadingGlyph item={item} />
+                <RowLeadingGlyph row={item} />
               </FirstLineGlyph>
               <Box
                 sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" }}
@@ -351,7 +352,7 @@ function FuzzyPickerResultsList({
                 <Box
                   component="span"
                   sx={{
-                    fontSize: uiSize(11.5),
+                    fontSize: UI_TYPE.md,
                     lineHeight: 1.38,
                     fontWeight: selected ? 640 : 520,
                     color: tokens.text.primary,
@@ -375,11 +376,11 @@ function FuzzyPickerResultsList({
               <Box
                 sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}
               >
-                <PickerTrailingBadge item={item} />
+                <RowTrailingBadge row={item} />
                 <Text
                   role="mono"
                   tone={entry.mode === "fuzzy" ? "accent" : "muted"}
-                  sx={{ fontSize: uiSize(9.5), minWidth: uiSize(28), textAlign: "right" }}
+                  sx={{ fontSize: UI_TYPE.xs, minWidth: UI_TYPE.display, textAlign: "right" }}
                 >
                   {entry.mode === "recent"
                     ? formatRecentAge(item.lastUsedAt, now)
@@ -450,7 +451,7 @@ function FuzzyPickerHeader({
             color: tokens.accent.main,
             fontFamily: UI_FONT_FAMILY.mono,
             fontWeight: 700,
-            fontSize: uiSize(13.5),
+            fontSize: UI_TYPE.lg,
           }}
         >
           ❯
@@ -471,7 +472,7 @@ function FuzzyPickerHeader({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: uiSize(13.5),
+            fontSize: UI_TYPE.lg,
           }}
         />
         <StatusBadge
@@ -508,7 +509,7 @@ function FuzzyPickerHeader({
                   bgcolor: active ? tokens.accent.softBg : "transparent",
                   border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                   color: active ? tokens.accent.main : tokens.text.secondary,
-                  fontSize: uiSize(10.5),
+                  fontSize: UI_TYPE.sm,
                   fontWeight: active ? 650 : 520,
                   transition: `background-color ${UI_MOTION.instant}`,
                 }}
@@ -755,34 +756,4 @@ export function FuzzyPicker({
       />
     </Box>
   );
-}
-
-/**
- * Leading glyph: the item's kind icon; a session without one shows its status
- * glyph instead (as in the Sidebar), so every row starts with exactly one glyph.
- */
-function PickerLeadingGlyph({ item }: { item: FuzzyPickerItem }): React.JSX.Element | null {
-  if (item.icon) return <>{item.icon}</>;
-  if (item.running) return <LoadingMark tone="accent" size={12} />;
-  const status = glyphStatusFromWord(item.badge);
-  if (status) return <StatusGlyph status={status} label={item.badge} size={13} />;
-  if (item.statusTone) return <StatusDot tone={item.statusTone} size={6} />;
-  return null;
-}
-
-/**
- * Trailing badge, by the design language: a status is a glyph (never a word
- * pill), a shortcut is a keycap, and only data (versions, counts) keeps a
- * compact pill. A status already drawn as the leading glyph is not repeated.
- */
-function PickerTrailingBadge({ item }: { item: FuzzyPickerItem }): React.JSX.Element | null {
-  const badge = item.badge;
-  if (!badge) return null;
-  const status = glyphStatusFromWord(badge);
-  if (status) {
-    if (!item.icon) return null;
-    return <StatusGlyph status={status} label={badge} size={12} />;
-  }
-  if (badge.startsWith("\u2423")) return <Keycap keys={badge} size="xs" />;
-  return <StatusBadge label={badge} tone={item.badgeTone ?? "neutral"} size="xs" />;
 }

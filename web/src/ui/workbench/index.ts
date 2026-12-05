@@ -1,5 +1,5 @@
 export { DraftEditor, type DraftEditorProps, type DraftProperty } from "./DraftEditor";
-export { ChromeAction, type ChromeActionProps } from "./ChromeAction";
+export { ChromeAction, type ChromeActionProps, shedKeycapsBelow } from "./ChromeAction";
 export {
   ChoiceMenu,
   type ChoiceMenuAction,

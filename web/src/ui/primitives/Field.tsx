@@ -7,6 +7,7 @@ import {
   UI_TOUCH_TARGET,
   type UiDensity,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
 import { useUiTokens } from "./useUiTokens";
@@ -62,7 +63,7 @@ export function Field({
     background: "transparent",
     color: tokens.text.primary,
     fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-    fontSize: isTouch ? uiSize(15) : uiSize(12.5),
+    fontSize: isTouch ? UI_TYPE.xl : UI_TYPE.base,
     lineHeight: 1.45,
     padding: multiline ? "6px 0" : 0,
     resize: "none",

@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
@@ -142,7 +142,7 @@ function NavigatorHeaderRow({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
           }}
         />
         <ButtonBase
@@ -267,7 +267,7 @@ export function Navigator({
                   icon: (
                     <Box
                       component="span"
-                      sx={{ display: "inline-flex", fontSize: uiSize(13.5), lineHeight: 0 }}
+                      sx={{ display: "inline-flex", fontSize: UI_TYPE.lg, lineHeight: 0 }}
                     >
                       {view.icon}
                     </Box>

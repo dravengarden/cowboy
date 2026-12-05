@@ -6,6 +6,7 @@ import {
   UI_TOUCH_TARGET,
   type UiDensity,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
 import { LoadingMark } from "./StatusBadge";
@@ -132,7 +133,7 @@ export function Action({
           color: palette.fg,
           border: `1px solid ${palette.border}`,
           boxShadow: palette.shadow,
-          fontSize: isTouch ? uiSize(12.5) : uiSize(11.5),
+          fontSize: isTouch ? UI_TYPE.base : UI_TYPE.md,
           fontWeight: variant === "primary" ? 650 : 560,
           lineHeight: 1.15,
           whiteSpace: "nowrap",

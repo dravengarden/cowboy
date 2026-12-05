@@ -6,6 +6,7 @@ import {
   UI_RADIUS,
   type UiDensity,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { StatusBadge } from "../primitives/StatusBadge";
@@ -95,7 +96,7 @@ export function Decision({
           <StatusBadge label="Approval" tone="warning" dot={armed} loading={!armed} size="xs" />
           <Box
             component="span"
-            sx={{ fontSize: uiSize(10.5), fontWeight: 600, color: tokens.text.secondary }}
+            sx={{ fontSize: UI_TYPE.sm, fontWeight: 600, color: tokens.text.secondary }}
           >
             {sourceLabel}
           </Box>
@@ -106,7 +107,7 @@ export function Decision({
             >
               <Box
                 component="span"
-                sx={{ fontSize: uiSize(9.5), color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}
+                sx={{ fontSize: UI_TYPE.xs, color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}
               >
                 arming…
               </Box>
@@ -142,7 +143,7 @@ export function Decision({
           component="code"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(11.5),
+            fontSize: UI_TYPE.md,
             color: tokens.text.primary,
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -152,7 +153,7 @@ export function Decision({
           {summary}
         </Box>
         {detail ? (
-          <Box component="span" sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}>
+          <Box component="span" sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
             {detail}
           </Box>
         ) : null}

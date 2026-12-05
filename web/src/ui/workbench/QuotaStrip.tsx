@@ -6,6 +6,7 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   uiSize,
+  UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
@@ -126,7 +127,7 @@ function FullAccountCell({
       >
         <Box
           component="span"
-          sx={{ fontSize: uiSize(10.5), fontWeight: 700, color: tokens.text.primary }}
+          sx={{ fontSize: UI_TYPE.sm, fontWeight: 700, color: tokens.text.primary }}
         >
           {account.accountName}
         </Box>
@@ -140,7 +141,7 @@ function FullAccountCell({
                 alignItems: "baseline",
                 columnGap: uiSize(8),
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: uiSize(9.5),
+                fontSize: UI_TYPE.xs,
                 fontVariantNumeric: "tabular-nums",
               }}
             >
@@ -183,7 +184,7 @@ function FullAccountCell({
                             ? quotaToneColor(w.remaining, tokens)
                             : tokens.text.muted,
                         opacity: 0.85,
-                        fontSize: uiSize(9.5),
+                        fontSize: UI_TYPE.xs,
                       }}
                     >
                       {w.resetIn}
@@ -222,7 +223,7 @@ function FullAccountCell({
       >
         <Box
           component="span"
-          sx={{ fontSize: uiSize(10.5), fontWeight: 700, color: tokens.text.primary }}
+          sx={{ fontSize: UI_TYPE.sm, fontWeight: 700, color: tokens.text.primary }}
         >
           {account.accountName}
         </Box>
@@ -230,7 +231,7 @@ function FullAccountCell({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: uiSize(10.5),
+            fontSize: UI_TYPE.sm,
             fontWeight: 740,
             fontVariantNumeric: "tabular-nums",
             color: quotaToneColor(s.remaining, tokens),
@@ -243,7 +244,7 @@ function FullAccountCell({
         component="span"
         sx={{
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: uiSize(9.5),
+          fontSize: UI_TYPE.xs,
           color: tokens.text.muted,
           whiteSpace: "nowrap",
         }}
@@ -301,7 +302,7 @@ function QuotaPillButton({
           boxShadow: tokens.shadow.control,
           color: tokens.text.primary,
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: uiSize(10.5),
+          fontSize: UI_TYPE.sm,
           fontWeight: 640,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
@@ -409,7 +410,7 @@ function CompactQuotaButton({
           >
             <Box
               component="span"
-              sx={{ fontSize: uiSize(9.5), fontWeight: 650, color: tokens.text.primary }}
+              sx={{ fontSize: UI_TYPE.xs, fontWeight: 650, color: tokens.text.primary }}
             >
               {acc.accountName}
             </Box>
@@ -422,7 +423,7 @@ function CompactQuotaButton({
                 {multi ? (
                   <Box
                     component="span"
-                    sx={{ fontSize: uiSize(9.5), fontWeight: 560, color: tokens.text.muted }}
+                    sx={{ fontSize: UI_TYPE.xs, fontWeight: 560, color: tokens.text.muted }}
                   >
                     {g.label.split(/[ /]/)[0]}
                   </Box>
@@ -435,7 +436,7 @@ function CompactQuotaButton({
                   >
                     <Box
                       component="span"
-                      sx={{ fontSize: uiSize(9.5), fontWeight: 600, color: tokens.text.muted }}
+                      sx={{ fontSize: UI_TYPE.xs, fontWeight: 600, color: tokens.text.muted }}
                     >
                       {w.windowLabel}
                     </Box>
@@ -443,7 +444,7 @@ function CompactQuotaButton({
                       component="span"
                       sx={{
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: uiSize(9.5),
+                        fontSize: UI_TYPE.xs,
                         fontWeight: 700,
                         fontVariantNumeric: "tabular-nums",
                         color: quotaToneColor(w.remaining, tokens),

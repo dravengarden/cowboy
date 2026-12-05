@@ -1,5 +1,5 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export type KeycapState = "available" | "active" | "inactive";
@@ -49,7 +49,7 @@ export function Keycap({
           px: size === "xs" ? uiSize(4) : uiSize(5),
           borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: size === "xs" ? uiSize(9.5) : uiSize(9.5),
+          fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.xs,
           fontWeight: isActive ? 700 : 600,
           lineHeight: 1,
           letterSpacing: "0.02em",

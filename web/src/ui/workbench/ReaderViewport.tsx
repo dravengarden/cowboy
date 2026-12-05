@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiDensity, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiDensity, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { StatusBadge } from "../primitives/StatusBadge";
@@ -84,7 +84,7 @@ export function AnnotationCard({
             onClick={onRemove}
             sx={{
               color: tokens.text.muted,
-              fontSize: uiSize(11.5),
+              fontSize: UI_TYPE.md,
               px: uiSize(4),
               borderRadius: "4px",
               "&:hover": { color: tokens.text.primary },
@@ -106,7 +106,7 @@ export function AnnotationCard({
           bgcolor: tokens.accent.focusFill,
           color: tokens.text.secondary,
           fontFamily: UI_FONT_FAMILY.reading,
-          fontSize: uiSize(11.5),
+          fontSize: UI_TYPE.md,
           fontStyle: "italic",
           lineHeight: 1.35,
         }}
@@ -114,7 +114,7 @@ export function AnnotationCard({
         {`“${annotation.quote}”`}
       </ButtonBase>
 
-      <Text role="body" sx={{ fontSize: uiSize(11.5) }}>
+      <Text role="body" sx={{ fontSize: UI_TYPE.md }}>
         {annotation.comment}
       </Text>
 

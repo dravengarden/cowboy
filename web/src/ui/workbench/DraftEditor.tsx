@@ -16,7 +16,7 @@ import { EditorView } from "@codemirror/view";
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { cmTheme } from "../../cmTheme";
 import { livePreviewExtensions } from "../../composerExtensions";
-import { UI_FONT_FAMILY, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { ChoiceMenu } from "./ChoiceMenu";
@@ -83,7 +83,7 @@ export function DraftEditor({
       // Earlier CM extensions win; this theme must beat `cmTheme`.
       Prec.highest(
         EditorView.theme({
-          "&": { backgroundColor: "transparent", fontSize: source ? uiSize(12.5) : uiSize(13.5) },
+          "&": { backgroundColor: "transparent", fontSize: source ? UI_TYPE.base : UI_TYPE.lg },
           // cmTheme pins `.cm-content`/`.cm-scroller` to 1rem; the draft body
           // follows the type scale instead.
           "& .cm-scroller, & .cm-content": { fontSize: "inherit" },
@@ -230,7 +230,7 @@ export function DraftEditor({
             fullWidth
             inputProps={{ "aria-label": "Draft title" }}
             sx={{
-              fontSize: uiSize(28),
+              fontSize: UI_TYPE.display,
               fontWeight: 760,
               letterSpacing: "-0.015em",
               lineHeight: 1.2,
