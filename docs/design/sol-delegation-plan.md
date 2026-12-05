@@ -112,20 +112,18 @@ executor: codex/sol-6-2-medium — additive read model with clear spec.
 
 ```text
 id: t5
-goal: Web UI exactly per the approved drafts: Session Settings → Delegation toggle with gate state; Settings → Delegation owner default; create-form toggle (tri-state wire field); delegated-task rows with input actions in the parent transcript; "N sub-tasks need your input" strip above the composer; parent badge counts; notification fragment focuses the row.
+goal: Web UI, designed and implemented by the planner (owner decision 2026-12-05: no separate draft approval): Session Settings → Delegation toggle with gate state; Settings → Delegation owner default; create-form toggle (tri-state wire field); delegated-task rows with input actions in the parent transcript; "N sub-tasks need your input" strip above the composer; parent badge counts; notification fragment focuses the row.
 owns: web/src/transcript/DelegationWaitLine.tsx (and new transcript/DelegatedInputRows.tsx), web/src/composer/ComposerWorkspaceStack.tsx and ComposerDesktopWorkbench.tsx (mount the strip), new web/src/delegation/*, web/src/sessionAttentionModel.ts, web/src/composerSheet/* (new section), preferences UI file for Delegation, web/src/sessions/CreateSessionDialog.tsx + createSessionSubmit.ts + useCreateSessionStore.ts, web/src/api/peerWatchesApi.ts, web/src/protocol.ts (additive types).
-depends_on: [t1, t3, t4, approved UI drafts]
-context: approved Storybook drafts (path given at dispatch); web/AGENTS.md; existing patterns PermissionOverlay.tsx, CallApprovalOverlay.tsx, PendingPanel.tsx, ContextRolloverSettings.tsx.
+depends_on: [t1, t3, t4]
+context: web/AGENTS.md; existing patterns PermissionOverlay.tsx, CallApprovalOverlay.tsx, PendingPanel.tsx, ContextRolloverSettings.tsx.
 decided: answers reuse usePermissionResponse with the child id, the call approval POST on the child, and the child's question sheet; no new server routes.
 verify: nix develop -c just check-compact; Bun tests for the strip/rows model and the create-form tri-state; browser conformance test for answering a child's permission from the parent.
-executor: codex/sol-6-2-medium — implementing an approved design.
+executor: planner (Claude) — owner rule: visual UI/UX design stays with Claude, and the owner asked the planner to design and ship it directly.
 ```
 
 ## Planner steps
 
-- Before wave 3: UI drafts in Storybook (Drafts) for the six surfaces in
-  t5, shown to the owner through Storybook Canvas; approved drafts are
-  committed and their path goes into the t5 brief.
+- Wave 3 (t5): the planner designs and implements the Web UI directly.
 - After each wave: review the executors' evidence, merge their branches in
   dependency order, run `nix develop -c just check-compact` once.
 - End: full gate, deploy Controller and Web with receipts.
