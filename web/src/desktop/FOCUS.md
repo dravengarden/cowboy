@@ -127,6 +127,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
 | `␣G` | Open Background tasks: the subagents and calls this session started (with the previous Calls panel restored: open or close Calls) |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
+| `␣W` + `N/L/T/P` | New work-pane tab, layout menu, Prompt target menu, Plan as tab |
 | `␣Z` + `S/P/C/Z/A` | Fold group: fold Sessions / Prompt / Conversation, Zoom/restore focused pane, expand all panes |
 | `␣,` | Settings |
 | `␣X` | Extensions: the installed Plugins' resources for the open session (VS Code's Ctrl+Shift+X) |
@@ -659,6 +660,14 @@ the title aligns with the folder icon.
 **Pane minimums.** Sidebar ≥ 240px, Prompt ≥ 340px. Below that the work
 stage shrinks instead; a pane's bars never wrap and its row metadata is not
 cut to fragments.
+
+**Summaries are dense.** Wherever a session's configuration is summarised
+(run-config strip, sidebar rows, pane headers), show only the core: access ·
+model · effort. Model names drop the provider family the pane already shows
+and read "variant version" (`Gemini 4 Neon` → `Neon 4`, `GPT-6.2-Sol` →
+`Sol 6.2`, `DeepSeek V4.1 Flash` → `Flash 4.1`). Secondary switches appear
+only when they differ from their default (`Fast`, `Autonomous`,
+`No suggestions`); never spend width on "Default · Fast off · Suggestions on".
 
 **Quota telemetry.** The status line shows every account's windows as
 percentages, each with its small window label (`5h 74%  W 23%`); accounts

@@ -43,6 +43,22 @@ export function targetSessionId(target: PromptTarget, rootId = COCKPIT_IDS.main 
   return target === "conv" ? rootId : DESKTOP_TARGET_IDS[target];
 }
 
+/**
+ * Model names in dense chrome drop the provider family (the Provider is already
+ * on the pane) and read "Variant version": `Gemini 4 Neon` → `Neon 4`,
+ * `GPT-6.2-Sol` → `Sol 6.2`, `Opus 4.6` stays.
+ */
+export function compactModelName(model: string): string {
+  const words = model
+    .replace(/^(gpt|gemini|claude|deepseek|grok)[\s-]*/i, "")
+    .split(/[\s-]+/)
+    .filter(Boolean);
+  const isVersion = (w: string) => /^v?\d/i.test(w);
+  const version = words.filter(isVersion).map((w) => w.replace(/^v/i, ""));
+  const names = words.filter((w) => !isVersion(w));
+  return [...names, ...version].join(" ") || model;
+}
+
 export function sessionModel(snapshot: LiveScenarioState, session: SessionMeta): string {
   const option = snapshot.configOptions.get(session.id)?.find((o) => o.id === "model");
   return isDemoProvider(session.provider)
@@ -156,7 +172,7 @@ function sessionRow(snapshot: LiveScenarioState, session: SessionMeta): Workspac
     id: session.id,
     kind: "session",
     title: session.title,
-    subtitle: `${session.machine_id} · ${sessionModel(snapshot, session)} · ${sessionAccount(session).split(" · ")[0]}`,
+    subtitle: `${session.machine_id} · ${compactModelName(sessionModel(snapshot, session))} · ${sessionAccount(session).split(" · ")[0]}`,
     badge: session.attention?.approvals
       ? `${session.attention.approvals} approval`
       : children.length

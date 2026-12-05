@@ -1253,6 +1253,7 @@ function DesktopCockpitInner({
     setLeaderOpen(false);
     if (action === "btw") setBtwOpen((v) => !v);
     else if (action === "layout-menu") setLayoutMenuOpen(true);
+    else if (action === "new-tab") setActiveModal("picker");
     else if (action === "target-menu") setTargetMenuOpen(true);
     else if (action.startsWith("companion-")) {
       setFocusedPaneId("prompt");
@@ -1470,6 +1471,7 @@ function DesktopCockpitInner({
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "l") setLayoutMenuOpen(true);
+          else if (k === "n") setActiveModal("picker");
           else if (k === "t") setTargetMenuOpen(true);
           else if (k === "=") runLeaderAction("layout-cycle");
           else if (k === "v") runLeaderAction("split-v");

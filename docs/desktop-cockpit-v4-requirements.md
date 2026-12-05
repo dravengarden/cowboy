@@ -70,6 +70,9 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L31 | Sidebar rows: no grip column, glyph in the chevron column, title aligned with the folder icon. | Decided | 2026-12-05 |
 | L32 | Pane minimum widths: sidebar 240px, Prompt 340px; bars never wrap. | Decided | 2026-12-05 |
 
+| L33 | Work-pane `+` (new tab) carries its key: `[+ ␣WN]`. | Decided | 2026-12-05 |
+| L34 | Config summaries are always high-density: access · model · effort only; model drops the provider family and reads "variant version" (`Neon 4`); non-default switches only. Applies to the run-config strip and sidebar rows. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

@@ -35,7 +35,7 @@ import {
 } from "../../fixtures/providerFacts";
 import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
-import { sessionAccount, sessionModel } from "./desktopCockpitData";
+import { compactModelName, sessionAccount, sessionModel } from "./desktopCockpitData";
 
 export interface SessionRunConfigState {
   readonly access: "Full access" | "Accept edits" | "Plan only" | "Manual";
@@ -64,24 +64,35 @@ export const INITIAL_FORK_RUN_CONFIG: SessionRunConfigState = {
   suggestions: "Suggestions on",
 };
 
+const ACCESS_SHORT: Record<string, string> = {
+  "Full access": "Full access",
+  "Accept edits": "Edits",
+  "Plan only": "Plan only",
+  Manual: "Manual",
+};
+
+/**
+ * High-density summary: the core trio (access · model · effort) always; the
+ * remaining switches appear only when they differ from their default, so the
+ * strip never spends width on "Default · Fast off · Suggestions on".
+ */
 export function toRunConfigSummary(cfg: SessionRunConfigState): RunConfigSummaryItem[] {
   return [
     {
       id: "access",
       label: "Access",
-      value: cfg.access,
+      value: ACCESS_SHORT[cfg.access] ?? cfg.access,
       tone: cfg.access === "Full access" ? "warning" : "neutral",
     },
-    { id: "model", label: "Model", value: cfg.model },
+    { id: "model", label: "Model", value: compactModelName(cfg.model) },
     { id: "effort", label: "Effort", value: cfg.effort },
-    { id: "collab", label: "Mode", value: cfg.collab },
-    {
-      id: "fast",
-      label: "Fast",
-      value: cfg.fast,
-      tone: cfg.fast === "Fast on" ? "accent" : "neutral",
-    },
-    { id: "suggestions", label: "Suggestions", value: cfg.suggestions },
+    ...(cfg.collab !== "Default" ? [{ id: "collab", label: "Mode", value: cfg.collab }] : []),
+    ...(cfg.fast === "Fast on"
+      ? [{ id: "fast", label: "Fast", value: "Fast", tone: "accent" as const }]
+      : []),
+    ...(cfg.suggestions !== "Suggestions on"
+      ? [{ id: "suggestions", label: "Suggestions", value: "No suggestions" }]
+      : []),
   ];
 }
 

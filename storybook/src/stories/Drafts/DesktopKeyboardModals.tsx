@@ -1470,6 +1470,7 @@ export function DesktopLeaderHud({
     { keys: "W=", label: "Cycle Grid (1/2/3/4)", action: "layout-cycle" },
     { keys: "WV", label: "Split Left/Right (1×2)", action: "split-v" },
     { keys: "WS", label: "Split Top/Bottom (2×1)", action: "split-h" },
+    { keys: "WN", label: "New work-pane tab", action: "new-tab" },
     { keys: "WZ", label: "Zoom Focused Pane", action: "zoom" },
     { keys: "WR", label: "Resize Panes (H/L/J/K)", action: "resize" },
     { keys: "TR", label: "Run Configuration", action: "runconfig" },

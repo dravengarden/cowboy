@@ -10,6 +10,8 @@ import {
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
+import { ChromeAction } from "./ChromeAction";
+import { AddRounded } from "@mui/icons-material";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
 
@@ -47,6 +49,8 @@ export interface TabStripProps {
   onOverflowClick?: (() => void) | undefined;
   onAdd?: (() => void) | undefined;
   addLabel?: string | undefined;
+  /** Leader slot drawn on the add control (every control shows its key). */
+  addShortcut?: string | undefined;
   trailing?: ReactNode | undefined;
   sx?: SxProps<Theme> | undefined;
 }
@@ -63,7 +67,7 @@ function useAvailableTabWidth(
     if (!root) return;
     const rootW = root.clientWidth;
     const trailingW = trailingRef.current?.offsetWidth ?? 0;
-    const addW = hasAdd ? 28 : 0;
+    const addW = hasAdd ? 58 : 0;
     const reserve = (trailingW > 0 ? trailingW + 8 : 0) + addW + 4;
     const next = Math.max(0, rootW - reserve);
     setWidth((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
@@ -481,6 +485,7 @@ export function TabStrip({
   onOverflowClick,
   onAdd,
   addLabel = "New tab",
+  addShortcut = "␣WN",
   trailing,
   sx,
 }: TabStripProps): React.JSX.Element {
@@ -588,22 +593,12 @@ export function TabStrip({
       ) : null}
 
       {onAdd ? (
-        <ButtonBase
-          aria-label={addLabel}
+        <ChromeAction
+          label={addLabel}
+          icon={<AddRounded sx={{ fontSize: "0.95rem" }} />}
+          shortcut={addShortcut}
           onClick={onAdd}
-          sx={{
-            width: "24px",
-            height: "24px",
-            borderRadius: `${String(UI_RADIUS.inset)}px`,
-            color: tokens.text.muted,
-            fontSize: "0.95rem",
-            fontWeight: 600,
-            flexShrink: 0,
-            "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-          }}
-        >
-          +
-        </ButtonBase>
+        />
       ) : null}
 
       {trailing ? (
