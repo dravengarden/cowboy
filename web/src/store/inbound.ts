@@ -1,3 +1,4 @@
+import { projectConfigOptions } from "../configOptionProjection";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { forgetSessionAuthority } from "../backgroundTasks";
 import { receiveCallApproval } from "../callApproval";
@@ -534,7 +535,7 @@ export function handle(msg: Outbound): void {
         (configOptionsRevisions.get(msg.session_id) ?? 0) + 1,
       );
       const next = new Map(rt.state.configOptions);
-      next.set(msg.session_id, msg.options);
+      next.set(msg.session_id, projectConfigOptions(msg.options));
       setState({ ...rt.state, configOptions: next });
       scheduleReplicaTail(msg.session_id, false);
       break;

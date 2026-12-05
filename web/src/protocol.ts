@@ -368,10 +368,9 @@ export interface TurnUsage {
 
 export type Envelope = { session_id: string; seq: number; cmid?: string } & Event;
 
-// A single ACP config option the agent advertises for a session. Shape is
-// stable across mode / model / effort because claude-agent-acp routes them
-// all through one configOptions array. `currentValue` and option values are
-// usually strings, but the protocol allows booleans too — leave wide.
+// A UI-projected ACP config option. Raw ACP options can omit choices
+// (boolean kind) or group them; projectConfigOptions normalizes the wire
+// shape before config options enter the store.
 export interface ConfigOption {
   id: string;
   name: string;
@@ -471,7 +470,7 @@ export type Outbound =
       reached_start: boolean;
     }
   | { type: "event"; envelope: Envelope }
-  | { type: "config_options"; session_id: string; options: ConfigOption[] }
+  | { type: "config_options"; session_id: string; options: unknown }
   // Generic optimistic-sync snapshot patch (state-sync): the absolute
   // `value` of one `state` ("title" map / "order" array / "queue:<sid>" object)
   // at `version`, plus the mutation ids newly confirmed. `resync` = a
