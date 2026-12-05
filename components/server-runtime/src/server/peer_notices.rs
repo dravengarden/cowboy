@@ -433,6 +433,35 @@ async fn resolve_prompt_progress_from(
     target: &str,
     prompt: &str,
 ) -> anyhow::Result<ResolvedProgress> {
+    // A live turn can finish after the durable snapshot was taken. Retry
+    // that observation, not an unavailable Store or failed write barrier.
+    for _ in 0..3 {
+        match read_prompt_progress(hub, store, target, prompt).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(ProgressReadError::SequenceChanged) => {}
+            Err(ProgressReadError::Unavailable(error)) => return Err(error),
+        }
+    }
+    anyhow::bail!("prompt evidence changed during durable read after three attempts")
+}
+
+enum ProgressReadError {
+    SequenceChanged,
+    Unavailable(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ProgressReadError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
+async fn read_prompt_progress(
+    hub: &Hub,
+    store: Option<&Store>,
+    target: &str,
+    prompt: &str,
+) -> Result<ResolvedProgress, ProgressReadError> {
     if let Some(hot) = hot_progress(hub, target, prompt) {
         return Ok(hot);
     }
@@ -479,21 +508,19 @@ async fn resolve_prompt_progress_from(
             return Ok(PromptProgress::Running.into());
         }
         // A TurnEnd could have arrived after the read snapshot was taken.
-        // Defer rather than reporting an interruption for that completed turn.
-        anyhow::ensure!(
-            hub.last_event_seq(target) == through,
-            "prompt evidence changed during durable read"
-        );
+        // Retry rather than reporting an interruption for that completed turn.
+        if hub.last_event_seq(target) != through {
+            return Err(ProgressReadError::SequenceChanged);
+        }
         return Ok(PromptProgress::Stopped(status).into());
     }
     if busy && store.has_unretired_prompt_dispatch(target, prompt).await? {
         return Ok(PromptProgress::Running.into());
     }
     // Likewise, do not mistake a newly persisted echo for a withdrawal.
-    anyhow::ensure!(
-        hub.last_event_seq(target) == through,
-        "prompt evidence changed during durable read"
-    );
+    if hub.last_event_seq(target) != through {
+        return Err(ProgressReadError::SequenceChanged);
+    }
     Ok(hot_progress(hub, target, prompt).unwrap_or_else(|| PromptProgress::Unknown.into()))
 }
 
@@ -1454,6 +1481,105 @@ pub(super) mod tests {
         assert_eq!(body["state"], "finished");
         assert_eq!(body["stop_reason"], "end_turn");
         assert_eq!(body["reply_tail"], "durable final reply");
+    }
+
+    #[tokio::test]
+    async fn peer_notice_prompt_progress_retries_a_turn_end_racing_the_durable_read() {
+        use crate::core::StoreWrite;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        store
+            .insert_session(&crate::store::fixtures::session("peer"))
+            .await
+            .unwrap();
+        let rows = long_turn("peer", false);
+        store
+            .upsert_event_batch(
+                &rows,
+                &[("peer".to_owned(), rows.last().unwrap().seq + 1)].into(),
+            )
+            .await
+            .unwrap();
+        store.update_status("peer", Status::Busy).await.unwrap();
+        let loaded = store.load_all().await.unwrap().pop().unwrap();
+        assert!(!loaded.reached_start);
+        let (sink, mut writes) = crate::core::StoreSink::channel(
+            64,
+            Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(sink));
+        restore_loaded(&hub, loaded);
+        assert!(hub.accept_runtime_snapshot(&worker("peer", "busy")));
+        assert_eq!(
+            hub.prompt_progress("peer", "brief"),
+            PromptProgress::Unknown
+        );
+
+        let writer = tokio::spawn({
+            let hub = hub.clone();
+            let store = store.clone();
+            async move {
+                let mut pending = Vec::new();
+                let mut barriers = 0;
+                while let Some(write) = writes.recv().await {
+                    match write {
+                        StoreWrite::AppendEvent(event) => pending.push(event),
+                        StoreWrite::Barrier { ack_id: Some(id) } => {
+                            if !pending.is_empty() {
+                                store
+                                    .upsert_event_batch(&pending, &std::collections::HashMap::new())
+                                    .await
+                                    .unwrap();
+                                pending.clear();
+                            }
+                            barriers += 1;
+                            if barriers == 1 {
+                                // These events arrived after the first barrier
+                                // was queued. Its snapshot is still Open, but
+                                // the Hub now shows the turn ended.
+                                hub.push("peer", Event::Update { update: json!({
+                                    "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"raced reply"}
+                                }) });
+                                hub.push(
+                                    "peer",
+                                    Event::TurnEnd {
+                                        stop_reason: "end_turn".into(),
+                                        usage: None,
+                                    },
+                                );
+                                hub.set_status("peer", Status::Running, None);
+                            }
+                            hub.store_ack_sink().complete(id, Ok(true));
+                            if barriers == 2 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                barriers
+            }
+        });
+        let resolved = resolve_prompt_progress_from(&hub, Some(&store), "peer", "brief")
+            .await
+            .expect("a sequence race must not become a 503");
+        assert!(matches!(resolved.progress, PromptProgress::Finished { .. }));
+        assert_eq!(
+            resolved.summary,
+            Some(TurnSummary {
+                final_text: "raced reply".into(),
+                tool_calls: LONG_TOOL_COUNT as u32,
+            })
+        );
+        assert_eq!(
+            writer.await.unwrap(),
+            2,
+            "the second read crossed a new barrier"
+        );
     }
 
     #[tokio::test]
