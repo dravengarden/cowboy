@@ -392,7 +392,6 @@ export function DesktopWorkspaceSidebar({
           count: trashItems.length,
         },
       ]}
-      viewsPrefix="␣S"
       activeViewId={utilityMode}
       onViewChange={(id) => setUtilityMode(id as SidebarView)}
       title={

@@ -636,9 +636,9 @@ slot.
 as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
-**Activity-bar digits.** View switchers draw each view's stable digit as a
-small subscript on its icon and the shared leader prefix once at the end of
-the bar (`␣S`), instead of a full keycap per icon.
+**Sidebar activity bar keys.** View switchers use the standard stacked
+chrome control: icon over its full leader keycap (`␣S1`, `␣S2`, `␣S3`) in one
+chip. Never abbreviate a slot into a bare subscript digit or a shared prefix.
 
 **Quota telemetry.** The status line shows one number per account — the
 tightest remaining window across its groups — with a two-line meter (short

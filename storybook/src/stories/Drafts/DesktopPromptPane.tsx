@@ -30,6 +30,7 @@ import {
   SendRounded,
   StopRounded,
   TitleOutlined,
+  VerticalSplitOutlined,
   TuneOutlined,
   UndoOutlined,
 } from "@mui/icons-material";
@@ -1068,7 +1069,7 @@ export function DesktopPromptPane({
 
           <ChromeAction
             label="Open Plan as a work-pane tab"
-            icon={<OpenInNewOutlined sx={{ fontSize: "0.9rem" }} />}
+            icon={<VerticalSplitOutlined sx={{ fontSize: "0.9rem" }} />}
             shortcut="␣WP"
             inScope={focused}
             onClick={onOpenPlanSurface}
