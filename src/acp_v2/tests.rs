@@ -521,3 +521,37 @@ fn unsupported_version_requires_v1_in_typed_error_evidence() {
     }
     assert!(!permits_v1_retry(&Error::parse_error()));
 }
+
+#[test]
+fn v2_terminal_updates_reuse_announced_tool_in_same_owner() {
+    let mut projection = updates::Projection::default();
+    let call = json!({"sessionUpdate":"tool_call_update","toolCallId":"call","title":"printf hi","kind":"execute"});
+    projection.normalize("owner", cast(call).unwrap());
+    let terminal =
+        json!({"sessionUpdate":"terminal_output_chunk","terminalId":"call","data":"aGk="});
+    let frames = projection.normalize("owner", cast(&terminal).unwrap());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["toolCallId"], "call");
+    assert_eq!(frames[0]["_meta"]["terminal_output_delta"]["data"], "hi");
+    let other = projection.normalize("other-owner", cast(terminal).unwrap());
+    assert_eq!(other[0]["toolCallId"], "acp-terminal:call");
+}
+
+#[test]
+fn v2_terminal_reference_redirects_after_early_terminal_announcement() {
+    let mut projection = updates::Projection::default();
+    let terminal = json!({"sessionUpdate":"terminal_update","terminalId":"terminal"});
+    let early = projection.normalize("owner", cast(terminal).unwrap());
+    assert_eq!(early[0]["toolCallId"], "acp-terminal:terminal");
+    let call = json!({"sessionUpdate":"tool_call_update","toolCallId":"call","title":"printf hi",
+        "content":[{"type":"terminal","terminalId":"terminal"}]});
+    let announced = projection.normalize("owner", cast(call).unwrap());
+    assert_eq!(announced[0]["sessionUpdate"], "tool_call");
+    let exit = json!({"sessionUpdate":"terminal_update","terminalId":"terminal","exitStatus":{"exitCode":0}});
+    let finished = projection.normalize("owner", cast(exit).unwrap());
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0]["toolCallId"], "call");
+    assert!(finished[0].get("status").is_none());
+    assert_eq!(finished[0]["_meta"]["terminal_exit"]["exit_code"], 0);
+    assert!(cast::<v1::SessionUpdate>(&finished[0]).is_ok());
+}
