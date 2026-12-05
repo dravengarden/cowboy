@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase, Tooltip } from "@mui/material";
 import {
   AddRounded,
+  ArticleOutlined,
+  EditNoteOutlined,
   AutoAwesomeOutlined,
   CreateNewFolderOutlined,
   FullscreenExitOutlined,
@@ -140,7 +142,8 @@ function itemKindGlyph(
       <StatusDot tone={tone ?? "neutral"} size={7} />
     );
   }
-  if (kind === "draft") return <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />;
+  if (kind === "draft") return <EditNoteOutlined sx={{ fontSize: "0.9rem" }} />;
+  if (kind === "doc") return <ArticleOutlined sx={{ fontSize: "0.9rem" }} />;
   if (kind === "remote") return <LanguageOutlined sx={{ fontSize: "0.9rem" }} />;
   return <StorageOutlined sx={{ fontSize: "0.9rem" }} />;
 }

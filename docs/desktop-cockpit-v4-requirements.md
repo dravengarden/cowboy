@@ -86,6 +86,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L41 | Create: sidebar header `[+ ␣N]` (command menu, no caret) → New in <folder>: Session `S` · Draft `D` · Folder `F` · Remote browser `B` (`␣NS` one motion); lands in the cursor's folder. Per-folder `[+]` on hover/cursor. | Decided | 2026-12-05 |
 
+| L42 | Draft ≠ Doc. Draft = Obsidian-style editor (`DraftEditor`: production CM6 live preview, inline title, bottom action bar `␣R ␣Y ␣H ␣E ␣UW`); Doc = rendered Markdown reader with diff and annotations. Distinct glyphs (edit-note vs article). | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

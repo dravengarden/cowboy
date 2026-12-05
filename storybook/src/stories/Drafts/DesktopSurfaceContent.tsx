@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useOpenDraft } from "./draftDocContext";
 import { Box, ButtonBase } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -17,6 +18,7 @@ import {
 import {
   Action,
   AnnotationCard,
+  DraftEditor,
   Field,
   Notice,
   ReaderViewport,
@@ -110,6 +112,10 @@ export function DesktopSurfaceContent({
 
   const pendingAnnotations = annotations.filter((a) => a.status === "draft");
   const recipientName = metas[promptTarget].label;
+
+  if (activeT2 === "draft") {
+    return <OpenDraftSurface onNotify={onNotify} />;
+  }
 
   if (activeT2 === "plan") {
     return (
@@ -859,5 +865,23 @@ export function DesktopSurfaceContent({
         </Stack>
       </Surface>
     </Box>
+  );
+}
+
+function OpenDraftSurface({ onNotify }: { onNotify: (msg: string) => void }): React.JSX.Element {
+  const draft = useOpenDraft();
+  if (!draft) return <Box />;
+  return (
+    <DraftEditor
+      key={draft.id}
+      title={draft.title}
+      onTitleChange={draft.onTitleChange}
+      body={draft.body}
+      onBodyChange={draft.onBodyChange}
+      status={draft.status}
+      onCopyToSession={() => onNotify(`Copied "${draft.title}" to a session's Drafts`)}
+      onHistory={() => onNotify("Opened recovery history")}
+      onExport={() => onNotify(`Exported ${draft.title}`)}
+    />
   );
 }

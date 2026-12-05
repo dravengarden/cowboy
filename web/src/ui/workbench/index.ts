@@ -1,3 +1,4 @@
+export { DraftEditor, type DraftEditorProps } from "./DraftEditor";
 export { ChromeAction, type ChromeActionProps } from "./ChromeAction";
 export {
   ChoiceMenu,

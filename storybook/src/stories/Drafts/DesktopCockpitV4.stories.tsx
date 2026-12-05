@@ -8,7 +8,9 @@ import {
   QuickreplyOutlined,
   CodeOutlined,
   DeleteOutlineOutlined,
+  ArticleOutlined,
   DescriptionOutlined,
+  EditNoteOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   HelpOutlineOutlined,
@@ -122,6 +124,7 @@ import {
 } from "./DesktopTilingWorkStage";
 import { DesktopToolInspectorModal, type InspectorPayload } from "./DesktopToolInspectorModal";
 import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSidebar";
+import { OpenDraftContext, type OpenDraftDoc } from "./draftDocContext";
 import {
   PrototypeDevWidget,
   type QuotaPlacementMode,
@@ -461,6 +464,9 @@ function DesktopCockpitInner({
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [sidebarView, setSidebarView] = useState<SidebarView>("workspaces");
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [draftEdits, setDraftEdits] = useState<Record<string, { title?: string; body?: string }>>(
+    {},
+  );
   const [companionRequest, setCompanionRequest] = useState<
     { tab: "plan" | "queue" | "drafts"; seq: number } | undefined
   >(undefined);
@@ -754,9 +760,32 @@ function DesktopCockpitInner({
         ? "browser"
         : activeWorkspaceItem.kind === "db"
           ? "db-prod"
-          : "plan"
+          : activeWorkspaceItem.kind === "draft"
+            ? "draft"
+            : "plan"
       : null;
   const hasPrompt = zoomedSlotId === null && standaloneSurface === null;
+  const openDraft: OpenDraftDoc | null =
+    standaloneSurface === "draft" && activeWorkspaceItem
+      ? {
+          id: activeWorkspaceItem.id,
+          title:
+            draftEdits[activeWorkspaceItem.id]?.title ??
+            activeWorkspaceItem.title.replace(/\.md$/, ""),
+          body: draftEdits[activeWorkspaceItem.id]?.body ?? activeWorkspaceItem.draftBody ?? "",
+          status: activeWorkspaceItem.subtitle.replace(/^Draft · /, "Saved · "),
+          onTitleChange: (title) =>
+            setDraftEdits((prev) => ({
+              ...prev,
+              [activeWorkspaceItem.id]: { ...prev[activeWorkspaceItem.id], title },
+            })),
+          onBodyChange: (body) =>
+            setDraftEdits((prev) => ({
+              ...prev,
+              [activeWorkspaceItem.id]: { ...prev[activeWorkspaceItem.id], body },
+            })),
+        }
+      : null;
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
   // Minimum widths: below these the pane's bars would wrap or truncate row
   // metadata, so the work stage shrinks instead (FOCUS.md "Pane minimums").
@@ -1744,6 +1773,15 @@ function DesktopCockpitInner({
   const activeCall =
     snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
   const t2Items: TabStripItem[] = [
+    ...(standaloneSurface === "draft" && activeWorkspaceItem
+      ? [
+          {
+            id: "draft",
+            label: activeWorkspaceItem.title,
+            icon: <EditNoteOutlined sx={{ fontSize: "0.9rem" }} />,
+          },
+        ]
+      : []),
     {
       id: "conv",
       label: metas.conv.shortLabel,
@@ -1791,7 +1829,10 @@ function DesktopCockpitInner({
     },
     {
       id: "plan",
-      label: "Plan · Lasso",
+      label:
+        standaloneSurface === "plan" && activeWorkspaceItem
+          ? activeWorkspaceItem.title
+          : "Plan · Lasso",
       icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />,
       badge: String(pendingCount),
       badgeTone: "accent",
@@ -1910,7 +1951,8 @@ function DesktopCockpitInner({
       }
     }
     if (item.kind === "remote") openSurfaceSmart("browser", preserveNavFocus);
-    else if (item.kind === "draft") openSurfaceSmart("plan", preserveNavFocus);
+    else if (item.kind === "draft") openSurfaceSmart("draft", preserveNavFocus);
+    else if (item.kind === "doc") openSurfaceSmart("plan", preserveNavFocus);
     else if (item.kind === "db") openSurfaceSmart("db-prod", preserveNavFocus);
     else {
       const selected = snapshot.sessions.find((s) => s.id === item.id);
@@ -1928,7 +1970,9 @@ function DesktopCockpitInner({
       statusTone: !item.running && item.tone && item.tone !== "accent" ? item.tone : undefined,
       icon:
         item.kind === "draft" ? (
-          <DescriptionOutlined sx={{ fontSize: "0.85rem" }} />
+          <EditNoteOutlined sx={{ fontSize: "0.85rem" }} />
+        ) : item.kind === "doc" ? (
+          <ArticleOutlined sx={{ fontSize: "0.85rem" }} />
         ) : item.kind === "remote" ? (
           <LanguageOutlined sx={{ fontSize: "0.85rem" }} />
         ) : item.kind === "db" ? (
@@ -2228,96 +2272,103 @@ function DesktopCockpitInner({
             ) : null}
 
             {!promptZoomed ? (
-              <DesktopTilingWorkStage
-                layout={standaloneSurface ? "1" : workLayout}
-                panes={
-                  standaloneSurface
-                    ? panes.map((p, i) => (i === 0 ? { ...p, surface: standaloneSurface } : p))
-                    : panes
-                }
-                focusedPaneId={focusedPaneId}
-                zoomedSlotId={zoomedSlotId}
-                colRatio={workColRatio}
-                rowRatio={workRowRatio}
-                activeSplitter={activeSplitter}
-                onDeltaColRatio={(dr) =>
-                  setWorkColRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
-                }
-                onDeltaRowRatio={(dr) =>
-                  setWorkRowRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
-                }
-                onResetColRatio={() => resetSplitter("work-col")}
-                onResetRowRatio={() => resetSplitter("work-row")}
-                promptTarget={promptTarget}
-                promptPinned={promptPinned}
-                detachedIds={detachedIds}
-                t2Items={
-                  standaloneSurface ? t2Items.filter((t) => t.id === standaloneSurface) : t2Items
-                }
-                transcriptCase={transcriptCase}
-                providerId={providerId}
-                emptyKind={emptyKind}
-                annotations={annotations}
-                sentLog={sentLog}
-                runningByTarget={runningByTarget}
-                browserCaptured={browserCaptured}
-                zenMode={zenMode}
-                showApproval={showApproval}
-                approvalSeq={approvalSeq}
-                toast={toast}
-                undoHandler={undoHandler}
-                onFocusPane={(paneId) => focusWorkPane(paneId)}
-                onSelectPaneSurface={selectPaneSurface}
-                onCloseTab={(id) => {
-                  if (id === "reply-doc") {
-                    setReplyDocOpen(false);
-                    setPanes((prev) =>
-                      prev.map((p) => (p.surface === "reply-doc" ? { ...p, surface: "conv" } : p)),
-                    );
+              <OpenDraftContext.Provider value={openDraft}>
+                <DesktopTilingWorkStage
+                  layout={standaloneSurface ? "1" : workLayout}
+                  panes={
+                    standaloneSurface
+                      ? panes.map((p, i) => (i === 0 ? { ...p, surface: standaloneSurface } : p))
+                      : panes
                   }
-                }}
-                onAddSurface={standaloneSurface ? undefined : () => setActiveModal("picker")}
-                onToggleZoomPane={(paneId) => {
-                  setPromptZoomed(false);
-                  setZoomedSlotId((z) => (z === paneId ? null : paneId));
-                }}
-                onClosePane={handleClosePane}
-                onSwapWithMaster={handleSwapWithMaster}
-                onDropTabOnPane={handleDropTabOnPane}
-                onDetachSession={(childId) => handleDetachSession(childId, "ws-cardea")}
-                onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
-                onResolveAnnotation={(id) =>
-                  setAnnotations((prev) =>
-                    prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)),
-                  )
-                }
-                onRemoveAnnotation={(id) =>
-                  setAnnotations((prev) => prev.filter((a) => a.id !== id))
-                }
-                onToggleCapture={() => setBrowserCaptured((v) => !v)}
-                onToggleZen={() => setZenMode((v) => !v)}
-                onInspect={(payload) => setInspectorPayload(payload)}
-                onOpenReplyDoc={() => {
-                  setReplyDocOpen(true);
-                  openSurfaceSmart("reply-doc");
-                }}
-                onOpenRunConfig={() => setActiveModal("runconfig")}
-                onStageCitation={(c) => {
-                  setStagedCitation(c);
-                  setFocusedPaneId("prompt");
-                }}
-                onDismissApproval={(optionId) => {
-                  if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, optionId);
-                  notifyWithUndo(
-                    optionId === "allow_once" ? "Allowed once (request bound)" : "Approval denied",
-                  );
-                }}
-                onDismissToast={() => {
-                  setToast(null);
-                  setUndoHandler(null);
-                }}
-                onNotify={(msg) => notifyWithUndo(msg)}
-              />
+                  focusedPaneId={focusedPaneId}
+                  zoomedSlotId={zoomedSlotId}
+                  colRatio={workColRatio}
+                  rowRatio={workRowRatio}
+                  activeSplitter={activeSplitter}
+                  onDeltaColRatio={(dr) =>
+                    setWorkColRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
+                  }
+                  onDeltaRowRatio={(dr) =>
+                    setWorkRowRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
+                  }
+                  onResetColRatio={() => resetSplitter("work-col")}
+                  onResetRowRatio={() => resetSplitter("work-row")}
+                  promptTarget={promptTarget}
+                  promptPinned={promptPinned}
+                  detachedIds={detachedIds}
+                  t2Items={
+                    standaloneSurface ? t2Items.filter((t) => t.id === standaloneSurface) : t2Items
+                  }
+                  transcriptCase={transcriptCase}
+                  providerId={providerId}
+                  emptyKind={emptyKind}
+                  annotations={annotations}
+                  sentLog={sentLog}
+                  runningByTarget={runningByTarget}
+                  browserCaptured={browserCaptured}
+                  zenMode={zenMode}
+                  showApproval={showApproval}
+                  approvalSeq={approvalSeq}
+                  toast={toast}
+                  undoHandler={undoHandler}
+                  onFocusPane={(paneId) => focusWorkPane(paneId)}
+                  onSelectPaneSurface={selectPaneSurface}
+                  onCloseTab={(id) => {
+                    if (id === "reply-doc") {
+                      setReplyDocOpen(false);
+                      setPanes((prev) =>
+                        prev.map((p) =>
+                          p.surface === "reply-doc" ? { ...p, surface: "conv" } : p,
+                        ),
+                      );
+                    }
+                  }}
+                  onAddSurface={standaloneSurface ? undefined : () => setActiveModal("picker")}
+                  onToggleZoomPane={(paneId) => {
+                    setPromptZoomed(false);
+                    setZoomedSlotId((z) => (z === paneId ? null : paneId));
+                  }}
+                  onClosePane={handleClosePane}
+                  onSwapWithMaster={handleSwapWithMaster}
+                  onDropTabOnPane={handleDropTabOnPane}
+                  onDetachSession={(childId) => handleDetachSession(childId, "ws-cardea")}
+                  onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
+                  onResolveAnnotation={(id) =>
+                    setAnnotations((prev) =>
+                      prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)),
+                    )
+                  }
+                  onRemoveAnnotation={(id) =>
+                    setAnnotations((prev) => prev.filter((a) => a.id !== id))
+                  }
+                  onToggleCapture={() => setBrowserCaptured((v) => !v)}
+                  onToggleZen={() => setZenMode((v) => !v)}
+                  onInspect={(payload) => setInspectorPayload(payload)}
+                  onOpenReplyDoc={() => {
+                    setReplyDocOpen(true);
+                    openSurfaceSmart("reply-doc");
+                  }}
+                  onOpenRunConfig={() => setActiveModal("runconfig")}
+                  onStageCitation={(c) => {
+                    setStagedCitation(c);
+                    setFocusedPaneId("prompt");
+                  }}
+                  onDismissApproval={(optionId) => {
+                    if (approval)
+                      mock.resolvePreviewPermission(rootId, approval.requestId, optionId);
+                    notifyWithUndo(
+                      optionId === "allow_once"
+                        ? "Allowed once (request bound)"
+                        : "Approval denied",
+                    );
+                  }}
+                  onDismissToast={() => {
+                    setToast(null);
+                    setUndoHandler(null);
+                  }}
+                  onNotify={(msg) => notifyWithUndo(msg)}
+                />
+              </OpenDraftContext.Provider>
             ) : null}
           </PaneGroup>
         </Box>

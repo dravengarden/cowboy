@@ -218,6 +218,7 @@ export type DesktopSurfaceId =
   | "db-prod"
   | "db-stg"
   | "browser"
+  | "draft"
   | "reply-doc";
 
 export type PromptTarget = "conv" | "worker-m1" | "worker-m2a" | "fork1";
@@ -462,7 +463,11 @@ export const NAV_ITEMS_BY_VIEW: Record<string, readonly NavItemFixture[]> = {
   ],
 };
 
-export type WorkspaceItemKind = "session" | "draft" | "remote" | "db";
+/**
+ * `draft` = a document you write (Obsidian-style editor);
+ * `doc` = a Markdown document rendered for reading and annotation.
+ */
+export type WorkspaceItemKind = "session" | "draft" | "doc" | "remote" | "db";
 
 export interface AttachedChildSession {
   readonly id: PromptTarget;
@@ -600,9 +605,9 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
       },
       {
         id: "doc-spec",
-        kind: "draft",
+        kind: "doc",
         title: "v3-envelope-spec.md",
-        subtitle: "Canvas · synced",
+        subtitle: "Doc · synced",
         badge: "Doc",
         badges: [
           {
@@ -673,7 +678,8 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
         subtitle: "Draft · offline-ready",
         badge: "Doc",
         tone: "neutral",
-        draftBody: "Unified book cover visual spec and multi-book shelf layout for Draven Garden.",
+        draftBody:
+          "## Book cover spec\n\nOne visual system for every Garden book, playful like *Learn You a Haskell*.\n\n- **Canvas** 2:3, hand-drawn ink outline, paper texture\n- **Palette** mango primary, no purple\n- **Type** title in the display face, author small caps\n\n> Shelf view: covers sit on a wooden ledge; the last card is *All books*.\n\n### Open questions\n\n- [ ] Audio-book badge placement\n- [x] Spine text for narrow shelves",
       },
     ],
   },
@@ -713,7 +719,8 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
         subtitle: "Draft · no Machine",
         badge: "Doc",
         tone: "neutral",
-        draftBody: "Notes on Stormbird MagicDNS routing and OVH runtime-only deployment hygiene.",
+        draftBody:
+          "## OVH tailnet notes\n\nStormbird **MagicDNS** answers `*.stormbird.xyz` only inside the overlay.\n\n1. OVH is runtime-only — never build there\n2. Use `access.sshAlias`, never a raw IP\n3. Headscale re-register ⇒ refresh the peer stable ID\n\n```bash\nssh ovh 'systemctl --user status cowboy-machine'\n```",
       },
     ],
   },
