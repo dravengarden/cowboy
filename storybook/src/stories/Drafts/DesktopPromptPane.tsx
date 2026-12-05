@@ -25,7 +25,8 @@ import {
   LockOpenOutlined,
   LockOutlined,
   NotesOutlined,
-  QueueOutlined,
+  PlaylistAddRounded,
+  PlaylistPlayRounded,
   OpenInNewOutlined,
   QuickreplyOutlined,
   RefreshOutlined,
@@ -741,7 +742,7 @@ export function DesktopPromptPane({
                 deliveryMode === "Steer" ? (
                   <MergeTypeOutlined sx={{ fontSize: "0.9rem" }} />
                 ) : (
-                  <QueueOutlined sx={{ fontSize: "0.9rem" }} />
+                  <PlaylistPlayRounded sx={{ fontSize: "0.9rem" }} />
                 )
               }
               shortcut="⌥↵"
@@ -907,7 +908,7 @@ export function DesktopPromptPane({
                 [
                   "queue",
                   `Queue ${String(queueItems.length)}`,
-                  <QueueOutlined key="q" sx={{ fontSize: "0.85rem" }} />,
+                  <PlaylistPlayRounded key="q" sx={{ fontSize: "0.85rem" }} />,
                 ],
                 [
                   "drafts",
@@ -1271,7 +1272,7 @@ export function DesktopPromptPane({
                     "&:hover": { bgcolor: tokens.accent.softBg },
                   }}
                 >
-                  <QueueOutlined sx={{ fontSize: "0.85rem" }} />
+                  <PlaylistAddRounded sx={{ fontSize: "0.85rem" }} />
                   {listFocused && cursorId === d.id ? <Keycap keys="Q" size="xs" /> : null}
                 </ButtonBase>
                 {listFocused && cursorId === d.id ? (

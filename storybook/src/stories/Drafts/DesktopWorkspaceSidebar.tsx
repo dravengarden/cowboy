@@ -981,38 +981,27 @@ export function DesktopWorkspaceSidebar({
                               sx={{ flex: 1, minWidth: 0 }}
                               title={`${item.title} — ${item.subtitle}`}
                             >
-                              {/* Line 1: title, then meta in quiet small type on the same line.
-                                  Meta yields first (shrinks/truncates) so the title stays readable. */}
+                              {/* Line 1: the title alone. */}
+                              <Text
+                                role="caption"
+                                weight={isSelected ? 660 : isCursor ? 580 : 520}
+                                as="div"
+                                truncate
+                              >
+                                {item.title}
+                              </Text>
+                              {/* Line 2: glyph badges first (FOCUS.md "Row badges"), then the
+                                  quiet meta, which yields (truncates) before any badge. */}
                               <Box
                                 sx={{
                                   display: "flex",
-                                  alignItems: "baseline",
+                                  alignItems: "center",
                                   gap: "6px",
                                   minWidth: 0,
+                                  mt: "2px",
                                 }}
                               >
-                                <Text
-                                  role="caption"
-                                  weight={isSelected ? 660 : isCursor ? 580 : 520}
-                                  as="div"
-                                  truncate
-                                  sx={{ flex: "0 1 auto", minWidth: "40%" }}
-                                >
-                                  {item.title}
-                                </Text>
-                                <Text
-                                  role="micro"
-                                  tone="muted"
-                                  truncate
-                                  sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}
-                                >
-                                  {item.subtitle}
-                                </Text>
-                              </Box>
-                              {/* Line 2 (only when there are facts): glyph badges, no words
-                                  (FOCUS.md "Row badges"); quiet rows stay one line. */}
-                              {item.badges && item.badges.length > 0 ? (
-                                <Box sx={{ mt: "3px" }}>
+                                {item.badges && item.badges.length > 0 ? (
                                   <MicroBadgeLine
                                     max={8}
                                     badges={item.badges.map((b) => ({
@@ -1020,8 +1009,16 @@ export function DesktopWorkspaceSidebar({
                                       icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
                                     }))}
                                   />
-                                </Box>
-                              ) : null}
+                                ) : null}
+                                <Text
+                                  role="micro"
+                                  tone="muted"
+                                  truncate
+                                  sx={{ flex: 1, minWidth: 0 }}
+                                >
+                                  {item.subtitle}
+                                </Text>
+                              </Box>
                             </Box>
                             {isCursor && !isSelected ? (
                               <Keycap keys="↵" size="xs" state="active" />
