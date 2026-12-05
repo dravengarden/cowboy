@@ -27,6 +27,7 @@ export interface DelegationPreferencesController {
 export function useDelegationPreferences(active = true): DelegationPreferencesController {
   const [data, setData] = useState<DelegationPreferences | null | undefined>(undefined);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -40,10 +41,11 @@ export function useDelegationPreferences(active = true): DelegationPreferencesCo
         throw new Error("Account changed. Reload before editing this setting.");
       }
       setData((old) => (old && old.revision > next.revision ? old : next));
+      setLoadError(null);
     } catch (cause) {
       if (productSessionSignal().aborted) return;
       setData((old) => old ?? null);
-      setError(cause instanceof Error ? cause.message : "Could not load the delegation default.");
+      setLoadError(cause instanceof Error ? cause.message : "Could not load the delegation default.");
     }
   }, []);
   useEffect(() => {
@@ -113,13 +115,12 @@ export function useDelegationPreferences(active = true): DelegationPreferencesCo
     [],
   );
   const reload = useCallback((): void => {
-    setError(null);
     void load();
   }, [load]);
   return {
     preferSol: data === undefined ? undefined : (data?.preferSol ?? null),
     saving,
-    error,
+    error: error ?? loadError,
     setPreferSol,
     reload,
   };

@@ -163,7 +163,7 @@ export function CreateDialog({
     const availablePresets = installationPresetsForAccount(provider, placement.installation, subscription.data, subscription.value);
     const presetState = resolveCreateSessionPreset(provider, availablePresets, directoryDefaults.values, placement.installationChosen, presetOverride);
     const { inherited: inheritedPreset, override: effectivePresetOverride, selected: selectedPreset, available: presetAvailable } = presetState;
-    const solDelegation = useCreateSolDelegation(open && variant === "session", provider, createSessionModel(provider, selectedPreset, availablePresets));
+    const solDelegation = useCreateSolDelegation({ open, session: variant === "session", provider, model: createSessionModel(provider, selectedPreset, availablePresets) });
     const providerAvailable = (candidate: string): boolean => Boolean(candidate && placement.ready && candidate === provider);
     const selectedWorkItem = selectedWorkspace?.active_work_items.find((item) => item.id === workItemId);
     // Editable session title. Empty on Create → renameSession no-ops → the

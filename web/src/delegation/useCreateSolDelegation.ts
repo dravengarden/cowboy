@@ -33,12 +33,20 @@ export function createSolDelegationCaption(
   return "Follows your default in Settings → Delegation.";
 }
 
-export function useCreateSolDelegation(
-  open: boolean,
-  provider: string,
-  model: string | null,
-): CreateSolDelegationController {
-  const { preferSol } = useDelegationPreferences(open);
+export function useCreateSolDelegation({
+  open,
+  session,
+  provider,
+  model,
+}: {
+  /** The create sheet is open: a new opening starts from the default. */
+  open: boolean;
+  /** The Session variant is selected: read the owner default. */
+  session: boolean;
+  provider: string;
+  model: string | null;
+}): CreateSolDelegationController {
+  const { preferSol } = useDelegationPreferences(open && session);
   const [override, setOverride] = useState<boolean | undefined>();
   useEffect(() => {
     if (open) setOverride(undefined);
