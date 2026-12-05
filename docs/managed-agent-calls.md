@@ -672,10 +672,21 @@ original call. Concurrent duplicates wait for it; controller recovery observes
 the same reservation. A reused result identifies `reused_from` and starts no
 model request. Only a successful result explicitly reporting
 `review_complete:true` and `approve` or `needs-attention` can be reused by later
-requests. Completeness does not mean approval. It also does not require
-execution: the read-only snapshot may lack project toolchains, dependencies or
-browsers, so the contract asks the reviewer to name checks it could not run in
-the summary and reserve `incomplete` for missing inputs or unread changed code.
+requests. The v2 review contract reserves `incomplete` for a missing base, a
+snapshot with no changes against the base and no supplied files, or changed code
+the reviewer could not read. The reviewer reports other gaps (including missing
+earlier findings or checks it could not run) in the summary and returns all
+findings from the available evidence.
+
+Already-admitted reviews keep their v1 instructions. Replaying `review.start`
+across the upgrade yields a different request digest because new admissions
+use v2. If submission was uncertain, look up the original request before
+starting another review.
+
+A completion notice for a failed `review_incomplete` result with structured
+findings reports their count. Read them with `calls.result` before deciding
+whether to continue the child or start a fresh review.
+
 Failed, cancelled, incomplete or
 truncated results are not reusable completion evidence; a later explicit retry
 submitted after that attempt finishes gets a new reservation. Requests submitted
@@ -978,6 +989,12 @@ observes the original call; reusing the key with different inputs returns
 Labels are bounded display metadata, never authorization, project identity or
 workflow state. Purpose selects a supported launch profile, not a reviewer prompt.
 Suger supplies the exact prompt and output requirements unchanged.
+
+When a provider completes a turn with a short cybersecurity safety message,
+the call is recorded as failed with error `refusal` and detail `cyber_flag`
+across all purposes. The raw provider message is retained in `result.text`.
+This classification takes precedence over review completeness, JSON parsing
+errors, and image delivery.
 
 The initial call waits for a bounded interval (default 30 seconds), then returns
 the accepted call id and `running`/`queued` state. This is a successful observation,
