@@ -3,7 +3,7 @@
 use super::*;
 use crate::core::SessionMeta;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,10 +33,11 @@ pub(super) enum Attention {
     Offline,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Observation {
     pub state: WatchState,
     pub attention: Option<Attention>,
+    pub inputs: Vec<Value>,
 }
 
 #[derive(Clone, Serialize)]
@@ -84,6 +85,40 @@ impl Registry {
         self.entries.lock().keys().any(|(t, _)| t == target)
     }
 
+    /// Choose an open, visible parent watch at send time, not from a frozen
+    /// notification intent. Both endpoints must still belong to the watch's
+    /// owner, even for a principal allowed to see other owners' sessions.
+    pub(in crate::server) fn input_parent(
+        &self,
+        hub: &Hub,
+        principal: &ProductPrincipal,
+        child: &str,
+    ) -> Option<String> {
+        let delegation = hub.setting(&format!(
+            "{}{child}",
+            crate::core::settings_keys::DELEGATION_TASK_PREFIX
+        ))?;
+        let target = hub.session_info(child)?.meta;
+        if target.owner_user_id.as_deref() != Some(principal.user_id.as_str())
+            || !input_visible(principal, &target)
+        {
+            return None;
+        }
+        let planner = delegation["planner"].as_str();
+        self.entries
+            .lock()
+            .values()
+            .filter(|row| row.target == child && row.owner == target.owner_user_id)
+            .filter(|row| {
+                hub.session_info(&row.sender).is_some_and(|info| {
+                    info.meta.owner_user_id == row.owner && input_visible(principal, &info.meta)
+                })
+            })
+            // Prefer the original planner, otherwise the oldest open watch.
+            .min_by_key(|row| (planner != Some(row.sender.as_str()), row.token))
+            .map(|row| row.sender.clone())
+    }
+
     /// Hold the registry fence through the synchronous hibernation admission.
     /// A concurrent watch registration cannot slip between the final check
     /// and command enqueue.
@@ -121,6 +156,7 @@ impl Registry {
                 observed: Observation {
                     state: WatchState::from_progress(progress),
                     attention: None,
+                    inputs: Vec::new(),
                 },
                 last_reminder: None,
             },
@@ -167,6 +203,7 @@ impl Registry {
             .session_info(sender)
             .and_then(|info| info.meta.owner_user_id);
         let summary = awaiting(
+            hub,
             entries
                 .values()
                 .filter(|row| row.sender == sender && row.owner == owner),
@@ -188,17 +225,51 @@ impl Registry {
     }
 }
 
-fn awaiting<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<cowboy::model::SessionAwaiting> {
+fn input_visible(principal: &ProductPrincipal, meta: &SessionMeta) -> bool {
+    !meta.closing && meta.trashed_at_ms.is_none() && principal_can_see_session_meta(principal, meta)
+}
+
+fn awaiting<'a>(
+    hub: &Hub,
+    rows: impl Iterator<Item = &'a Row>,
+) -> Option<cowboy::model::SessionAwaiting> {
     let mut summary = cowboy::model::SessionAwaiting {
         delegations: 0,
         oldest_started_at_ms: u64::MAX,
         needs_owner: false,
+        inputs: 0,
     };
+    let mut inputs = HashSet::new();
     for row in rows {
         summary.delegations += 1;
         summary.oldest_started_at_ms = summary.oldest_started_at_ms.min(row.started_at_ms);
         summary.needs_owner |= row.observed.attention.is_some();
+        // A target can have several simultaneous watches (e.g. a queued
+        // follow-up); count its pending inputs once, not once per prompt.
+        if !row.observed.inputs.is_empty()
+            && hub.session_info(&row.target).is_some_and(|info| {
+                info.meta.owner_user_id == row.owner
+                    && !info.meta.closing
+                    && info.meta.trashed_at_ms.is_none()
+            })
+        {
+            for input in &row.observed.inputs {
+                if let (Some(kind), Some(request)) =
+                    (input["kind"].as_str(), input["request_id"].as_str())
+                {
+                    inputs.insert((
+                        row.target.as_str(),
+                        kind,
+                        // The aggregate call prompt may have a refreshed first
+                        // id on one watch while another still has its prior view.
+                        if kind == "call_approval" { "" } else { request },
+                    ));
+                }
+            }
+        }
     }
+    summary.inputs = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+    summary.needs_owner |= summary.inputs != 0;
     (summary.delegations > 0).then_some(summary)
 }
 
@@ -284,11 +355,14 @@ fn read_snapshot(
     let watches: Vec<_> = registry
         .snapshot(sender, owner.as_deref())
         .into_iter()
-        .filter_map(|row| {
+        .filter_map(|mut row| {
             let target = hub.session_info(&row.target)?.meta;
             if target.owner_user_id != owner || !principal_can_see_session_meta(principal, &target)
             {
                 return None;
+            }
+            if !input_visible(principal, &target) {
+                row.observed.inputs.clear();
             }
             Some(WatchView {
                 row,
@@ -377,17 +451,18 @@ mod tests {
         assert_eq!(registry.without_open_watch_for_target("target", || 1), None);
         let snapshot = registry.snapshot("sender", Some("owner"));
         assert_eq!(snapshot.len(), 1);
-        let queued = snapshot[0].observed;
+        let queued = snapshot[0].observed.clone();
         assert!(queued.state == WatchState::Queued);
-        assert!(!registry.update(&key, token, queued, None));
+        assert!(!registry.update(&key, token, queued.clone(), None));
         assert!(registry.snapshot("other", Some("owner")).is_empty());
         assert!(registry.snapshot("sender", Some("new-owner")).is_empty());
 
         let running = Observation {
             state: WatchState::Running,
             attention: Some(Attention::Question),
+            inputs: Vec::new(),
         };
-        assert!(registry.update(&key, token, running, Some(Reminder::Question)));
+        assert!(registry.update(&key, token, running.clone(), Some(Reminder::Question)));
         let row = &registry.snapshot("sender", Some("owner"))[0];
         assert!(row.observed == running);
         let reminder = row.last_reminder.as_ref().unwrap();
@@ -443,6 +518,7 @@ mod tests {
             Observation {
                 state: WatchState::Queued,
                 attention: Some(Attention::Offline),
+                inputs: Vec::new(),
             },
             None,
         );
@@ -493,6 +569,259 @@ mod tests {
         binding
     }
 
+    fn permission(id: &str, tool_call: Value) -> Event {
+        Event::PermissionRequest {
+            request_id: id.into(),
+            tool_call,
+            options: json!([{"optionId":"yes","name":"Allow once","kind":"allow_once"}]),
+        }
+    }
+
+    fn call_request(id: &str) -> crate::managed_calls::Request {
+        serde_json::from_value(json!({
+            "schema":1, "request_id":id, "purpose":"review",
+            "instruction":"Review the change", "context":{"scope":"current-worktree"},
+            "access":"read-only", "conversation":{"mode":"fresh"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn peer_watch_input_protocol_fixtures_match_contract() {
+        let hub = Hub::new();
+        create(&hub, "child", "owner", None);
+        hub.set_status("child", Status::Busy, None);
+        hub.push(
+            "child",
+            permission(
+                "permission-1",
+                json!({
+                    "title":"Shell","rawInput":{"command":"test"}
+                }),
+            ),
+        );
+        hub.push("child", permission("question-1", json!({
+            "title":"Choose a value",
+            "_cowboy":{"elicitation":{"mode":"form","message":"Choose a value",
+                "requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}}}}
+        })));
+        let mut inputs = hub.pending_attention_inputs("child");
+        inputs.push(
+            project_call_approval(
+                "child",
+                &json!({
+                    "schema":1, "caller":"codex", "reason":"policy_denied",
+                    "requests":1, "agents":["codex"], "ttl_ms":15000,
+                    "request_ids":["apr-0123456789abcdef01234567"], "prompt_revision":1,
+                    "items":[{"approval_request_id":"apr-0123456789abcdef01234567",
+                        "agent":"codex","purpose":"review","summary":"Review the diff"}],
+                }),
+            )
+            .unwrap(),
+        );
+        let fixtures: Vec<_> = inputs
+            .into_iter()
+            .map(|value| json!({"name":value["kind"],"value":value}))
+            .collect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/protocol/watch_inputs.json");
+        let rendered = format!("{}\n", serde_json::to_string_pretty(&fixtures).unwrap());
+        if std::env::var_os("COWBOY_UPDATE_CONTRACTS").is_some() {
+            std::fs::write(&path, &rendered).unwrap();
+        } else {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), rendered);
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_watched_sessions_keep_attention_without_delegated_inputs() {
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        fixture.add("plain", "codex", false).await;
+        state.hub.set_status("plain", Status::Busy, None);
+        state
+            .hub
+            .push("plain", permission("p", json!({"title":"Shell"})));
+        let observed = observe_executor(state, "plain").into_watch(WatchState::Running, false);
+        assert!(observed.attention == Some(Attention::Approval));
+        assert!(observed.inputs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delegated_watch_inputs_update_and_invalidate_the_parent_live() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        let hub = &state.hub;
+        fixture.add("sender", "codex", false).await;
+        fixture.add("target", "codex", false).await;
+        hub.set_status("target", Status::Busy, None);
+        hub.set_setting(
+            format!(
+                "{}target",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX
+            ),
+            json!({"planner":"sender","task_id":"t1"}),
+        );
+        let watch = watch("sender", "target", OWNER_ID);
+        let reg = Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch);
+        let mut frames = hub.subscribe();
+        let mut observe = |count, changed| {
+            while frames.try_recv().is_ok() {}
+            // The poll uses this exact observation and registration, without
+            // adding events to or starting a turn of the sender.
+            reg.observe(
+                observe_executor(state, "target").into_watch(WatchState::Running, false),
+                None,
+            );
+            let rows = state.peer_watches.snapshot("sender", Some(OWNER_ID));
+            assert_eq!(rows[0].observed.inputs.len(), count);
+            let awaiting = hub.session_info("sender").unwrap().meta.awaiting.unwrap();
+            assert_eq!(awaiting.inputs as usize, count);
+            assert_eq!(awaiting.needs_owner, count != 0);
+            let mut updates = 0;
+            while let Ok(frame) = frames.try_recv() {
+                if matches!(frame.outbound(), crate::core::Outbound::PeerWatchesUpdated { session_id } if session_id == "sender")
+                {
+                    updates += 1;
+                }
+            }
+            assert_eq!(updates, usize::from(changed));
+            rows[0].observed.inputs.clone()
+        };
+        hub.push(
+            "target",
+            permission("p1", json!({"title":"Shell","rawInput":{"command":"test"}})),
+        );
+        let inputs = observe(1, true);
+        assert_eq!(inputs[0]["summary"], "Shell\ncommand: test");
+        assert_eq!(inputs[0]["options"][0]["id"], "yes");
+        hub.push("target", permission("p2", json!({"title":"Write"})));
+        observe(2, true); // same attention, another request
+        let question = json!({"mode":"form", "message":"Where?", "requestedSchema":{"type":"object","properties":{}}});
+        hub.push(
+            "target",
+            permission(
+                "q",
+                json!({"title":"Where?","_cowboy":{"elicitation":question}}),
+            ),
+        );
+        let inputs = observe(3, true);
+        assert_eq!(inputs[2]["kind"], "question");
+        assert_eq!(inputs[2]["elicitation"], question);
+
+        let approvals = &state.managed_calls.approvals;
+        let _ = approvals.refused("target", &call_request("call-1"), "codex", "calls_disabled");
+        let inputs = observe(4, true);
+        let call = &inputs[3];
+        let view = approvals.view("target", "codex").unwrap();
+        for field in ["request_ids", "prompt_revision", "reason", "items"] {
+            assert_eq!(call[field], view[field]);
+        }
+        assert_eq!(call["kind"], "call_approval");
+        assert_eq!(call["request_id"], view["request_ids"][0]);
+        let _ = approvals.refused("target", &call_request("call-2"), "codex", "calls_disabled");
+        let replaced = observe(4, true);
+        assert_eq!(replaced[3]["request_ids"].as_array().unwrap().len(), 2);
+        observe(4, false); // ttl drift alone must not invalidate the view
+
+        for (id, option_id, count) in [("p1", Some("yes"), 3), ("p2", None, 2)] {
+            hub.push(
+                "target",
+                Event::PermissionResolved {
+                    request_id: id.into(),
+                    option_id: option_id.map(str::to_owned),
+                },
+            );
+            observe(count, true);
+        }
+        // Answer the exact presented approval through the existing child
+        // endpoint; there is no parent-side decision or new authority.
+        let response = crate::server::managed_calls::decide_approval(
+            State(state.clone()),
+            Extension(AuthenticatedProductRequest {
+                principal: ProductPrincipal {
+                    user_id: OWNER_ID.into(),
+                    username: "owner".into(),
+                    role: AdminRole::Owner,
+                },
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            }),
+            Path("target".into()),
+            Json(
+                serde_json::from_value(json!({
+                    "decision":"decline",
+                    "presented":replaced[3]["request_ids"],
+                    "prompt_revision":replaced[3]["prompt_revision"],
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        observe(1, true);
+        hub.push(
+            "target",
+            Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+        );
+        observe(0, true);
+        hub.push("target", permission("last", json!({"title":"Shell"})));
+        observe(1, true);
+        hub.set_status("target", Status::Exited, None);
+        observe(0, true);
+        reg.hide();
+        assert!(hub.session_info("sender").unwrap().meta.awaiting.is_none());
+        assert!(
+            hub.queue_and_drafts("sender", |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn delegated_watch_inputs_are_counted_once_per_visible_child_request() {
+        let registry = Registry::default();
+        let hub = Hub::new();
+        create(&hub, "sender", "owner", None);
+        create(&hub, "first", "owner", None);
+        create(&hub, "second", "owner", None);
+        create(&hub, "other", "other", None);
+        for (child, prompt) in [
+            ("first", "initial"),
+            ("first", "followup"),
+            ("second", "initial"),
+            ("other", "initial"),
+        ] {
+            let mut watch = watch("sender", child, "owner");
+            watch.record.prompt = prompt.into();
+            let (key, token, _) = registry.add(&watch, &PromptProgress::Running, None);
+            registry.update(
+                &key,
+                token,
+                Observation {
+                    state: WatchState::Running,
+                    attention: Some(Attention::Approval),
+                    inputs: vec![json!({"child":child,"kind":"permission","request_id":"same"})],
+                },
+                None,
+            );
+        }
+        registry.publish(&hub, "sender");
+        let summary = hub.session_info("sender").unwrap().meta.awaiting.unwrap();
+        assert_eq!(summary.delegations, 4, "existing watch count unchanged");
+        assert_eq!(
+            summary.inputs, 2,
+            "not duplicated by another watch or another owner"
+        );
+    }
+
     #[tokio::test]
     async fn peer_watch_read_authorizes_sender_and_each_target() {
         let registry = Registry::default();
@@ -507,11 +836,17 @@ mod tests {
             Some(automation_binding("automation")),
         );
         for target in ["executor", "automation", "other", "gone"] {
-            registry.add(
+            let (key, token, _) = registry.add(
                 &watch("planner", target, "alice"),
                 &PromptProgress::Queued,
                 None,
             );
+            registry.update(&key, token, Observation {
+                state: WatchState::Queued,
+                attention: Some(Attention::Approval),
+                inputs: vec![json!({"child":target,"kind":"permission","request_id":target,"title":target,
+                    "summary":"Shell", "options":[]})],
+            }, None);
         }
         let principal = |id: &str, role| ProductPrincipal {
             user_id: id.into(),
@@ -533,6 +868,28 @@ mod tests {
         assert_eq!(watches.len(), 1);
         assert_eq!(watches[0]["target"], "executor");
         assert_eq!(watches[0]["state"], "queued");
+        assert_eq!(watches[0]["inputs"][0]["child"], "executor");
+        assert_eq!(watches[0]["inputs"].as_array().unwrap().len(), 1);
+
+        // Even an owner-role principal cannot redirect a notification into
+        // another owner's watch or into a hidden automation session.
+        for target in ["executor", "other", "automation"] {
+            hub.set_setting(
+                format!(
+                    "{}{target}",
+                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
+                ),
+                json!({"planner":"planner","task_id":"1"}),
+            );
+        }
+        assert!(registry.input_parent(&hub, &owner, "executor").is_none());
+        assert!(registry.input_parent(&hub, &owner, "other").is_none());
+        assert!(registry.input_parent(&hub, &owner, "automation").is_none());
+        let alice = principal("alice", AdminRole::Operator);
+        assert_eq!(
+            registry.input_parent(&hub, &alice, "executor").as_deref(),
+            Some("planner")
+        );
 
         use crate::server::client_ws::{fanout_sends_shared_frame, project_outbound};
         let update = |id: &str| crate::core::Outbound::PeerWatchesUpdated {

@@ -230,6 +230,9 @@ pub struct SessionAwaiting {
     pub delegations: usize,
     pub oldest_started_at_ms: u64,
     pub needs_owner: bool,
+    /// Distinct owner prompts pending in the watched delegated executors.
+    #[serde(default)]
+    pub inputs: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

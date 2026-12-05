@@ -246,6 +246,52 @@ Tasks pane gains open watches of the current session (target title, Provider
 logo, preset, watched prompt, state, last reminder), so a planner's executors
 are visible at a glance; a row opens the target session. Desktop and Mobile.
 
+### 8.1 Owner input on delegated watches
+
+The Controller's existing live watch projection (`GET /api/sessions/{id}/watches`)
+adds `inputs` for each open watch on a `sessions.delegate` executor. Ordinary
+watches retain their existing state, attention and reminder behavior. Inputs
+disappear as their child requests resolve or the watch settles. The same
+`peer_watches_updated` WebSocket invalidation is published for an addition,
+removal or replacement, even when the watch's coarse attention is unchanged.
+The parent session's live `awaiting.inputs` counts distinct pending owner
+prompts (not a duplicate for every watch of the same child).
+
+Each input has `kind` (`permission`, `question` or `call_approval`), `child`,
+`request_id`, `title` and `summary` (at most two lines and 240 characters).
+Native options are `{id, label, kind}`; a question with an ACP elicitation
+also carries the original `elicitation` payload. Summaries use a tool title
+and its first argument's display metadata, not file contents or tool output.
+The live pending-request index retains up to eight presentation records of
+at most 4 KiB per session, independent of the hot transcript. A request whose
+details no longer fit or are no longer available is still counted; if its
+event has also left the hot tail, its row has no fabricated answer choices.
+
+A managed-call approval is the same aggregate owner prompt as the child's
+`call_approval` broadcast: its row's `request_id` is the first presented
+approval id, and `request_ids`, `prompt_revision`, `reason` and `items` retain
+the original values (including all presented ids, not only displayed items).
+An answer must bind to that presented set. Approval expiration is checked
+on observation, not inferred from cached rows.
+
+The watch route checks visibility of both endpoints and their recorded
+owner. Answers continue to use the child's existing permission, question
+and call-approval endpoints. The projection adds no authority and never
+sends a message or wakes the parent agent.
+
+At delivery time, an input push (`req:perm:`, `req:approval:` or
+`peer-input:`) for an executor with an open visible parent watch rechecks
+the pending child request. It retains the original intent's recipient,
+preferences, dedupe key and tag but opens
+`/?session=<parent>#input=<child>:<request_id>` (the fragment value is URL
+encoded). Permission occurrences resolve their event sequence to the live
+request id, consulting durable history for evicted events. Call approval
+occurrences focus the aggregate row. Prefer the original planner's watch,
+otherwise the oldest visible open watch. Without such a watch, or for other
+notification categories, the existing destination is unchanged. The
+service worker carries the bounded opaque input id through display and
+click, preserving the existing `#task=` navigation for ordinary alerts.
+
 ## 9. Phases and acceptance
 
 1. **Mechanism:** migrations (Postgres and SQLite), watch admission and

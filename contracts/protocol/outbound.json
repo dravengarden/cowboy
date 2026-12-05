@@ -43,6 +43,12 @@
           "context_size": 0
         },
         {
+          "awaiting": {
+            "delegations": 2,
+            "oldest_started_at_ms": 1700000000000,
+            "needs_owner": true,
+            "inputs": 3
+          },
           "id": "sess-1",
           "provider": "codex",
           "provider_account_id": "default",
