@@ -127,11 +127,50 @@ impl Hub {
             session.unpersisted_min_seq = None;
         }
         self.clear_transcript_memory(session_id);
+        self.reset_sol_delegation_delivery(session_id);
         self.mark_context_cleared(session_id);
     }
 }
 
 impl Hub {
+    /// Reset a previously used delivery document on a committed native
+    /// context boundary. Sessions that never carried guidance need no row.
+    pub fn reset_sol_delegation_delivery(&self, session_id: &str) {
+        self.update_sol_delegation_delivery(session_id, |state| {
+            crate::sol_delegation_delivery::reset_on_boundary(state);
+            true
+        });
+    }
+
+    /// Publish a small internal delivery transition, ordered with other Hub
+    /// settings writes. The dispatcher flushes this FIFO before its durable
+    /// claim CAS. A late confirmation cannot overwrite a changed claim.
+    pub(super) fn update_sol_delegation_delivery(
+        &self,
+        session_id: &str,
+        update: impl FnOnce(&mut crate::sol_delegation_delivery::DeliveryState) -> bool,
+    ) {
+        let key = crate::sol_delegation_delivery::key(session_id);
+        let Some(expected) = self.setting(&key) else {
+            return;
+        };
+        let Ok(mut state) = serde_json::from_value(expected.clone()) else {
+            return;
+        };
+        if !update(&mut state) {
+            return;
+        }
+        let value = serde_json::json!(state);
+        self.with_settings_mut(|settings| {
+            if settings.get(&key) == Some(&expected) {
+                settings.insert(key.clone(), value.clone());
+                if let Some(tx) = self.inner.store_tx.as_ref() {
+                    let _ = tx.send(StoreWrite::PutSetting { key, value });
+                }
+            }
+        });
+    }
+
     /// Lift the pending latch once the Clear failed, or committed and its
     /// worker replacement was requested, and drain what waited.
     pub fn end_clear_conversation(&self, session_id: &str) {

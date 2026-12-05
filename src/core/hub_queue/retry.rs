@@ -45,11 +45,17 @@ impl Hub {
                 self.drain_head(session_id, true, true, Some(caller));
                 return;
             };
+            // Before text-only echoes collapse to a string, strip a pending
+            // delegation carrier by its original cmid. Retry uses a new
+            // dispatch cmid and would otherwise carry the old text as well.
+            let delivery = self
+                .setting(&crate::sol_delegation_delivery::key(session_id))
+                .and_then(|value| serde_json::from_value(value).ok());
             let LastUserPrompt {
                 text: prompt,
                 content,
                 cmid: echoed_cmid,
-            } = last_user_prompt(&s.log);
+            } = last_user_prompt(&s.log, delivery.as_ref());
             let original_origin = echoed_cmid.as_deref().and_then(|c| {
                 s.dispatched_origins
                     .get(c)

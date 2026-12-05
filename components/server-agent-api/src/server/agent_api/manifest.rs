@@ -213,6 +213,9 @@ pub(in crate::server) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant
     if crate::server::session_configuration::antigravity_orchestrator_accepted(state, meta) {
         value["orchestrator_accepted"] = json!(true);
     }
+    if let Some(delegation) = crate::server::sol_delegation::status(state, meta) {
+        value["sol_delegation"] = delegation;
+    }
     value
 }
 

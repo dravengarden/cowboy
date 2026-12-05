@@ -657,6 +657,7 @@ async fn finish_native_fork(
     apply_overrides(state, destination, overrides, caller.is_person())?;
     super::super::sol_delegation::snapshot_on_create(state, destination, sol_delegation, caller)
         .await;
+    super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
     lineage::flush_store_barrier(state).await.map_err(|error| {
         format!(
