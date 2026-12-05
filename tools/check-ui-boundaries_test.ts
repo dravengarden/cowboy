@@ -201,4 +201,26 @@ describe("check-ui-boundaries", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("enforces downward ui-layer-direction rules for web/src/ui/{tokens,primitives,workbench}", () => {
+    const dir = makeFixture({
+      "web/src/ui/tokens/bad.ts": 'import React from "react";\nexport const x = React;\n',
+      "web/src/ui/primitives/bad.tsx":
+        'import { ChromeBar } from "../workbench/ChromeBar";\nexport const Bad = () => ChromeBar;\n',
+      "web/src/ui/workbench/bad.tsx":
+        'import { foo } from "../../desktop/DesktopWorkspace";\nexport const Bad = () => foo;\n',
+    });
+    try {
+      const scan = scanUiBoundaries(dir);
+      const result = evaluateUiBoundaries(scan, {
+        version: 1,
+        tsxStoreImports: [],
+        tsxApiImports: [],
+      });
+      expect(result.errors.length).toBe(3);
+      expect(result.errors.every((e) => e.includes("[ui-layer-direction]"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

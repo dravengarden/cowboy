@@ -1,0 +1,443 @@
+import React, { useEffect, useState } from "react";
+import { Box, ButtonBase } from "@mui/material";
+import {
+  CheckCircleOutlineOutlined,
+  ErrorOutlineOutlined,
+  FormatQuoteOutlined,
+  HourglassEmptyOutlined,
+  KeyboardArrowDownOutlined,
+  KeyboardArrowUpOutlined,
+  TerminalOutlined,
+  WidgetsOutlined,
+} from "@mui/icons-material";
+import type { RenderItem } from "@cowboy/web/components";
+import {
+  Action,
+  Keycap,
+  Overlay,
+  Stack,
+  StatusBadge,
+  StatusDot,
+  Text,
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  useUiTokens,
+} from "@cowboy/web/ui";
+import { RedesignedToolDetailPanel } from "./RedesignedTranscriptParts";
+
+export type ToolRenderItem = Extract<RenderItem, { kind: "tool" }>;
+
+export interface WidgetCheckItem {
+  readonly label: string;
+  readonly scope: string;
+  readonly value: string;
+  readonly tone: "success" | "info" | "warning" | "error";
+}
+
+export interface ToolInspectPayload {
+  readonly kind: "tool";
+  readonly tools: readonly ToolRenderItem[];
+  readonly initialIndex: number;
+  readonly provider: string;
+  readonly sessionLabel?: string | undefined;
+}
+
+export interface WidgetInspectPayload {
+  readonly kind: "widget";
+  readonly title: string;
+  readonly summary: string;
+  readonly handle: string;
+  readonly age: string;
+  readonly checks: readonly WidgetCheckItem[];
+  readonly detailNote?: string | undefined;
+}
+
+export type InspectorPayload = ToolInspectPayload | WidgetInspectPayload;
+
+export interface DesktopToolInspectorModalProps {
+  payload: InspectorPayload;
+  onQuoteToPrompt?: ((citation: string) => void) | undefined;
+  onClose: () => void;
+  onNotify?: ((msg: string) => void) | undefined;
+}
+
+function summarizeToolCitation(item: ToolRenderItem): string {
+  const output = Array.isArray(item.content)
+    ? item.content
+        .map((c: unknown) => {
+          if (c && typeof c === "object" && "type" in c && (c as { type?: unknown }).type === "text" && "text" in c) {
+            return String((c as { text?: unknown }).text ?? "");
+          }
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 260)
+    : typeof item.content === "string"
+      ? item.content.slice(0, 260)
+      : "";
+  const cmd =
+    item.rawInput && typeof item.rawInput === "object" && "command" in item.rawInput
+      ? String((item.rawInput as Record<string, unknown>).command)
+      : item.title;
+  return `[Tool · ${item.toolName} · ${item.status}]\n${cmd}${output ? `\n---\n${output}` : ""}`;
+}
+
+/**
+ * Zero-Reflow Keyboard-First Tool & Widget Inspector Modal:
+ * - Replaces inline Transcript expansion (eliminating virtualizer height jumps
+ *   and narrow-pane cramping in 1+2 / 2×2 tiling layouts).
+ * - Navigate all tools in the turn via `j`/`k` (or `[`/`]`) without closing.
+ * - Press `q` to quote the command/output directly into the active Prompt.
+ */
+export function DesktopToolInspectorModal({
+  payload,
+  onQuoteToPrompt,
+  onClose,
+  onNotify,
+}: DesktopToolInspectorModalProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const [toolIdx, setToolIdx] = useState(
+    payload.kind === "tool" ? Math.max(0, Math.min(payload.tools.length - 1, payload.initialIndex)) : 0,
+  );
+  const [widgetView, setWidgetView] = useState<"formatted" | "raw">("formatted");
+
+  useEffect(() => {
+    if (payload.kind === "tool") {
+      setToolIdx(Math.max(0, Math.min(payload.tools.length - 1, payload.initialIndex)));
+    }
+  }, [payload]);
+
+  const activeTool = payload.kind === "tool" ? payload.tools[toolIdx] ?? payload.tools[0] : undefined;
+
+  const quoteActive = () => {
+    if (!onQuoteToPrompt) return;
+    if (payload.kind === "tool" && activeTool) {
+      onQuoteToPrompt(summarizeToolCitation(activeTool));
+      onNotify?.(`Quoted ${activeTool.toolName} output into Prompt`);
+      onClose();
+    } else if (payload.kind === "widget") {
+      const summaryLines = payload.checks.map((c) => `- ${c.label} (${c.scope}): ${c.value}`).join("\n");
+      onQuoteToPrompt(`[Widget · #${payload.handle} · ${payload.title}]\n${summaryLines}`);
+      onNotify?.(`Quoted #${payload.handle} summary into Prompt`);
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      if (payload.kind === "tool" && payload.tools.length > 1) {
+        if (event.key === "j" || event.key === "ArrowDown" || event.key === "]") {
+          event.preventDefault();
+          setToolIdx((prev) => (prev + 1) % payload.tools.length);
+          return;
+        }
+        if (event.key === "k" || event.key === "ArrowUp" || event.key === "[") {
+          event.preventDefault();
+          setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length);
+          return;
+        }
+      }
+      if (event.key.toLowerCase() === "q" && onQuoteToPrompt) {
+        event.preventDefault();
+        quoteActive();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  });
+
+  const modalTitle =
+    payload.kind === "tool"
+      ? activeTool
+        ? `${activeTool.toolName} · ${activeTool.title}`
+        : "Tool Inspector"
+      : payload.title;
+
+  const modalSubtitle =
+    payload.kind === "tool"
+      ? `${payload.sessionLabel ?? payload.provider} · Tool ${String(toolIdx + 1)} of ${String(payload.tools.length)} · Zero transcript reflow`
+      : `#${payload.handle} · ${payload.summary} · ${payload.age}`;
+
+  return (
+    <Box
+      data-ui-tool-inspector="open"
+      data-ui-inspector-kind={payload.kind}
+      sx={{
+        width: "min(960px, 92vw)",
+        maxHeight: "min(78vh, 680px)",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <Overlay
+        intent="inspector"
+        surface="desktop"
+        title={modalTitle}
+        subtitle={modalSubtitle}
+        onClose={onClose}
+        shortcuts={
+          payload.kind === "tool"
+            ? [
+                { keys: "j / k", label: "Prev / Next tool" },
+                ...(onQuoteToPrompt ? [{ keys: "q", label: "Quote to Prompt" }] : []),
+                { keys: "Esc", label: "Close" },
+              ]
+            : [
+                ...(onQuoteToPrompt ? [{ keys: "q", label: "Quote to Prompt" }] : []),
+                { keys: "Esc", label: "Close" },
+              ]
+        }
+        footer={
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: "8px" }}>
+            <Stack direction="row" gap="xs" align="center">
+              {payload.kind === "tool" && payload.tools.length > 1 ? (
+                <>
+                  <Action
+                    variant="secondary"
+                    shortcut="k"
+                    icon={<KeyboardArrowUpOutlined sx={{ fontSize: "0.9rem" }} />}
+                    onClick={() => setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length)}
+                  >
+                    Prev
+                  </Action>
+                  <Action
+                    variant="secondary"
+                    shortcut="j"
+                    icon={<KeyboardArrowDownOutlined sx={{ fontSize: "0.9rem" }} />}
+                    onClick={() => setToolIdx((prev) => (prev + 1) % payload.tools.length)}
+                  >
+                    Next
+                  </Action>
+                  <Text role="mono" tone="muted" sx={{ fontSize: "0.7rem", ml: "4px" }}>
+                    {`${String(toolIdx + 1)} / ${String(payload.tools.length)}`}
+                  </Text>
+                </>
+              ) : null}
+            </Stack>
+            <Stack direction="row" gap="xs" align="center">
+              {onQuoteToPrompt ? (
+                <Action
+                  variant="secondary"
+                  shortcut="q"
+                  icon={<FormatQuoteOutlined sx={{ fontSize: "0.9rem" }} />}
+                  onClick={quoteActive}
+                >
+                  Quote to Prompt
+                </Action>
+              ) : null}
+              <Action variant="primary" shortcut="Esc" onClick={onClose}>
+                Done
+              </Action>
+            </Stack>
+          </Box>
+        }
+      >
+        {payload.kind === "tool" && activeTool ? (
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: payload.tools.length > 1 ? "236px minmax(0, 1fr)" : "minmax(0, 1fr)",
+              gap: "12px",
+              minHeight: "min(52vh, 440px)",
+              maxHeight: "min(56vh, 480px)",
+              overflow: "hidden",
+            }}
+          >
+            {payload.tools.length > 1 ? (
+              <Box
+                data-ui-inspector-rail="true"
+                sx={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "3px",
+                  pr: "8px",
+                  borderRight: `1px solid ${tokens.border.subtle}`,
+                  overflowY: "auto",
+                  minHeight: 0,
+                }}
+              >
+                <Text role="overline" tone="muted" sx={{ px: "6px", pb: "4px" }}>
+                  {`Turn Tools (${String(payload.tools.length)})`}
+                </Text>
+                {payload.tools.map((item, idx) => {
+                  const selected = idx === toolIdx;
+                  const statusTone =
+                    item.status === "failed"
+                      ? "error"
+                      : item.status === "in_progress"
+                        ? "info"
+                        : "success";
+                  return (
+                    <ButtonBase
+                      key={item.key}
+                      data-ui-inspector-tool-row={item.key}
+                      data-ui-inspector-selected={selected ? "true" : "false"}
+                      onClick={() => setToolIdx(idx)}
+                      sx={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "7px",
+                        px: "8px",
+                        py: "6px",
+                        textAlign: "left",
+                        borderRadius: `${String(UI_RADIUS.inset)}px`,
+                        bgcolor: selected ? tokens.accent.softBg : "transparent",
+                        border: `1px solid ${selected ? tokens.accent.softBorder : "transparent"}`,
+                        transition: `background-color ${UI_MOTION.instant}`,
+                        "&:hover": { bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover },
+                      }}
+                    >
+                      <Box sx={{ mt: "2px", flexShrink: 0, display: "inline-flex" }}>
+                        {item.status === "failed" ? (
+                          <ErrorOutlineOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.error.fg }} />
+                        ) : item.status === "in_progress" ? (
+                          <HourglassEmptyOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.info.fg }} />
+                        ) : (
+                          <CheckCircleOutlineOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.success.fg }} />
+                        )}
+                      </Box>
+                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                        <Stack direction="row" justify="space-between" align="center" gap="xs">
+                          <Text role="caption" weight={selected ? 680 : 580} tone={selected ? "accent" : "primary"} truncate>
+                            {item.toolName}
+                          </Text>
+                          <StatusDot tone={statusTone} size={5} />
+                        </Stack>
+                        <Text role="micro" tone="muted" truncate sx={{ display: "block", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.66rem" }}>
+                          {item.title}
+                        </Text>
+                      </Box>
+                    </ButtonBase>
+                  );
+                })}
+              </Box>
+            ) : null}
+
+            <Box sx={{ minWidth: 0, minHeight: 0, overflowY: "auto", pr: "2px" }}>
+              <RedesignedToolDetailPanel item={activeTool} provider={payload.provider} />
+            </Box>
+          </Box>
+        ) : payload.kind === "widget" ? (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minHeight: "280px", maxHeight: "min(56vh, 480px)", overflowY: "auto" }}>
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+              <Stack direction="row" gap="xs" align="center">
+                <WidgetsOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />
+                <StatusBadge label={payload.summary} tone="success" size="xs" />
+                <Text role="mono" tone="muted" sx={{ fontSize: "0.72rem" }}>{`#${payload.handle}`}</Text>
+              </Stack>
+              <Box
+                sx={{
+                  display: "inline-flex",
+                  p: "2px",
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  bgcolor: tokens.surface.subtle,
+                  border: `1px solid ${tokens.border.subtle}`,
+                }}
+              >
+                {(["formatted", "raw"] as const).map((m) => (
+                  <ButtonBase
+                    key={m}
+                    onClick={() => setWidgetView(m)}
+                    sx={{
+                      height: "22px",
+                      px: "8px",
+                      borderRadius: `${String(UI_RADIUS.tail)}px`,
+                      bgcolor: widgetView === m ? tokens.surface.elevated : "transparent",
+                      color: widgetView === m ? tokens.text.primary : tokens.text.muted,
+                      fontSize: "0.7rem",
+                      fontWeight: widgetView === m ? 660 : 500,
+                    }}
+                  >
+                    {m === "formatted" ? "Formatted" : "Raw JSON"}
+                  </ButtonBase>
+                ))}
+              </Box>
+            </Box>
+
+            {widgetView === "formatted" ? (
+              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "8px" }}>
+                {payload.checks.map((c) => (
+                  <Box
+                    key={c.label}
+                    sx={{
+                      p: "10px 12px",
+                      borderRadius: `${String(UI_RADIUS.control)}px`,
+                      bgcolor: tokens.surface.subtle,
+                      border: `1px solid ${tokens.border.subtle}`,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                    }}
+                  >
+                    <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
+                      <StatusDot tone={c.tone} size={7} />
+                      <Box sx={{ minWidth: 0 }}>
+                        <Text role="caption" weight={640} as="div">{c.label}</Text>
+                        <Text role="micro" tone="muted">{c.scope}</Text>
+                      </Box>
+                    </Stack>
+                    <StatusBadge label={c.value} tone={c.tone} mono size="xs" />
+                  </Box>
+                ))}
+              </Box>
+            ) : (
+              <Box
+                component="pre"
+                sx={{
+                  m: 0,
+                  p: "12px",
+                  borderRadius: `${String(UI_RADIUS.control)}px`,
+                  bgcolor: tokens.surface.canvas,
+                  border: `1px solid ${tokens.border.subtle}`,
+                  fontFamily: UI_FONT_FAMILY.mono,
+                  fontSize: "0.74rem",
+                  lineHeight: 1.55,
+                  color: tokens.text.secondary,
+                  overflow: "auto",
+                }}
+              >
+                {JSON.stringify({ handle: payload.handle, title: payload.title, summary: payload.summary, checks: payload.checks }, null, 2)}
+              </Box>
+            )}
+
+            {payload.detailNote ? (
+              <Box
+                sx={{
+                  px: "10px",
+                  py: "8px",
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  bgcolor: tokens.surface.subtle,
+                  border: `1px solid ${tokens.border.subtle}`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                }}
+              >
+                <Stack direction="row" gap="xs" align="center">
+                  <TerminalOutlined sx={{ fontSize: "0.86rem", color: tokens.text.muted }} />
+                  <Text role="micro" tone="secondary">{payload.detailNote}</Text>
+                </Stack>
+                <Keycap keys="q" size="xs" />
+              </Box>
+            ) : null}
+          </Box>
+        ) : null}
+      </Overlay>
+    </Box>
+  );
+}

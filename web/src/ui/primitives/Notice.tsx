@@ -1,0 +1,85 @@
+import { Box, type SxProps, type Theme } from "@mui/material";
+import type { ReactNode } from "react";
+import { UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { StatusDot } from "./StatusBadge";
+import { useUiTokens } from "./useUiTokens";
+
+export interface NoticeProps {
+  tone?: Exclude<UiTone, "accent"> | undefined;
+  title?: string | undefined;
+  children: ReactNode;
+  icon?: ReactNode | undefined;
+  action?: ReactNode | undefined;
+  compact?: boolean | undefined;
+  sx?: SxProps<Theme> | undefined;
+}
+
+/**
+ * Calm, single-border semantic notice used for connection banners, stale
+ * authority warnings, offline hints, and empty-state explanations.
+ */
+export function Notice({
+  tone = "info",
+  title,
+  children,
+  icon,
+  action,
+  compact = false,
+  sx,
+}: NoticeProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const palette = tokens.tones[tone];
+
+  const tintBg =
+    tone === "error" || tone === "warning"
+      ? `color-mix(in srgb, ${tokens.surface.panel} 92%, ${palette.solid})`
+      : tokens.surface.panel;
+
+  return (
+    <Box
+      role={tone === "error" || tone === "warning" ? "alert" : "status"}
+      data-ui-notice={tone}
+      sx={[
+        {
+          display: "flex",
+          alignItems: compact ? "center" : "flex-start",
+          gap: "8px",
+          px: compact ? "10px" : "12px",
+          py: compact ? "6px" : "9px",
+          borderRadius: `${String(UI_RADIUS.control)}px`,
+          bgcolor: tintBg,
+          border: `1px solid ${tone === "error" || tone === "warning" ? palette.border : tokens.border.subtle}`,
+          boxShadow: `inset 2px 0 0 0 ${palette.solid}`,
+          color: tokens.text.primary,
+          minWidth: 0,
+        },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          color: palette.fg,
+          pt: compact ? 0 : "2px",
+          flexShrink: 0,
+        }}
+      >
+        {icon ?? <StatusDot tone={tone} size={6} />}
+      </Box>
+      <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
+        {title ? (
+          <Box component="span" sx={{ fontSize: "0.78rem", fontWeight: 620, color: tokens.text.primary }}>
+            {title}
+          </Box>
+        ) : null}
+        <Box component="span" sx={{ fontSize: "0.76rem", color: tokens.text.secondary, lineHeight: 1.45 }}>
+          {children}
+        </Box>
+      </Box>
+      {action ? <Box sx={{ flexShrink: 0 }}>{action}</Box> : null}
+    </Box>
+  );
+}

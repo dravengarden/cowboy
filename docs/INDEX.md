@@ -19,6 +19,7 @@ primary phone/desktop product path.
 - [`editor-plugins.md`](editor-plugins.md) — Installable sandboxed editor plugins (manifest, API, lifecycle, isolation) and Desktop editing parity with Obsidian 1.13.7
 
 - [`architecture/00-overview.md`](architecture/00-overview.md) — Control plane, Machines, workers, storage, and client topology
+- [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md) — Target architecture: Cowboy microkernel vs bundled/installable extensions, `WorkspaceView` T1/T2 & Prompt binding, Side Session unification, `DocReviewSurface` (Plan/Reply/Lasso), 4-state fullscreen/capture, and shared `web/src/ui/` 24-primitive design system
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `cowboy config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
 - [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)

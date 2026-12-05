@@ -1,0 +1,2125 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Box, ButtonBase, GlobalStyles, useTheme } from "@mui/material";
+import {
+  AutoAwesomeOutlined,
+  CallSplitOutlined,
+  CodeOutlined,
+  DeleteOutlineOutlined,
+  DescriptionOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  HelpOutlineOutlined,
+  LanguageOutlined,
+  SearchOutlined,
+  SettingsOutlined,
+  StorageOutlined,
+  SystemUpdateAltOutlined,
+  TerminalOutlined,
+  TuneOutlined,
+  ViewSidebarOutlined,
+} from "@mui/icons-material";
+import preview from "../../../.storybook/preview";
+import { CowboyThemeProvider, type ConversationEmptyKind } from "@cowboy/web/components";
+import {
+  Action,
+  ChromeBar,
+  CommandMenu,
+  DEFAULT_ACCENT_THEME_ID,
+  FuzzyPicker,
+  PaneGroup,
+  PaneSplitter,
+  QuotaStrip,
+  RunConfigStrip,
+  StatusDot,
+  StatusSegment,
+  TabStrip,
+  UI_RADIUS,
+  buildUnifiedScrollbarStyles,
+  useUiTokens,
+  type DocAnnotation,
+  type FuzzyPickerItem,
+  type TabStripItem,
+} from "@cowboy/web/ui";
+import {
+  INITIAL_AUTOMATIONS,
+  INITIAL_CONTEXT_PCT_BY_TARGET,
+  INITIAL_DELIVERY_BY_TARGET,
+  INITIAL_DRAFTS_BY_TARGET,
+  INITIAL_PLAN_ANNOTATIONS,
+  INITIAL_PLANS_BY_TARGET,
+  INITIAL_QUEUES_BY_TARGET,
+  INITIAL_RUNNING_BY_TARGET,
+  INITIAL_TRASH_ITEMS,
+  INITIAL_WORKSPACES,
+  PICKER_FIXTURE_NOW,
+  QUOTA_ACCOUNT_FIXTURES,
+  WRITABLE_SESSION_META,
+  isWritableSurface,
+  type AttachedChildSession,
+  type DesktopSurfaceId,
+  type PendingPromptItem,
+  type PromptTarget,
+  type TrashItemFixture,
+  type WorkStageLayout,
+  type WorkspaceGroup,
+  type WorkspaceItem,
+} from "./cockpitFixtures";
+import { DESKTOP_PICKER_ITEMS } from "./desktopPickerFixtures";
+import { DesktopBtwOverlay } from "./DesktopBtwOverlay";
+import {
+  DesktopConfirmModal,
+  DesktopLeaderHud,
+  DesktopWorkspaceModal,
+  type DesktopModalKind,
+} from "./DesktopKeyboardModals";
+import { DesktopPromptPane, type PromptTargetOption } from "./DesktopPromptPane";
+import {
+  DesktopRunConfigModal,
+  INITIAL_FORK_RUN_CONFIG,
+  INITIAL_MAIN_RUN_CONFIG,
+  toRunConfigSummary,
+  type SessionRunConfigState,
+} from "./DesktopRunConfigModal";
+import {
+  DesktopTilingWorkStage,
+  visiblePaneCountForLayout,
+  type WorkPaneSlot,
+} from "./DesktopTilingWorkStage";
+import {
+  DesktopToolInspectorModal,
+  type InspectorPayload,
+} from "./DesktopToolInspectorModal";
+import { DesktopWorkspaceSidebar } from "./DesktopWorkspaceSidebar";
+import {
+  PrototypeDevWidget,
+  type QuotaPlacementMode,
+  type SettingsNavLayout,
+} from "./PrototypeDevWidget";
+import { ShortcutTooltip } from "./ShortcutTooltip";
+import type {
+  TranscriptCaseId,
+  TranscriptProviderId,
+} from "./transcriptRichFixtures";
+
+function InnerScrollbarSync(): React.JSX.Element {
+  const tokens = useUiTokens();
+  return <GlobalStyles styles={buildUnifiedScrollbarStyles(tokens)} />;
+}
+
+type FocusTargetId = "nav" | "prompt" | WorkPaneSlot["id"];
+type CockpitSplitterId = "sidebar-prompt" | "prompt-work" | "work-col" | "work-row";
+
+const DEFAULT_SIDEBAR_WIDTH = 248;
+const DEFAULT_PROMPT_WIDTH = 352;
+const DEFAULT_WORK_COL_RATIO = 0.52;
+const DEFAULT_WORK_ROW_RATIO = 0.5;
+
+const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+const LAYOUT_CYCLE: readonly WorkStageLayout[] = ["1", "1x2", "1+2", "2x2"];
+
+const LAYOUT_OPTIONS: readonly { id: WorkStageLayout; title: string; shortcut: string; detail: string }[] = [
+  { id: "1", title: "Single Pane", shortcut: "␣W=", detail: "Focus one full-width surface" },
+  { id: "1x2", title: "Split Left / Right", shortcut: "␣WV", detail: "Two side-by-side panes (1×2)" },
+  { id: "2x1", title: "Split Top / Bottom", shortcut: "␣WS", detail: "Two stacked panes (2×1)" },
+  { id: "1+2", title: "Master + 2 Stack", shortcut: "␣W=", detail: "Left master + two right panes (1+2)" },
+  { id: "2x2", title: "Quad Grid", shortcut: "␣W=", detail: "Four equal workspace panes (2×2)" },
+];
+
+/**
+ * Bespoke 16×16 geometric SVG wireframe icon for each tiling layout mode.
+ */
+function LayoutWireframeIcon({
+  kind,
+  active,
+}: {
+  kind: WorkStageLayout;
+  active: boolean;
+}): React.JSX.Element {
+  const fillOpacity = active ? 0.24 : 0.09;
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={{ display: "block" }}
+    >
+      {kind === "1" ? (
+        <rect x="3" y="3.5" width="10" height="9" rx="1" fill="currentColor" fillOpacity={fillOpacity} />
+      ) : kind === "1x2" ? (
+        <>
+          <rect x="2.3" y="2.8" width="5.2" height="10.4" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <line x1="8" y1="2.2" x2="8" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
+        </>
+      ) : kind === "2x1" ? (
+        <>
+          <rect x="2.3" y="2.8" width="11.4" height="4.8" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <line x1="1.8" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
+        </>
+      ) : kind === "1+2" ? (
+        <>
+          <rect x="2.3" y="2.8" width="4.8" height="10.4" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <line x1="7.6" y1="2.2" x2="7.6" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
+          <line x1="7.6" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
+        </>
+      ) : (
+        <>
+          <rect x="2.3" y="2.8" width="5.2" height="4.8" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <line x1="8" y1="2.2" x2="8" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
+          <line x1="1.8" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
+        </>
+      )}
+      <rect
+        x="1.6"
+        y="2.1"
+        width="12.8"
+        height="11.8"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+    </svg>
+  );
+}
+
+const WRITABLE_ORDER: readonly PromptTarget[] = ["conv", "worker-m1", "worker-m2a", "fork1"];
+
+function resolveSpatialNext(
+  current: FocusTargetId,
+  dir: "h" | "j" | "k" | "l",
+  layout: WorkStageLayout,
+  hasSidebar: boolean,
+  hasPrompt: boolean,
+  zoomedSlotId: WorkPaneSlot["id"] | null,
+): FocusTargetId {
+  if (zoomedSlotId) return zoomedSlotId;
+  const leftOfWork: FocusTargetId = hasPrompt ? "prompt" : hasSidebar ? "nav" : current;
+
+  if (current === "nav") {
+    if (dir === "l") return hasPrompt ? "prompt" : "pane-1";
+    return current;
+  }
+  if (current === "prompt") {
+    if (dir === "h") return hasSidebar ? "nav" : current;
+    if (dir === "l") return "pane-1";
+    return current;
+  }
+
+  if (layout === "1") {
+    if (dir === "h") return leftOfWork;
+    return "pane-1";
+  }
+  if (layout === "1x2") {
+    if (current === "pane-1") {
+      if (dir === "h") return leftOfWork;
+      if (dir === "l") return "pane-2";
+    }
+    if (current === "pane-2") {
+      if (dir === "h") return "pane-1";
+    }
+    return current;
+  }
+  if (layout === "2x1") {
+    if (dir === "h") return leftOfWork;
+    if (current === "pane-1" && dir === "j") return "pane-2";
+    if (current === "pane-2" && dir === "k") return "pane-1";
+    return current;
+  }
+  if (layout === "1+2") {
+    if (current === "pane-1") {
+      if (dir === "h") return leftOfWork;
+      if (dir === "l") return "pane-2";
+      return current;
+    }
+    if (current === "pane-2") {
+      if (dir === "h") return "pane-1";
+      if (dir === "j") return "pane-3";
+      return current;
+    }
+    if (current === "pane-3") {
+      if (dir === "h") return "pane-1";
+      if (dir === "k") return "pane-2";
+      return current;
+    }
+    return "pane-1";
+  }
+
+  // 2x2 quad grid: top (pane-1 | pane-2), bottom (pane-3 | pane-4)
+  if (current === "pane-1") {
+    if (dir === "h") return leftOfWork;
+    if (dir === "l") return "pane-2";
+    if (dir === "j") return "pane-3";
+  } else if (current === "pane-2") {
+    if (dir === "h") return "pane-1";
+    if (dir === "j") return "pane-4";
+  } else if (current === "pane-3") {
+    if (dir === "h") return leftOfWork;
+    if (dir === "l") return "pane-4";
+    if (dir === "k") return "pane-1";
+  } else if (current === "pane-4") {
+    if (dir === "h") return "pane-3";
+    if (dir === "k") return "pane-2";
+  }
+  return current;
+}
+
+interface DesktopCockpitProps {
+  initialModal?: DesktopModalKind | undefined;
+  initialFocusedPane?: FocusTargetId | undefined;
+  initialFocusFork?: boolean | undefined;
+  initialLayout?: WorkStageLayout | undefined;
+  initialT2?: DesktopSurfaceId | undefined;
+  initialTranscriptCase?: TranscriptCaseId | undefined;
+  initialProvider?: TranscriptProviderId | undefined;
+}
+
+function DesktopCockpitPrototype(props: DesktopCockpitProps) {
+  const outerTheme = useTheme();
+  const [accentThemeId, setAccentThemeId] = useState<string>(DEFAULT_ACCENT_THEME_ID);
+
+  return (
+    <CowboyThemeProvider
+      mode={outerTheme.palette.mode}
+      appearance={accentThemeId}
+      baseFontSize={13}
+    >
+      <InnerScrollbarSync />
+      <DesktopCockpitInner
+        {...props}
+        accentThemeId={accentThemeId}
+        onChangeAccentTheme={setAccentThemeId}
+      />
+    </CowboyThemeProvider>
+  );
+}
+
+function DesktopCockpitInner({
+  initialModal = "none",
+  initialFocusedPane = "pane-1",
+  initialFocusFork = false,
+  initialLayout = "1",
+  initialT2 = "conv",
+  initialTranscriptCase = "full",
+  initialProvider = "antigravity",
+  accentThemeId,
+  onChangeAccentTheme,
+}: DesktopCockpitProps & {
+  accentThemeId: string;
+  onChangeAccentTheme: (next: string) => void;
+}) {
+  const tokens = useUiTokens();
+
+  const [transcriptCase, setTranscriptCase] = useState<TranscriptCaseId>(initialTranscriptCase);
+  const [providerId, setProviderId] = useState<TranscriptProviderId>(initialProvider);
+  const [emptyKind, setEmptyKind] = useState<ConversationEmptyKind>("ready");
+  const [quotaPlacement, setQuotaPlacement] = useState<QuotaPlacementMode>("bottom-compact");
+  const [settingsNavLayout, setSettingsNavLayout] = useState<SettingsNavLayout>("tabs");
+
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [showTopBar, setShowTopBar] = useState(true);
+  const [showBottomBar, setShowBottomBar] = useState(true);
+  const [zenMode, setZenMode] = useState(false);
+
+  const [workLayout, setWorkLayout] = useState<WorkStageLayout>(initialLayout);
+  const [panes, setPanes] = useState<WorkPaneSlot[]>([
+    { id: "pane-1", slotNumber: 1, surface: initialT2 },
+    { id: "pane-2", slotNumber: 2, surface: "worker-m1" },
+    { id: "pane-3", slotNumber: 3, surface: "worker-m2a" },
+    { id: "pane-4", slotNumber: 4, surface: "review" },
+  ]);
+  const [focusedPaneId, setFocusedPaneId] = useState<FocusTargetId>(initialFocusedPane);
+  const [promptZoomed, setPromptZoomed] = useState(false);
+  const [zoomedSlotId, setZoomedSlotId] = useState<WorkPaneSlot["id"] | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const [promptWidth, setPromptWidth] = useState(DEFAULT_PROMPT_WIDTH);
+  const [workColRatio, setWorkColRatio] = useState(DEFAULT_WORK_COL_RATIO);
+  const [workRowRatio, setWorkRowRatio] = useState(DEFAULT_WORK_ROW_RATIO);
+  const [activeSplitter, setActiveSplitter] = useState<CockpitSplitterId | null>(null);
+  const [detachedIds, setDetachedIds] = useState<PromptTarget[]>([]);
+  const [btwOpen, setBtwOpen] = useState(false);
+
+  const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingChordRef = useRef<"g" | "w" | "t" | "u" | null>(null);
+
+  const [workspaces, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
+    INITIAL_WORKSPACES.map((ws) => ({
+      ...ws,
+      items: ws.items.map((item) => ({
+        ...item,
+        attachedChildren: item.attachedChildren ? [...item.attachedChildren] : undefined,
+      })),
+    })),
+  );
+  const [trashItems, setTrashItems] = useState<TrashItemFixture[]>(() => [...INITIAL_TRASH_ITEMS]);
+  const [navFilterOpen, setNavFilterOpen] = useState(false);
+  const [navFilterQuery, setNavFilterQuery] = useState("");
+  const [activeT1, setActiveT1] = useState("ws-main");
+  const [navCursorId, setNavCursorId] = useState("ws-main");
+  const [closedT1Ids, setClosedT1Ids] = useState<string[]>([]);
+  const [replyDocOpen, setReplyDocOpen] = useState(false);
+
+  const [promptTarget, setPromptTarget] = useState<PromptTarget>("conv");
+  const [promptPinned, setPromptPinned] = useState(false);
+  const [promptVimMode, setPromptVimMode] = useState<"INSERT" | "NORMAL">("NORMAL");
+  const [providerUpdateAvailable, setProviderUpdateAvailable] = useState(true);
+  const [inspectorPayload, setInspectorPayload] = useState<InspectorPayload | null>(null);
+
+  // Per-conversation isolated Prompt Workbench state (switches automatically with promptTarget!)
+  const [contextPctByTarget, setContextPctByTarget] = useState<Record<PromptTarget, number>>(() => ({
+    ...INITIAL_CONTEXT_PCT_BY_TARGET,
+  }));
+  const [runningByTarget, setRunningByTarget] = useState<Record<PromptTarget, boolean>>(() => ({
+    ...INITIAL_RUNNING_BY_TARGET,
+  }));
+  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(() => ({
+    ...INITIAL_DELIVERY_BY_TARGET,
+  }));
+  const [queuesByTarget, setQueuesByTarget] = useState<Record<PromptTarget, PendingPromptItem[]>>(() => ({
+    conv: [...INITIAL_QUEUES_BY_TARGET.conv],
+    "worker-m1": [...INITIAL_QUEUES_BY_TARGET["worker-m1"]],
+    "worker-m2a": [...INITIAL_QUEUES_BY_TARGET["worker-m2a"]],
+    fork1: [...INITIAL_QUEUES_BY_TARGET.fork1],
+  }));
+  const [draftItemsByTarget, setDraftItemsByTarget] = useState<Record<PromptTarget, PendingPromptItem[]>>(() => ({
+    conv: [...INITIAL_DRAFTS_BY_TARGET.conv],
+    "worker-m1": [...INITIAL_DRAFTS_BY_TARGET["worker-m1"]],
+    "worker-m2a": [...INITIAL_DRAFTS_BY_TARGET["worker-m2a"]],
+    fork1: [...INITIAL_DRAFTS_BY_TARGET.fork1],
+  }));
+  const [runConfigs, setRunConfigs] = useState<Record<PromptTarget, SessionRunConfigState>>({
+    conv: INITIAL_MAIN_RUN_CONFIG,
+    "worker-m1": { ...INITIAL_MAIN_RUN_CONFIG, access: "Accept edits", model: "6.2 Sol", collab: "Autonomous" },
+    "worker-m2a": { ...INITIAL_MAIN_RUN_CONFIG, model: "6.2 Sol", effort: "High", collab: "Autonomous", fast: "Fast on" },
+    fork1: INITIAL_FORK_RUN_CONFIG,
+  });
+  const [drafts, setDrafts] = useState<Record<PromptTarget, string>>({
+    conv: "Finish the APNs 410 terminal pruning test in `cardea-worker` and confirm staging D1 migration parity.",
+    "worker-m1": "Keep the SwiftUI approval inbox badge compact and verify Passkey step-up sheet dismissal on iOS 26.",
+    "worker-m2a": "Double-check `builtin_v1` CBOR signature round-trip with strict rejection of legacy 0xCA02 headers.",
+    fork1: "In this isolated read-only fork, compare `cardea-prod` vs `cardea-stg` outbox index cardinality.",
+  });
+  const [stagedCitationByTarget, setStagedCitationByTarget] = useState<Record<PromptTarget, string | null>>({
+    conv: null,
+    "worker-m1": null,
+    "worker-m2a": null,
+    fork1: null,
+  });
+
+  // Scoped bindings for the currently active promptTarget conversation
+  const contextPct = contextPctByTarget[promptTarget];
+  const setContextPct: React.Dispatch<React.SetStateAction<number>> = (updater) => {
+    setContextPctByTarget((prev) => ({
+      ...prev,
+      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
+    }));
+  };
+  const queueItems = queuesByTarget[promptTarget];
+  const setQueueItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => {
+    setQueuesByTarget((prev) => ({
+      ...prev,
+      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
+    }));
+  };
+  const draftItems = draftItemsByTarget[promptTarget];
+  const setDraftItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => {
+    setDraftItemsByTarget((prev) => ({
+      ...prev,
+      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
+    }));
+  };
+  const stagedCitation = stagedCitationByTarget[promptTarget];
+  const setStagedCitation = (next: string | null) => {
+    setStagedCitationByTarget((prev) => ({ ...prev, [promptTarget]: next }));
+  };
+  const [sentLog, setSentLog] = useState<Array<{ target: PromptTarget; text: string }>>([]);
+
+  const [annotations, setAnnotations] = useState<DocAnnotation[]>([...INITIAL_PLAN_ANNOTATIONS]);
+  const [browserCaptured, setBrowserCaptured] = useState(false);
+  const [showApproval, setShowApproval] = useState(false);
+  const [approvalSeq, setApprovalSeq] = useState(1);
+  const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
+  const [leaderOpen, setLeaderOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [undoHandler, setUndoHandler] = useState<(() => void) | null>(null);
+
+  const notifyWithUndo = (msg: string, undo?: () => void) => {
+    setToast(msg);
+    setUndoHandler(() => undo ?? null);
+  };
+
+  const handleMoveOrReorderItem = (
+    sourceWorkspaceId: string,
+    itemId: string,
+    targetWorkspaceId: string,
+    targetItemId: string | null,
+    position: "before" | "after" | "append",
+  ) => {
+    const prevSnapshot = workspaces;
+    let movedItem: WorkspaceItem | null = null;
+    const stripped = workspaces.map((ws) => {
+      if (ws.id !== sourceWorkspaceId) return ws;
+      const found = ws.items.find((i) => i.id === itemId);
+      if (found) movedItem = found;
+      return { ...ws, items: ws.items.filter((i) => i.id !== itemId) };
+    });
+    if (!movedItem) return;
+    const itemToPlace: WorkspaceItem = movedItem;
+    const next = stripped.map((ws) => {
+      if (ws.id !== targetWorkspaceId) return ws;
+      const items = [...ws.items];
+      if (!targetItemId || position === "append") {
+        items.push(itemToPlace);
+      } else {
+        const idx = items.findIndex((i) => i.id === targetItemId);
+        if (idx < 0) items.push(itemToPlace);
+        else items.splice(position === "before" ? idx : idx + 1, 0, itemToPlace);
+      }
+      return { ...ws, items };
+    });
+    setWorkspaces(next);
+    const targetWsName = workspaces.find((w) => w.id === targetWorkspaceId)?.name ?? targetWorkspaceId;
+    notifyWithUndo(
+      sourceWorkspaceId === targetWorkspaceId
+        ? `Reordered "${itemToPlace.title}" in ${targetWsName}`
+        : `Moved "${itemToPlace.title}" → ${targetWsName}`,
+      () => {
+        setWorkspaces(prevSnapshot);
+        setToast("Undid workspace move");
+        setUndoHandler(null);
+      },
+    );
+  };
+
+  const handleCopyDraftToSession = (
+    sourceWorkspaceId: string,
+    draftItem: WorkspaceItem,
+    targetSession: WorkspaceItem,
+    moveToTrash: boolean,
+  ) => {
+    const prevDrafts = draftItems;
+    const prevWorkspaces = workspaces;
+    const prevTrash = trashItems;
+    const copiedId = `copied-${String(Date.now())}`;
+    const body = draftItem.draftBody ?? `Imported from ${draftItem.title}`;
+    setDraftItems((prev) => [
+      { id: copiedId, kind: "draft", text: body, meta: `Copied from ${draftItem.title} (unsent)` },
+      ...prev,
+    ]);
+    if (moveToTrash) {
+      const wsName = workspaces.find((w) => w.id === sourceWorkspaceId)?.name ?? "Workspace";
+      setWorkspaces((prev) =>
+        prev.map((ws) =>
+          ws.id === sourceWorkspaceId
+            ? { ...ws, items: ws.items.filter((i) => i.id !== draftItem.id) }
+            : ws,
+        ),
+      );
+      setTrashItems((prev) => [
+        { id: `tr-${String(Date.now())}`, kind: "draft", originalWorkspaceId: sourceWorkspaceId, originalWorkspaceName: wsName, title: draftItem.title, meta: "Moved to Session · 30d left" },
+        ...prev,
+      ]);
+    }
+    notifyWithUndo(
+      moveToTrash
+        ? `Moved "${draftItem.title}" → ${targetSession.title} Drafts (not sent)`
+        : `Copied "${draftItem.title}" → ${targetSession.title} Drafts (not sent)`,
+      () => {
+        setDraftItems(prevDrafts);
+        setWorkspaces(prevWorkspaces);
+        setTrashItems(prevTrash);
+        setToast("Undid Draft copy to Session");
+        setUndoHandler(null);
+      },
+    );
+  };
+
+  const handlePromoteSessionDraftToWorkspace = (draftId: string, text: string, workspaceId: string) => {
+    const prevWorkspaces = workspaces;
+    const wsName = workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace";
+    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 26) || "session-draft";
+    const newDoc: WorkspaceItem = {
+      id: `doc-promoted-${draftId}-${String(Date.now())}`,
+      kind: "draft",
+      title: `${slug}.md`,
+      subtitle: "Promoted from Session Draft · synced",
+      badge: "Doc",
+      tone: "accent",
+      draftBody: text,
+    };
+    setWorkspaces((prev) =>
+      prev.map((ws) => (ws.id === workspaceId ? { ...ws, items: [...ws.items, newDoc] } : ws)),
+    );
+    notifyWithUndo(`Promoted Session Draft → ${wsName}/${newDoc.title}`, () => {
+      setWorkspaces(prevWorkspaces);
+      setToast("Undid Draft promotion");
+      setUndoHandler(null);
+    });
+  };
+
+  const handleRestoreTrashItem = (item: TrashItemFixture) => {
+    setTrashItems((prev) => prev.filter((x) => x.id !== item.id));
+    setWorkspaces((prev) =>
+      prev.map((ws) =>
+        ws.id === item.originalWorkspaceId
+          ? {
+              ...ws,
+              items: [
+                ...ws.items,
+                {
+                  id: `restored-${item.id}`,
+                  kind: item.kind,
+                  title: item.title,
+                  subtitle: `Restored to ${ws.name}`,
+                  badge: "Restored",
+                  tone: "success",
+                },
+              ],
+            }
+          : ws,
+      ),
+    );
+    notifyWithUndo(`Restored "${item.title}" back to ${item.originalWorkspaceName}`);
+  };
+
+  const visibleCount = visiblePaneCountForLayout(workLayout);
+  const visiblePanes = panes.slice(0, visibleCount);
+  const effectiveSidebar = showSidebar && !zenMode && !promptZoomed && zoomedSlotId === null;
+  const effectiveTopBar = showTopBar && !zenMode;
+  const effectiveBottomBar = showBottomBar && !zenMode;
+  const hasPrompt = zoomedSlotId === null;
+  const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const effectiveSidebarW = Math.min(sidebarWidth, Math.max(180, Math.round(viewportW * 0.34)));
+  const effectivePromptW = Math.min(promptWidth, Math.max(260, Math.round(viewportW * 0.44)));
+
+  const visibleSplitters: CockpitSplitterId[] = [
+    ...(effectiveSidebar && hasPrompt ? (["sidebar-prompt"] as const) : []),
+    ...(hasPrompt && !promptZoomed ? (["prompt-work"] as const) : []),
+    ...(!promptZoomed && !zoomedSlotId && (workLayout === "1x2" || workLayout === "1+2" || workLayout === "2x2")
+      ? (["work-col"] as const)
+      : []),
+    ...(!promptZoomed && !zoomedSlotId && (workLayout === "2x1" || workLayout === "1+2" || workLayout === "2x2")
+      ? (["work-row"] as const)
+      : []),
+  ];
+
+  const resolvePreferredSplitter = (preferAxis?: "vertical" | "horizontal"): CockpitSplitterId | null => {
+    if (preferAxis === "horizontal") {
+      return visibleSplitters.includes("work-row") ? "work-row" : null;
+    }
+    if (focusedPaneId === "nav" && visibleSplitters.includes("sidebar-prompt")) return "sidebar-prompt";
+    if (focusedPaneId === "prompt" && visibleSplitters.includes("prompt-work")) return "prompt-work";
+    if (isWorkPaneId(focusedPaneId)) {
+      if (visibleSplitters.includes("work-col")) return "work-col";
+      if (preferAxis !== "vertical" && visibleSplitters.includes("work-row")) return "work-row";
+      if (visibleSplitters.includes("prompt-work")) return "prompt-work";
+    }
+    return visibleSplitters[0] ?? null;
+  };
+
+  const adjustSplitter = (id: CockpitSplitterId, dir: -1 | 1, fast = false) => {
+    if (id === "sidebar-prompt") {
+      setSidebarWidth((w) => clampNum(w + dir * (fast ? 64 : 24), 180, 420));
+    } else if (id === "prompt-work") {
+      setPromptWidth((w) => clampNum(w + dir * (fast ? 64 : 24), 260, 620));
+    } else if (id === "work-col") {
+      setWorkColRatio((r) => clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75));
+    } else {
+      setWorkRowRatio((r) => clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75));
+    }
+  };
+
+  const resetSplitter = (id: CockpitSplitterId) => {
+    if (id === "sidebar-prompt") {
+      const prev = sidebarWidth;
+      setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+      notifyWithUndo(`Reset Sidebar width → ${String(DEFAULT_SIDEBAR_WIDTH)}px`, () => {
+        setSidebarWidth(prev);
+        setToast("Restored Sidebar width");
+        setUndoHandler(null);
+      });
+    } else if (id === "prompt-work") {
+      const prev = promptWidth;
+      setPromptWidth(DEFAULT_PROMPT_WIDTH);
+      notifyWithUndo(`Reset Prompt width → ${String(DEFAULT_PROMPT_WIDTH)}px`, () => {
+        setPromptWidth(prev);
+        setToast("Restored Prompt width");
+        setUndoHandler(null);
+      });
+    } else if (id === "work-col") {
+      const prev = workColRatio;
+      const target = workLayout === "1+2" ? DEFAULT_WORK_COL_RATIO : 0.5;
+      setWorkColRatio(target);
+      notifyWithUndo(`Reset Work columns → ${String(Math.round(target * 100))}%`, () => {
+        setWorkColRatio(prev);
+        setToast("Restored Work column split");
+        setUndoHandler(null);
+      });
+    } else {
+      const prev = workRowRatio;
+      setWorkRowRatio(DEFAULT_WORK_ROW_RATIO);
+      notifyWithUndo("Reset Work rows → 50% / 50%", () => {
+        setWorkRowRatio(prev);
+        setToast("Restored Work row split");
+        setUndoHandler(null);
+      });
+    }
+  };
+
+  const isWorkPaneId = (id: FocusTargetId): id is WorkPaneSlot["id"] =>
+    id === "pane-1" || id === "pane-2" || id === "pane-3" || id === "pane-4";
+
+  const focusWorkPane = (paneId: WorkPaneSlot["id"], forceBind = false) => {
+    setFocusedPaneId(paneId);
+    const slot = panes.find((p) => p.id === paneId);
+    if (slot && isWritableSurface(slot.surface) && (!promptPinned || forceBind)) {
+      setPromptTarget(slot.surface);
+    }
+  };
+
+  const applyLayout = (next: WorkStageLayout) => {
+    setZoomedSlotId(null);
+    setPromptZoomed(false);
+    setWorkLayout(next);
+    if (next === "2x2" && typeof window !== "undefined" && window.innerWidth < 1520 && showSidebar) {
+      setShowSidebar(false);
+      notifyWithUndo("Switched to 2×2 Grid (Sidebar auto-folded for breathing room)", () => {
+        setShowSidebar(true);
+        setToast("Restored Sidebar");
+        setUndoHandler(null);
+      });
+    }
+    const nextCount = visiblePaneCountForLayout(next);
+    if (isWorkPaneId(focusedPaneId)) {
+      const idx = panes.findIndex((p) => p.id === focusedPaneId);
+      if (idx >= nextCount) {
+        setFocusedPaneId("pane-1");
+      }
+    }
+  };
+
+  const selectPaneSurface = (paneId: WorkPaneSlot["id"], surface: DesktopSurfaceId, preserveFocus = false) => {
+    setPanes((prev) => prev.map((p) => (p.id === paneId ? { ...p, surface } : p)));
+    if (!preserveFocus) setFocusedPaneId(paneId);
+    if (isWritableSurface(surface) && !promptPinned) {
+      setPromptTarget(surface);
+    }
+  };
+
+  const openSurfaceSmart = (surface: DesktopSurfaceId, preserveFocus = false) => {
+    const visibleMatch = panes.slice(0, visiblePaneCountForLayout(workLayout)).find((p) => p.surface === surface);
+    if (visibleMatch) {
+      if (preserveFocus) {
+        if (isWritableSurface(visibleMatch.surface) && !promptPinned) setPromptTarget(visibleMatch.surface);
+      } else {
+        focusWorkPane(visibleMatch.id);
+      }
+      return;
+    }
+    const targetPaneId: WorkPaneSlot["id"] =
+      isWorkPaneId(focusedPaneId) && panes.findIndex((p) => p.id === focusedPaneId) < visibleCount
+        ? focusedPaneId
+        : "pane-1";
+    selectPaneSurface(targetPaneId, surface, preserveFocus);
+  };
+
+  const handleSelectAttachedChild = (child: AttachedChildSession) => {
+    openSurfaceSmart(child.id);
+  };
+
+  const handleClosePane = (paneId: WorkPaneSlot["id"]) => {
+    const currentCount = visiblePaneCountForLayout(workLayout);
+    if (currentCount <= 1) return;
+    const prevLayout = workLayout;
+    const prevPanes = panes;
+    const idx = panes.findIndex((p) => p.id === paneId);
+    if (idx < 0 || idx >= currentCount) return;
+
+    const visibleSurfaces = panes.slice(0, currentCount).map((p) => p.surface);
+    const closedSurface = visibleSurfaces[idx] ?? "conv";
+    const remaining = visibleSurfaces.filter((_, i) => i !== idx);
+    const hiddenSurfaces = panes.slice(currentCount).map((p) => p.surface);
+    const reordered = [...remaining, ...hiddenSurfaces, closedSurface];
+
+    const nextLayout: WorkStageLayout =
+      workLayout === "2x2" ? "1+2" : workLayout === "1+2" ? "1x2" : "1";
+
+    setZoomedSlotId(null);
+    setWorkLayout(nextLayout);
+    setPanes((prev) => prev.map((p, i) => ({ ...p, surface: reordered[i] ?? p.surface })));
+    setFocusedPaneId("pane-1");
+    const nextLead = reordered[0];
+    if (nextLead && isWritableSurface(nextLead) && !promptPinned) {
+      setPromptTarget(nextLead);
+    }
+    notifyWithUndo(`Closed Pane [${String(idx + 1)}] (session stays alive in background)`, () => {
+      setWorkLayout(prevLayout);
+      setPanes(prevPanes);
+      setFocusedPaneId(paneId);
+      setToast("Restored closed tile");
+      setUndoHandler(null);
+    });
+  };
+
+  const handleSwapWithMaster = (paneId: WorkPaneSlot["id"]) => {
+    if (paneId === "pane-1") return;
+    const pane1 = panes.find((p) => p.id === "pane-1");
+    const target = panes.find((p) => p.id === paneId);
+    if (!pane1 || !target) return;
+    setPanes((prev) =>
+      prev.map((p) => {
+        if (p.id === "pane-1") return { ...p, surface: target.surface };
+        if (p.id === paneId) return { ...p, surface: pane1.surface };
+        return p;
+      }),
+    );
+    setFocusedPaneId("pane-1");
+    if (isWritableSurface(target.surface) && !promptPinned) {
+      setPromptTarget(target.surface);
+    }
+    notifyWithUndo(`Swapped Pane [${String(target.slotNumber)}] ↔ Master Pane [1]`);
+  };
+
+  const handleDropTabOnPane = (
+    paneId: WorkPaneSlot["id"],
+    tabId: DesktopSurfaceId,
+    edge: "center" | "right" | "bottom",
+  ) => {
+    const prevLayout = workLayout;
+    const prevPanes = panes;
+    const label = WRITABLE_SESSION_META[tabId as PromptTarget]?.shortLabel ?? tabId;
+    if (edge === "right") {
+      setZoomedSlotId(null);
+      setWorkLayout("1x2");
+      setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: tabId } : p)));
+      setFocusedPaneId("pane-2");
+      if (isWritableSurface(tabId) && !promptPinned) setPromptTarget(tabId);
+      notifyWithUndo(`Tiled ${label} into 1×2 Pane [2]`, () => {
+        setWorkLayout(prevLayout);
+        setPanes(prevPanes);
+        setFocusedPaneId("pane-1");
+        setToast("Undid 1×2 tile drop");
+        setUndoHandler(null);
+      });
+      return;
+    }
+    if (edge === "bottom") {
+      setZoomedSlotId(null);
+      setWorkLayout("2x1");
+      setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: tabId } : p)));
+      setFocusedPaneId("pane-2");
+      if (isWritableSurface(tabId) && !promptPinned) setPromptTarget(tabId);
+      notifyWithUndo(`Tiled ${label} into 2×1 Pane [2]`, () => {
+        setWorkLayout(prevLayout);
+        setPanes(prevPanes);
+        setFocusedPaneId("pane-1");
+        setToast("Undid 2×1 tile drop");
+        setUndoHandler(null);
+      });
+      return;
+    }
+    selectPaneSurface(paneId, tabId);
+    notifyWithUndo(`Placed ${label} into ${paneId.toUpperCase()}`, () => {
+      setWorkLayout(prevLayout);
+      setPanes(prevPanes);
+      setToast("Undid tile swap");
+      setUndoHandler(null);
+    });
+  };
+
+  const handleDetachSession = (childId: PromptTarget, targetWorkspaceId = "ws-cowboy") => {
+    if (childId === "conv" || detachedIds.includes(childId)) return;
+    const meta = WRITABLE_SESSION_META[childId];
+    const prevWorkspaces = workspaces;
+    const prevDetachedIds = detachedIds;
+    const targetWsName = workspaces.find((w) => w.id === targetWorkspaceId)?.name ?? "Workspace";
+
+    const standaloneItem: WorkspaceItem = {
+      id: `detached-${childId}`,
+      kind: "session",
+      title: meta.label,
+      subtitle: meta.host,
+      badge: meta.status,
+      tone: meta.tone,
+      running: meta.running,
+      provenance: meta.provenance,
+    };
+
+    const nextWorkspaces = workspaces.map((ws) => {
+      const updatedItems = ws.items.map((item) => {
+        if (item.id !== "ws-main" || !item.attachedChildren) return item;
+        const remaining = item.attachedChildren.filter((c) => c.id !== childId);
+        const wCount = remaining.filter((c) => c.relation === "spawned").length;
+        const fCount = remaining.filter((c) => c.relation === "forked").length;
+        const nextBadge =
+          [wCount > 0 ? `${String(wCount)}w` : "", fCount > 0 ? `${String(fCount)}f` : ""]
+            .filter(Boolean)
+            .join(" · ") || "Live";
+        return {
+          ...item,
+          badge: nextBadge,
+          attachedChildren: remaining,
+        };
+      });
+      if (ws.id !== targetWorkspaceId) {
+        return { ...ws, items: updatedItems };
+      }
+      const mainIdx = updatedItems.findIndex((i) => i.id === "ws-main");
+      const withStandalone = [...updatedItems];
+      if (mainIdx >= 0) withStandalone.splice(mainIdx + 1, 0, standaloneItem);
+      else withStandalone.push(standaloneItem);
+      return { ...ws, items: withStandalone };
+    });
+
+    setWorkspaces(nextWorkspaces);
+    setDetachedIds((prev) => [...prev, childId]);
+    notifyWithUndo(`Detached "${meta.shortLabel}" → standalone Session in ${targetWsName}`, () => {
+      setWorkspaces(prevWorkspaces);
+      setDetachedIds(prevDetachedIds);
+      setToast(`Re-attached "${meta.shortLabel}" under parent session`);
+      setUndoHandler(null);
+    });
+  };
+
+  const handlePromoteBtwToFork = (lastQuestion: string) => {
+    setBtwOpen(false);
+    if (lastQuestion.trim()) {
+      setDrafts((prev) => ({ ...prev, fork1: lastQuestion.trim() }));
+    }
+    setZoomedSlotId(null);
+    setPromptZoomed(false);
+    const existingFork = panes.slice(0, visiblePaneCountForLayout(workLayout)).find((p) => p.surface === "fork1");
+    if (existingFork) {
+      setFocusedPaneId(existingFork.id);
+      setPromptTarget("fork1");
+    } else {
+      if (workLayout === "1") setWorkLayout("1x2");
+      setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: "fork1" } : p)));
+      setFocusedPaneId("pane-2");
+      setPromptTarget("fork1");
+    }
+    notifyWithUndo("Promoted ephemeral BTW → Attached Fork #1 (Pane [2] · Prompt bound)");
+  };
+
+  const handleSend = () => {
+    const text = [stagedCitation, drafts[promptTarget].trim()].filter(Boolean).join("\n\n");
+    if (!text) return;
+    const meta = WRITABLE_SESSION_META[promptTarget];
+    setSentLog((prev) => [...prev, { target: promptTarget, text }]);
+    setDrafts((prev) => ({ ...prev, [promptTarget]: "" }));
+    setStagedCitation(null);
+    setContextPct((pct) => Math.min(96, pct + 3));
+    setRunningByTarget((prev) => ({ ...prev, [promptTarget]: true }));
+    setToast(`Delivered atomically → ${meta.label}`);
+  };
+
+  const handleStopTurn = () => {
+    if (!runningByTarget[promptTarget]) return;
+    const meta = WRITABLE_SESSION_META[promptTarget];
+    setRunningByTarget((prev) => ({ ...prev, [promptTarget]: false }));
+    notifyWithUndo(`Stopped active turn on ${meta.shortLabel}`, () => {
+      setRunningByTarget((prev) => ({ ...prev, [promptTarget]: true }));
+      setToast(`Resumed ${meta.shortLabel}`);
+      setUndoHandler(null);
+    });
+  };
+
+  const handleCompact = () => {
+    const prevPct = contextPct;
+    const nextPct = Math.max(12, Math.round(prevPct * 0.36));
+    setContextPct(nextPct);
+    notifyWithUndo(`Compacted context (${String(prevPct)}% → ${String(nextPct)}%)`, () => {
+      setContextPct(prevPct);
+      setToast("Restored pre-compaction context checkpoint");
+      setUndoHandler(null);
+    });
+  };
+
+  const handleClearConversation = () => {
+    const prevSent = sentLog;
+    const prevPct = contextPct;
+    const meta = WRITABLE_SESSION_META[promptTarget];
+    setSentLog((prev) => prev.filter((m) => m.target !== promptTarget));
+    setContextPct(6);
+    notifyWithUndo(`Cleared conversation context for ${meta.shortLabel}`, () => {
+      setSentLog(prevSent);
+      setContextPct(prevPct);
+      setToast(`Restored cleared context for ${meta.shortLabel}`);
+      setUndoHandler(null);
+    });
+  };
+
+  const handleSchedule = () => {
+    const body = drafts[promptTarget].trim() || `Scheduled check for ${WRITABLE_SESSION_META[promptTarget].shortLabel}`;
+    setDraftItems((prev) => [
+      { id: `sched-${String(Date.now())}`, kind: "draft", text: body, meta: "Scheduled · 09:00 UTC" },
+      ...prev,
+    ]);
+    if (drafts[promptTarget].trim()) {
+      setDrafts((prev) => ({ ...prev, [promptTarget]: "" }));
+    }
+    notifyWithUndo("Scheduled prompt for 09:00 UTC (saved in Drafts)");
+  };
+
+  const handleReloadSession = () => {
+    const meta = WRITABLE_SESSION_META[promptTarget];
+    notifyWithUndo(`Reloaded ${meta.provider} runtime for ${meta.shortLabel} (transcript preserved)`);
+  };
+
+  const handleApplyProviderUpdate = () => {
+    setProviderUpdateAvailable(false);
+    notifyWithUndo("Updated antigravity 3.128.0 → 3.129.0 on hawk");
+  };
+
+  const jumpToSlot = (slotNum: 1 | 2 | 3 | 4) => {
+    const targetId = `pane-${String(slotNum)}` as WorkPaneSlot["id"];
+    setZoomedSlotId(null);
+    setPromptZoomed(false);
+    if (slotNum > visiblePaneCountForLayout(workLayout)) {
+      const expandLayout: WorkStageLayout = slotNum === 2 ? "1x2" : slotNum === 3 ? "1+2" : "2x2";
+      applyLayout(expandLayout);
+    }
+    focusWorkPane(targetId);
+  };
+
+  const runLeaderAction = (action: string) => {
+    pendingChordRef.current = null;
+    setLeaderOpen(false);
+    if (action === "btw") setBtwOpen((v) => !v);
+    else if (action === "layout-cycle") {
+      const idx = LAYOUT_CYCLE.indexOf(workLayout);
+      const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length] ?? "1";
+      applyLayout(next);
+    } else if (action === "split-v") applyLayout(workLayout === "1x2" ? "1" : "1x2");
+    else if (action === "split-h") applyLayout(workLayout === "2x1" ? "1" : "2x1");
+    else if (action === "zoom") {
+      if (focusedPaneId === "prompt") {
+        setZoomedSlotId(null);
+        setPromptZoomed((v) => !v);
+      } else {
+        const targetSlot: WorkPaneSlot["id"] = isWorkPaneId(focusedPaneId) ? focusedPaneId : "pane-1";
+        setPromptZoomed(false);
+        setZoomedSlotId((z) => (z === targetSlot ? null : targetSlot));
+      }
+    } else if (action === "resize") {
+      setActiveSplitter((cur) => (cur ? null : resolvePreferredSplitter()));
+    } else if (action === "close-pane") {
+      if (isWorkPaneId(focusedPaneId)) handleClosePane(focusedPaneId);
+    } else if (action === "swap-master") {
+      if (isWorkPaneId(focusedPaneId)) handleSwapWithMaster(focusedPaneId);
+    } else if (action === "sidebar") setShowSidebar((v) => !v);
+    else if (action === "topbar") setShowTopBar((v) => !v);
+    else if (action === "statusbar") setShowBottomBar((v) => !v);
+    else if (action === "zen") setZenMode((v) => !v);
+    else if (action === "approval") { setApprovalSeq((s) => s + 1); setShowApproval(true); }
+    else if (action === "workspace") setActiveModal("workspace");
+    else if (action === "usage") setActiveModal("usage");
+    else if (action === "updates") setActiveModal("providers");
+    else if (action === "reload") handleReloadSession();
+    else if (action === "schedule") handleSchedule();
+    else if (action === "runconfig") setActiveModal("runconfig");
+    else if (action === "pin") setPromptPinned((v) => !v);
+    else if (action === "prompt") {
+      setZoomedSlotId(null);
+      setFocusedPaneId("prompt");
+      requestAnimationFrame(() => promptEditorRef.current?.focus());
+    } else if (action === "picker") setActiveModal("picker");
+  };
+
+  const allWorkspaceItems = workspaces.flatMap((ws) => ws.items);
+  const filteredNavItems = navFilterQuery.trim()
+    ? allWorkspaceItems.filter((item) => {
+        const q = navFilterQuery.trim().toLowerCase();
+        return (
+          item.title.toLowerCase().includes(q) ||
+          item.subtitle.toLowerCase().includes(q) ||
+          (item.badge?.toLowerCase().includes(q) ?? false)
+        );
+      })
+    : allWorkspaceItems;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setLeaderOpen(false);
+        pendingChordRef.current = null;
+        setActiveModal((m) => (m === "picker" ? "none" : "picker"));
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        setLeaderOpen(false);
+        pendingChordRef.current = null;
+        setActiveModal((m) => (m === "palette" ? "none" : "palette"));
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+        event.preventDefault();
+        setLeaderOpen(false);
+        pendingChordRef.current = null;
+        setActiveModal((m) => (m === "workspace" ? "none" : "workspace"));
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === ".") {
+        event.preventDefault();
+        handleStopTurn();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && (event.key === "." || event.key === ">")) {
+        event.preventDefault();
+        handleCompact();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        handleClearConversation();
+        return;
+      }
+      if (activeModal !== "none" || btwOpen || inspectorPayload !== null) return;
+
+      // Exclusive Keyboard Resize Mode (`␣WR`): h/l/j/k/Arrows resize, Shift fast, 0/= reset, Tab cycles borders, Enter/Esc exits
+      if (activeSplitter !== null) {
+        if (!visibleSplitters.includes(activeSplitter)) {
+          setActiveSplitter(null);
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const lk = event.key.toLowerCase();
+        if (event.key === "Escape" || event.key === "Enter") {
+          setActiveSplitter(null);
+          return;
+        }
+        if (event.key === "Tab") {
+          const idx = visibleSplitters.indexOf(activeSplitter);
+          const nextIdx = (idx + (event.shiftKey ? -1 : 1) + visibleSplitters.length) % visibleSplitters.length;
+          setActiveSplitter(visibleSplitters[nextIdx] ?? null);
+          return;
+        }
+        if (event.key === "0" || event.key === "=") {
+          resetSplitter(activeSplitter);
+          return;
+        }
+        if (lk === "h" || event.key === "ArrowLeft" || lk === "l" || event.key === "ArrowRight") {
+          const dir: -1 | 1 = lk === "h" || event.key === "ArrowLeft" ? -1 : 1;
+          const targetId: CockpitSplitterId =
+            activeSplitter === "work-row" && visibleSplitters.includes("work-col")
+              ? "work-col"
+              : activeSplitter;
+          if (targetId !== activeSplitter) setActiveSplitter(targetId);
+          adjustSplitter(targetId, dir, event.shiftKey);
+          return;
+        }
+        if (lk === "k" || event.key === "ArrowUp" || lk === "j" || event.key === "ArrowDown") {
+          const dir: -1 | 1 = lk === "k" || event.key === "ArrowUp" ? -1 : 1;
+          if (visibleSplitters.includes("work-row")) {
+            if (activeSplitter !== "work-row") setActiveSplitter("work-row");
+            adjustSplitter("work-row", dir, event.shiftKey);
+          }
+          return;
+        }
+        return;
+      }
+
+      // Direct global Quick-Resize (`Alt+Shift+H/L/J/K`) — works even while typing inside Prompt!
+      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey) {
+        const lk = event.key.toLowerCase();
+        if (lk === "h" || lk === "l") {
+          const targetId = resolvePreferredSplitter("vertical");
+          if (targetId) {
+            event.preventDefault();
+            adjustSplitter(targetId, lk === "h" ? -1 : 1, false);
+          }
+          return;
+        }
+        if (lk === "k" || lk === "j") {
+          const targetId = resolvePreferredSplitter("horizontal");
+          if (targetId) {
+            event.preventDefault();
+            adjustSplitter(targetId, lk === "k" ? -1 : 1, false);
+          }
+          return;
+        }
+      }
+
+      // Global 2D spatial focus (works even while editing inside Prompt textarea)
+      if (event.ctrlKey && !event.metaKey && !event.altKey) {
+        const lk = event.key.toLowerCase();
+        if (lk === "h" || lk === "j" || lk === "k" || lk === "l") {
+          event.preventDefault();
+          const next = resolveSpatialNext(focusedPaneId, lk, workLayout, effectiveSidebar, hasPrompt, zoomedSlotId);
+          if (next !== "prompt") {
+            (document.activeElement as HTMLElement | null)?.blur();
+          }
+          if (isWorkPaneId(next)) focusWorkPane(next);
+          else setFocusedPaneId(next);
+          return;
+        }
+      }
+
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      if (event.key === "Escape") {
+        pendingChordRef.current = null;
+        setLeaderOpen(false);
+        return;
+      }
+      if (leaderOpen) {
+        event.preventDefault();
+        const k = event.key.toLowerCase();
+        if (pendingChordRef.current === "w") {
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          if (k === "=") runLeaderAction("layout-cycle");
+          else if (k === "v") runLeaderAction("split-v");
+          else if (k === "s") runLeaderAction("split-h");
+          else if (k === "z") runLeaderAction("zoom");
+          else if (k === "x") runLeaderAction("close-pane");
+          else if (k === "r") runLeaderAction("resize");
+          else if (k === "m") runLeaderAction("swap-master");
+          else if (k === "p") openSurfaceSmart("plan");
+          else if (k === "b") openSurfaceSmart("fork1");
+          else if (k >= "1" && k <= "4") jumpToSlot(Number(k) as 1 | 2 | 3 | 4);
+          return;
+        }
+        if (pendingChordRef.current === "t") {
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          if (k === "r") runLeaderAction("runconfig");
+          else if (k === "u") runLeaderAction("usage");
+          else if (k === "l") runLeaderAction("reload");
+          else if (k === "n") runLeaderAction("updates");
+          else if (k === "t") runLeaderAction("topbar");
+          return;
+        }
+        if (pendingChordRef.current === "u") {
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          if (k === "z") runLeaderAction("zen");
+          else if (k === "u") runLeaderAction("usage");
+          return;
+        }
+        if (k === "w") { pendingChordRef.current = "w"; return; }
+        if (k === "t") { pendingChordRef.current = "t"; return; }
+        if (k === "u") { pendingChordRef.current = "u"; return; }
+        if (event.key === "?") runLeaderAction("btw");
+        else if (k === " ") runLeaderAction("picker");
+        else if (k === "b") runLeaderAction("sidebar");
+        else if (k === "h") runLeaderAction("schedule");
+        else if (k === "s") runLeaderAction("statusbar");
+        else if (k === "r") runLeaderAction("runconfig");
+        else if (k === "l") runLeaderAction("pin");
+        else if (k === "p") runLeaderAction("prompt");
+        else if (k === "a") runLeaderAction("approval");
+        else if (k === ",") runLeaderAction("workspace");
+        else if (k === "z") runLeaderAction("zen");
+        else setLeaderOpen(false);
+        return;
+      }
+
+      if (pendingChordRef.current === "g") {
+        pendingChordRef.current = null;
+        if (focusedPaneId === "nav" && event.key === "g") {
+          event.preventDefault();
+          const first = filteredNavItems[0];
+          if (first) setNavCursorId(first.id);
+          return;
+        }
+        if (event.key >= "1" && event.key <= "4") {
+          event.preventDefault();
+          jumpToSlot(Number(event.key) as 1 | 2 | 3 | 4);
+          return;
+        }
+      }
+
+      if (event.key === "g") {
+        event.preventDefault();
+        pendingChordRef.current = "g";
+        return;
+      }
+      if (focusedPaneId === "nav" && (event.key === "G" || event.key === "End")) {
+        event.preventDefault();
+        const last = filteredNavItems[filteredNavItems.length - 1];
+        if (last) setNavCursorId(last.id);
+        return;
+      }
+      if (focusedPaneId === "nav" && event.key === "Home") {
+        event.preventDefault();
+        const first = filteredNavItems[0];
+        if (first) setNavCursorId(first.id);
+        return;
+      }
+      if (focusedPaneId === "nav" && (event.key === "Enter" || event.key === "o")) {
+        event.preventDefault();
+        const cursorItem = filteredNavItems.find((item) => item.id === navCursorId);
+        if (cursorItem) {
+          handleSelectWorkspaceItem(cursorItem, true);
+        }
+        return;
+      }
+      if (event.key === "i") {
+        event.preventDefault();
+        if (isWorkPaneId(focusedPaneId)) {
+          const slot = panes.find((p) => p.id === focusedPaneId);
+          if (slot && isWritableSurface(slot.surface) && !promptPinned) {
+            setPromptTarget(slot.surface);
+          }
+        }
+        setZoomedSlotId(null);
+        setFocusedPaneId("prompt");
+        promptEditorRef.current?.focus();
+        requestAnimationFrame(() => promptEditorRef.current?.focus());
+        return;
+      }
+      if (event.key === " ") { event.preventDefault(); pendingChordRef.current = null; setLeaderOpen(true); }
+      else if (event.key === "/") {
+        event.preventDefault();
+        if (focusedPaneId === "nav") setNavFilterOpen(true);
+        else setActiveModal("picker");
+      }
+      else if (event.key === ":") { event.preventDefault(); setActiveModal("palette"); }
+      else if (event.key === "s") { event.preventDefault(); setActiveModal("workspace"); }
+      else if (event.key === "d") { event.preventDefault(); setActiveModal("confirm"); }
+      else if (event.key === "[" || event.key === "]") {
+        const targetId = resolvePreferredSplitter("vertical");
+        if (targetId) {
+          event.preventDefault();
+          adjustSplitter(targetId, event.key === "[" ? -1 : 1, false);
+        }
+      }
+      else if (focusedPaneId === "nav" && (event.key === "j" || event.key === "k" || event.key === "ArrowDown" || event.key === "ArrowUp")) {
+        event.preventDefault();
+        if (filteredNavItems.length === 0) return;
+        const idx = Math.max(0, filteredNavItems.findIndex((item) => item.id === navCursorId));
+        const down = event.key === "j" || event.key === "ArrowDown";
+        const nextIdx = down ? Math.min(filteredNavItems.length - 1, idx + 1) : Math.max(0, idx - 1);
+        const nextItem = filteredNavItems[nextIdx];
+        if (nextItem) setNavCursorId(nextItem.id);
+      } else if (event.key === "h" || event.key === "j" || event.key === "k" || event.key === "l") {
+        event.preventDefault();
+        const next = resolveSpatialNext(
+          focusedPaneId,
+          event.key,
+          workLayout,
+          effectiveSidebar,
+          hasPrompt,
+          zoomedSlotId,
+        );
+        if (isWorkPaneId(next)) focusWorkPane(next);
+        else setFocusedPaneId(next);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const pendingCount = annotations.filter((a) => a.status === "draft").length;
+
+  const targetOptions: PromptTargetOption[] = (() => {
+    const ordered: PromptTargetOption[] = [];
+    const seen = new Set<PromptTarget>();
+    for (const pane of visiblePanes) {
+      if (isWritableSurface(pane.surface) && !seen.has(pane.surface)) {
+        seen.add(pane.surface);
+        ordered.push({ id: pane.surface, slotNumber: pane.slotNumber });
+      }
+    }
+    for (const id of WRITABLE_ORDER) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push({ id });
+      }
+    }
+    return ordered;
+  })();
+
+  const t2Items: TabStripItem[] = [
+    { id: "conv", label: "Main", icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣C" },
+    { id: "worker-m1", label: "Cardea M1", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: true, badge: "Doing", badgeTone: "info", closable: true },
+    { id: "worker-m2a", label: "Cardea M2a", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: true, badge: "Doing", badgeTone: "info", closable: true },
+    { id: "fork1", label: "Fork #1", icon: <CallSplitOutlined sx={{ fontSize: "0.9rem" }} />, badge: "Fork", badgeTone: "warning", closable: true },
+    { id: "call-astra", label: "Call · Astra", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, badge: "Done", badgeTone: "success", closable: true },
+    { id: "plan", label: "Plan · Lasso", icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, badge: String(pendingCount), badgeTone: "accent", closable: true },
+    { id: "review", label: "Code Review", icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣V", badge: "4", badgeTone: "info" },
+    { id: "db-prod", label: "D1 · prod", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "error", closable: true },
+    { id: "db-stg", label: "D1 · stg", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "success", closable: true },
+    { id: "browser", label: "Browser", icon: <LanguageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: browserCaptured ? "warning" : "success", closable: true },
+    ...(replyDocOpen
+      ? [{ id: "reply-doc", label: "Doc · Reply #42", icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, preview: true, closable: true }]
+      : []),
+  ];
+
+  const handlePickerSelect = (item: FuzzyPickerItem, openInSplit = false) => {
+    setActiveModal("none");
+    if (item.id === "cmd-runconfig") { setActiveModal("runconfig"); return; }
+    if (item.id === "cmd-usage") { setActiveModal("usage"); return; }
+    const surfaceIds: readonly DesktopSurfaceId[] = [
+      "conv",
+      "worker-m1",
+      "worker-m2a",
+      "fork1",
+      "call-astra",
+      "plan",
+      "review",
+      "db-prod",
+      "db-stg",
+      "browser",
+    ];
+    const matchedSurface = surfaceIds.includes(item.id as DesktopSurfaceId)
+      ? (item.id as DesktopSurfaceId)
+      : null;
+
+    if (openInSplit) {
+      const targetSurface: DesktopSurfaceId = matchedSurface ?? "review";
+      if (workLayout === "1") setWorkLayout("1x2");
+      setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: targetSurface } : p)));
+      setFocusedPaneId("pane-2");
+      if (isWritableSurface(targetSurface) && !promptPinned) setPromptTarget(targetSurface);
+      setToast(`Opened ${item.title} in Pane [2] (1×2)`);
+      return;
+    }
+    if (matchedSurface) {
+      openSurfaceSmart(matchedSurface);
+    } else {
+      setActiveT1(item.id);
+      focusWorkPane("pane-1");
+    }
+    setToast(`Jumped to ${item.title}`);
+  };
+
+  const handleSelectWorkspaceItem = (item: WorkspaceItem, preserveNavFocus = false) => {
+    setActiveT1(item.id);
+    setNavCursorId(item.id);
+    setClosedT1Ids((prev) => prev.filter((id) => id !== item.id));
+    if (item.id.startsWith("detached-")) {
+      const detachedTarget = item.id.slice("detached-".length) as PromptTarget;
+      if (isWritableSurface(detachedTarget)) {
+        openSurfaceSmart(detachedTarget, preserveNavFocus);
+        return;
+      }
+    }
+    if (item.kind === "remote") openSurfaceSmart("browser", preserveNavFocus);
+    else if (item.kind === "draft") openSurfaceSmart("plan", preserveNavFocus);
+    else if (item.kind === "db") openSurfaceSmart("db-prod", preserveNavFocus);
+    else openSurfaceSmart("conv", preserveNavFocus);
+  };
+
+  const t1Items: TabStripItem[] = allWorkspaceItems
+    .filter((item) => !closedT1Ids.includes(item.id))
+    .map((item, idx) => ({
+      id: item.id,
+      label: item.title,
+      running: item.running,
+      statusTone: !item.running && item.tone && item.tone !== "accent" ? item.tone : undefined,
+      icon:
+        item.kind === "draft" ? (
+          <DescriptionOutlined sx={{ fontSize: "0.85rem" }} />
+        ) : item.kind === "remote" ? (
+          <LanguageOutlined sx={{ fontSize: "0.85rem" }} />
+        ) : item.kind === "db" ? (
+          <StorageOutlined sx={{ fontSize: "0.85rem" }} />
+        ) : undefined,
+      shortcut: idx === 0 ? "␣1" : idx === 1 ? "␣2" : idx === 2 ? "␣3" : undefined,
+      closable: item.id !== "ws-main",
+    }));
+
+  const handleCloseT1Tab = (tabId: string) => {
+    const item = allWorkspaceItems.find((i) => i.id === tabId);
+    if (!item || tabId === "ws-main") return;
+    const prevClosed = closedT1Ids;
+    const prevActive = activeT1;
+    setClosedT1Ids((prev) => [...prev, tabId]);
+    if (activeT1 === tabId) {
+      const remaining = t1Items.filter((t) => t.id !== tabId);
+      const next = remaining[0]?.id ?? "ws-main";
+      setActiveT1(next);
+    }
+    notifyWithUndo(`Closed tab "${item.title}"`, () => {
+      setClosedT1Ids(prevClosed);
+      setActiveT1(prevActive);
+      setToast(`Reopened "${item.title}"`);
+      setUndoHandler(null);
+    });
+  };
+
+  return (
+    <Box
+      sx={{
+        height: "100vh",
+        minHeight: "760px",
+        display: "flex",
+        flexDirection: "column",
+        bgcolor: tokens.surface.canvas,
+        color: tokens.text.primary,
+        position: "relative",
+        overflow: "hidden",
+      }}
+    >
+      {effectiveTopBar ? (
+        <ChromeBar
+          edge="top"
+          height={quotaPlacement === "top" ? 40 : 34}
+          leading={
+            <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flex: 1, minWidth: 0 }}>
+              <ShortcutTooltip label="Toggle Sidebar" shortcut="␣B" placement="bottom">
+                <ButtonBase
+                  data-ui-sidebar-toggle="true"
+                  aria-label="Toggle Sidebar (␣B)"
+                  aria-pressed={showSidebar}
+                  onClick={() => setShowSidebar((v) => !v)}
+                  sx={{
+                    width: "24px",
+                    height: "24px",
+                    borderRadius: `${String(UI_RADIUS.inset)}px`,
+                    flexShrink: 0,
+                    bgcolor: showSidebar ? tokens.accent.softBg : "transparent",
+                    border: `1px solid ${showSidebar ? tokens.accent.softBorder : "transparent"}`,
+                    color: showSidebar ? tokens.accent.main : tokens.text.secondary,
+                    "&:hover": { bgcolor: showSidebar ? tokens.accent.softBg : tokens.surface.hover, color: tokens.text.primary },
+                  }}
+                >
+                  <ViewSidebarOutlined sx={{ fontSize: "0.95rem" }} />
+                </ButtonBase>
+              </ShortcutTooltip>
+              <Box sx={{ width: "1px", height: "14px", bgcolor: tokens.border.subtle, flexShrink: 0 }} />
+              <TabStrip
+                level="t1"
+                activeId={activeT1}
+                onSelect={(id) => {
+                  const found = allWorkspaceItems.find((i) => i.id === id);
+                  if (found) handleSelectWorkspaceItem(found);
+                  else setActiveT1(id);
+                }}
+                onClose={handleCloseT1Tab}
+                items={t1Items}
+                overflowShortcut="␣␣"
+                onOverflowClick={() => setActiveModal("picker")}
+              />
+            </Box>
+          }
+          trailing={
+            <>
+              {quotaPlacement === "top" ? (
+                <QuotaStrip
+                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  density="full"
+                  adaptive
+                  shortcut="␣TU"
+                  onInspect={() => setActiveModal("usage")}
+                />
+              ) : null}
+              <Box
+                data-ui-layout-picker="true"
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "2px",
+                  p: "2px",
+                  borderRadius: `${String(UI_RADIUS.control)}px`,
+                  bgcolor: tokens.surface.panel,
+                  border: `1px solid ${tokens.border.subtle}`,
+                }}
+              >
+                {LAYOUT_OPTIONS.map((opt) => {
+                  const active = zoomedSlotId === null && workLayout === opt.id;
+                  return (
+                    <ShortcutTooltip
+                      key={opt.id}
+                      label={opt.title}
+                      shortcut={opt.shortcut}
+                      detail={opt.detail}
+                      placement="bottom"
+                    >
+                      <ButtonBase
+                        data-ui-layout-btn={opt.id}
+                        aria-label={`${opt.title} (${opt.shortcut})`}
+                        aria-pressed={active}
+                        onClick={() => applyLayout(opt.id)}
+                        sx={{
+                          width: "24px",
+                          height: "20px",
+                          borderRadius: `${String(UI_RADIUS.inset)}px`,
+                          bgcolor: active ? tokens.accent.softBg : "transparent",
+                          color: active ? tokens.accent.main : tokens.text.muted,
+                          border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
+                          "&:hover": { color: tokens.text.primary, bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
+                        }}
+                      >
+                        <LayoutWireframeIcon kind={opt.id} active={active} />
+                      </ButtonBase>
+                    </ShortcutTooltip>
+                  );
+                })}
+                <Box sx={{ width: "1px", height: "12px", bgcolor: tokens.border.subtle, mx: "2px" }} />
+                <ShortcutTooltip label="Stage Zen Fullscreen" shortcut="␣UZ" placement="bottom">
+                  <ButtonBase
+                    data-ui-zen-btn="true"
+                    aria-label="Enter Stage Zen (␣UZ)"
+                    onClick={() => setZenMode(true)}
+                    sx={{
+                      width: "22px",
+                      height: "20px",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
+                      color: tokens.text.muted,
+                      "&:hover": { color: tokens.accent.main, bgcolor: tokens.surface.hover },
+                    }}
+                  >
+                    <FullscreenOutlined sx={{ fontSize: "0.92rem" }} />
+                  </ButtonBase>
+                </ShortcutTooltip>
+              </Box>
+              <Box component="span" data-ui-btw-trigger="true" sx={{ display: "inline-flex" }}>
+                <ShortcutTooltip
+                  label="BTW Side Question"
+                  shortcut="␣?"
+                  detail="Ephemeral read-only question · never pollutes transcript"
+                  placement="bottom"
+                >
+                  <ButtonBase
+                    aria-label="Toggle Ephemeral BTW Side Question (␣?)"
+                    aria-pressed={btwOpen}
+                    onClick={() => setBtwOpen((v) => !v)}
+                    sx={{
+                      height: "24px",
+                      px: "7px",
+                      gap: "4px",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
+                      bgcolor: btwOpen ? tokens.accent.softBg : "transparent",
+                      border: `1px solid ${btwOpen ? tokens.accent.softBorder : tokens.border.subtle}`,
+                      color: btwOpen ? tokens.accent.main : tokens.text.secondary,
+                      fontSize: "0.7rem",
+                      fontWeight: 620,
+                      "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary, bgcolor: btwOpen ? tokens.accent.softBg : tokens.surface.hover },
+                    }}
+                  >
+                    <HelpOutlineOutlined sx={{ fontSize: "0.86rem" }} />
+                    <span>BTW</span>
+                  </ButtonBase>
+                </ShortcutTooltip>
+              </Box>
+              {providerUpdateAvailable ? (
+                <ShortcutTooltip
+                  label="Provider Update Available"
+                  shortcut="␣TN"
+                  detail="antigravity 3.128.0 → 3.129.0 ready on hawk"
+                  placement="bottom"
+                >
+                  <ButtonBase
+                    data-ui-update-badge="true"
+                    aria-label="Provider update available (␣TN)"
+                    onClick={() => setActiveModal("providers")}
+                    sx={{
+                      height: "24px",
+                      px: "7px",
+                      gap: "4px",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
+                      bgcolor: tokens.tones.warning.bg,
+                      border: `1px solid ${tokens.tones.warning.border}`,
+                      color: tokens.tones.warning.fg,
+                      fontSize: "0.69rem",
+                      fontWeight: 640,
+                      "&:hover": { filter: "brightness(1.08)" },
+                    }}
+                  >
+                    <SystemUpdateAltOutlined sx={{ fontSize: "0.84rem" }} />
+                    <span>Update</span>
+                  </ButtonBase>
+                </ShortcutTooltip>
+              ) : null}
+              <ShortcutTooltip label="Settings & Control Center" shortcut="⌘," placement="bottom">
+                <ButtonBase
+                  data-ui-settings-btn="true"
+                  aria-label="Open Settings & Control Center (⌘,)"
+                  onClick={() => setActiveModal("workspace")}
+                  sx={{
+                    width: "24px",
+                    height: "24px",
+                    borderRadius: `${String(UI_RADIUS.inset)}px`,
+                    color: tokens.text.secondary,
+                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                  }}
+                >
+                  <SettingsOutlined sx={{ fontSize: "0.94rem" }} />
+                </ButtonBase>
+              </ShortcutTooltip>
+            </>
+          }
+        />
+      ) : (
+        <Box sx={{ position: "absolute", top: "8px", right: "10px", zIndex: 20, display: "flex", gap: "6px" }}>
+          {zenMode ? (
+            <Action variant="secondary" shortcut="␣UZ" icon={<FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />} onClick={() => setZenMode(false)}>
+              Exit Stage Zen
+            </Action>
+          ) : (
+            <Action variant="secondary" shortcut="␣T" onClick={() => setShowTopBar(true)}>
+              Show TopBar
+            </Action>
+          )}
+        </Box>
+      )}
+
+      <Box sx={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+        {effectiveSidebar ? (
+          <>
+            <Box data-ui-sidebar-pane="true" sx={{ width: `${String(effectiveSidebarW)}px`, flexShrink: 0, height: "100%" }}>
+              <DesktopWorkspaceSidebar
+                focused={focusedPaneId === "nav"}
+                workspaces={workspaces}
+                automations={INITIAL_AUTOMATIONS}
+                trashItems={trashItems}
+                activeItemId={activeT1}
+                cursorItemId={navCursorId}
+                filterOpen={navFilterOpen}
+                filterQuery={navFilterQuery}
+                onActivate={() => setFocusedPaneId("nav")}
+                onFilterOpenChange={setNavFilterOpen}
+                onFilterQueryChange={setNavFilterQuery}
+                onSelectItem={(item) => handleSelectWorkspaceItem(item)}
+                onSelectAttachedChild={handleSelectAttachedChild}
+                onDetachChildToWorkspace={handleDetachSession}
+                onMoveOrReorderItem={handleMoveOrReorderItem}
+                onCopyDraftToSession={handleCopyDraftToSession}
+                onPromoteSessionDraftToWorkspace={handlePromoteSessionDraftToWorkspace}
+                onRestoreTrashItem={handleRestoreTrashItem}
+                onOpenGlobalPicker={() => setActiveModal("picker")}
+                onNotify={(msg) => notifyWithUndo(msg)}
+              />
+            </Box>
+            {hasPrompt ? (
+              <PaneSplitter
+                id="sidebar-prompt"
+                orientation="vertical"
+                label="Resize Sidebar"
+                active={activeSplitter === "sidebar-prompt"}
+                valueLabel={`${String(Math.round(effectiveSidebarW))}px`}
+                onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, 180, 420))}
+                onReset={() => resetSplitter("sidebar-prompt")}
+              />
+            ) : null}
+          </>
+        ) : null}
+
+        <PaneGroup direction="row" dividers={false}>
+          {hasPrompt ? (
+            <Box
+              data-ui-prompt-container="true"
+              sx={{ width: promptZoomed ? "100%" : `${String(effectivePromptW)}px`, flexShrink: 0, display: "flex" }}
+            >
+              <DesktopPromptPane
+                focused={focusedPaneId === "prompt"}
+                zoomed={promptZoomed}
+                promptTarget={promptTarget}
+                promptPinned={promptPinned}
+                targetOptions={targetOptions}
+                editorRef={promptEditorRef}
+                runConfigSummary={toRunConfigSummary(runConfigs[promptTarget])}
+                planSteps={INITIAL_PLANS_BY_TARGET[promptTarget]}
+                queueItems={queueItems}
+                draftItems={draftItems}
+                onChangeQueueItems={setQueueItems}
+                onChangeDraftItems={setDraftItems}
+                draftText={drafts[promptTarget]}
+                stagedCitation={stagedCitation}
+                contextPct={contextPct}
+                isRunning={runningByTarget[promptTarget]}
+                deliveryMode={deliveryByTarget[promptTarget]}
+                onChangeDeliveryMode={(next) => setDeliveryByTarget((prev) => ({ ...prev, [promptTarget]: next }))}
+                onVimModeChange={setPromptVimMode}
+                onActivate={() => setFocusedPaneId("prompt")}
+                onTogglePinned={() => setPromptPinned((v) => !v)}
+                onToggleZoom={() => setPromptZoomed((v) => !v)}
+                onChangeTarget={setPromptTarget}
+                onChangeDraftText={(val) => setDrafts((prev) => ({ ...prev, [promptTarget]: val }))}
+                onClearCitation={() => setStagedCitation(null)}
+                onSend={handleSend}
+                onStopTurn={handleStopTurn}
+                onCompact={handleCompact}
+                onClearConversation={handleClearConversation}
+                onSchedule={handleSchedule}
+                onReloadSession={handleReloadSession}
+                onOpenPlanSurface={() => openSurfaceSmart("plan")}
+                onOpenRunConfig={() => setActiveModal("runconfig")}
+                onNotify={(msg) => notifyWithUndo(msg)}
+              />
+            </Box>
+          ) : null}
+
+          {hasPrompt && !promptZoomed ? (
+            <PaneSplitter
+              id="prompt-work"
+              orientation="vertical"
+              label="Resize Prompt"
+              active={activeSplitter === "prompt-work"}
+              valueLabel={`${String(Math.round(effectivePromptW))}px`}
+              onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, 260, 620))}
+              onReset={() => resetSplitter("prompt-work")}
+            />
+          ) : null}
+
+          {!promptZoomed ? (
+            <DesktopTilingWorkStage
+              layout={workLayout}
+              panes={panes}
+              focusedPaneId={focusedPaneId}
+              zoomedSlotId={zoomedSlotId}
+              colRatio={workColRatio}
+              rowRatio={workRowRatio}
+              activeSplitter={activeSplitter}
+              onDeltaColRatio={(dr) => setWorkColRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))}
+              onDeltaRowRatio={(dr) => setWorkRowRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))}
+              onResetColRatio={() => resetSplitter("work-col")}
+              onResetRowRatio={() => resetSplitter("work-row")}
+              promptTarget={promptTarget}
+              promptPinned={promptPinned}
+              detachedIds={detachedIds}
+              t2Items={t2Items}
+              transcriptCase={transcriptCase}
+              providerId={providerId}
+              emptyKind={emptyKind}
+              annotations={annotations}
+              sentLog={sentLog}
+              runningByTarget={runningByTarget}
+              browserCaptured={browserCaptured}
+              zenMode={zenMode}
+              showApproval={showApproval}
+              approvalSeq={approvalSeq}
+              toast={toast}
+              undoHandler={undoHandler}
+              onFocusPane={(paneId) => focusWorkPane(paneId)}
+              onSelectPaneSurface={selectPaneSurface}
+              onCloseTab={(id) => {
+                if (id === "reply-doc") {
+                  setReplyDocOpen(false);
+                  setPanes((prev) => prev.map((p) => (p.surface === "reply-doc" ? { ...p, surface: "conv" } : p)));
+                }
+              }}
+              onAddSurface={() => setActiveModal("picker")}
+              onToggleZoomPane={(paneId) => {
+                setPromptZoomed(false);
+                setZoomedSlotId((z) => (z === paneId ? null : paneId));
+              }}
+              onClosePane={handleClosePane}
+              onSwapWithMaster={handleSwapWithMaster}
+              onDropTabOnPane={handleDropTabOnPane}
+              onDetachSession={(childId) => handleDetachSession(childId, "ws-cowboy")}
+              onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
+              onResolveAnnotation={(id) => setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)))}
+              onRemoveAnnotation={(id) => setAnnotations((prev) => prev.filter((a) => a.id !== id))}
+              onToggleCapture={() => setBrowserCaptured((v) => !v)}
+              onToggleZen={() => setZenMode((v) => !v)}
+              onInspect={(payload) => setInspectorPayload(payload)}
+              onOpenReplyDoc={() => { setReplyDocOpen(true); openSurfaceSmart("reply-doc"); }}
+              onOpenRunConfig={() => setActiveModal("runconfig")}
+              onStageCitation={(c) => { setStagedCitation(c); setFocusedPaneId("prompt"); }}
+              onDismissApproval={(msg) => { setShowApproval(false); notifyWithUndo(msg); }}
+              onDismissToast={() => { setToast(null); setUndoHandler(null); }}
+              onNotify={(msg) => notifyWithUndo(msg)}
+            />
+          ) : null}
+        </PaneGroup>
+      </Box>
+
+      {effectiveBottomBar ? (
+        <ChromeBar
+          edge="bottom"
+          height={quotaPlacement === "bottom-full" ? 36 : 28}
+          leading={
+            <>
+              <StatusSegment
+                label={activeSplitter ? "RESIZE" : browserCaptured ? "CAPTURE" : promptVimMode}
+                tone={activeSplitter || browserCaptured ? "warning" : promptVimMode === "INSERT" ? "success" : "accent"}
+                solid
+              />
+              <StatusSegment label={activeSplitter ? activeSplitter.toUpperCase() : focusedPaneId.toUpperCase()} />
+              <StatusSegment
+                label={`PROMPT → ${WRITABLE_SESSION_META[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
+                tone={promptPinned ? "warning" : "info"}
+              />
+              <StatusSegment
+                label={
+                  zoomedSlotId
+                    ? `ZOOM:${zoomedSlotId.toUpperCase()}`
+                    : promptZoomed
+                      ? "ZOOM:PROMPT"
+                      : `GRID:${workLayout.toUpperCase()}`
+                }
+                tone={zoomedSlotId || promptZoomed ? "warning" : "neutral"}
+              />
+              {zoomedSlotId ? (
+                <RunConfigStrip
+                  items={toRunConfigSummary(runConfigs[promptTarget])}
+                  density="compact"
+                  icon={<TuneOutlined sx={{ fontSize: "0.85rem" }} />}
+                  shortcut="␣TR"
+                  onOpen={() => setActiveModal("runconfig")}
+                />
+              ) : null}
+            </>
+          }
+          trailing={
+            <>
+              {quotaPlacement === "bottom-compact" || (quotaPlacement === "top" && !effectiveTopBar) ? (
+                <QuotaStrip
+                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  density="compact"
+                  frameless
+                  shortcut="␣TU"
+                  onInspect={() => setActiveModal("usage")}
+                />
+              ) : quotaPlacement === "bottom-full" ? (
+                <QuotaStrip
+                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  density="full"
+                  frameless
+                  shortcut="␣TU"
+                  onInspect={() => setActiveModal("usage")}
+                />
+              ) : null}
+              <StatusSegment label="LIVE" tone="success" icon={<StatusDot tone="success" size={6} />} />
+              <Action variant="ghost" shortcut="␣" onClick={() => setLeaderOpen((v) => !v)} sx={{ minHeight: "20px", px: "5px", fontSize: "0.7rem" }}>Leader</Action>
+            </>
+          }
+        />
+      ) : !zenMode ? (
+        <Box sx={{ position: "absolute", bottom: "8px", right: "10px", zIndex: 20 }}>
+          <Action variant="secondary" shortcut="␣S" onClick={() => setShowBottomBar(true)}>Show Status Bar</Action>
+        </Box>
+      ) : null}
+
+      {btwOpen ? (
+        <DesktopBtwOverlay
+          sourceLabel={WRITABLE_SESSION_META[promptTarget].label}
+          onPromoteToFork={handlePromoteBtwToFork}
+          onClose={() => setBtwOpen(false)}
+        />
+      ) : null}
+
+      {leaderOpen && activeModal === "none" ? (
+        <DesktopLeaderHud onSelect={runLeaderAction} onClose={() => setLeaderOpen(false)} />
+      ) : null}
+
+      {activeModal !== "none" ? (
+        <Box
+          onClick={() => {
+            if (activeModal !== "runconfig") setActiveModal("none");
+          }}
+          sx={{
+            position: "absolute",
+            inset: 0,
+            bgcolor: tokens.surface.scrim,
+            display: "grid",
+            placeItems: activeModal === "palette" ? "start center" : "center",
+            pt: activeModal === "palette" ? "56px" : "16px",
+            pb: "16px",
+            px: "16px",
+            zIndex: 40,
+          }}
+        >
+          <Box
+            onClick={(e) => e.stopPropagation()}
+            sx={{
+              display: "flex",
+              justifyContent: "center",
+              width: activeModal === "palette" ? "min(740px, 94vw)" : "auto",
+            }}
+          >
+            {activeModal === "runconfig" ? (
+              <DesktopRunConfigModal
+                targetLabel={WRITABLE_SESSION_META[promptTarget].label}
+                savedConfig={runConfigs[promptTarget]}
+                initialFocusFork={initialFocusFork}
+                onApply={(next) => setRunConfigs((prev) => ({ ...prev, [promptTarget]: next }))}
+                onFork={(summary) => {
+                  if (workLayout === "1") setWorkLayout("1x2");
+                  setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: "fork1" } : p)));
+                  setFocusedPaneId("pane-2");
+                  setPromptTarget("fork1");
+                  setToast(summary);
+                }}
+                onClose={() => setActiveModal("none")}
+                onNotify={setToast}
+              />
+            ) : activeModal === "picker" ? (
+              <FuzzyPicker
+                items={DESKTOP_PICKER_ITEMS}
+                now={PICKER_FIXTURE_NOW}
+                onSelect={(item) => handlePickerSelect(item, false)}
+                onSelectSplit={(item) => handlePickerSelect(item, true)}
+                onInspectItem={() => setActiveModal("workspace")}
+                onClose={() => setActiveModal("none")}
+              />
+            ) : activeModal === "workspace" || activeModal === "usage" || activeModal === "providers" ? (
+              <DesktopWorkspaceModal
+                initialSection={
+                  activeModal === "usage"
+                    ? "usage"
+                    : activeModal === "providers"
+                      ? "providers"
+                      : "appearance"
+                }
+                navLayout={settingsNavLayout}
+                selectedThemeId={accentThemeId}
+                providerUpdateAvailable={providerUpdateAvailable}
+                onSelectTheme={(id) => onChangeAccentTheme(id)}
+                onApplyProviderUpdate={handleApplyProviderUpdate}
+                onReloadRuntime={handleReloadSession}
+                onClose={() => setActiveModal("none")}
+                onNotify={setToast}
+              />
+            ) : activeModal === "confirm" ? (
+              <DesktopConfirmModal
+                onCancel={() => setActiveModal("none")}
+                onConfirm={() => {
+                  setActiveModal("none");
+                  setToast("Moved session to Trash (30-day atomic retention)");
+                }}
+              />
+            ) : (
+              <CommandMenu
+                items={[
+                  { id: "btw", group: "Side Questions", title: "Toggle Ephemeral BTW Quick-Ask Overlay", subtitle: "Read-only snapshot · no tools · Promote → Fork anytime", icon: <HelpOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣?" },
+                  { id: "layout-1+2", group: "Tiling Stage", title: "Switch Work Stage to 1+2 (Main + 2 Workers)", subtitle: "Master left + Cardea M1 & M2a stacked right", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣W=" },
+                  { id: "layout-2x2", group: "Tiling Stage", title: "Switch Work Stage to 2×2 Quad Grid", subtitle: "4 equal panes · auto-folds Sidebar under 1520px", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} /> },
+                  { id: "split-v", group: "Tiling Stage", title: "Toggle 1×2 Left/Right Tiling", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WV" },
+                  { id: "split-h", group: "Tiling Stage", title: "Toggle 2×1 Top/Bottom Tiling", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WS" },
+                  { id: "runconfig", group: "Session", title: "Session Run Configuration (Access · Model · Tools · Fork)", subtitle: "Global 3-pane Vim modal · staged Apply + instant Tools", icon: <TuneOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TR" },
+                  { id: "picker", group: "Navigation", title: "Open Global Fuzzy Picker (Recent → Similarity)", subtitle: "Neovim Telescope 2-pane jump modal", icon: <SearchOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣␣" },
+                  { id: "usage", group: "Telemetry", title: "Inspect Account Quotas & Usage", subtitle: "Husky · Lark · Pika 5h & Weekly windows", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TU" },
+                  { id: "workspace", group: "Modals", title: "Open Settings & Workspace Inspector", subtitle: "Instant-apply Themes · Usage · Keys · Machines", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "⌘," },
+                  { id: "plan", group: "Surfaces", title: "Open Plan Review · Lasso decision.md", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WP" },
+                  { id: "fork1", group: "Side Sessions", title: "Open Attached Fork #1 (Writable)", icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WB" },
+                  { id: "browser", group: "Remote Runtimes", title: "Open OVH Remote Browser (Husky)", icon: <LanguageOutlined sx={{ fontSize: "1rem" }} /> },
+                  { id: "zen", group: "Window", title: "Toggle Stage Zen Fullscreen", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣UZ" },
+                  { id: "confirm", group: "Modals", title: "Open Keyboard Confirm Dialog (Trash)", icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "d" },
+                ]}
+                onClose={() => setActiveModal("none")}
+                onRun={(item) => {
+                  if (item.id === "runconfig") { setActiveModal("runconfig"); return; }
+                  if (item.id === "picker") { setActiveModal("picker"); return; }
+                  if (item.id === "usage") { setActiveModal("usage"); return; }
+                  if (item.id === "workspace") { setActiveModal("workspace"); return; }
+                  if (item.id === "confirm") { setActiveModal("confirm"); return; }
+                  setActiveModal("none");
+                  if (item.id === "btw") setBtwOpen((v) => !v);
+                  else if (item.id === "layout-1+2") applyLayout("1+2");
+                  else if (item.id === "layout-2x2") applyLayout("2x2");
+                  else if (item.id === "split-v") runLeaderAction("split-v");
+                  else if (item.id === "split-h") runLeaderAction("split-h");
+                  else if (item.id === "plan") openSurfaceSmart("plan");
+                  else if (item.id === "fork1") openSurfaceSmart("fork1");
+                  else if (item.id === "browser") openSurfaceSmart("browser");
+                  else if (item.id === "zen") setZenMode((v) => !v);
+                }}
+              />
+            )}
+          </Box>
+        </Box>
+      ) : null}
+
+      {inspectorPayload ? (
+        <Box
+          onClick={() => setInspectorPayload(null)}
+          sx={{
+            position: "absolute",
+            inset: 0,
+            bgcolor: tokens.surface.scrim,
+            display: "grid",
+            placeItems: "center",
+            p: "16px",
+            zIndex: 45,
+          }}
+        >
+          <Box onClick={(e) => e.stopPropagation()}>
+            <DesktopToolInspectorModal
+              payload={inspectorPayload}
+              onQuoteToPrompt={(citation) => {
+                setStagedCitation(citation);
+                setFocusedPaneId("prompt");
+                requestAnimationFrame(() => promptEditorRef.current?.focus());
+              }}
+              onClose={() => setInspectorPayload(null)}
+              onNotify={(msg) => notifyWithUndo(msg)}
+            />
+          </Box>
+        </Box>
+      ) : null}
+
+      {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}
+      <PrototypeDevWidget
+        desktop
+        transcriptCase={transcriptCase}
+        onChangeTranscriptCase={(next) => {
+          setTranscriptCase(next);
+          openSurfaceSmart("conv");
+        }}
+        providerId={providerId}
+        onChangeProviderId={(next) => {
+          setProviderId(next);
+          openSurfaceSmart("conv");
+        }}
+        emptyKind={emptyKind}
+        onChangeEmptyKind={(next) => {
+          setEmptyKind(next);
+          setTranscriptCase("empty");
+          openSurfaceSmart("conv");
+        }}
+        showApproval={showApproval}
+        onToggleApproval={() => {
+          setApprovalSeq((s) => s + 1);
+          setShowApproval((v) => !v);
+        }}
+        quotaPlacement={quotaPlacement}
+        onChangeQuotaPlacement={setQuotaPlacement}
+        settingsNavLayout={settingsNavLayout}
+        onChangeSettingsNavLayout={setSettingsNavLayout}
+        onOpenModal={(kind) => setActiveModal(kind)}
+      />
+    </Box>
+  );
+}
+
+const meta = preview.meta({
+  title: "Drafts/Desktop Cockpit v4 (Extensible Engine)",
+  component: DesktopCockpitPrototype,
+  parameters: {
+    layout: "fullscreen",
+    appleDevice: {
+      defaults: { device: "desktop", appearance: "dark" },
+    },
+  },
+});
+
+export const InteractiveCockpit = meta.story({
+  name: "Interactive Cockpit (Antigravity)",
+  args: { initialModal: "none", initialLayout: "1", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "antigravity" },
+});
+
+export const MultiPaneOrchestration = meta.story({
+  name: "Multi-Pane Orchestration (1+2 · Main + Workers)",
+  args: { initialModal: "none", initialLayout: "1+2", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "antigravity" },
+});
+
+export const ClaudeCodeSession = meta.story({
+  name: "Interactive Cockpit (Claude Code)",
+  args: { initialModal: "none", initialLayout: "1", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "claude-code" },
+});
+
+export const GlobalFuzzyPicker = meta.story({
+  name: "Neovim Fuzzy Picker (MRU → Similarity)",
+  args: { initialModal: "picker", initialFocusedPane: "nav" },
+});
+
+export const KeyboardModalsWorkspace = meta.story({
+  name: "Settings & Quotas (Instant Themes)",
+  args: { initialModal: "workspace", initialFocusedPane: "pane-1" },
+});
+
+export const RunConfigWorkbench = meta.story({
+  name: "Run Config Modal (␣TR · Max Space)",
+  args: { initialModal: "runconfig", initialFocusedPane: "prompt" },
+});

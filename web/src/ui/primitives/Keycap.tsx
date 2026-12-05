@@ -1,0 +1,76 @@
+import { Box, type SxProps, type Theme } from "@mui/material";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS } from "../tokens/designTokens";
+import { useUiTokens } from "./useUiTokens";
+
+export type KeycapState = "available" | "active" | "inactive";
+
+export interface KeycapProps {
+  /** Key sequence displayed inside the machined cap, e.g. `␣V`, `⌘K`, `gt`. */
+  keys: string;
+  state?: KeycapState | undefined;
+  size?: "xs" | "sm" | undefined;
+  sx?: SxProps<Theme> | undefined;
+}
+
+/**
+ * Precision machined micro-keycap used uniformly across Desktop chrome,
+ * tab bars, command menus, and modal shortcut bars.
+ */
+export function Keycap({
+  keys,
+  state = "available",
+  size = "sm",
+  sx,
+}: KeycapProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const isActive = state === "active";
+  const isInactive = state === "inactive";
+
+  return (
+    <Box
+      component="kbd"
+      data-ui-keycap=""
+      data-shortcut-state={state}
+      sx={[
+        {
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          minWidth: size === "xs" ? "1.1rem" : "1.25rem",
+          height: size === "xs" ? "1.05rem" : "1.2rem",
+          px: size === "xs" ? "4px" : "5px",
+          borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: size === "xs" ? "0.625rem" : "0.6875rem",
+          fontWeight: isActive ? 700 : 600,
+          lineHeight: 1,
+          letterSpacing: "0.02em",
+          whiteSpace: "nowrap",
+          userSelect: "none",
+          flexShrink: 0,
+          color: isActive
+            ? tokens.accent.main
+            : isInactive
+              ? tokens.text.muted
+              : tokens.text.secondary,
+          bgcolor: isActive
+            ? tokens.accent.softBg
+            : tokens.mode === "dark"
+              ? "rgba(255, 255, 255, 0.055)"
+              : "rgba(16, 16, 24, 0.045)",
+          border: `1px solid ${isActive ? tokens.accent.softBorder : tokens.border.strong}`,
+          boxShadow: isActive
+            ? `0 0 0 1px ${tokens.accent.focusHalo}`
+            : tokens.mode === "dark"
+              ? "inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 0 rgba(0,0,0,0.45)"
+              : "0 1px 0 rgba(16,18,28,0.12)",
+          opacity: isInactive ? 0.48 : 1,
+          transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, color ${UI_MOTION.fast}`,
+        },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      {keys}
+    </Box>
+  );
+}

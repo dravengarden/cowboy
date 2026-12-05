@@ -3,7 +3,7 @@ import { __definePreview as definePreview } from "@storybook/react";
 import addonA11y from "@storybook/addon-a11y";
 import addonDocs from "@storybook/addon-docs";
 import addonAppleDevice from "@columbus/storybook-addon-apple-device";
-import { Box } from "@mui/material";
+import { Box, GlobalStyles } from "@mui/material";
 import { CowboyThemeProvider } from "@cowboy/web/components";
 import { DEFAULT_FONT_ID, FONT_PRESETS, getFontPreset } from "@cowboy/web/fonts";
 import {
@@ -20,6 +20,12 @@ import {
 } from "@cowboy/web/readingSettings";
 import { ServicesProvider } from "@cowboy/web/services";
 import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
+import {
+  CURATED_ACCENT_THEMES,
+  DEFAULT_ACCENT_THEME_ID,
+  buildUnifiedScrollbarStyles,
+  useUiTokens,
+} from "@cowboy/web/ui";
 import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
 
 installStorybookRuntime();
@@ -99,6 +105,11 @@ function CowboyReadingSettingsBridge({
   return <>{children}</>;
 }
 
+function UnifiedScrollbarBridge(): React.JSX.Element {
+  const tokens = useUiTokens();
+  return <GlobalStyles styles={buildUnifiedScrollbarStyles(tokens)} />;
+}
+
 const preview = definePreview({
   addons: [addonDocs(), addonA11y(), addonAppleDevice()],
   globalTypes: {
@@ -157,19 +168,15 @@ const preview = definePreview({
       },
     },
     cowboyAppearance: {
-      name: "Curlseal",
-      description: "Cowboy Curlseal brand colorway (accent only; semantic colors stay invariant)",
+      name: "Theme",
+      description: "Cowboy curated accent colorway (12 community-benchmarked Curlseal presets; neutral surfaces & status colors stay invariant)",
       toolbar: {
         icon: "paintbrush",
         dynamicTitle: true,
-        items: [
-          { value: "curlseal-026", title: "26 · Lilac Flow (Default)" },
-          { value: "curlseal-001", title: "01 · Cobalt Flat" },
-          { value: "curlseal-008", title: "08 · Forest Flat" },
-          { value: "curlseal-016", title: "16 · Amber Flat" },
-          { value: "curlseal-033", title: "33 · Tide Flow" },
-          { value: "curlseal-042", title: "42 · Ember Flow" },
-        ],
+        items: CURATED_ACCENT_THEMES.map((preset) => ({
+          value: preset.id,
+          title: preset.isDefault ? `${preset.name} (Default)` : preset.name,
+        })),
       },
     },
   },
@@ -178,7 +185,7 @@ const preview = definePreview({
     cowboyFontVariant: DEFAULT_FONT_ID,
     cowboyPadding: String(PADDING_DEFAULT),
     cowboyLineHeight: String(LINE_HEIGHT_DEFAULT),
-    cowboyAppearance: "curlseal-026",
+    cowboyAppearance: DEFAULT_ACCENT_THEME_ID,
   },
   parameters: {
     layout: "fullscreen",
@@ -249,6 +256,7 @@ const preview = definePreview({
                 appearance={appearance}
                 baseFontSize={baseFontSize}
               >
+                <UnifiedScrollbarBridge />
                 <Box
                   data-cowboy-storybook-stage="true"
                   sx={{

@@ -1,0 +1,505 @@
+import React, { useState } from "react";
+import { Box, ButtonBase, Stack as MuiStack } from "@mui/material";
+import {
+  CallSplitOutlined,
+  DescriptionOutlined,
+  TerminalOutlined,
+} from "@mui/icons-material";
+import {
+  ErrorDetails,
+  MessageBubble,
+  PermissionCard,
+  ScrollbackLoadingSkeleton,
+  ThoughtCard,
+  ToolCard,
+  TranscriptSkeleton,
+  TurnFailureRecovery,
+  type ConversationEmptyKind,
+} from "@cowboy/web/components";
+import {
+  Action,
+  Divider,
+  Stack,
+  Surface,
+  Text,
+  UI_RADIUS,
+  useUiTokens,
+} from "@cowboy/web/ui";
+import {
+  EMPTY_STATE_CONTEXT,
+  PENDING_PERMISSION_EXEC,
+  PENDING_QUESTION_SUBAGENT,
+  RESOLVED_PERMISSION_ALLOW,
+  RESOLVED_PERMISSION_REJECT,
+  RUNNING_TOOL_ITEM,
+  STREAMING_ASSISTANT_MARKDOWN,
+  TRANSCRIPT_PROVIDER_PRESETS,
+  TURN1_ASSISTANT_MARKDOWN,
+  TURN1_TOOLS,
+  TURN1_USER_CHUNKS,
+  type TranscriptCaseId,
+  type TranscriptProviderId,
+} from "./transcriptRichFixtures";
+import {
+  ProviderThinkingIndicator,
+  RedesignedEmptyState,
+  RedesignedWidgetCard,
+} from "./RedesignedTranscriptParts";
+import {
+  DesktopToolInspectorModal,
+  type InspectorPayload,
+  type ToolRenderItem,
+  type WidgetCheckItem,
+} from "./DesktopToolInspectorModal";
+
+export interface RealTranscriptFeedProps {
+  desktop: boolean;
+  activeCase?: TranscriptCaseId | undefined;
+  providerId?: TranscriptProviderId | undefined;
+  emptyKind?: ConversationEmptyKind | undefined;
+  isRunning?: boolean | undefined;
+  sentMessages?: readonly string[] | undefined;
+  onInspect?: ((payload: InspectorPayload) => void) | undefined;
+  onOpenReplyDoc?: (() => void) | undefined;
+  onOpenSideFork?: (() => void) | undefined;
+  onOpenSideCall?: (() => void) | undefined;
+  onOpenRunConfig?: (() => void) | undefined;
+  onNotify?: ((msg: string) => void) | undefined;
+}
+
+const WIDGET_CHECKS: readonly WidgetCheckItem[] = [
+  { label: "CBOR Round-Trip", scope: "cardea-proto · 10k vectors", value: "100% pass", tone: "success" },
+  { label: "Downgrade Rejection", scope: "StrictV3 · 0xCA02 guard", value: "fail-closed", tone: "success" },
+  { label: "APNs 410 Pruning", scope: "cardea_apns_badge_sync_outbox", value: "terminal_410", tone: "info" },
+  { label: "D1 Migration Parity", scope: "cardea-prod vs cardea-stg", value: "0 drift", tone: "success" },
+];
+
+/**
+ * Pure production-faithful Transcript Feed with ZERO non-app demo switcher chrome.
+ * Tool and Widget cards never expand inline (eliminating virtualizer reflow and
+ * narrow-pane cramping); clicking any row opens the spacious keyboard-first
+ * `DesktopToolInspectorModal`.
+ */
+export function RealTranscriptFeed({
+  desktop,
+  activeCase = "full",
+  providerId = "antigravity",
+  emptyKind = "ready",
+  isRunning = true,
+  sentMessages = [],
+  onInspect,
+  onOpenReplyDoc,
+  onOpenSideFork,
+  onOpenSideCall,
+  onOpenRunConfig,
+  onNotify,
+}: RealTranscriptFeedProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const [fallbackInspect, setFallbackInspect] = useState<InspectorPayload | null>(null);
+
+  const activeProvider =
+    TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ??
+    TRANSCRIPT_PROVIDER_PRESETS[0]!;
+
+  const openInspector = (payload: InspectorPayload) => {
+    if (onInspect) onInspect(payload);
+    else setFallbackInspect(payload);
+  };
+
+  const fullTurnTools: readonly ToolRenderItem[] = [...TURN1_TOOLS, RUNNING_TOOL_ITEM];
+  const toolsCaseList: readonly ToolRenderItem[] = [
+    TURN1_TOOLS[3]!,
+    TURN1_TOOLS[1]!,
+    TURN1_TOOLS[2]!,
+    RUNNING_TOOL_ITEM,
+  ];
+
+  const inspectTool = (tools: readonly ToolRenderItem[], key: string) => {
+    const idx = Math.max(0, tools.findIndex((t) => t.key === key));
+    openInspector({
+      kind: "tool",
+      tools,
+      initialIndex: idx,
+      provider: activeProvider.id,
+      sessionLabel: `Main · cardea-v3-cutover (${activeProvider.fullLabel})`,
+    });
+  };
+
+  const inspectWidget = (handle: string, title: string) => {
+    openInspector({
+      kind: "widget",
+      title,
+      summary: "4/4 checks",
+      handle,
+      age: "just now",
+      checks: WIDGET_CHECKS,
+      detailNote: "Verified against cardea-proto v0.9.4 + cardea-worker staging D1 on hawk.",
+    });
+  };
+
+  const providerUserChunks = [
+    ...TURN1_USER_CHUNKS.slice(0, 2),
+    { type: "text" as const, text: activeProvider.userPrompt },
+  ];
+
+  return (
+    <Box
+      data-ui-real-transcript={activeCase}
+      data-ui-active-provider={activeProvider.id}
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        gap: desktop ? "12px" : "10px",
+        width: "100%",
+        maxWidth: "100%",
+        px: desktop ? "14px" : 0,
+        py: desktop ? "10px" : "2px",
+        minWidth: 0,
+        boxSizing: "border-box",
+        ...(desktop
+          ? {
+              "& .MuiPaper-root": {
+                borderRadius: `${String(UI_RADIUS.control)}px`,
+              },
+            }
+          : {}),
+      }}
+    >
+      {/* CASE 1: COMPLETE SINGLE-PROVIDER LIVE SESSION */}
+      {activeCase === "full" ? (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+          {/* Calm borderless Continuity / Lineage seam */}
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              py: "2px",
+              minWidth: 0,
+            }}
+          >
+            <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+            <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
+              <CallSplitOutlined sx={{ fontSize: "0.85rem", color: tokens.text.muted }} />
+              <Text role="micro" tone="muted">
+                {`Continued from cardea-v3-design · ${activeProvider.fullLabel} (${activeProvider.host})`}
+              </Text>
+              {onOpenSideFork ? (
+                <ButtonBase
+                  onClick={onOpenSideFork}
+                  sx={{ fontSize: "0.68rem", fontWeight: 620, color: tokens.accent.main, px: "4px" }}
+                >
+                  Open source
+                </ButtonBase>
+              ) : null}
+            </Stack>
+            <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+          </Box>
+
+          {/* Turn 1: Human MessageBubble with File Chip + Architecture Diagram */}
+          <MessageBubble
+            role="user"
+            provider={activeProvider.id}
+            desktop={desktop}
+            chunks={providerUserChunks}
+          />
+
+          {/* Turn 1: Settled ThoughtCard with real Provider Manifest */}
+          <ThoughtCard
+            provider={activeProvider.id}
+            manifest={activeProvider.manifest}
+            desktop={desktop}
+            streaming={false}
+            sections={activeProvider.settledSections}
+          />
+
+          {/* Turn 1: Single-Row ToolCard Cluster — click opens Zero-Reflow Inspector Modal */}
+          <MuiStack spacing={0.75} sx={{ minWidth: 0 }}>
+            {TURN1_TOOLS.map((item) => (
+              <ToolCard
+                key={item.key}
+                item={item}
+                desktop={desktop}
+                selected={false}
+                onOpen={(key) => inspectTool(fullTurnTools, key)}
+              />
+            ))}
+          </MuiStack>
+
+          {/* Turn 1: Resolved Permission Record */}
+          <PermissionCard item={RESOLVED_PERMISSION_ALLOW} />
+
+          {/* Turn 1: Rich Markdown Assistant MessageBubble */}
+          <Box sx={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: 0 }}>
+            <MessageBubble
+              role="assistant"
+              provider={activeProvider.id}
+              desktop={desktop}
+              chunks={[
+                {
+                  type: "text",
+                  text: `${activeProvider.assistantSummary}\n\n${TURN1_ASSISTANT_MARKDOWN}`,
+                },
+              ]}
+            />
+            {onOpenReplyDoc ? (
+              <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+                <Action
+                  variant="ghost"
+                  icon={<DescriptionOutlined sx={{ fontSize: "0.88rem" }} />}
+                  onClick={onOpenReplyDoc}
+                >
+                  Open reply as Document
+                </Action>
+              </Box>
+            ) : null}
+          </Box>
+
+          {/* Turn 1: Compact Structured Widget Card — click Inspect opens Inspector Modal */}
+          <RedesignedWidgetCard
+            title="Cardea v3 Protocol Conformance"
+            summary="4/4 checks"
+            handle="cardea-v3-gate"
+            age="just now"
+            open={false}
+            onToggleOpen={() => inspectWidget("cardea-v3-gate", "Cardea v3 Protocol Conformance")}
+            checks={WIDGET_CHECKS}
+          />
+
+          {/* Turn 2: Active Streaming ThoughtCard + Running Tool + Streaming Reply */}
+          <ThoughtCard
+            provider={activeProvider.id}
+            manifest={activeProvider.manifest}
+            desktop={desktop}
+            streaming
+            sections={activeProvider.streamingSections}
+          />
+
+          <ToolCard
+            item={RUNNING_TOOL_ITEM}
+            desktop={desktop}
+            selected={false}
+            onOpen={(key) => inspectTool(fullTurnTools, key)}
+          />
+
+          <MessageBubble
+            role="assistant"
+            provider={activeProvider.id}
+            desktop={desktop}
+            chunks={[{ type: "text", text: STREAMING_ASSISTANT_MARKDOWN }]}
+          />
+
+          {onOpenSideCall ? (
+            <Box sx={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <Action
+                variant="subtle"
+                icon={<TerminalOutlined sx={{ fontSize: "0.9rem" }} />}
+                onClick={onOpenSideCall}
+              >
+                Inspect Call · Astra (Done)
+              </Action>
+              {onOpenSideFork ? (
+                <Action
+                  variant="subtle"
+                  icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+                  onClick={onOpenSideFork}
+                >
+                  Open Fork #1 (Writable)
+                </Action>
+              ) : null}
+            </Box>
+          ) : null}
+
+          {isRunning ? (
+            <ProviderThinkingIndicator
+              manifest={activeProvider.manifest}
+              activityKey={`live-${activeProvider.id}`}
+            />
+          ) : (
+            <Box
+              data-ui-turn-stopped="true"
+              sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px" }}
+            >
+              <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+              <Text role="micro" tone="muted">Turn stopped · ready for next prompt</Text>
+              <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+            </Box>
+          )}
+
+          {/* Live Messages Sent from the Interactive Prompt Composer */}
+          {sentMessages.map((msg, idx) => (
+            <MessageBubble
+              key={`sent-${String(idx)}`}
+              role="user"
+              provider={activeProvider.id}
+              desktop={desktop}
+              chunks={[{ type: "text", text: msg }]}
+            />
+          ))}
+        </Box>
+      ) : activeCase === "tools" ? (
+        /* CASE 2: TOOLS, PERMISSIONS & WIDGETS */
+        <Stack gap="md">
+          <Text role="overline" tone="muted">Tool Execution Rows (Click to Inspect in Modal)</Text>
+          <MuiStack spacing={0.75} sx={{ minWidth: 0 }}>
+            {toolsCaseList.map((item) => (
+              <ToolCard
+                key={item.key}
+                item={item}
+                desktop={desktop}
+                selected={false}
+                onOpen={(key) => inspectTool(toolsCaseList, key)}
+              />
+            ))}
+          </MuiStack>
+
+          <Divider />
+          <Text role="overline" tone="muted">Permissions &amp; Subagent Questions</Text>
+          <MuiStack spacing={0.75}>
+            <PermissionCard item={PENDING_PERMISSION_EXEC} />
+            <PermissionCard item={PENDING_QUESTION_SUBAGENT} />
+            <PermissionCard item={RESOLVED_PERMISSION_ALLOW} />
+            <PermissionCard item={RESOLVED_PERMISSION_REJECT} />
+          </MuiStack>
+
+          <Divider />
+          <Text role="overline" tone="muted">Widget Surface</Text>
+          <RedesignedWidgetCard
+            title="Cardea v3 Protocol Conformance"
+            summary="4/4 checks"
+            handle="cardea-v3-gate"
+            age="just now"
+            open={false}
+            onToggleOpen={() => inspectWidget("cardea-v3-gate", "Cardea v3 Protocol Conformance")}
+            checks={WIDGET_CHECKS}
+          />
+        </Stack>
+      ) : activeCase === "recovery" ? (
+        /* CASE 3: COMPACTING, TURN FAILURE RECOVERY & NON-HUMAN ORIGINS */
+        <Stack gap="md">
+          <Text role="overline" tone="muted">Context Compaction &amp; Checkpoint</Text>
+          <MessageBubble
+            role="assistant"
+            provider={activeProvider.id}
+            desktop={desktop}
+            chunks={[{ type: "text", text: "Compacting..." }]}
+          />
+          <MessageBubble
+            role="assistant"
+            provider={activeProvider.id}
+            desktop={desktop}
+            chunks={[{ type: "text", text: "Context compacted." }]}
+          />
+          <Divider />
+          <Text role="overline" tone="muted">Turn Failure Recovery &amp; RPC Crash Stack</Text>
+          <Surface variant="subtle" radius="control" padding="sm">
+            <Stack gap="sm">
+              <TurnFailureRecovery
+                itemKey="demo-turn-fail-429"
+                detail={`HTTP 429 rate_limit_error: Too many concurrent requests on ${activeProvider.model}. Retry after 18s.`}
+                sessionId="sess-demo-recovery"
+                status="interrupted"
+                provider={activeProvider.id}
+                onContinue={(_sid, prompt) => onNotify?.(`Sent recovery continuation: ${prompt.slice(0, 64)}…`)}
+              />
+              <ErrorDetails
+                detail={
+                  "RPC -32001: Worker transport closed unexpectedly\n  at SocketHost::read_frame (src/worker/transport.rs:214)\n  session_id=sess-1795343291454 epoch=4"
+                }
+              />
+            </Stack>
+          </Surface>
+          <Divider />
+          <Text role="overline" tone="muted">Non-Human Prompt Origins</Text>
+          <MessageBubble
+            role="user"
+            provider={activeProvider.id}
+            desktop={desktop}
+            origin={{ actor: "agent", source: "review", provider: "codex" }}
+            chunks={[
+              {
+                type: "text",
+                text: "Codex Astra Max review completed: 0 critical, 0 high, 1 minor suggestion in `decode_envelope_v3` error variant naming.",
+              },
+            ]}
+          />
+          <MessageBubble
+            role="user"
+            provider={activeProvider.id}
+            desktop={desktop}
+            origin={{ actor: "cowboy", source: "schedule" }}
+            chunks={[
+              {
+                type: "text",
+                text: "Scheduled automation `apns-outbox-drift-check` triggered on hawk.",
+              },
+            ]}
+          />
+        </Stack>
+      ) : activeCase === "empty" ? (
+        /* CASE 4: BORDERLESS EMPTY WORKSPACE CANVAS */
+        <RedesignedEmptyState
+          kind={emptyKind}
+          context={{
+            ...EMPTY_STATE_CONTEXT,
+            provider: activeProvider.id,
+            model: activeProvider.model,
+            machine: activeProvider.host,
+          }}
+          crashDetail={
+            emptyKind === "blocked"
+              ? `Worker exited before bootstrap: OAuth session expired on ${activeProvider.host}. Sign in again to resume.`
+              : null
+          }
+          onOpenRunConfig={onOpenRunConfig}
+          onNotify={onNotify}
+        />
+      ) : (
+        /* CASE 5: INITIAL SKELETON & SCROLLBACK LOADING */
+        <Stack gap="md">
+          <Text role="overline" tone="muted">Scrollback Backfill (Loading &amp; Failed Retry)</Text>
+          <ScrollbackLoadingSkeleton height={76} loading failed={false} onRetry={() => {}} />
+          <ScrollbackLoadingSkeleton
+            height={44}
+            loading={false}
+            failed
+            onRetry={() => onNotify?.("Retrying scrollback history backfill…")}
+          />
+          <Divider />
+          <Text role="overline" tone="muted">Initial Session Transcript Skeleton</Text>
+          <TranscriptSkeleton desktop={desktop} provider={activeProvider.id} />
+          <Divider />
+          <Text role="overline" tone="muted">Waiting Tail Indicator</Text>
+          <ProviderThinkingIndicator
+            manifest={activeProvider.manifest}
+            activityKey="tail-skeleton-wait"
+          />
+        </Stack>
+      )}
+
+      {/* Standalone fallback modal when RealTranscriptFeed is mounted without a parent inspector (e.g. Mobile) */}
+      {fallbackInspect ? (
+        <Box
+          onClick={() => setFallbackInspect(null)}
+          sx={{
+            position: "fixed",
+            inset: 0,
+            bgcolor: tokens.surface.scrim,
+            display: "grid",
+            placeItems: "center",
+            p: "14px",
+            zIndex: 60,
+          }}
+        >
+          <Box onClick={(e) => e.stopPropagation()}>
+            <DesktopToolInspectorModal
+              payload={fallbackInspect}
+              onClose={() => setFallbackInspect(null)}
+              onNotify={onNotify}
+            />
+          </Box>
+        </Box>
+      ) : null}
+    </Box>
+  );
+}

@@ -1,0 +1,595 @@
+import { Box, ButtonBase, Popover, type SxProps, type Theme } from "@mui/material";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type CowboyUiTokens,
+  type UiTone,
+} from "../tokens/designTokens";
+import { Keycap } from "../primitives/Keycap";
+import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
+import { useUiTokens } from "../primitives/useUiTokens";
+import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
+
+export interface TabStripItem {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: ReactNode | undefined;
+  readonly badge?: string | undefined;
+  readonly badgeTone?: UiTone | undefined;
+  readonly statusTone?: UiTone | undefined;
+  readonly running?: boolean | undefined;
+  readonly pinned?: boolean | undefined;
+  readonly preview?: boolean | undefined;
+  readonly dirty?: boolean | undefined;
+  readonly shortcut?: string | undefined;
+  readonly closable?: boolean | undefined;
+}
+
+export interface TabStripProps {
+  level?: "t1" | "t2" | undefined;
+  items: readonly TabStripItem[];
+  activeId: string;
+  onSelect: (id: string) => void;
+  onClose?: ((id: string) => void) | undefined;
+  /** Optional HTML5 drag-start hook (e.g. Track 4: drag T2 tab to Split Right). */
+  onTabDragStart?: ((id: string, event: React.DragEvent) => void) | undefined;
+  overflowCount?: number | undefined;
+  overflowShortcut?: string | undefined;
+  onOverflowClick?: (() => void) | undefined;
+  onAdd?: (() => void) | undefined;
+  addLabel?: string | undefined;
+  trailing?: ReactNode | undefined;
+  sx?: SxProps<Theme> | undefined;
+}
+
+function useAvailableTabWidth(
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  trailingRef: React.RefObject<HTMLDivElement | null>,
+  hasAdd: boolean,
+): number {
+  const [width, setWidth] = useState(0);
+
+  const measure = useCallback(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const rootW = root.clientWidth;
+    const trailingW = trailingRef.current?.offsetWidth ?? 0;
+    const addW = hasAdd ? 28 : 0;
+    const reserve = (trailingW > 0 ? trailingW + 8 : 0) + addW + 4;
+    const next = Math.max(0, rootW - reserve);
+    setWidth((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
+  }, [hasAdd, rootRef, trailingRef]);
+
+  useEffect(() => {
+    measure();
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(root);
+    if (trailingRef.current) observer.observe(trailingRef.current);
+    return () => observer.disconnect();
+  }, [measure, rootRef, trailingRef]);
+
+  return width;
+}
+
+function TabInlineBadge({
+  badge,
+  tone,
+  tokens,
+}: {
+  badge: string;
+  tone: UiTone | undefined;
+  tokens: CowboyUiTokens;
+}): React.JSX.Element {
+  const palette = tokens.tones[tone ?? "neutral"];
+  return (
+    <Box
+      component="span"
+      sx={{
+        px: "4px",
+        height: "15px",
+        display: "inline-flex",
+        alignItems: "center",
+        borderRadius: "4px",
+        fontFamily: UI_FONT_FAMILY.mono,
+        fontSize: "0.62rem",
+        fontWeight: 680,
+        fontVariantNumeric: "tabular-nums",
+        bgcolor: palette.bg,
+        border: `1px solid ${palette.border}`,
+        color: palette.fg,
+        flexShrink: 0,
+      }}
+    >
+      {badge}
+    </Box>
+  );
+}
+
+function TabStripTab({
+  item,
+  active,
+  isT1,
+  compact,
+  allocatedWidth,
+  tokens,
+  onSelect,
+  onClose,
+  onDragStart,
+}: {
+  item: TabStripItem;
+  active: boolean;
+  isT1: boolean;
+  compact: boolean;
+  allocatedWidth: number;
+  tokens: CowboyUiTokens;
+  onSelect: (id: string) => void;
+  onClose: ((id: string) => void) | undefined;
+  onDragStart: ((id: string, event: React.DragEvent) => void) | undefined;
+}): React.JSX.Element {
+  const activeBg =
+    tokens.mode === "dark"
+      ? `color-mix(in srgb, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
+      : `color-mix(in srgb, ${tokens.accent.main} 8%, ${tokens.surface.elevated})`;
+  // Only the selected (active) tab displays inline close `×`, saving horizontal
+  // space across inactive tabs. Inactive tabs remain closeable via middle-click
+  // or the overflow menu.
+  const showInlineClose = Boolean(active && item.closable && onClose);
+
+  return (
+    <Box
+      data-ui-tab={item.id}
+      data-ui-active={active ? "true" : undefined}
+      draggable={Boolean(onDragStart)}
+      onDragStart={onDragStart ? (e) => onDragStart(item.id, e) : undefined}
+      onAuxClick={(e) => {
+        if (e.button === 1 && item.closable && onClose) {
+          e.preventDefault();
+          onClose(item.id);
+        }
+      }}
+      sx={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        flexShrink: 0,
+        height: isT1 ? "26px" : "27px",
+        width: allocatedWidth > 0 ? `${String(allocatedWidth)}px` : undefined,
+        maxWidth: allocatedWidth > 0 ? `${String(allocatedWidth)}px` : isT1 ? "268px" : "244px",
+        overflow: "hidden",
+        borderRadius: `${String(UI_RADIUS.inset)}px`,
+        bgcolor: active ? activeBg : "transparent",
+        border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
+        boxShadow: active ? tokens.shadow.control : "none",
+        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}`,
+        "@media (hover: hover)": {
+          "&:hover": { bgcolor: active ? activeBg : tokens.surface.hover },
+        },
+      }}
+    >
+      <ButtonBase
+        role="tab"
+        aria-selected={active}
+        title={item.label}
+        onClick={() => onSelect(item.id)}
+        sx={{
+          flex: 1,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "flex-start",
+          gap: compact ? "5px" : "6px",
+          height: "100%",
+          pl: compact ? "7px" : "8px",
+          pr: showInlineClose ? "3px" : compact ? "7px" : "8px",
+          minWidth: 0,
+          overflow: "hidden",
+          borderRadius: "inherit",
+          color: active ? tokens.text.primary : tokens.text.secondary,
+        }}
+      >
+        {item.running ? (
+          <LoadingMark tone="accent" size={11} label="Running" />
+        ) : item.statusTone ? (
+          <StatusDot tone={item.statusTone} size={6} />
+        ) : null}
+        {item.icon ? (
+          <Box
+            component="span"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              fontSize: "0.92em",
+              color: active ? tokens.accent.main : tokens.text.muted,
+              flexShrink: 0,
+            }}
+          >
+            {item.icon}
+          </Box>
+        ) : null}
+        <Box
+          component="span"
+          sx={{
+            flex: "1 1 auto",
+            textAlign: "left",
+            fontSize: "0.78rem",
+            fontWeight: active ? 640 : 500,
+            fontStyle: item.preview ? "italic" : "normal",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            minWidth: 0,
+          }}
+        >
+          {item.label}
+        </Box>
+        {item.dirty ? (
+          <Box component="span" sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: "0.75rem", flexShrink: 0 }}>
+            •
+          </Box>
+        ) : null}
+        {item.badge ? <TabInlineBadge badge={item.badge} tone={item.badgeTone} tokens={tokens} /> : null}
+        {item.shortcut && (!compact || active) ? (
+          <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
+        ) : null}
+      </ButtonBase>
+      {showInlineClose && onClose ? (
+        <ButtonBase
+          data-ui-tab-close={item.id}
+          aria-label={`Close ${item.label}`}
+          onClick={() => onClose(item.id)}
+          sx={{
+            width: "18px",
+            height: "18px",
+            mr: "3px",
+            borderRadius: "4px",
+            color: tokens.text.muted,
+            fontSize: "0.75rem",
+            flexShrink: 0,
+            "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
+          }}
+        >
+          ×
+        </ButtonBase>
+      ) : null}
+    </Box>
+  );
+}
+
+function TabOverflowMenu({
+  anchorEl,
+  items,
+  activeId,
+  tokens,
+  onSelect,
+  onCloseTab,
+  onDismiss,
+}: {
+  anchorEl: HTMLElement | null;
+  items: readonly TabStripItem[];
+  activeId: string;
+  tokens: CowboyUiTokens;
+  onSelect: (id: string) => void;
+  onCloseTab: ((id: string) => void) | undefined;
+  onDismiss: () => void;
+}): React.JSX.Element {
+  return (
+    <Popover
+      open={Boolean(anchorEl)}
+      anchorEl={anchorEl}
+      onClose={onDismiss}
+      anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+      transformOrigin={{ vertical: "top", horizontal: "right" }}
+      slotProps={{
+        paper: {
+          "data-ui-tab-overflow-menu": "true",
+          sx: {
+            mt: "4px",
+            minWidth: "220px",
+            maxWidth: "300px",
+            maxHeight: "340px",
+            p: "4px",
+            borderRadius: `${String(UI_RADIUS.panel)}px`,
+            bgcolor: tokens.surface.elevated,
+            border: `1px solid ${tokens.border.strong}`,
+            boxShadow: tokens.shadow.overlay,
+            backgroundImage: "none",
+          },
+        } as Record<string, unknown>,
+      }}
+    >
+      <Box sx={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+        {items.map((item) => {
+          const active = item.id === activeId;
+          return (
+            <Box
+              key={item.id}
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: "4px",
+                borderRadius: `${String(UI_RADIUS.inset)}px`,
+                bgcolor: active ? tokens.accent.softBg : "transparent",
+                "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
+              }}
+            >
+              <ButtonBase
+                onClick={() => {
+                  onSelect(item.id);
+                  onDismiss();
+                }}
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "7px",
+                  px: "8px",
+                  py: "6px",
+                  justifyContent: "flex-start",
+                  textAlign: "left",
+                  color: active ? tokens.accent.main : tokens.text.primary,
+                }}
+              >
+                {item.running ? (
+                  <LoadingMark tone="accent" size={11} />
+                ) : item.statusTone ? (
+                  <StatusDot tone={item.statusTone} size={6} />
+                ) : item.icon ? (
+                  <Box component="span" sx={{ display: "inline-flex", fontSize: "0.9rem", flexShrink: 0 }}>{item.icon}</Box>
+                ) : null}
+                <Box
+                  component="span"
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: "0.78rem",
+                    fontWeight: active ? 650 : 500,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {item.label}
+                </Box>
+                {item.badge ? (
+                  <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.66rem", color: tokens.text.muted, flexShrink: 0 }}>
+                    {item.badge}
+                  </Box>
+                ) : null}
+                {item.shortcut ? <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} /> : null}
+              </ButtonBase>
+              {item.closable && onCloseTab ? (
+                <ButtonBase
+                  aria-label={`Close ${item.label}`}
+                  onClick={() => onCloseTab(item.id)}
+                  sx={{
+                    width: "22px",
+                    height: "22px",
+                    mr: "4px",
+                    borderRadius: `${String(UI_RADIUS.inset)}px`,
+                    color: tokens.text.muted,
+                    fontSize: "0.78rem",
+                    flexShrink: 0,
+                    "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.panel },
+                  }}
+                >
+                  ×
+                </ButtonBase>
+              ) : null}
+            </Box>
+          );
+        })}
+      </Box>
+    </Popover>
+  );
+}
+
+function TabOverflowButton({
+  level,
+  totalOverflow,
+  totalItems,
+  hasExternalHandler,
+  shortcut,
+  tokens,
+  onClick,
+}: {
+  level: "t1" | "t2";
+  totalOverflow: number;
+  totalItems: number;
+  hasExternalHandler: boolean;
+  shortcut?: string | undefined;
+  tokens: CowboyUiTokens;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}): React.JSX.Element {
+  return (
+    <ButtonBase
+      data-ui-tab-overflow={level}
+      aria-label={`Show all ${String(totalItems)} tabs`}
+      onClick={onClick}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px",
+        height: "24px",
+        px: "7px",
+        borderRadius: `${String(UI_RADIUS.inset)}px`,
+        bgcolor: tokens.surface.panel,
+        border: `1px solid ${tokens.border.subtle}`,
+        color: tokens.text.secondary,
+        fontFamily: UI_FONT_FAMILY.mono,
+        fontSize: "0.7rem",
+        fontWeight: 600,
+        flexShrink: 0,
+        "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
+      }}
+    >
+      <span>{hasExternalHandler ? `+${String(totalOverflow)}` : `▾ +${String(totalOverflow)}`}</span>
+      {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
+    </ButtonBase>
+  );
+}
+
+/**
+ * Unified T1 Workspace / T2 Heterogeneous Surface tab strip.
+ *
+ * Enforces the Adaptive Full-Width & Tight-Space contract:
+ * - Wide screens grant tabs their intrinsic title width (longer titles breathe,
+ *   short titles stay compact) and populate the full available width.
+ * - Narrower screens compress tabs proportionally (protecting active tab legibility)
+ *   before overflowing cleanly into `▾ +N` with zero half-clipped edge tabs.
+ * - Only the selected (active) tab displays inline `×` to avoid wasting horizontal
+ *   width on inactive tabs (middle-click & `+N` menu close any tab).
+ */
+export function TabStrip({
+  level = "t2",
+  items,
+  activeId,
+  onSelect,
+  onClose,
+  onTabDragStart,
+  overflowCount = 0,
+  overflowShortcut,
+  onOverflowClick,
+  onAdd,
+  addLabel = "New tab",
+  trailing,
+  sx,
+}: TabStripProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const isT1 = level === "t1";
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const trailingRef = useRef<HTMLDivElement | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+
+  const availableWidth = useAvailableTabWidth(rootRef, trailingRef, Boolean(onAdd));
+  const overflowBtnReserve = overflowShortcut ? 78 : 58;
+  const effectiveBudget =
+    overflowCount > 0 && availableWidth > 0
+      ? Math.max(132, availableWidth - overflowBtnReserve - 4)
+      : availableWidth;
+
+  const widthSpecs: TabWidthSpec[] = items.map((item) => {
+    const active = item.id === activeId;
+    return {
+      id: item.id,
+      label: item.label,
+      active,
+      hasLeadingDot: Boolean(item.running || item.statusTone),
+      hasIcon: Boolean(item.icon),
+      hasDirty: Boolean(item.dirty),
+      badge: item.badge,
+      shortcut: item.shortcut,
+      showClose: Boolean(active && item.closable && onClose),
+    };
+  });
+
+  const layout = computeAdaptiveTabLayout({
+    items: widthSpecs,
+    availableWidth: effectiveBudget,
+    level,
+    overflowButtonWidth: overflowCount > 0 ? 0 : overflowBtnReserve,
+    gap: 3,
+  });
+
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const totalOverflow = overflowCount + layout.hiddenIds.length;
+
+  return (
+    <Box
+      ref={rootRef}
+      role="tablist"
+      data-ui-tab-strip={level}
+      data-ui-tab-compact={layout.compact ? "true" : undefined}
+      sx={[
+        { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, flex: 1, overflow: "hidden" },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <Box
+        data-ui-tab-track={level}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "3px",
+          flex: "0 1 auto",
+          minWidth: 0,
+          overflow: "hidden",
+        }}
+      >
+        {layout.visible.map((alloc) => {
+          const item = itemById.get(alloc.id);
+          if (!item) return null;
+          return (
+            <TabStripTab
+              key={item.id}
+              item={item}
+              active={item.id === activeId}
+              isT1={isT1}
+              compact={layout.compact}
+              allocatedWidth={availableWidth > 0 ? alloc.width : 0}
+              tokens={tokens}
+              onSelect={onSelect}
+              onClose={onClose}
+              onDragStart={onTabDragStart}
+            />
+          );
+        })}
+      </Box>
+
+      {totalOverflow > 0 ? (
+        <TabOverflowButton
+          level={level}
+          totalOverflow={totalOverflow}
+          totalItems={items.length + overflowCount}
+          hasExternalHandler={Boolean(onOverflowClick)}
+          shortcut={overflowShortcut}
+          tokens={tokens}
+          onClick={(e) => {
+            if (onOverflowClick) onOverflowClick();
+            else setMenuAnchor(e.currentTarget);
+          }}
+        />
+      ) : null}
+
+      {onAdd ? (
+        <ButtonBase
+          aria-label={addLabel}
+          onClick={onAdd}
+          sx={{
+            width: "24px",
+            height: "24px",
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            color: tokens.text.muted,
+            fontSize: "0.95rem",
+            fontWeight: 600,
+            flexShrink: 0,
+            "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+          }}
+        >
+          +
+        </ButtonBase>
+      ) : null}
+
+      {trailing ? (
+        <Box ref={trailingRef} sx={{ ml: "auto", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+          {trailing}
+        </Box>
+      ) : null}
+
+      {!onOverflowClick ? (
+        <TabOverflowMenu
+          anchorEl={menuAnchor}
+          items={items}
+          activeId={activeId}
+          tokens={tokens}
+          onSelect={onSelect}
+          onCloseTab={onClose}
+          onDismiss={() => setMenuAnchor(null)}
+        />
+      ) : null}
+    </Box>
+  );
+}
