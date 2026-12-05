@@ -3,6 +3,7 @@ import { Box, ButtonBase, GlobalStyles, useTheme } from "@mui/material";
 import {
   AutoAwesomeOutlined,
   CallSplitOutlined,
+  KeyboardOutlined,
   DataUsageOutlined,
   QuickreplyOutlined,
   CodeOutlined,
@@ -2366,7 +2367,6 @@ function DesktopCockpitInner({
                   <QuotaStrip
                     accounts={quotaAccounts}
                     density="compact"
-                    frameless
                     shortcut="␣TU"
                     onInspect={() => setActiveModal("usage")}
                   />
@@ -2384,14 +2384,13 @@ function DesktopCockpitInner({
                   tone="success"
                   icon={<StatusDot tone="success" size={6} />}
                 />
-                <Action
-                  variant="ghost"
+                <ChromeAction
+                  label="Leader — every command, which-key style"
+                  icon={<KeyboardOutlined sx={{ fontSize: "0.9rem" }} />}
                   shortcut="␣"
+                  active={leaderOpen}
                   onClick={() => setLeaderOpen((v) => !v)}
-                  sx={{ minHeight: "20px", px: "5px", fontSize: "0.7rem" }}
-                >
-                  Leader
-                </Action>
+                />
               </>
             }
           />

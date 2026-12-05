@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase, Tooltip } from "@mui/material";
 import {
-  CenterFocusStrongOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
   CloudOffOutlined,
   DataUsageOutlined,
   HelpOutlineOutlined,
@@ -715,25 +716,47 @@ export function DesktopWorkspaceSidebar({
                       icon={<LoadingMark tone="accent" size={10} />}
                     />
                   ) : (
-                    <Tooltip title={`Show only ${ws.name}`} placement="bottom" disableInteractive>
+                    <Tooltip
+                      title={
+                        focusWorkspaceId === ws.id ? "Show all workspaces" : `Show only ${ws.name}`
+                      }
+                      placement="bottom"
+                      disableInteractive
+                    >
+                      {/* Same control and glyphs as pane Zoom: enter ⛶ / exit ⛶ (FOCUS.md). */}
                       <ButtonBase
-                        aria-label={`Focus ${ws.name} only`}
+                        aria-label={
+                          focusWorkspaceId === ws.id
+                            ? "Show all workspaces"
+                            : `Focus ${ws.name} only`
+                        }
                         aria-pressed={focusWorkspaceId === ws.id}
                         onClick={() =>
                           setFocusWorkspaceId((prev) => (prev === ws.id ? null : ws.id))
                         }
                         sx={{
                           width: "28px",
-                          height: "28px",
-                          borderRadius: `${String(UI_RADIUS.inset)}px`,
-                          color:
-                            focusWorkspaceId === ws.id ? tokens.accent.main : tokens.text.muted,
+                          height: "24px",
+                          borderRadius: `${String(UI_RADIUS.control)}px`,
+                          border: `1px solid ${focusWorkspaceId === ws.id ? tokens.accent.softBorder : tokens.border.subtle}`,
                           bgcolor:
-                            focusWorkspaceId === ws.id ? tokens.accent.softBg : "transparent",
-                          "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                            focusWorkspaceId === ws.id
+                              ? tokens.accent.softBg
+                              : tokens.surface.panel,
+                          color:
+                            focusWorkspaceId === ws.id ? tokens.accent.main : tokens.text.secondary,
+                          "&:hover": {
+                            bgcolor: tokens.surface.hover,
+                            color: tokens.text.primary,
+                            borderColor: tokens.border.strong,
+                          },
                         }}
                       >
-                        <CenterFocusStrongOutlined sx={{ fontSize: "0.95rem" }} />
+                        {focusWorkspaceId === ws.id ? (
+                          <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                        ) : (
+                          <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                        )}
                       </ButtonBase>
                     </Tooltip>
                   )}

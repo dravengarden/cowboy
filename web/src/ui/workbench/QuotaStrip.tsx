@@ -355,7 +355,7 @@ function CompactQuotaButton({
           gap: "10px",
           height: frameless ? "22px" : "24px",
           px: frameless ? "6px" : "8px",
-          borderRadius: `${String(UI_RADIUS.inset)}px`,
+          borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: frameless ? "transparent" : tokens.surface.panel,
           border: frameless ? "1px solid transparent" : `1px solid ${tokens.border.subtle}`,
           color: tokens.text.secondary,

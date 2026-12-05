@@ -616,6 +616,16 @@ icon must be distinct enough to learn (Plan checklist, Queue stack, Drafts
 note, Schedule clock, Steer fork-arrow vs Queue stack). Text stays only where
 there is no key and no recognisable glyph.
 
+**Anything that runs is a chip.** Every clickable control in chrome —
+including status-line controls (the quota strip `␣TU`, Leader `␣`) and
+per-row header actions — draws the chip frame. Plain unframed text is
+reserved for read-only status (`NORMAL`, `LIVE`, `GRID:1`).
+
+**One state, one glyph pair.** A control that toggles between two states
+uses the same glyph family everywhere and swaps glyph with state: enter /
+exit focus (pane Zoom, workspace Focus, Zen) is ⛶ / ⛶-exit; expand /
+collapse is ⌄ / ⌃. Never invent a second icon for the same idea.
+
 **Tight toolbars shed text, never keys.** When a bar runs out of width,
 drop optional text first (Send is an icon + `⌘↵`, not "Send"); never stack
 the keycap under the icon and never hide the key. Every control of a bar —
