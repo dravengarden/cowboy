@@ -474,6 +474,32 @@ export interface AttachedChildSession {
   readonly running?: boolean | undefined;
 }
 
+/** Icon vocabulary for row badges (mapped to glyphs by the sidebar). */
+export type RowBadgeIcon =
+  | "approval"
+  | "question"
+  | "interrupted"
+  | "paused"
+  | "background"
+  | "update"
+  | "schedule"
+  | "context"
+  | "workers"
+  | "fork"
+  | "armed"
+  | "live"
+  | "notes"
+  | "offline";
+
+/** One fact on a row's badge line (FOCUS.md "Row badge line"). */
+export interface RowBadge {
+  readonly id: string;
+  readonly label: string;
+  readonly tone?: "neutral" | "accent" | "info" | "success" | "warning" | "error" | undefined;
+  readonly icon?: RowBadgeIcon | undefined;
+  readonly hint?: string | undefined;
+}
+
 export interface WorkspaceItem {
   readonly id: string;
   readonly kind: WorkspaceItemKind;
@@ -482,6 +508,8 @@ export interface WorkspaceItem {
   readonly badge?: string | undefined;
   readonly tone?: "accent" | "warning" | "success" | "info" | "neutral" | undefined;
   readonly running?: boolean | undefined;
+  /** Facts for the optional third line, attention first. */
+  readonly badges?: readonly RowBadge[] | undefined;
   /** Draft body used when copying a Workspace Draft onto a Session (Track 2 DnD). */
   readonly draftBody?: string | undefined;
   /** Optional attached in-session Forks & Spawned Workers (collapsed by default in Sidebar). */
@@ -571,8 +599,9 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
         id: "doc-spec",
         kind: "draft",
         title: "v3-envelope-spec.md",
-        subtitle: "Canvas · 3 notes · synced",
+        subtitle: "Canvas · synced",
         badge: "Doc",
+        badges: [{ id: "notes", label: "3", icon: "notes", hint: "3 review notes" }],
         tone: "accent",
         draftBody:
           "Verify Cardea v3 CBOR header magic 0xCA03, downgrade rejection error codes, and APNs 410 outbox terminal states.",
@@ -581,16 +610,34 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
         id: "rem-husky",
         kind: "remote",
         title: "OVH Chromium · Husky",
-        subtitle: "Isolated browser · live",
+        subtitle: "Isolated browser",
         badge: "Live",
+        badges: [
+          {
+            id: "live",
+            label: "Live",
+            tone: "success",
+            icon: "live",
+            hint: "Browser running on OVH",
+          },
+        ],
         tone: "success",
       },
       {
         id: "db-cowboy-prod",
         kind: "db",
         title: "D1 · cardea-prod",
-        subtitle: "14 tables · write-guarded",
+        subtitle: "14 tables · production",
         badge: "ARMED",
+        badges: [
+          {
+            id: "armed",
+            label: "Armed",
+            tone: "warning",
+            icon: "armed",
+            hint: "Writes enabled — confirm each statement",
+          },
+        ],
         tone: "warning",
       },
     ],

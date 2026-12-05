@@ -21,6 +21,7 @@ import {
 } from "../../runtime/mockCowboyFixtures";
 import type {
   AttachedChildSession,
+  RowBadge,
   PendingPromptItem,
   PlanStepItem,
   PromptTarget,
@@ -165,6 +166,98 @@ function attachedChildren(snapshot: LiveScenarioState): AttachedChildSession[] {
   });
 }
 
+/** Row facts, attention first; healthy states stay wordless (glyph only). */
+function sessionBadges(
+  session: SessionMeta,
+  children: readonly AttachedChildSession[],
+): RowBadge[] {
+  const out: RowBadge[] = [];
+  const a = session.attention;
+  if (a?.approvals)
+    out.push({
+      id: "approval",
+      label: `${String(a.approvals)} approval`,
+      tone: "warning",
+      icon: "approval",
+      hint: "Waiting for your approval",
+    });
+  if (a?.questions)
+    out.push({
+      id: "question",
+      label: `${String(a.questions)} question`,
+      tone: "warning",
+      icon: "question",
+      hint: "The agent asked a question",
+    });
+  if (session.status === "interrupted" || session.status === "crashed")
+    out.push({
+      id: "interrupted",
+      label: "Interrupted",
+      tone: "warning",
+      icon: "interrupted",
+      hint: "Turn interrupted — resume or retry",
+    });
+  if (session.paused)
+    out.push({
+      id: "paused",
+      label: "Paused",
+      tone: "warning",
+      icon: "paused",
+      hint: "Queue drain paused",
+    });
+  if (session.provider_update_available)
+    out.push({
+      id: "update",
+      label: session.provider_update_available.version,
+      tone: "accent",
+      icon: "update",
+      hint: `Provider update ${session.provider_update_available.version} available (␣TN)`,
+    });
+  const workers = children.filter((c) => c.relation === "spawned").length;
+  const forks = children.filter((c) => c.relation === "forked").length;
+  if (workers)
+    out.push({
+      id: "workers",
+      label: String(workers),
+      icon: "workers",
+      hint: `${String(workers)} spawned workers`,
+    });
+  if (forks)
+    out.push({ id: "fork", label: String(forks), icon: "fork", hint: `${String(forks)} forks` });
+  if (session.background_tasks)
+    out.push({
+      id: "bg",
+      label: String(session.background_tasks),
+      icon: "background",
+      hint: `${String(session.background_tasks)} background tasks`,
+    });
+  if (
+    session.context_used &&
+    session.context_size &&
+    session.context_used / session.context_size >= 0.8
+  ) {
+    const pct = Math.round((100 * session.context_used) / session.context_size);
+    out.push({
+      id: "context",
+      label: `${String(pct)}%`,
+      tone: pct >= 90 ? "error" : "warning",
+      icon: "context",
+      hint: `Context ${String(pct)}% full — compact soon`,
+    });
+  }
+  if (session.next_schedule_ms) {
+    const d = new Date(session.next_schedule_ms);
+    const hhmm = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+    out.push({
+      id: "schedule",
+      label: hhmm,
+      icon: "schedule",
+      hint: `Next scheduled send ${hhmm} UTC`,
+    });
+  }
+  return out;
+}
+
 function sessionRow(snapshot: LiveScenarioState, session: SessionMeta): WorkspaceItem {
   const st = sessionStatus(session);
   const children = session.id === COCKPIT_IDS.main ? attachedChildren(snapshot) : [];
@@ -180,6 +273,7 @@ function sessionRow(snapshot: LiveScenarioState, session: SessionMeta): Workspac
         : st.status,
     tone: st.tone,
     running: st.running,
+    badges: sessionBadges(session, children),
     ...(children.length ? { attachedChildren: children } : {}),
   };
 }

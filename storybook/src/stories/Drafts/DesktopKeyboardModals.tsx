@@ -1474,6 +1474,7 @@ export function DesktopLeaderHud({
     { keys: "WZ", label: "Zoom Focused Pane", action: "zoom" },
     { keys: "WR", label: "Resize Panes (H/L/J/K)", action: "resize" },
     { keys: "TR", label: "Run Configuration", action: "runconfig" },
+    { keys: "TF", label: "Fork session", action: "fork" },
     { keys: "TU", label: "Usage & Quotas", action: "usage" },
     { keys: "TL", label: "Reload Runtime", action: "reload" },
     { keys: "TN", label: "Provider Updates", action: "updates" },

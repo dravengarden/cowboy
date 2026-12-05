@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   AlternateEmailOutlined,
-  AltRouteOutlined,
+  CallSplitOutlined,
+  MergeTypeOutlined,
   ArrowBackOutlined,
   AttachFileOutlined,
   ChecklistOutlined,
@@ -109,6 +110,8 @@ export interface DesktopPromptPaneProps {
   onVimModeChange?: ((mode: "INSERT" | "NORMAL") => void) | undefined;
   onActivate: () => void;
   onTogglePinned: () => void;
+  /** Fork the target into a side session (`␣TF`). */
+  onFork?: (() => void) | undefined;
   /** BTW side question about the target session (`␣?`). */
   btwOpen?: boolean | undefined;
   onToggleBtw?: (() => void) | undefined;
@@ -165,6 +168,7 @@ export function DesktopPromptPane({
   onTargetMenuOpenChange,
   companionRequest,
   btwOpen = false,
+  onFork,
   onToggleBtw,
   onToggleZoom,
   onChangeTarget,
@@ -716,6 +720,27 @@ export function DesktopPromptPane({
                     : onNotify("Cleared active turn context")
                 }
               />
+              <ChromeAction
+                label="Slash commands — skills, /review, /compact…"
+                icon={
+                  <span style={{ fontWeight: 800, fontSize: "0.85rem", lineHeight: 1 }}>/</span>
+                }
+                shortcut="␣/"
+                onClick={() => {
+                  setEditorValue(
+                    `${editorValue}${editorValue && !editorValue.endsWith(" ") ? " " : ""}/`,
+                  );
+                  requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+              />
+              <ChromeAction
+                label={`Fork ${targetMeta.shortLabel} into a side session`}
+                icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+                shortcut="␣TF"
+                onClick={() =>
+                  onFork ? onFork() : onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)
+                }
+              />
             </Box>
 
             <ChromeAction
@@ -726,7 +751,7 @@ export function DesktopPromptPane({
               }
               icon={
                 deliveryMode === "Steer" ? (
-                  <AltRouteOutlined sx={{ fontSize: "0.9rem" }} />
+                  <MergeTypeOutlined sx={{ fontSize: "0.9rem" }} />
                 ) : (
                   <QueueOutlined sx={{ fontSize: "0.9rem" }} />
                 )

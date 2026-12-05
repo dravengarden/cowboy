@@ -1489,6 +1489,7 @@ function DesktopCockpitInner({
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "r") runLeaderAction("runconfig");
+          else if (k === "f") notifyWithUndo(`Forked session → Fork #2`);
           else if (k === "u") runLeaderAction("usage");
           else if (k === "l") runLeaderAction("reload");
           else if (k === "n") runLeaderAction("updates");

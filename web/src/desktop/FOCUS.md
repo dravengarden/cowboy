@@ -122,7 +122,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣C` | Focus Conversation |
 | `␣S` + `1/2/3` | Sidebar views: Workspace, Automations, Trash (focuses the sidebar) |
 | `␣S` + `S/Z/N/M/P/U` | Sessions group: focus the sidebar, fold (the button beside Create), new folder, move session, organize by project; `U` is Undo history, this device's undoable changes from the last 24 hours (LazyVim's `<leader>su`) |
-| `␣T` + `R/U/A/N/L/T` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar |
+| `␣T` + `R/U/A/N/L/T/F` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar; `F` forks the Prompt target into a side session |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` starts a new draft when empty) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
 | `␣G` | Open Background tasks: the subagents and calls this session started (with the previous Calls panel restored: open or close Calls) |
@@ -1223,14 +1223,16 @@ and when both coincide a deeper accent tint. Rows never use outlines, leading
 rails or edge stripes for state; the focused region's perimeter is the only
 outline in the sidebar.
 
-**Row status without badge columns.** Narrow lists (Sessions, Queue, Drafts,
-children) do not spend a trailing column on text badges. The leading glyph
-carries kind and run state (spinner while running, tone dot otherwise, kind
-icon for drafts, remotes and databases). Only states that need attention
-earn words, and they lead the second line in their tone (`Interrupted ·`,
-`Armed ·`); healthy states (Ready, Idle, Live, Doc) stay wordless. The
-trailing slot holds at most one compact, borderless affordance — a child
-counter (`↳2 ⑂1 ›`) or the cursor's `↵` — so titles keep the width.
+**Row badge line.** Dense lists (Sessions, workspace items, children) use
+at most three lines: title; meta (machine · model · account, or kind ·
+detail); and an optional third line of `MicroBadge`s — 15px, 10px text,
+tone-tinted fill, no border, icon + the shortest meaning (`1 approval`,
+`Interrupted`, `Paused`, `0.2.70`, `↳2`, `⑂1`, `3` notes, `Live`, `Armed`,
+`86%` context, `09:00` schedule). Attention badges come first; at most four
+show, the rest fold into `+n` with the list in its tooltip; every badge has
+a tooltip sentence. The line exists only when there is a fact to show, so
+quiet rows stay two lines. Badges never sit beside the title, and healthy
+states (Ready, Idle, Doc) stay wordless — the leading glyph carries them.
 
 **Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
 style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,

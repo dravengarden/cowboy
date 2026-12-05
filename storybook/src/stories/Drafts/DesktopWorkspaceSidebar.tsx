@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
+  CloudOffOutlined,
+  DataUsageOutlined,
+  HelpOutlineOutlined,
+  HourglassTopOutlined,
+  LockOpenOutlined,
+  PanToolOutlined,
+  PauseCircleOutlineOutlined,
+  PauseOutlined,
+  SensorsOutlined,
+  StickyNote2Outlined,
+  UpgradeOutlined,
   CallSplitOutlined,
   ChevronRightOutlined,
   DeleteOutlineOutlined,
@@ -21,6 +32,7 @@ import {
   Navigator,
   Stack,
   Keycap,
+  MicroBadgeLine,
   StatusBadge,
   StatusDot,
   Text,
@@ -33,6 +45,7 @@ import type {
   AttachedChildSession,
   AutomationFixture,
   PromptTarget,
+  RowBadgeIcon,
   TrashItemFixture,
   WorkspaceGroup,
   WorkspaceItem,
@@ -49,6 +62,23 @@ type DropCue =
   | { kind: "after"; workspaceId: string; itemId: string }
   | { kind: "copy-to-session"; workspaceId: string; itemId: string; label: string }
   | null;
+
+const ROW_BADGE_ICON: Record<RowBadgeIcon, React.JSX.Element> = {
+  approval: <PanToolOutlined />,
+  question: <HelpOutlineOutlined />,
+  interrupted: <PauseCircleOutlineOutlined />,
+  paused: <PauseOutlined />,
+  background: <HourglassTopOutlined />,
+  update: <UpgradeOutlined />,
+  schedule: <ScheduleOutlined />,
+  context: <DataUsageOutlined />,
+  workers: <SubdirectoryArrowRightOutlined />,
+  fork: <CallSplitOutlined />,
+  armed: <LockOpenOutlined />,
+  live: <SensorsOutlined />,
+  notes: <StickyNote2Outlined />,
+  offline: <CloudOffOutlined />,
+};
 
 function itemKindGlyph(
   kind: WorkspaceItemKind,
@@ -720,9 +750,9 @@ export function DesktopWorkspaceSidebar({
                       const rowShadow = showCopy
                         ? `inset 0 0 0 1px ${tokens.tones.warning.border}`
                         : "none";
-                      // Only states that need attention earn words; they lead the
-                      // second line in their tone instead of taking a badge column.
-                      const attention = item.tone === "warning" && item.badge ? item.badge : null;
+                      const attention =
+                        item.badges?.some((b) => b.tone === "warning" || b.tone === "error") ??
+                        false;
                       const workers =
                         item.attachedChildren?.filter((c) => c.relation === "spawned").length ?? 0;
                       const forks =
@@ -833,16 +863,19 @@ export function DesktopWorkspaceSidebar({
                                 {item.title}
                               </Text>
                               <Text role="micro" tone="muted" truncate>
-                                {attention ? (
-                                  <Box
-                                    component="span"
-                                    sx={{ color: tokens.tones.warning.fg, fontWeight: 620 }}
-                                  >
-                                    {`${attention.charAt(0)}${attention.slice(1).toLowerCase()} · `}
-                                  </Box>
-                                ) : null}
                                 {item.subtitle}
                               </Text>
+                              {/* Optional third line: the row's facts as micro badges (FOCUS.md "Row badge line"). */}
+                              {item.badges && item.badges.length > 0 ? (
+                                <Box sx={{ mt: "3px" }}>
+                                  <MicroBadgeLine
+                                    badges={item.badges.map((b) => ({
+                                      ...b,
+                                      icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
+                                    }))}
+                                  />
+                                </Box>
+                              ) : null}
                             </Box>
                             {isCursor && !isSelected ? (
                               <Keycap keys="↵" size="xs" state="active" />
@@ -882,29 +915,14 @@ export function DesktopWorkspaceSidebar({
                                   height: "18px",
                                   borderRadius: `${String(UI_RADIUS.tail)}px`,
                                   color: tokens.text.muted,
-                                  fontFamily: UI_FONT_FAMILY.mono,
-                                  fontSize: "0.62rem",
-                                  fontWeight: 620,
                                   flexShrink: 0,
-                                  "& svg": { fontSize: "0.72rem" },
+                                  "& svg": { fontSize: "0.9rem" },
                                   "&:hover": {
                                     color: tokens.text.primary,
                                     bgcolor: tokens.surface.hover,
                                   },
                                 }}
                               >
-                                {workers > 0 ? (
-                                  <>
-                                    <SubdirectoryArrowRightOutlined />
-                                    <span>{String(workers)}</span>
-                                  </>
-                                ) : null}
-                                {forks > 0 ? (
-                                  <>
-                                    <CallSplitOutlined />
-                                    <span>{String(forks)}</span>
-                                  </>
-                                ) : null}
                                 {expandedParents[item.id] ? (
                                   <ExpandMoreOutlined />
                                 ) : (
