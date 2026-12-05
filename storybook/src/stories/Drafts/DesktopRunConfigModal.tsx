@@ -27,10 +27,15 @@ import {
   type RunConfigSummaryItem,
 } from "@cowboy/web/ui";
 
+import { DEMO_PROVIDERS, isDemoProvider, modelLabel, presetEffort } from "../../fixtures/providerFacts";
+import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
+import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
+import { sessionAccount, sessionModel } from "./desktopCockpitData";
+
 export interface SessionRunConfigState {
   readonly access: "Full access" | "Accept edits" | "Plan only" | "Manual";
-  readonly model: "6.2 Sol" | "Gemini 4 Neon" | "Opus 4.6" | "Astra Max";
-  readonly effort: "Low" | "Medium" | "High" | "Max";
+  readonly model: string;
+  readonly effort: string;
   readonly collab: "Default" | "Pair" | "Autonomous";
   readonly fast: "Fast off" | "Fast on";
   readonly suggestions: "Suggestions on" | "Suggestions off";
@@ -72,7 +77,7 @@ interface OptionRowSpec<K extends keyof SessionRunConfigState = keyof SessionRun
   readonly choices: readonly SessionRunConfigState[K][];
 }
 
-const AGENT_OPTION_ROWS: readonly OptionRowSpec[] = [
+const BASE_AGENT_OPTION_ROWS: readonly OptionRowSpec[] = [
   { key: "access", shortcut: "A", label: "Access", choices: ["Manual", "Plan only", "Accept edits", "Full access"] },
   { key: "model", shortcut: "M", label: "Model", choices: ["6.2 Sol", "Gemini 4 Neon", "Opus 4.6", "Astra Max"] },
   { key: "effort", shortcut: "E", label: "Effort", choices: ["Low", "Medium", "High", "Max"] },
@@ -81,21 +86,11 @@ const AGENT_OPTION_ROWS: readonly OptionRowSpec[] = [
   { key: "suggestions", shortcut: "S", label: "Suggestions", choices: ["Suggestions on", "Suggestions off"] },
 ];
 
-const RECOMMENDED_PRESETS: readonly {
-  readonly key: string;
-  readonly label: string;
-  readonly detail: string;
-  readonly patch: Partial<SessionRunConfigState>;
-}[] = [
-  { key: "1", label: "Sol Max (Full)", detail: "6.2 Sol · Max · Full access", patch: { access: "Full access", model: "6.2 Sol", effort: "Max", fast: "Fast off" } },
-  { key: "2", label: "Neon Balanced", detail: "Gemini 4 Neon · High · Fast on", patch: { access: "Accept edits", model: "Gemini 4 Neon", effort: "High", fast: "Fast on" } },
-  { key: "3", label: "Safe Plan", detail: "Opus 4.6 · High · Plan only", patch: { access: "Plan only", model: "Opus 4.6", effort: "High", fast: "Fast off" } },
-];
-
 type ConfigPaneId = "agent" | "tools" | "context";
 
 export interface DesktopRunConfigModalProps {
   targetLabel: string;
+  sessionId: string;
   savedConfig: SessionRunConfigState;
   initialFocusFork?: boolean | undefined;
   onApply: (next: SessionRunConfigState) => void;
@@ -118,6 +113,7 @@ export interface DesktopRunConfigModalProps {
  */
 export function DesktopRunConfigModal({
   targetLabel,
+  sessionId,
   savedConfig,
   initialFocusFork = false,
   onApply,
@@ -126,6 +122,24 @@ export function DesktopRunConfigModal({
   onNotify,
 }: DesktopRunConfigModalProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const { snapshot } = useDesktopCockpitData();
+  const session = snapshot.sessions.find((s) => s.id === sessionId);
+  const provider = isDemoProvider(session?.provider) ? session.provider : "antigravity";
+  const account = DEMO_PROVIDERS[provider];
+  const options = snapshot.configOptions.get(sessionId) ?? [];
+  const models = options.find((o) => o.category === "model")?.options.map((choice) => choice.name) ?? [savedConfig.model];
+  const efforts = options.find((o) => o.category === "thought_level")?.options.map((choice) => String(choice.value).replace(/^./, (c) => c.toUpperCase())) ?? [savedConfig.effort];
+  const AGENT_OPTION_ROWS = BASE_AGENT_OPTION_ROWS.map((row) =>
+    row.key === "model" ? { ...row, choices: models } : row.key === "effort" ? { ...row, choices: efforts } : row,
+  );
+  const RECOMMENDED_PRESETS = account.manifest.configuration.presets
+    .slice().sort((a, b) => Number(b.is_default) - Number(a.is_default))
+    .slice(0, 3).map((preset, index) => ({
+      key: String(index + 1), label: preset.name, detail: preset.detail,
+      patch: { model: modelLabel(provider, preset.values.model), effort: presetEffort(preset) },
+    }));
+  const accountChoices = [account.accountLabel.split(" · ")[0]!];
+  const machineChoices = snapshot.machines.filter((m) => m.components.some((component) => component.id.slot === provider)).map((m) => m.display_name);
 
   const [activePane, setActivePane] = useState<ConfigPaneId>(initialFocusFork ? "context" : "agent");
   const [agentRowIdx, setAgentRowIdx] = useState(0);
@@ -150,11 +164,11 @@ export function DesktopRunConfigModal({
   // Inline Linked Sessions Tree + Full-Parameter Replace / Fork workbench
   const [treeSearch, setTreeSearch] = useState("");
   const [treeFolded, setTreeFolded] = useState(false);
-  const [linkedIds, setLinkedIds] = useState<string[]>(["sess-main", "doc-plan"]);
+  const [linkedIds, setLinkedIds] = useState<string[]>([sessionId, "doc-plan"]);
   const [forkOpen, setForkOpen] = useState(initialFocusFork);
-  const [forkMachine, setForkMachine] = useState<"Hawk" | "Falcon" | "Matrix">("Hawk");
+  const [forkMachine, setForkMachine] = useState(session?.machine_id ?? "hawk");
   const [forkMode, setForkMode] = useState<"Remote (OVH→Exec)" | "Local">("Remote (OVH→Exec)");
-  const [forkAccount, setForkAccount] = useState<"Husky" | "Lark" | "Pika">("Husky");
+  const [forkAccount, setForkAccount] = useState(accountChoices[0]!);
   const [forkCarry, setForkCarry] = useState<"Full history" | "Handoff digest" | "Clean branch">("Full history");
   const [forkWorktree, setForkWorktree] = useState<"Isolated worktree" | "Share branch">("Isolated worktree");
 
@@ -162,10 +176,13 @@ export function DesktopRunConfigModal({
   const unsaved = changedKeys.length > 0;
 
   const treeNodes = [
-    { id: "sess-main", depth: 0, title: "cowboy-ui-redesign (Current)", meta: "OVH → Hawk · Husky · active", isBranch: true },
-    { id: "fork-1", depth: 1, title: "Fork #1 · D1 prod vs stg audit", meta: "Side session · writable", isBranch: false },
-    { id: "doc-plan", depth: 1, title: "decision.md · Extensible Engine v2", meta: "Lasso artifact · 2 comments", isBranch: false },
-    { id: "sess-auth", depth: 0, title: "cowboy-better-auth", meta: "OVH → Hawk · Lark · Ready", isBranch: false },
+    ...snapshot.sessions.filter((s) => s.trashed_at_ms === undefined && !s.system).map((s) => ({
+      id: s.id, depth: s.swarm_coordinator_id || s.forked_from ? 1 : 0,
+      title: s.title + (s.id === sessionId ? " (Current)" : ""),
+      meta: `${s.machine_id} · ${sessionModel(snapshot, s)} · ${sessionAccount(s)}`,
+      isBranch: s.id === COCKPIT_IDS.main,
+    })),
+    { id: "doc-plan", depth: 1, title: "decision.md · Cardea v3 Cutover", meta: "Lasso artifact · 2 comments", isBranch: false },
   ].filter((node) => {
     if (treeFolded && node.depth > 0) return false;
     const q = treeSearch.trim().toLowerCase();
@@ -721,9 +738,9 @@ export function DesktopRunConfigModal({
                   <Stack gap="xs" data-ui-fork-workbench="open">
                     {(
                       [
-                        { label: "Machine", choices: ["Hawk", "Falcon", "Matrix"] as const, current: forkMachine, onPick: (v: string) => setForkMachine(v as typeof forkMachine) },
+                        { label: "Machine", choices: machineChoices, current: forkMachine, onPick: (v: string) => setForkMachine(v as typeof forkMachine) },
                         { label: "Placement", choices: ["Remote (OVH→Exec)", "Local"] as const, current: forkMode, onPick: (v: string) => setForkMode(v as typeof forkMode) },
-                        { label: "Account", choices: ["Husky", "Lark", "Pika"] as const, current: forkAccount, onPick: (v: string) => setForkAccount(v as typeof forkAccount) },
+                        { label: "Account", choices: accountChoices, current: forkAccount, onPick: (v: string) => setForkAccount(v as typeof forkAccount) },
                         { label: "Carryover", choices: ["Full history", "Handoff digest", "Clean branch"] as const, current: forkCarry, onPick: (v: string) => setForkCarry(v as typeof forkCarry) },
                         { label: "Worktree", choices: ["Isolated worktree", "Share branch"] as const, current: forkWorktree, onPick: (v: string) => setForkWorktree(v as typeof forkWorktree) },
                       ] as const

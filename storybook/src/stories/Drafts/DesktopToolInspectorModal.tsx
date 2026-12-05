@@ -10,6 +10,7 @@ import {
   TerminalOutlined,
   WidgetsOutlined,
 } from "@mui/icons-material";
+import { resultText } from "@cowboy/web/tools/result";
 import type { RenderItem } from "@cowboy/web/components";
 import {
   Action,
@@ -63,20 +64,7 @@ export interface DesktopToolInspectorModalProps {
 }
 
 function summarizeToolCitation(item: ToolRenderItem): string {
-  const output = Array.isArray(item.content)
-    ? item.content
-        .map((c: unknown) => {
-          if (c && typeof c === "object" && "type" in c && (c as { type?: unknown }).type === "text" && "text" in c) {
-            return String((c as { text?: unknown }).text ?? "");
-          }
-          return "";
-        })
-        .filter(Boolean)
-        .join("\n")
-        .slice(0, 260)
-    : typeof item.content === "string"
-      ? item.content.slice(0, 260)
-      : "";
+  const output = resultText(item.content).slice(0, 260);
   const cmd =
     item.rawInput && typeof item.rawInput === "object" && "command" in item.rawInput
       ? String((item.rawInput as Record<string, unknown>).command)

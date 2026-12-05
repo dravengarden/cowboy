@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Box, ButtonBase, GlobalStyles, useTheme } from "@mui/material";
 import {
   AutoAwesomeOutlined,
@@ -43,19 +43,8 @@ import {
   type TabStripItem,
 } from "@cowboy/web/ui";
 import {
-  INITIAL_AUTOMATIONS,
-  INITIAL_CONTEXT_PCT_BY_TARGET,
   INITIAL_DELIVERY_BY_TARGET,
-  INITIAL_DRAFTS_BY_TARGET,
   INITIAL_PLAN_ANNOTATIONS,
-  INITIAL_PLANS_BY_TARGET,
-  INITIAL_QUEUES_BY_TARGET,
-  INITIAL_RUNNING_BY_TARGET,
-  INITIAL_TRASH_ITEMS,
-  INITIAL_WORKSPACES,
-  PICKER_FIXTURE_NOW,
-  QUOTA_ACCOUNT_FIXTURES,
-  WRITABLE_SESSION_META,
   isWritableSurface,
   type AttachedChildSession,
   type DesktopSurfaceId,
@@ -66,7 +55,21 @@ import {
   type WorkspaceGroup,
   type WorkspaceItem,
 } from "./cockpitFixtures";
-import { DESKTOP_PICKER_ITEMS } from "./desktopPickerFixtures";
+import { desktopPickerItems } from "./desktopPickerFixtures";
+import { demoPreset, DEMO_PROVIDER_IDS, isDemoProvider } from "../../fixtures/providerFacts";
+import { COCKPIT_IDS, COCKPIT_CASES, COCKPIT_SCENARIOS, type CockpitSeed, type CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+import { DEMO_NOW, type LiveScenarioId } from "../../runtime/mockCowboyFixtures";
+import {
+  createDesktopMock, resetDesktopMock, runDesktopAction, seedFromDesktopSettings,
+  useDesktopReviewRuntime, reduceDesktopSettings, DESKTOP_REVIEW_BAR, DESKTOP_LAYOUTS, DESKTOP_STAGES,
+  type DesktopReviewSettings, type DesktopReviewAction,
+} from "../../runtime/desktopReviewRuntime";
+import {
+  DESKTOP_AUTOMATIONS, DESKTOP_TARGET_IDS, targetSessionId, projectTargetMeta, projectWorkspaces,
+  refreshWorkspaceReadings, projectTrash, projectPending, pendingToWire, projectPlan, projectApprovals,
+  projectQuotas, contextPercent, runConfigFromWire, initialEditorDrafts, applyRunConfigToWire, latestAssistantReply,
+} from "./desktopCockpitData";
+import { DesktopCockpitDataContext } from "./DesktopCockpitDataContext";
 import { DesktopBtwOverlay } from "./DesktopBtwOverlay";
 import {
   DesktopConfirmModal,
@@ -77,8 +80,6 @@ import {
 import { DesktopPromptPane, type PromptTargetOption } from "./DesktopPromptPane";
 import {
   DesktopRunConfigModal,
-  INITIAL_FORK_RUN_CONFIG,
-  INITIAL_MAIN_RUN_CONFIG,
   toRunConfigSummary,
   type SessionRunConfigState,
 } from "./DesktopRunConfigModal";
@@ -99,7 +100,6 @@ import {
 } from "./PrototypeDevWidget";
 import { ShortcutTooltip } from "./ShortcutTooltip";
 import type {
-  TranscriptCaseId,
   TranscriptProviderId,
 } from "./transcriptRichFixtures";
 
@@ -273,7 +273,8 @@ interface DesktopCockpitProps {
   initialFocusFork?: boolean | undefined;
   initialLayout?: WorkStageLayout | undefined;
   initialT2?: DesktopSurfaceId | undefined;
-  initialTranscriptCase?: TranscriptCaseId | undefined;
+  initialTranscriptCase?: CockpitTranscriptCase | undefined;
+  initialScenario?: LiveScenarioId | undefined;
   initialProvider?: TranscriptProviderId | undefined;
 }
 
@@ -289,8 +290,8 @@ function DesktopCockpitPrototype(props: DesktopCockpitProps) {
     >
       <InnerScrollbarSync />
       <DesktopCockpitInner
-        // Story Bar arg edits remount the prototype from the new initial state.
-        key={[props.initialModal, props.initialLayout, props.initialProvider, props.initialTranscriptCase].join("|")}
+        // Ordinary Storybook args select the story seed; Canvas settings use the mounted runtime.
+        key={[props.initialModal, props.initialLayout, props.initialProvider, props.initialTranscriptCase, props.initialScenario].join("|")}
         {...props}
         accentThemeId={accentThemeId}
         onChangeAccentTheme={setAccentThemeId}
@@ -307,6 +308,7 @@ function DesktopCockpitInner({
   initialT2 = "conv",
   initialTranscriptCase = "full",
   initialProvider = "antigravity",
+  initialScenario = "workspace",
   accentThemeId,
   onChangeAccentTheme,
 }: DesktopCockpitProps & {
@@ -315,8 +317,20 @@ function DesktopCockpitInner({
 }) {
   const tokens = useUiTokens();
 
-  const [transcriptCase, setTranscriptCase] = useState<TranscriptCaseId>(initialTranscriptCase);
-  const [providerId, setProviderId] = useState<TranscriptProviderId>(initialProvider);
+  const [reviewSeed, setReviewSeed] = useState<CockpitSeed>(() => seedFromDesktopSettings(reduceDesktopSettings({
+    scenario: "workspace", provider: initialProvider, preset: demoPreset(initialProvider).id,
+    transcript: "full", layout: initialLayout, stage: initialModal,
+  }, { scenario: initialScenario, transcript: initialTranscriptCase })));
+  const [mock] = useState(() => createDesktopMock(reviewSeed));
+  useEffect(() => () => mock.disposePreview(), [mock]);
+  const revision = useSyncExternalStore(mock.subscribePreview, mock.previewVersion, mock.previewVersion);
+  const snapshot = useMemo(() => mock.snapshotPreview(), [mock, revision]);
+  const [rootId, setRootId] = useState<string>(COCKPIT_IDS.main);
+  const [selectedCallId, selectCall] = useState<string | null>(null);
+  const transcriptCase = reviewSeed.transcriptCase;
+  const providerId = reviewSeed.provider;
+  const metas = useMemo(() => projectTargetMeta(snapshot, rootId), [snapshot, rootId]);
+  const quotaAccounts = useMemo(() => projectQuotas(snapshot), [snapshot]);
   const [emptyKind, setEmptyKind] = useState<ConversationEmptyKind>("ready");
   const [quotaPlacement, setQuotaPlacement] = useState<QuotaPlacementMode>("bottom-compact");
   const [settingsNavLayout, setSettingsNavLayout] = useState<SettingsNavLayout>("tabs");
@@ -348,102 +362,74 @@ function DesktopCockpitInner({
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChordRef = useRef<"g" | "w" | "t" | "u" | null>(null);
 
-  const [workspaces, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
-    INITIAL_WORKSPACES.map((ws) => ({
-      ...ws,
-      items: ws.items.map((item) => ({
-        ...item,
-        attachedChildren: item.attachedChildren ? [...item.attachedChildren] : undefined,
-      })),
-    })),
-  );
-  const [trashItems, setTrashItems] = useState<TrashItemFixture[]>(() => [...INITIAL_TRASH_ITEMS]);
+  const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() => projectWorkspaces(snapshot));
+  const workspaces = refreshWorkspaceReadings(workspaceLayout, snapshot);
+  const [trashItems, setTrashItems] = useState<TrashItemFixture[]>(() => projectTrash(snapshot));
   const [navFilterOpen, setNavFilterOpen] = useState(false);
   const [navFilterQuery, setNavFilterQuery] = useState("");
-  const [activeT1, setActiveT1] = useState("ws-main");
-  const [navCursorId, setNavCursorId] = useState("ws-main");
+  const [activeT1, setActiveT1] = useState<string>(COCKPIT_IDS.main);
+  const [navCursorId, setNavCursorId] = useState<string>(COCKPIT_IDS.main);
   const [closedT1Ids, setClosedT1Ids] = useState<string[]>([]);
   const [replyDocOpen, setReplyDocOpen] = useState(false);
 
   const [promptTarget, setPromptTarget] = useState<PromptTarget>("conv");
   const [promptPinned, setPromptPinned] = useState(false);
   const [promptVimMode, setPromptVimMode] = useState<"INSERT" | "NORMAL">("NORMAL");
-  const [providerUpdateAvailable, setProviderUpdateAvailable] = useState(true);
+  const mainSession = snapshot.sessions.find((s) => s.id === COCKPIT_IDS.main);
+  const providerUpdateAvailable = Boolean(mainSession?.provider_update_available);
   const [inspectorPayload, setInspectorPayload] = useState<InspectorPayload | null>(null);
 
-  // Per-conversation isolated Prompt Workbench state (switches automatically with promptTarget!)
-  const [contextPctByTarget, setContextPctByTarget] = useState<Record<PromptTarget, number>>(() => ({
-    ...INITIAL_CONTEXT_PCT_BY_TARGET,
-  }));
-  const [runningByTarget, setRunningByTarget] = useState<Record<PromptTarget, boolean>>(() => ({
-    ...INITIAL_RUNNING_BY_TARGET,
-  }));
-  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(() => ({
-    ...INITIAL_DELIVERY_BY_TARGET,
-  }));
-  const [queuesByTarget, setQueuesByTarget] = useState<Record<PromptTarget, PendingPromptItem[]>>(() => ({
-    conv: [...INITIAL_QUEUES_BY_TARGET.conv],
-    "worker-m1": [...INITIAL_QUEUES_BY_TARGET["worker-m1"]],
-    "worker-m2a": [...INITIAL_QUEUES_BY_TARGET["worker-m2a"]],
-    fork1: [...INITIAL_QUEUES_BY_TARGET.fork1],
-  }));
-  const [draftItemsByTarget, setDraftItemsByTarget] = useState<Record<PromptTarget, PendingPromptItem[]>>(() => ({
-    conv: [...INITIAL_DRAFTS_BY_TARGET.conv],
-    "worker-m1": [...INITIAL_DRAFTS_BY_TARGET["worker-m1"]],
-    "worker-m2a": [...INITIAL_DRAFTS_BY_TARGET["worker-m2a"]],
-    fork1: [...INITIAL_DRAFTS_BY_TARGET.fork1],
-  }));
-  const [runConfigs, setRunConfigs] = useState<Record<PromptTarget, SessionRunConfigState>>({
-    conv: INITIAL_MAIN_RUN_CONFIG,
-    "worker-m1": { ...INITIAL_MAIN_RUN_CONFIG, access: "Accept edits", model: "6.2 Sol", collab: "Autonomous" },
-    "worker-m2a": { ...INITIAL_MAIN_RUN_CONFIG, model: "6.2 Sol", effort: "High", collab: "Autonomous", fast: "Fast on" },
-    fork1: INITIAL_FORK_RUN_CONFIG,
-  });
-  const [drafts, setDrafts] = useState<Record<PromptTarget, string>>({
-    conv: "Finish the APNs 410 terminal pruning test in `cardea-worker` and confirm staging D1 migration parity.",
-    "worker-m1": "Keep the SwiftUI approval inbox badge compact and verify Passkey step-up sheet dismissal on iOS 26.",
-    "worker-m2a": "Double-check `builtin_v1` CBOR signature round-trip with strict rejection of legacy 0xCA02 headers.",
-    fork1: "In this isolated read-only fork, compare `cardea-prod` vs `cardea-stg` outbox index cardinality.",
-  });
-  const [stagedCitationByTarget, setStagedCitationByTarget] = useState<Record<PromptTarget, string | null>>({
-    conv: null,
-    "worker-m1": null,
-    "worker-m2a": null,
-    fork1: null,
-  });
-
-  // Scoped bindings for the currently active promptTarget conversation
-  const contextPct = contextPctByTarget[promptTarget];
+  // ACP records are authoritative for context, plan, pending items and status.
+  // The unsent editor buffer/citations remain local, scoped to each wire id.
+  const sessionId = targetSessionId(promptTarget, rootId);
+  const targetIds = (Object.keys(DESKTOP_TARGET_IDS) as PromptTarget[]);
+  const runningByTarget = Object.fromEntries(targetIds.map((target) => [
+    target, snapshot.sessions.find((session) => session.id === targetSessionId(target, rootId))?.status === "busy",
+  ])) as Record<PromptTarget, boolean>;
+  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(() => ({ ...INITIAL_DELIVERY_BY_TARGET }));
+  const [runConfigEdits, setRunConfigEdits] = useState<Record<string, SessionRunConfigState>>({});
+  const runConfigs = Object.fromEntries(targetIds.map((target) => {
+    const id = targetSessionId(target, rootId);
+    return [target, { ...runConfigFromWire(snapshot, id), ...runConfigEdits[id] }];
+  })) as Record<PromptTarget, SessionRunConfigState>;
+  const editorSeed = (seed: CockpitSeed): Record<string, string> => Object.fromEntries(targetIds.map((target) => [
+    DESKTOP_TARGET_IDS[target], initialEditorDrafts(seed)[target],
+  ]));
+  const [draftBuffers, setDraftBuffers] = useState<Record<string, string>>(() => editorSeed(reviewSeed));
+  const drafts = Object.fromEntries(targetIds.map((target) => [target, draftBuffers[targetSessionId(target, rootId)] ?? ""])) as Record<PromptTarget, string>;
+  const setDrafts = (updater: (prev: Record<PromptTarget, string>) => Record<PromptTarget, string>) => {
+    setDraftBuffers((prev) => {
+      const next = updater(Object.fromEntries(targetIds.map((target) => [target, prev[targetSessionId(target, rootId)] ?? ""])) as Record<PromptTarget, string>);
+      return { ...prev, ...Object.fromEntries(targetIds.map((target) => [targetSessionId(target, rootId), next[target]])) };
+    });
+  };
+  const [stagedCitationByTarget, setStagedCitationByTarget] = useState<Record<string, string | null>>({});
+  const contextPct = contextPercent(snapshot, sessionId);
   const setContextPct: React.Dispatch<React.SetStateAction<number>> = (updater) => {
-    setContextPctByTarget((prev) => ({
-      ...prev,
-      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
-    }));
+    const session = mock.snapshotPreview().sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const percent = typeof updater === "function" ? updater(contextPct) : updater;
+    mock.setPreviewContext(sessionId, Math.round((session.context_size ?? 0) * percent / 100));
   };
-  const queueItems = queuesByTarget[promptTarget];
-  const setQueueItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => {
-    setQueuesByTarget((prev) => ({
-      ...prev,
-      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
-    }));
+  const queueItems = projectPending(snapshot.queues.get(sessionId)?.queue ?? [], "queued");
+  const draftItems = projectPending(snapshot.queues.get(sessionId)?.drafts ?? [], "draft");
+  const changePending = (kind: "queue" | "drafts", updater: React.SetStateAction<PendingPromptItem[]>) => {
+    const itemKind = kind === "queue" ? "queued" : "draft";
+    const prev = projectPending(mock.snapshotPreview().queues.get(sessionId)?.[kind] ?? [], itemKind);
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    mock.replacePreviewQueue(sessionId, kind, pendingToWire(next, itemKind));
   };
-  const draftItems = draftItemsByTarget[promptTarget];
-  const setDraftItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => {
-    setDraftItemsByTarget((prev) => ({
-      ...prev,
-      [promptTarget]: typeof updater === "function" ? updater(prev[promptTarget]) : updater,
-    }));
-  };
-  const stagedCitation = stagedCitationByTarget[promptTarget];
-  const setStagedCitation = (next: string | null) => {
-    setStagedCitationByTarget((prev) => ({ ...prev, [promptTarget]: next }));
-  };
-  const [sentLog, setSentLog] = useState<Array<{ target: PromptTarget; text: string }>>([]);
+  const setQueueItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => changePending("queue", updater);
+  const setDraftItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => changePending("drafts", updater);
+  const stagedCitation = stagedCitationByTarget[sessionId] ?? null;
+  const setStagedCitation = (next: string | null) => setStagedCitationByTarget((prev) => ({ ...prev, [sessionId]: next }));
+  const sentLog: readonly { target: PromptTarget; text: string }[] = []; // user chunks now arrive over the mock timeline
 
   const [annotations, setAnnotations] = useState<DocAnnotation[]>([...INITIAL_PLAN_ANNOTATIONS]);
   const [browserCaptured, setBrowserCaptured] = useState(false);
-  const [showApproval, setShowApproval] = useState(false);
-  const [approvalSeq, setApprovalSeq] = useState(1);
+  const approval = projectApprovals(snapshot, rootId)[0] ?? null;
+  const showApproval = approval !== null;
+  const approvalSeq = approval?.seq ?? 0;
   const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
   const [leaderOpen, setLeaderOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -506,7 +492,7 @@ function DesktopCockpitInner({
     const prevDrafts = draftItems;
     const prevWorkspaces = workspaces;
     const prevTrash = trashItems;
-    const copiedId = `copied-${String(Date.now())}`;
+    const copiedId = mock.nextPreviewId("copied");
     const body = draftItem.draftBody ?? `Imported from ${draftItem.title}`;
     setDraftItems((prev) => [
       { id: copiedId, kind: "draft", text: body, meta: `Copied from ${draftItem.title} (unsent)` },
@@ -522,7 +508,7 @@ function DesktopCockpitInner({
         ),
       );
       setTrashItems((prev) => [
-        { id: `tr-${String(Date.now())}`, kind: "draft", originalWorkspaceId: sourceWorkspaceId, originalWorkspaceName: wsName, title: draftItem.title, meta: "Moved to Session · 30d left" },
+        { id: mock.nextPreviewId("trash"), kind: "draft", originalWorkspaceId: sourceWorkspaceId, originalWorkspaceName: wsName, title: draftItem.title, meta: "Moved to Session · 30d left" },
         ...prev,
       ]);
     }
@@ -545,7 +531,7 @@ function DesktopCockpitInner({
     const wsName = workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace";
     const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 26) || "session-draft";
     const newDoc: WorkspaceItem = {
-      id: `doc-promoted-${draftId}-${String(Date.now())}`,
+      id: mock.nextPreviewId(`doc-promoted-${draftId}`),
       kind: "draft",
       title: `${slug}.md`,
       subtitle: "Promoted from Session Draft · synced",
@@ -564,6 +550,7 @@ function DesktopCockpitInner({
   };
 
   const handleRestoreTrashItem = (item: TrashItemFixture) => {
+    if (item.kind === "session") mock.restorePreviewSession(item.id);
     setTrashItems((prev) => prev.filter((x) => x.id !== item.id));
     setWorkspaces((prev) =>
       prev.map((ws) =>
@@ -573,7 +560,7 @@ function DesktopCockpitInner({
               items: [
                 ...ws.items,
                 {
-                  id: `restored-${item.id}`,
+                  id: item.kind === "session" ? item.id : mock.nextPreviewId("restored"),
                   kind: item.kind,
                   title: item.title,
                   subtitle: `Restored to ${ws.name}`,
@@ -729,6 +716,58 @@ function DesktopCockpitInner({
     selectPaneSurface(targetPaneId, surface, preserveFocus);
   };
 
+  const reviewSettings: DesktopReviewSettings = {
+    scenario: reviewSeed.scenario, provider: providerId, preset: reviewSeed.preset ?? demoPreset(providerId).id,
+    transcript: transcriptCase, layout: workLayout, stage: activeModal,
+  };
+  const reseed = (seed: CockpitSeed, discardEditor: boolean) => {
+    resetDesktopMock(mock, seed);
+    const fresh = mock.snapshotPreview();
+    setReviewSeed(seed);
+    setRootId(COCKPIT_IDS.main);
+    setActiveT1(COCKPIT_IDS.main);
+    setNavCursorId(COCKPIT_IDS.main);
+    setWorkspaces(projectWorkspaces(fresh));
+    setTrashItems(projectTrash(fresh));
+    setRunConfigEdits({});
+    setDetachedIds([]);
+    setInspectorPayload(null);
+    selectCall(null);
+    setToast(null);
+    setUndoHandler(null);
+    if (discardEditor) {
+      setDraftBuffers(editorSeed(seed));
+      setStagedCitationByTarget({});
+      setAnnotations([...INITIAL_PLAN_ANNOTATIONS]);
+    }
+  };
+  const applyReviewSettings = (next: DesktopReviewSettings) => {
+    const dataChanged = next.scenario !== reviewSettings.scenario || next.provider !== providerId ||
+      next.preset !== reviewSettings.preset || next.transcript !== transcriptCase;
+    if (dataChanged) {
+      reseed(seedFromDesktopSettings(next), next.scenario !== reviewSeed.scenario);
+      openSurfaceSmart("conv");
+      setPromptTarget("conv");
+    }
+    if (next.layout !== workLayout) applyLayout(next.layout);
+    if (next.stage !== activeModal) { setInspectorPayload(null); setActiveModal(next.stage); }
+  };
+  const applyReviewAction = (action: DesktopReviewAction) => {
+    if (action === "reset") {
+      reseed(reviewSeed, true);
+      setToast("Restored selected mock fixture");
+      setUndoHandler(null);
+    } else {
+      setRootId(COCKPIT_IDS.main);
+      setActiveT1(COCKPIT_IDS.main);
+      setActiveModal("none");
+      setInspectorPayload(null);
+      openSurfaceSmart("conv");
+      runDesktopAction(mock, action);
+    }
+  };
+  useDesktopReviewRuntime({ current: reviewSettings, onSettings: applyReviewSettings, onAction: applyReviewAction });
+
   const handleSelectAttachedChild = (child: AttachedChildSession) => {
     openSurfaceSmart(child.id);
   };
@@ -793,7 +832,7 @@ function DesktopCockpitInner({
   ) => {
     const prevLayout = workLayout;
     const prevPanes = panes;
-    const label = WRITABLE_SESSION_META[tabId as PromptTarget]?.shortLabel ?? tabId;
+    const label = metas[tabId as PromptTarget]?.shortLabel ?? tabId;
     if (edge === "right") {
       setZoomedSlotId(null);
       setWorkLayout("1x2");
@@ -833,9 +872,9 @@ function DesktopCockpitInner({
     });
   };
 
-  const handleDetachSession = (childId: PromptTarget, targetWorkspaceId = "ws-cowboy") => {
+  const handleDetachSession = (childId: PromptTarget, targetWorkspaceId = "ws-cardea") => {
     if (childId === "conv" || detachedIds.includes(childId)) return;
-    const meta = WRITABLE_SESSION_META[childId];
+    const meta = metas[childId];
     const prevWorkspaces = workspaces;
     const prevDetachedIds = detachedIds;
     const targetWsName = workspaces.find((w) => w.id === targetWorkspaceId)?.name ?? "Workspace";
@@ -853,7 +892,7 @@ function DesktopCockpitInner({
 
     const nextWorkspaces = workspaces.map((ws) => {
       const updatedItems = ws.items.map((item) => {
-        if (item.id !== "ws-main" || !item.attachedChildren) return item;
+        if (item.id !== COCKPIT_IDS.main || !item.attachedChildren) return item;
         const remaining = item.attachedChildren.filter((c) => c.id !== childId);
         const wCount = remaining.filter((c) => c.relation === "spawned").length;
         const fCount = remaining.filter((c) => c.relation === "forked").length;
@@ -870,7 +909,7 @@ function DesktopCockpitInner({
       if (ws.id !== targetWorkspaceId) {
         return { ...ws, items: updatedItems };
       }
-      const mainIdx = updatedItems.findIndex((i) => i.id === "ws-main");
+      const mainIdx = updatedItems.findIndex((i) => i.id === COCKPIT_IDS.main);
       const withStandalone = [...updatedItems];
       if (mainIdx >= 0) withStandalone.splice(mainIdx + 1, 0, standaloneItem);
       else withStandalone.push(standaloneItem);
@@ -910,21 +949,20 @@ function DesktopCockpitInner({
   const handleSend = () => {
     const text = [stagedCitation, drafts[promptTarget].trim()].filter(Boolean).join("\n\n");
     if (!text) return;
-    const meta = WRITABLE_SESSION_META[promptTarget];
-    setSentLog((prev) => [...prev, { target: promptTarget, text }]);
+    const meta = metas[promptTarget];
+    mock.submitPreviewPrompt(sessionId, text, deliveryByTarget[promptTarget] === "Queue");
     setDrafts((prev) => ({ ...prev, [promptTarget]: "" }));
     setStagedCitation(null);
-    setContextPct((pct) => Math.min(96, pct + 3));
-    setRunningByTarget((prev) => ({ ...prev, [promptTarget]: true }));
     setToast(`Delivered atomically → ${meta.label}`);
   };
 
   const handleStopTurn = () => {
     if (!runningByTarget[promptTarget]) return;
-    const meta = WRITABLE_SESSION_META[promptTarget];
-    setRunningByTarget((prev) => ({ ...prev, [promptTarget]: false }));
+    const meta = metas[promptTarget];
+    mock.cancelPreviewTurn(sessionId);
     notifyWithUndo(`Stopped active turn on ${meta.shortLabel}`, () => {
-      setRunningByTarget((prev) => ({ ...prev, [promptTarget]: true }));
+      mock.focusPreviewSession(sessionId);
+      mock.streamStep();
       setToast(`Resumed ${meta.shortLabel}`);
       setUndoHandler(null);
     });
@@ -942,23 +980,21 @@ function DesktopCockpitInner({
   };
 
   const handleClearConversation = () => {
-    const prevSent = sentLog;
     const prevPct = contextPct;
-    const meta = WRITABLE_SESSION_META[promptTarget];
-    setSentLog((prev) => prev.filter((m) => m.target !== promptTarget));
-    setContextPct(6);
+    const meta = metas[promptTarget];
+    mock.clearPreviewContext(sessionId);
     notifyWithUndo(`Cleared conversation context for ${meta.shortLabel}`, () => {
-      setSentLog(prevSent);
       setContextPct(prevPct);
-      setToast(`Restored cleared context for ${meta.shortLabel}`);
+      setToast(`Restored context reading for ${meta.shortLabel}`);
       setUndoHandler(null);
     });
   };
 
   const handleSchedule = () => {
-    const body = drafts[promptTarget].trim() || `Scheduled check for ${WRITABLE_SESSION_META[promptTarget].shortLabel}`;
+    const body = drafts[promptTarget].trim() || `Scheduled check for ${metas[promptTarget].shortLabel}`;
+    const id = mock.nextPreviewId("scheduled");
     setDraftItems((prev) => [
-      { id: `sched-${String(Date.now())}`, kind: "draft", text: body, meta: "Scheduled · 09:00 UTC" },
+      { id, kind: "draft", text: body, meta: "Scheduled · 09:00 UTC", wire: { id, text: body, content: [{ type: "text", text: body }], schedule: { fire_at_ms: DEMO_NOW + 3_900_000, delivery: "back" } } },
       ...prev,
     ]);
     if (drafts[promptTarget].trim()) {
@@ -968,13 +1004,15 @@ function DesktopCockpitInner({
   };
 
   const handleReloadSession = () => {
-    const meta = WRITABLE_SESSION_META[promptTarget];
+    const meta = metas[promptTarget];
     notifyWithUndo(`Reloaded ${meta.provider} runtime for ${meta.shortLabel} (transcript preserved)`);
   };
 
   const handleApplyProviderUpdate = () => {
-    setProviderUpdateAvailable(false);
-    notifyWithUndo("Updated antigravity 3.128.0 → 3.129.0 on hawk");
+    const pending = mainSession?.provider_update_available;
+    if (!pending) return;
+    mock.applyPreviewProviderUpdate(COCKPIT_IDS.main);
+    notifyWithUndo(`Updated ${mainSession.provider} ${mainSession.provider_version} → ${pending.version} on ${mainSession.machine_id}`);
   };
 
   const jumpToSlot = (slotNum: 1 | 2 | 3 | 4) => {
@@ -1018,7 +1056,7 @@ function DesktopCockpitInner({
     else if (action === "topbar") setShowTopBar((v) => !v);
     else if (action === "statusbar") setShowBottomBar((v) => !v);
     else if (action === "zen") setZenMode((v) => !v);
-    else if (action === "approval") { setApprovalSeq((s) => s + 1); setShowApproval(true); }
+    else if (action === "approval") { applyReviewAction("approval"); }
     else if (action === "workspace") setActiveModal("workspace");
     else if (action === "usage") setActiveModal("usage");
     else if (action === "updates") setActiveModal("providers");
@@ -1336,13 +1374,13 @@ function DesktopCockpitInner({
     const ordered: PromptTargetOption[] = [];
     const seen = new Set<PromptTarget>();
     for (const pane of visiblePanes) {
-      if (isWritableSurface(pane.surface) && !seen.has(pane.surface)) {
+      if (isWritableSurface(pane.surface) && snapshot.sessions.some((s) => s.id === targetSessionId(pane.surface as PromptTarget, rootId)) && !seen.has(pane.surface)) {
         seen.add(pane.surface);
         ordered.push({ id: pane.surface, slotNumber: pane.slotNumber });
       }
     }
     for (const id of WRITABLE_ORDER) {
-      if (!seen.has(id)) {
+      if (!seen.has(id) && snapshot.sessions.some((s) => s.id === targetSessionId(id, rootId))) {
         seen.add(id);
         ordered.push({ id });
       }
@@ -1350,19 +1388,20 @@ function DesktopCockpitInner({
     return ordered;
   })();
 
+  const activeCall = snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
   const t2Items: TabStripItem[] = [
-    { id: "conv", label: "Main", icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣C" },
-    { id: "worker-m1", label: "Cardea M1", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: true, badge: "Doing", badgeTone: "info", closable: true },
-    { id: "worker-m2a", label: "Cardea M2a", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: true, badge: "Doing", badgeTone: "info", closable: true },
+    { id: "conv", label: metas.conv.shortLabel, icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣C" },
+    { id: "worker-m1", label: "Cardea M1", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: runningByTarget["worker-m1"], badge: metas["worker-m1"].status, badgeTone: metas["worker-m1"].tone, closable: true },
+    { id: "worker-m2a", label: "Cardea M2a", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: runningByTarget["worker-m2a"], badge: metas["worker-m2a"].status, badgeTone: metas["worker-m2a"].tone, closable: true },
     { id: "fork1", label: "Fork #1", icon: <CallSplitOutlined sx={{ fontSize: "0.9rem" }} />, badge: "Fork", badgeTone: "warning", closable: true },
-    { id: "call-astra", label: "Call · Astra", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, badge: "Done", badgeTone: "success", closable: true },
+    { id: "call-astra", label: activeCall?.preset === "opus-high" ? "Call · Opus" : "Call · Astra", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, badge: activeCall?.state === "completed" ? "Done" : activeCall?.state === "failed" ? "Failed" : "—", badgeTone: activeCall?.state === "failed" ? "error" : "success", closable: true },
     { id: "plan", label: "Plan · Lasso", icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, badge: String(pendingCount), badgeTone: "accent", closable: true },
-    { id: "review", label: "Code Review", icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣V", badge: "4", badgeTone: "info" },
+    { id: "review", label: "Code Review", icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣V", badge: String(snapshot.codeFiles.size), badgeTone: "info" },
     { id: "db-prod", label: "D1 · prod", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "error", closable: true },
     { id: "db-stg", label: "D1 · stg", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "success", closable: true },
     { id: "browser", label: "Browser", icon: <LanguageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: browserCaptured ? "warning" : "success", closable: true },
     ...(replyDocOpen
-      ? [{ id: "reply-doc", label: "Doc · Reply #42", icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, preview: true, closable: true }]
+      ? [{ id: "reply-doc", label: `Doc · Reply #${latestAssistantReply(snapshot, rootId)?.key ?? "—"}`, icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, preview: true, closable: true }]
       : []),
   ];
 
@@ -1386,8 +1425,15 @@ function DesktopCockpitInner({
       ? (item.id as DesktopSurfaceId)
       : null;
 
+    const selectedSession = snapshot.sessions.find((s) => s.id === item.id);
+    if (selectedSession) {
+      setRootId(selectedSession.id);
+      setActiveT1(selectedSession.id);
+      setNavCursorId(selectedSession.id);
+      if (!openInSplit) { openSurfaceSmart("conv"); setToast(`Jumped to ${item.title}`); return; }
+    }
     if (openInSplit) {
-      const targetSurface: DesktopSurfaceId = matchedSurface ?? "review";
+      const targetSurface: DesktopSurfaceId = matchedSurface ?? (selectedSession ? "conv" : "review");
       if (workLayout === "1") setWorkLayout("1x2");
       setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: targetSurface } : p)));
       setFocusedPaneId("pane-2");
@@ -1396,6 +1442,7 @@ function DesktopCockpitInner({
       return;
     }
     if (matchedSurface) {
+      if (matchedSurface === "call-astra") selectCall(snapshot.managedCalls?.[0]?.call_id ?? null);
       openSurfaceSmart(matchedSurface);
     } else {
       setActiveT1(item.id);
@@ -1418,7 +1465,11 @@ function DesktopCockpitInner({
     if (item.kind === "remote") openSurfaceSmart("browser", preserveNavFocus);
     else if (item.kind === "draft") openSurfaceSmart("plan", preserveNavFocus);
     else if (item.kind === "db") openSurfaceSmart("db-prod", preserveNavFocus);
-    else openSurfaceSmart("conv", preserveNavFocus);
+    else {
+      const selected = snapshot.sessions.find((s) => s.id === item.id);
+      if (selected) setRootId(selected.id);
+      openSurfaceSmart("conv", preserveNavFocus);
+    }
   };
 
   const t1Items: TabStripItem[] = allWorkspaceItems
@@ -1437,18 +1488,18 @@ function DesktopCockpitInner({
           <StorageOutlined sx={{ fontSize: "0.85rem" }} />
         ) : undefined,
       shortcut: idx === 0 ? "␣1" : idx === 1 ? "␣2" : idx === 2 ? "␣3" : undefined,
-      closable: item.id !== "ws-main",
+      closable: item.id !== COCKPIT_IDS.main,
     }));
 
   const handleCloseT1Tab = (tabId: string) => {
     const item = allWorkspaceItems.find((i) => i.id === tabId);
-    if (!item || tabId === "ws-main") return;
+    if (!item || tabId === COCKPIT_IDS.main) return;
     const prevClosed = closedT1Ids;
     const prevActive = activeT1;
     setClosedT1Ids((prev) => [...prev, tabId]);
     if (activeT1 === tabId) {
       const remaining = t1Items.filter((t) => t.id !== tabId);
-      const next = remaining[0]?.id ?? "ws-main";
+      const next = remaining[0]?.id ?? COCKPIT_IDS.main;
       setActiveT1(next);
     }
     notifyWithUndo(`Closed tab "${item.title}"`, () => {
@@ -1460,6 +1511,7 @@ function DesktopCockpitInner({
   };
 
   return (
+    <DesktopCockpitDataContext.Provider value={{ snapshot, rootId, metas, mock, selectedCallId, selectCall }}>
     <Box
       sx={{
         height: "100vh",
@@ -1518,7 +1570,7 @@ function DesktopCockpitInner({
             <>
               {quotaPlacement === "top" ? (
                 <QuotaStrip
-                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  accounts={quotaAccounts}
                   density="full"
                   adaptive
                   shortcut="␣TU"
@@ -1576,7 +1628,7 @@ function DesktopCockpitInner({
                 <ShortcutTooltip
                   label="Provider Update Available"
                   shortcut="␣TN"
-                  detail="antigravity 3.128.0 → 3.129.0 ready on hawk"
+                  detail={`${mainSession?.provider} ${mainSession?.provider_version} → ${mainSession?.provider_update_available?.version} ready on ${mainSession?.machine_id}`}
                   placement="bottom"
                 >
                   <ButtonBase
@@ -1641,7 +1693,7 @@ function DesktopCockpitInner({
               <DesktopWorkspaceSidebar
                 focused={focusedPaneId === "nav"}
                 workspaces={workspaces}
-                automations={INITIAL_AUTOMATIONS}
+                automations={DESKTOP_AUTOMATIONS}
                 trashItems={trashItems}
                 activeItemId={activeT1}
                 cursorItemId={navCursorId}
@@ -1689,7 +1741,7 @@ function DesktopCockpitInner({
                 targetOptions={targetOptions}
                 editorRef={promptEditorRef}
                 runConfigSummary={toRunConfigSummary(runConfigs[promptTarget])}
-                planSteps={INITIAL_PLANS_BY_TARGET[promptTarget]}
+                planSteps={projectPlan(snapshot, sessionId)}
                 queueItems={queueItems}
                 draftItems={draftItems}
                 onChangeQueueItems={setQueueItems}
@@ -1777,7 +1829,7 @@ function DesktopCockpitInner({
               onClosePane={handleClosePane}
               onSwapWithMaster={handleSwapWithMaster}
               onDropTabOnPane={handleDropTabOnPane}
-              onDetachSession={(childId) => handleDetachSession(childId, "ws-cowboy")}
+              onDetachSession={(childId) => handleDetachSession(childId, "ws-cardea")}
               onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
               onResolveAnnotation={(id) => setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)))}
               onRemoveAnnotation={(id) => setAnnotations((prev) => prev.filter((a) => a.id !== id))}
@@ -1787,7 +1839,7 @@ function DesktopCockpitInner({
               onOpenReplyDoc={() => { setReplyDocOpen(true); openSurfaceSmart("reply-doc"); }}
               onOpenRunConfig={() => setActiveModal("runconfig")}
               onStageCitation={(c) => { setStagedCitation(c); setFocusedPaneId("prompt"); }}
-              onDismissApproval={(msg) => { setShowApproval(false); notifyWithUndo(msg); }}
+              onDismissApproval={(optionId) => { if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, optionId); notifyWithUndo(optionId === "allow_once" ? "Allowed once (request bound)" : "Approval denied"); }}
               onDismissToast={() => { setToast(null); setUndoHandler(null); }}
               onNotify={(msg) => notifyWithUndo(msg)}
             />
@@ -1808,7 +1860,7 @@ function DesktopCockpitInner({
               />
               <StatusSegment label={activeSplitter ? activeSplitter.toUpperCase() : focusedPaneId.toUpperCase()} />
               <StatusSegment
-                label={`PROMPT → ${WRITABLE_SESSION_META[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
+                label={`PROMPT → ${metas[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
                 tone={promptPinned ? "warning" : "info"}
               />
               <StatusSegment
@@ -1836,7 +1888,7 @@ function DesktopCockpitInner({
             <>
               {quotaPlacement === "bottom-compact" || (quotaPlacement === "top" && !effectiveTopBar) ? (
                 <QuotaStrip
-                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  accounts={quotaAccounts}
                   density="compact"
                   frameless
                   shortcut="␣TU"
@@ -1844,7 +1896,7 @@ function DesktopCockpitInner({
                 />
               ) : quotaPlacement === "bottom-full" ? (
                 <QuotaStrip
-                  accounts={QUOTA_ACCOUNT_FIXTURES}
+                  accounts={quotaAccounts}
                   density="full"
                   frameless
                   shortcut="␣TU"
@@ -1864,7 +1916,7 @@ function DesktopCockpitInner({
 
       {btwOpen ? (
         <DesktopBtwOverlay
-          sourceLabel={WRITABLE_SESSION_META[promptTarget].label}
+          sourceLabel={metas[promptTarget].label}
           onPromoteToFork={handlePromoteBtwToFork}
           onClose={() => setBtwOpen(false)}
         />
@@ -1882,10 +1934,15 @@ function DesktopCockpitInner({
           <Box sx={{ display: "flex", justifyContent: "center", width: activeModal === "palette" ? "min(740px, 94vw)" : "auto" }}>
             {activeModal === "runconfig" ? (
               <DesktopRunConfigModal
-                targetLabel={WRITABLE_SESSION_META[promptTarget].label}
+                key={`${sessionId}:${reviewSeed.provider}:${reviewSeed.preset}`}
+                targetLabel={metas[promptTarget].label}
+                sessionId={sessionId}
                 savedConfig={runConfigs[promptTarget]}
                 initialFocusFork={initialFocusFork}
-                onApply={(next) => setRunConfigs((prev) => ({ ...prev, [promptTarget]: next }))}
+                onApply={(next) => {
+                  mock.setPreviewConfig(sessionId, applyRunConfigToWire(snapshot.configOptions.get(sessionId) ?? [], next));
+                  setRunConfigEdits((prev) => ({ ...prev, [sessionId]: next }));
+                }}
                 onFork={(summary) => {
                   if (workLayout === "1") setWorkLayout("1x2");
                   setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: "fork1" } : p)));
@@ -1898,8 +1955,8 @@ function DesktopCockpitInner({
               />
             ) : activeModal === "picker" ? (
               <FuzzyPicker
-                items={DESKTOP_PICKER_ITEMS}
-                now={PICKER_FIXTURE_NOW}
+                items={desktopPickerItems(snapshot)}
+                now={DEMO_NOW}
                 onSelect={(item) => handlePickerSelect(item, false)}
                 onSelectSplit={(item) => handlePickerSelect(item, true)}
                 onInspectItem={() => setActiveModal("workspace")}
@@ -1907,6 +1964,7 @@ function DesktopCockpitInner({
               />
             ) : activeModal === "workspace" || activeModal === "usage" || activeModal === "providers" ? (
               <DesktopWorkspaceModal
+                key={`${activeModal}:${reviewSeed.provider}:${reviewSeed.preset}`}
                 initialSection={
                   activeModal === "usage"
                     ? "usage"
@@ -1941,7 +1999,7 @@ function DesktopCockpitInner({
                   { id: "split-h", group: "Tiling Stage", title: "Toggle 2×1 Top/Bottom Tiling", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WS" },
                   { id: "runconfig", group: "Session", title: "Session Run Configuration (Access · Model · Tools · Fork)", subtitle: "Global 3-pane Vim modal · staged Apply + instant Tools", icon: <TuneOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TR" },
                   { id: "picker", group: "Navigation", title: "Open Global Fuzzy Picker (Recent → Similarity)", subtitle: "Neovim Telescope 2-pane jump modal", icon: <SearchOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣␣" },
-                  { id: "usage", group: "Telemetry", title: "Inspect Account Quotas & Usage", subtitle: "Husky · Lark · Pika 5h & Weekly windows", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TU" },
+                  { id: "usage", group: "Telemetry", title: "Inspect Account Quotas & Usage", subtitle: "Husky · Lark · Pika · Finch 5h & Weekly windows", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TU" },
                   { id: "workspace", group: "Modals", title: "Open Settings & Workspace Inspector", subtitle: "Instant-apply Themes · Usage · Keys · Machines", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "⌘," },
                   { id: "plan", group: "Surfaces", title: "Open Plan Review · Lasso decision.md", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WP" },
                   { id: "fork1", group: "Side Sessions", title: "Open Attached Fork #1 (Writable)", icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WB" },
@@ -1991,26 +2049,19 @@ function DesktopCockpitInner({
       {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}
       <PrototypeDevWidget
         desktop
-        transcriptCase={transcriptCase}
-        onChangeTranscriptCase={(next) => {
-          setTranscriptCase(next);
-          openSurfaceSmart("conv");
-        }}
+        transcriptCase={transcriptCase === "short" ? "full" : transcriptCase}
+        onChangeTranscriptCase={(next) => applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: next }))}
         providerId={providerId}
-        onChangeProviderId={(next) => {
-          setProviderId(next);
-          openSurfaceSmart("conv");
-        }}
+        onChangeProviderId={(next) => applyReviewSettings(reduceDesktopSettings(reviewSettings, { provider: next }))}
         emptyKind={emptyKind}
         onChangeEmptyKind={(next) => {
           setEmptyKind(next);
-          setTranscriptCase("empty");
-          openSurfaceSmart("conv");
+          applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: "empty" }));
         }}
         showApproval={showApproval}
         onToggleApproval={() => {
-          setApprovalSeq((s) => s + 1);
-          setShowApproval((v) => !v);
+          if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, "reject_once");
+          else applyReviewAction("approval");
         }}
         quotaPlacement={quotaPlacement}
         onChangeQuotaPlacement={setQuotaPlacement}
@@ -2019,6 +2070,7 @@ function DesktopCockpitInner({
         onOpenModal={(kind) => setActiveModal(kind)}
       />
     </Box>
+    </DesktopCockpitDataContext.Provider>
   );
 }
 
@@ -2032,22 +2084,17 @@ const meta = preview.meta({
     },
     review: {
       question: "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
-      bar: [
-        { id: "bar", type: "Bar", children: ["provider", "transcript", "layout", "modal"] },
-        { id: "provider", type: "Select", label: "Provider", bind: "args.initialProvider", priority: 1 },
-        { id: "transcript", type: "Select", label: "Transcript", bind: "args.initialTranscriptCase", priority: 1 },
-        { id: "layout", type: "Select", label: "Layout", bind: "args.initialLayout", priority: 2 },
-        { id: "modal", type: "Select", label: "Modal", bind: "args.initialModal", priority: 3 },
-      ],
+      bar: DESKTOP_REVIEW_BAR,
     },
   },
   argTypes: {
-    initialProvider: { control: "select", options: ["antigravity", "claude-code", "codex", "deepseek-harness", "grok"] },
-    initialTranscriptCase: { control: "select", options: ["full", "tools", "recovery", "empty", "loading"] },
-    initialLayout: { control: "select", options: ["1", "1x2", "2x1", "1+2", "2x2"] },
+    initialProvider: { control: "select", options: DEMO_PROVIDER_IDS },
+    initialScenario: { control: "select", options: COCKPIT_SCENARIOS },
+    initialTranscriptCase: { control: "select", options: COCKPIT_CASES },
+    initialLayout: { control: "select", options: DESKTOP_LAYOUTS },
     initialModal: {
       control: "select",
-      options: ["none", "picker", "palette", "workspace", "usage", "providers", "runconfig", "confirm"],
+      options: DESKTOP_STAGES,
     },
   },
 });

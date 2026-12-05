@@ -35,8 +35,6 @@ import {
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
   PLAN_PARAGRAPHS,
-  REVIEW_DIFF_LINES,
-  WRITABLE_SESSION_META,
   type DesktopSurfaceId,
   type PlanParagraph,
   type PromptTarget,
@@ -44,16 +42,20 @@ import {
 import type { InspectorPayload, ToolRenderItem } from "./DesktopToolInspectorModal";
 import { ProviderThinkingIndicator } from "./RedesignedTranscriptParts";
 import { RealTranscriptFeed } from "./RealTranscriptFeed";
+import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
+import { targetSessionId, sessionModel, latestAssistantReply } from "./desktopCockpitData";
+import { COCKPIT_IDS, CODEC_FILE, type CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+import { derive, type RenderItem } from "@cowboy/web/derive";
+import { reviewFindings } from "@cowboy/web/managedCalls";
+import { isDemoProvider } from "../../fixtures/providerFacts";
 import {
-  FORK1_SQL_TOOL,
-  type TranscriptCaseId,
   type TranscriptProviderId,
 } from "./transcriptRichFixtures";
 
 export interface DesktopSurfaceContentProps {
   activeT2: DesktopSurfaceId;
   promptTarget: PromptTarget;
-  transcriptCase: TranscriptCaseId;
+  transcriptCase: CockpitTranscriptCase;
   providerId: TranscriptProviderId;
   emptyKind: ConversationEmptyKind;
   annotations: readonly DocAnnotation[];
@@ -98,13 +100,14 @@ export function DesktopSurfaceContent({
   onNotify,
 }: DesktopSurfaceContentProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const { snapshot, rootId, metas, mock, selectedCallId, selectCall } = useDesktopCockpitData();
   const [showPlanDiff, setShowPlanDiff] = useState(true);
   const [activeAnnId, setActiveAnnId] = useState("a1");
   const [draftTarget, setDraftTarget] = useState<PlanParagraph | null>(null);
   const [draftComment, setDraftComment] = useState("");
 
   const pendingAnnotations = annotations.filter((a) => a.status === "draft");
-  const recipientName = WRITABLE_SESSION_META[promptTarget].label;
+  const recipientName = metas[promptTarget].label;
 
   if (activeT2 === "plan") {
     return (
@@ -141,7 +144,7 @@ export function DesktopSurfaceContent({
                       onClick={() => {
                         if (!draftComment.trim()) return;
                         const created: DocAnnotation = {
-                          id: `a-${String(Date.now())}`,
+                          id: mock.nextPreviewId("annotation"),
                           section: draftTarget.section,
                           quote: draftTarget.text.slice(0, 72),
                           comment: draftComment.trim(),
@@ -253,15 +256,18 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "reply-doc") {
+    const reply = latestAssistantReply(snapshot, rootId);
+    const seq = reply?.key ?? "—";
+    const text = reply?.chunks.map((chunk) => chunk.type === "text" ? chunk.text : "").filter(Boolean).join("\n\n") ?? "No assistant reply has been recorded.";
     return (
       <ReaderViewport
         header={
           <Stack direction="row" justify="space-between" align="center">
             <Stack direction="row" gap="sm" align="center">
               <StatusBadge label="Pop-out Reply Doc" tone="accent" />
-              <Text role="mono" tone="secondary">message_ref(main#42) · Live transcript decoupled</Text>
+              <Text role="mono" tone="secondary">{`message_ref(${rootId}#${seq}) · Live transcript decoupled`}</Text>
             </Stack>
-            <Action variant="secondary" onClick={() => onNotify("Promoted reply #42 to persistent Draft / Canvas")}>
+            <Action variant="secondary" onClick={() => onNotify(`Promoted reply #${seq} to persistent Draft / Canvas`)}>
               Save to Drafts
             </Action>
           </Stack>
@@ -270,20 +276,17 @@ export function DesktopSurfaceContent({
           <ReviewTray
             pendingCount={1}
             targetLabel={recipientName}
-            revisionTag="seq #42"
-            onSendComments={() => onStageCitation("[Reply #42 comment] Confirm iOS build 412 advertises v3 CBOR before enabling StrictV3 in prod.")}
+            revisionTag={`seq #${seq}`}
+            onSendComments={() => onStageCitation(`[Reply #${seq} · ${rootId}]\n${text}`)}
           />
         }
       >
         <Stack gap="md">
           <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: "1.22rem" }}>
-            Cardea v3 Cutover Rollout Checklist (Popped Out from Main Transcript)
+            {`Reply #${seq} · ${metas.conv.label}`}
           </Text>
           <Text role="reading">
-            Strict v3 CBOR framing reduces average envelope payload size by 55% and eliminates JSON
-            downgrade ambiguity. Deploy `cardea-worker` to staging first, verify `cardea_apns_badge_sync_outbox`
-            marks `410 Unregistered` tokens terminal, then cut production after confirming all active
-            iOS and macOS clients negotiate `magic = 0xCA03`.
+            {text}
           </Text>
         </Stack>
       </ReaderViewport>
@@ -291,18 +294,24 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "conv") {
+    const session = snapshot.sessions.find((s) => s.id === rootId)!;
+    const timeline = snapshot.timelines.get(rootId) ?? [];
     return (
       <RealTranscriptFeed
         desktop
-        activeCase={transcriptCase}
-        providerId={providerId}
+        activeCase={timeline.length ? transcriptCase : transcriptCase === "loading" ? "loading" : "empty"}
+        providerId={isDemoProvider(session.provider) ? session.provider : providerId}
         emptyKind={emptyKind}
-        isRunning={runningByTarget?.conv ?? true}
-        sentMessages={sentLog.filter((m) => m.target === "conv").map((m) => m.text)}
+        isRunning={session.status === "busy"}
+        desktopWire={{
+          session, timeline, model: sessionModel(snapshot, session),
+          calls: snapshot.managedCalls?.filter((c) => c.placement.parent_session_id === rootId),
+        }}
+        onContinue={(id, prompt) => mock.submitPreviewPrompt(id, prompt, false)}
         onInspect={onInspect}
         onOpenReplyDoc={onOpenReplyDoc}
         onOpenSideFork={() => onSelectT2("fork1")}
-        onOpenSideCall={() => onSelectT2("call-astra")}
+        onOpenDesktopCall={(id) => { selectCall(id); onSelectT2("call-astra"); }}
         onOpenRunConfig={onOpenRunConfig}
         onNotify={onNotify}
       />
@@ -339,8 +348,17 @@ export function DesktopSurfaceContent({
 
   if (activeT2 === "worker-m1" || activeT2 === "worker-m2a") {
     const isM1 = activeT2 === "worker-m1";
-    const meta = WRITABLE_SESSION_META[activeT2];
-    const workerSent = sentLog.filter((m) => m.target === activeT2);
+    const meta = metas[activeT2];
+    const sessionId = targetSessionId(activeT2, rootId);
+    const session = snapshot.sessions.find((s) => s.id === sessionId);
+    const workerRows = derive(snapshot.timelines.get(sessionId) ?? []);
+    const workerMessages = workerRows.filter((row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message");
+    const firstUser = workerMessages.find((row) => row.role === "user");
+    const firstReply = workerMessages.find((row) => row.role === "assistant");
+    const workerThought = workerRows.find((row) => row.kind === "thought");
+    const workerTools = workerRows.filter((row): row is ToolRenderItem => row.kind === "tool");
+    if (!session) return <RealTranscriptFeed desktop activeCase="empty" providerId="codex" isRunning={false} onOpenRunConfig={onOpenRunConfig} />;
+    const workerSent = workerMessages.filter((row) => row !== firstUser && row !== firstReply);
     return (
       <Box
         data-ui-worker-session={activeT2}
@@ -364,58 +382,19 @@ export function DesktopSurfaceContent({
           role="user"
           provider="codex"
           desktop
-          origin={{ actor: "agent", source: "session", provider: "antigravity" }}
-          chunks={[
-            {
-              type: "text",
-              text: isM1
-                ? "Implement Cardea M1 native SwiftUI inbox redesign with calm dense rows, passkey step-up approval sheet, and zero layout jitter."
-                : "Implement Cardea M2a v3 protocol envelope & builtin_v1 codec with strict round-trip validation and zero breaking changes to v2 clients.",
-            },
-          ]}
+          origin={firstUser?.origin}
+          chunks={firstUser?.chunks ?? []}
         />
         <ThoughtCard
           provider="codex"
           manifest={PROVIDER_MANIFESTS.codex}
           desktop
-          streaming
-          sections={
-            isM1
-              ? [
-                  "Audited `ApprovalInboxView.swift` and extracted compact 2-line badge alignment for pending device registrations.",
-                  "Running `xcodebuild test` snapshot assertions on iOS 26 simulator…",
-                ]
-              : [
-                  "Defined canonical `builtin_v1` codec framing in `crates/cardea-proto/src/v3.rs` with deterministic CBOR field ordering.",
-                  "Executing round-trip property tests across v2 fallback and v3 strict decoders…",
-                ]
-          }
+          streaming={session.status === "busy"}
+          sections={workerThought?.kind === "thought" ? workerThought.sections : []}
         />
         {(() => {
-          const workerTool: ToolRenderItem = {
-            kind: "tool",
-            key: `tool-${activeT2}`,
-            id: `tc-${activeT2}`,
-            toolName: "Bash",
-            toolKind: "execute",
-            title: isM1
-              ? "swift test --filter ApprovalInboxTests"
-              : "cargo test -p cardea-proto --test v3_roundtrip",
-            status: "in_progress",
-            rawInput: {
-              command: isM1
-                ? "swift test --filter ApprovalInboxTests"
-                : "cargo test -p cardea-proto --test v3_roundtrip",
-            },
-            content: [
-              {
-                type: "text",
-                text: isM1
-                  ? "Test Suite 'ApprovalInboxTests' started...\nTest Case 'testPasskeyStepUpSheetDismissal' passed (0.14s).\nRunning 'testPendingDeviceBadgeAlignment'..."
-                  : "running 6 tests\ntest cbor_canonical_ordering ... ok\ntest strict_v3_rejects_v2_downgrade ... ok\nrunning fuzz_envelope_roundtrip (128 vectors)...",
-              },
-            ],
-          };
+          const workerTool = workerTools.at(-1);
+          if (!workerTool) return null;
           return (
             <ToolCard
               item={workerTool}
@@ -425,8 +404,8 @@ export function DesktopSurfaceContent({
                 onInspect
                   ? onInspect({
                       kind: "tool",
-                      tools: [workerTool],
-                      initialIndex: 0,
+                      tools: workerTools,
+                      initialIndex: Math.max(0, workerTools.length - 1),
                       provider: "codex",
                       sessionLabel: meta.label,
                     })
@@ -439,14 +418,7 @@ export function DesktopSurfaceContent({
           role="assistant"
           provider="codex"
           desktop
-          chunks={[
-            {
-              type: "text",
-              text: isM1
-                ? "**M1 Progress (3/4):** SwiftUI approval card density and Passkey step-up sheet are complete. Waiting for final simulator diff check before notifying parent session."
-                : "**M2a Progress (4/5):** `builtin_v1` frame decoder passed 128 fuzz vectors; finishing backward-compatibility matrix for legacy iOS clients.",
-            },
-          ]}
+          chunks={firstReply?.chunks ?? []}
         />
         {(runningByTarget?.[activeT2] ?? true) ? (
           <ProviderThinkingIndicator
@@ -466,11 +438,12 @@ export function DesktopSurfaceContent({
         )}
         {workerSent.map((m, idx) => (
           <MessageBubble
-            key={idx}
-            role="user"
+            key={m.key}
+            role={m.role}
             provider="codex"
             desktop
-            chunks={[{ type: "text", text: m.text }]}
+            origin={m.origin}
+            chunks={m.chunks}
           />
         ))}
       </Box>
@@ -478,7 +451,15 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "fork1") {
-    const forkMeta = WRITABLE_SESSION_META.fork1;
+    const forkMeta = metas.fork1;
+    const rows = derive(snapshot.timelines.get(targetSessionId("fork1", rootId)) ?? []);
+    const forkMessages = rows.filter((row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message");
+    const firstUser = forkMessages.find((row) => row.role === "user");
+    const firstReply = forkMessages.find((row) => row.role === "assistant");
+    const forkThought = rows.find((row) => row.kind === "thought");
+    const forkTools = rows.filter((row): row is ToolRenderItem => row.kind === "tool");
+    const forkTool = forkTools.at(-1);
+    if (!snapshot.sessions.some((s) => s.id === targetSessionId("fork1", rootId))) return <RealTranscriptFeed desktop activeCase="empty" providerId="claude-code" isRunning={false} onOpenRunConfig={onOpenRunConfig} />;
     return (
       <Box
         data-ui-fork-session="fork1"
@@ -502,57 +483,45 @@ export function DesktopSurfaceContent({
           role="user"
           provider="claude-code"
           desktop
-          chunks={[
-            {
-              type: "text",
-              text: "Audit `cardea-prod` vs `cardea-stg` `cardea_apns_badge_sync_outbox` row states in a read-only fork without polluting Main's context.",
-            },
-          ]}
+          chunks={firstUser?.chunks ?? []}
         />
         <ThoughtCard
           provider="claude-code"
           manifest={PROVIDER_MANIFESTS.claudeCode}
           desktop
           streaming={false}
-          sections={[
-            "Forked from Main at seq #38 on isolated worktree `cardea/d1-outbox-audit`.",
-            "Querying Cloudflare D1 `cardea-prod` and `cardea-stg` outbox tables read-only; no mutations authorized.",
-          ]}
+          sections={forkThought?.kind === "thought" ? forkThought.sections : ["Read-only local fixture database comparison."]}
         />
-        <ToolCard
-          item={FORK1_SQL_TOOL}
+        {forkTool ? <ToolCard
+          item={forkTool}
           desktop
           selected={false}
           onOpen={() =>
             onInspect
               ? onInspect({
                   kind: "tool",
-                  tools: [FORK1_SQL_TOOL],
-                  initialIndex: 0,
+                  tools: forkTools,
+                  initialIndex: Math.max(0, forkTools.length - 1),
                   provider: "claude-code",
                   sessionLabel: forkMeta.label,
                 })
               : onNotify("Inspected D1 outbox query output")
           }
-        />
+        /> : null}
         <MessageBubble
           role="assistant"
           provider="claude-code"
           desktop
-          chunks={[
-            {
-              type: "text",
-              text: "**`cardea-prod`** reports `18,420 delivered`, `3 pending`, and `14 terminal_410` rows across `schema_version = 14` with **0 drift** against **`cardea-stg`**. Safe to proceed with the v3 worker rollout.",
-            },
-          ]}
+          chunks={firstReply?.chunks ?? []}
         />
-        {sentLog.filter((m) => m.target === "fork1").map((m, idx) => (
+        {forkMessages.filter((m) => m !== firstUser && m !== firstReply).map((m) => (
           <MessageBubble
-            key={idx}
-            role="user"
+            key={m.key}
+            role={m.role}
             provider="claude-code"
             desktop
-            chunks={[{ type: "text", text: m.text }]}
+            origin={m.origin}
+            chunks={m.chunks}
           />
         ))}
       </Box>
@@ -560,22 +529,24 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "call-astra") {
+    const call = snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
+    const findings = reviewFindings(call?.result?.structured) ?? [];
     return (
       <Box sx={{ p: "14px", display: "flex", flexDirection: "column", gap: "12px", width: "100%", boxSizing: "border-box" }}>
         {renderProvenanceSeam(
           <TerminalOutlined sx={{ fontSize: "0.84rem", color: tokens.text.muted }} />,
-          "Managed Call (Read-Only) · Codex Astra Max · Security Audit · Done",
+          call ? `Managed Call (Read-Only) · ${call.provider} · ${call.preset} · ${call.state}` : "No managed call in this scenario",
           "Back to Main",
           () => onSelectT2("conv"),
         )}
         <Surface variant="panel" radius="control" padding="md">
           <Stack gap="sm">
             <Stack direction="row" justify="space-between" align="center">
-              <Text role="section">Codex Astra Max · Cardea v3 Audit Verdict</Text>
-              <StatusBadge label="Approved · 0 Critical" tone="success" dot />
+              <Text role="section">{call?.labels.task ?? "No managed review"}</Text>
+              <StatusBadge label={call?.state === "completed" ? `Approved · ${findings.length} finding` : call?.state ?? "Not started"} tone={call?.state === "failed" ? "error" : "success"} dot />
             </Stack>
             <Text role="mono" tone="secondary" sx={{ whiteSpace: "pre-wrap" }}>
-              {"1. StrictV3 correctly fails closed on 0xCA02 magic before invoking legacy v2 JSON parser.\n2. HTTP 410 Unregistered transitions outbox rows directly to terminal_410 without backoff amplification.\n3. Minor nit: emit Prometheus counter cardea_apns_token_pruned_total on terminal_410."}
+              {[call?.result?.text, ...findings.map((f) => `[${f.severity}] ${f.title} · ${f.location}\n${f.body}`)].filter(Boolean).join("\n\n") || call?.error?.detail || "No review result yet."}
             </Text>
           </Stack>
         </Surface>
@@ -584,17 +555,21 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "review") {
+    const file = snapshot.codeFiles.get(CODEC_FILE);
+    const diffLines = file ? file.diff.split("\n").slice(4).map((text, index) => ({
+      n: 121 + index, kind: text.startsWith("+") ? "add" as const : text.startsWith("-") ? "del" as const : "ctx" as const, text,
+    })) : [];
     return (
       <Box sx={{ p: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>
         <Stack direction="row" justify="space-between" align="center">
           <Stack direction="row" gap="sm" align="center">
             <Text role="mono" weight={650}>crates/cardea-proto/src/v3.rs</Text>
-            <StatusBadge label="+4 -1" tone="success" mono size="xs" />
+            <StatusBadge label={file ? `+${file.additions} -${file.deletions}` : "No changes"} tone="success" mono size="xs" />
           </Stack>
           <Text role="micro" tone="muted">Click any diff line to quote into bound Prompt</Text>
         </Stack>
         <Surface variant="subtle" radius="control" sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.78rem" }}>
-          {REVIEW_DIFF_LINES.map((line) => (
+          {diffLines.map((line) => (
             <ButtonBase
               key={line.n}
               onClick={() => {

@@ -52,9 +52,14 @@ import {
   type WidgetCheckItem,
 } from "./DesktopToolInspectorModal";
 
+import { DesktopTranscriptRows, type DesktopTranscriptData } from "./DesktopTranscriptRows";
+import type { CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+
 export interface RealTranscriptFeedProps {
   desktop: boolean;
-  activeCase?: TranscriptCaseId | undefined;
+  activeCase?: TranscriptCaseId | CockpitTranscriptCase | undefined;
+  desktopWire?: DesktopTranscriptData | undefined;
+  onContinue?: ((sessionId: string, prompt: string) => void) | undefined;
   providerId?: TranscriptProviderId | undefined;
   emptyKind?: ConversationEmptyKind | undefined;
   isRunning?: boolean | undefined;
@@ -63,6 +68,7 @@ export interface RealTranscriptFeedProps {
   onOpenReplyDoc?: (() => void) | undefined;
   onOpenSideFork?: (() => void) | undefined;
   onOpenSideCall?: (() => void) | undefined;
+  onOpenDesktopCall?: ((id: string) => void) | undefined;
   onOpenRunConfig?: (() => void) | undefined;
   onNotify?: ((msg: string) => void) | undefined;
 }
@@ -83,6 +89,8 @@ const WIDGET_CHECKS: readonly WidgetCheckItem[] = [
 export function RealTranscriptFeed({
   desktop,
   activeCase = "full",
+  desktopWire,
+  onContinue,
   providerId = "antigravity",
   emptyKind = "ready",
   isRunning = true,
@@ -91,15 +99,19 @@ export function RealTranscriptFeed({
   onOpenReplyDoc,
   onOpenSideFork,
   onOpenSideCall,
+  onOpenDesktopCall,
   onOpenRunConfig,
   onNotify,
 }: RealTranscriptFeedProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [fallbackInspect, setFallbackInspect] = useState<InspectorPayload | null>(null);
 
-  const activeProvider =
-    TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ??
-    TRANSCRIPT_PROVIDER_PRESETS[0]!;
+  const baseProvider = TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ?? TRANSCRIPT_PROVIDER_PRESETS[0]!;
+  const activeProvider = desktopWire ? {
+    ...baseProvider, model: desktopWire.model,
+    host: desktopWire.session.machine_id ?? "hawk",
+    fullLabel: `${baseProvider.manifest.display.name} · ${desktopWire.model}`,
+  } : baseProvider;
 
   const openInspector = (payload: InspectorPayload) => {
     if (onInspect) onInspect(payload);
@@ -166,7 +178,10 @@ export function RealTranscriptFeed({
       }}
     >
       {/* CASE 1: COMPLETE SINGLE-PROVIDER LIVE SESSION */}
-      {activeCase === "full" ? (
+      {desktopWire && desktopWire.timeline.length > 0 ? (
+        <DesktopTranscriptRows data={desktopWire} activeCase={activeCase} onInspect={openInspector}
+          onOpenReplyDoc={onOpenReplyDoc} onOpenSideFork={onOpenSideFork} onOpenSideCall={onOpenDesktopCall} onContinue={onContinue} />
+      ) : activeCase === "full" || activeCase === "short" ? (
         <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
           {/* Calm borderless Continuity / Lineage seam */}
           <Box
@@ -442,6 +457,7 @@ export function RealTranscriptFeed({
           kind={emptyKind}
           context={{
             ...EMPTY_STATE_CONTEXT,
+            ...(desktopWire ? { project: desktopWire.session.workspace_name ?? "Cardea" } : {}),
             provider: activeProvider.id,
             model: activeProvider.model,
             machine: activeProvider.host,

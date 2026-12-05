@@ -54,7 +54,17 @@ const modeFlag = "--cowboy-execution-mode";
 function layout(t, { writablePolicy = false, managed = false } = {}) {
   // Unix socket paths must stay short; the nix shell TMPDIR is long.
   const base = realpathSync(mkdtempSync("/tmp/agy-proxy-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  // node runs `after` hooks in registration order and skips the rest once one
+  // fails. This hook precedes every session on the layout, so it first closes
+  // them (each resolves once its proxy is done and its agy closed) and only
+  // then removes the directory they write into. Removing it first raced a live
+  // agy (ENOTEMPTY), and the skipped session cleanup leaked that agy, which
+  // kept the test file running.
+  const sessions = [];
+  t.after(async () => {
+    await Promise.allSettled(sessions.map(async (close) => close()));
+    rmSync(base, { recursive: true, force: true });
+  });
   const archive = join(base, "runtime");
   for (const directory of ["bin", "policy", "proxy/app"]) {
     mkdirSync(join(archive, directory), { recursive: true });
@@ -125,6 +135,7 @@ function layout(t, { writablePolicy = false, managed = false } = {}) {
     paths,
     tmp,
     args: managed ? managedArgs : splitArgs,
+    sessions,
   };
 }
 
@@ -160,6 +171,8 @@ function session(t, setup, environment = {}, args = setup.args) {
     input.end();
     return exited;
   };
+  // The layout closes it before removing its directory; closing again is a no-op.
+  setup.sessions?.push(close);
   t.after(close);
   let next = 0;
   const call = (method, params) =>

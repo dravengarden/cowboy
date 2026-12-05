@@ -31,6 +31,8 @@ interface RawProviderJson {
     mark_fill?: string;
     mark_gradient?: VectorGradient;
   };
+  configuration_presets: ProviderUiManifest["configuration"]["presets"];
+  host?: Pick<ProviderUiManifest["host"], "account_usage">;
   activity?: {
     indicator?: {
       kind: string;
@@ -314,17 +316,15 @@ function projectProviderManifest(
     },
     configuration: {
       schema_version: 1,
-      presets: [],
+      presets: raw.configuration_presets,
       options: [],
     },
     host: {
       schema_version: 2,
       features: ["cache_protection_v1"],
       tool_presentations: [],
-      transcript: {
-        schema_version: 1,
-        thought,
-      },
+      ...(raw.host?.account_usage ? { account_usage: raw.host.account_usage } : {}),
+      transcript: { schema_version: 1, thought },
     },
     authentication: {
       schema_version: raw.authentication.schema_version,
