@@ -29,18 +29,23 @@ const hasRg = (() => {
   }
 })();
 
-// The executor forgets a closed process after `RETAIN` ms; a held read
-// (`HOLD`, a worker waiting out a Controller restart) reaches it later.
+// The executor forgets a closed process after `RETAIN` ms; a held read (a
+// worker waiting out a Controller restart) reaches it only after that.
 const RETAIN = 100;
-const HOLD = 600;
+const FORGET_DEADLINE = 10_000;
 
-async function fixture(t, options = {}) {
+async function fixture(t, { hold, ...options } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-forgotten-")));
   const root = join(base, "workspace");
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "hello.txt"), "hello target\n");
   const socket = join(base, "exec.sock");
-  const endpoint = await fakeEndpoint(socket, root, { retainClosedMs: RETAIN, ...options });
+  const endpoint = await fakeEndpoint(socket, root, {
+    retainClosedMs: RETAIN,
+    ...(hold ? { delay: hold.delay } : {}),
+    ...options,
+  });
+  hold?.attach(endpoint);
   const connection = await Connection.open(
     {
       schema: 1,
@@ -68,19 +73,32 @@ async function fixture(t, options = {}) {
   return { base, root, facade, call, endpoint, uncertain, methods };
 }
 
-/** Holds every `process/read` of a process started after `armed()`. */
+/**
+ * Holds every `process/read` of a process started after `arm()` until the
+ * executor has forgotten that process. A fixed hold raced the process's own
+ * runtime: under load a helper outlived it and reported normally.
+ */
 function holdReads(times = 1) {
-  const state = { armed: false, started: new Set(), held: 0 };
+  const state = { armed: false, started: new Set(), held: 0, endpoint: null };
+  const untilForgotten = async (processId) => {
+    const deadline = Date.now() + FORGET_DEADLINE;
+    while (!state.endpoint?.forgot(processId) && Date.now() < deadline) {
+      await new Promise((done) => setTimeout(done, 10));
+    }
+  };
   return {
     arm: () => {
       state.armed = true;
+    },
+    attach: (endpoint) => {
+      state.endpoint = endpoint;
     },
     delay: (method, params) => {
       if (!state.armed) return 0;
       if (method === "process/start") state.started.add(params.processId);
       if (method === "process/read" && state.started.has(params.processId) && state.held < times) {
         state.held += 1;
-        return HOLD;
+        return untilForgotten(params.processId);
       }
       return 0;
     },
@@ -89,7 +107,7 @@ function holdReads(times = 1) {
 
 test("an edit whose helper was forgotten before its reads arrived is verified, not uncertain", async (t) => {
   const hold = holdReads();
-  const { root, call, uncertain, methods } = await fixture(t, { delay: hold.delay });
+  const { root, call, uncertain, methods } = await fixture(t, { hold });
   await call("ReadFile", { path: "hello.txt" });
   hold.arm();
   const edited = await call("EditFile", {
@@ -114,7 +132,7 @@ test("an edit whose helper was forgotten before its reads arrived is verified, n
 test("a forgotten helper whose result is not on the target stays uncertain and needs a fresh read", async (t) => {
   const hold = holdReads();
   const { base, facade, call, uncertain } = await fixture(t, {
-    delay: hold.delay,
+    hold,
     // A helper that ends without publishing or reporting.
     fileHelper: (() => {
       const path = join(tmpdir(), `agy-silent-helper-${process.pid}-${Date.now()}`);
@@ -148,7 +166,7 @@ test("a forgotten helper whose result is not on the target stays uncertain and n
 
 test("a command forgotten while its read was held reports an unknown exit, not an uncertain effect", async (t) => {
   const hold = holdReads();
-  const { call, uncertain, methods } = await fixture(t, { delay: hold.delay });
+  const { call, uncertain, methods } = await fixture(t, { hold });
   hold.arm();
   const ran = await call("RunCommand", { command: "printf done" });
   assert.equal(ran.error, false, ran.text);
@@ -183,7 +201,7 @@ test("a search whose process was forgotten answers a retryable error, never a pa
   skip: !hasRg,
 }, async (t) => {
   const hold = holdReads();
-  const { call, uncertain } = await fixture(t, { delay: hold.delay });
+  const { call, uncertain } = await fixture(t, { hold });
   hold.arm();
   const found = await call("SearchFiles", { pattern: "hello" });
   assert.equal(found.error, true);
@@ -195,7 +213,7 @@ test("a search whose process was forgotten answers a retryable error, never a pa
 
 test("a forgotten readiness probe reports the Git state unavailable and never runs again", async (t) => {
   const hold = holdReads();
-  const { root, facade, endpoint } = await fixture(t, { delay: hold.delay });
+  const { root, facade, endpoint } = await fixture(t, { hold });
   execFileSync("git", ["-C", root, "init", "-q", "-b", "main"]);
   await facade.endTurn("s1");
   hold.arm();

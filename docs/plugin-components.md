@@ -111,6 +111,20 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.191.0 records `cowboy.provider-runtime` 1.3.63, whose
+only changes are three test-only `antigravity-acp` fixes for gate flakes.
+`facade-forgotten.test.mjs` holds a forgotten helper's reads until the fake
+executor reports the process forgotten instead of for a fixed 600 ms
+(`test-endpoint.mjs` reports forgotten processes and accepts a promise as a
+request delay). `launch.test.mjs` closes a layout's sessions before
+removing its directory, so a live fake `agy` can no longer fail the removal
+and leak past the skipped cleanup. `post-edit.test.mjs` R15-M1 no longer
+expects a successful 64 KiB publish within 250 ms. No shipped
+`cowboy-antigravity-acp` file changes; the seven Providers pinning
+provider-runtime advance one unpublished patch version (antigravity 0.2.70,
+claude-code 3.20.113, claude-deepseek 3.1.129, codex 3.6.72, codex-deepseek
+3.1.128, deepseek-harness 1.0.85, grok 3.2.70).
+
 Component release 3.189.0 reconciles the two source histories forked from
 3.182.0: main's 3.183.0–3.184.0 records and the phase-2 task branch's
 3.186.0–3.188.0 candidate records. All historical entries remain unchanged.
