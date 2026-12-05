@@ -169,6 +169,14 @@ context cannot fit in a brief; integrating results and deciding completion;
 security-testing work of the kind Sol's provider screens (state it briefly in
 neutral terms; no keyword lists).
 
+Primary aim: the parent plans so that Sol finishes each task in one go. A
+brief is decision-complete before dispatch: every foreseeable choice is made,
+ownership and verification commands are explicit, the needed context and
+pointers are included, and human steps (logins, authorizations, secrets) are
+done with the owner before dispatch. A `needs_context` stop or a permission
+prompt from an executor is a planning miss the parent should learn from in
+later briefs.
+
 Effort: `codex/sol-6-2-medium` by default; `codex/sol-6-2-max` for large
 multi-file work or subtle concurrency, data or protocol work, with the reason
 in the brief. Briefs follow `prepare-delegation`: decision-complete, one owner
