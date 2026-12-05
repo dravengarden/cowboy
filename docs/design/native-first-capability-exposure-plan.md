@@ -415,8 +415,10 @@ resident prompt text, and refused with a pointer to the native tool if called.
     routine ≤1 round per task and 2 per owner turn with no fix-confirmation
     loops; `risk:'high'` + concrete reason only for the AGENTS.md high-risk
     classes, ≤3 rounds while critical/high findings remain; omit `preset` for
-    automatic routing (Codex high Astra/Sol Max, Claude high Opus Max); never
-    Fable unless the user asks; another vendor preferred, own model refused;
+    automatic routing (Codex routine and high: Sol Max; Claude high: Opus Max);
+    never Astra Max unless the user explicitly requests or approves it
+    (`astra_max_approval_required`, `origin/main` f3018051d) and never Fable
+    unless the user asks; another vendor preferred, own model refused;
     honour user review requests; `notify:true`, end the turn, read
     `calls.result`. `calls.capabilities()` gains
     `round_budgets:{routine_per_task,routine_per_turn,high_per_task,high_per_turn}`
@@ -833,7 +835,7 @@ context:
   - Use commit dd22b0197 as the template (it bumped cowboy.provider-runtime, cowboy-antigravity-acp and antigravity and appended one component release).
 decided:
   - D11 and D16 exactly as written (guidance text byte-for-byte).
-  - Patch bumps: review 1.0.21 → 1.0.22; cowboy-antigravity-acp, cowboy.provider-runtime and antigravity one patch each above their current values; every other Plugin keeps its version and closure.
+  - Patch bumps: review 1.0.22 → 1.0.23 (1.0.22 is already published with f3018051d's guidance; never republish different bytes under it); cowboy-antigravity-acp, cowboy.provider-runtime and antigravity one patch each above their current values (antigravity 0.2.64 is published); every other Plugin keeps its version and closure.
   - Do not sign, publish or install.
 verify:
   - nix develop -c node --import ./tools/register-memory-client.mjs --test components/provider-runtime/packages/antigravity-acp/post-edit.test.mjs
