@@ -64,6 +64,9 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L27 | Tight toolbars shed text, never keys, and never stack keycaps (rejected as ugly). Prompt row = `[✎ ⌘S] [⏲ ␣H] [💬 ␣?] … [■ ⌘.] [➤ ⌘↵]`, all the same `ChromeAction` chip; Send is icon-only, `primary` tone with the same radius/height. | Decided | 2026-12-05 |
 | L28 | Icons never repeat within one list/menu/palette/toolbar; give each item its own glyph or move it to the group header. Palette fixed (layout wireframes, Usage ≠ Settings) and its stale chords updated (`␣WL1–5`, `␣,`, `␣?`). | Decided | 2026-12-05 |
 
+| L29 | Keyed controls carry no text labels (Rich/Raw, Clear, Steer/Queue, Draft, Send, row actions): icon + keycap (+ data such as `2/5`, `38%`); the name lives in the tooltip. | Decided | 2026-12-05 |
+| L30 | Plan/Queue/Drafts are one row: `[☑ 2/5 ␣L] [⊞ 2 ␣Q] [✎ 2 ␣D]`; Queue uses a stack glyph (the clock belongs to Schedule). Tooltips name each and explain the number. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   AlternateEmailOutlined,
+  AltRouteOutlined,
   ArrowBackOutlined,
   AttachFileOutlined,
   ChecklistOutlined,
@@ -23,6 +24,7 @@ import {
   LockOpenOutlined,
   LockOutlined,
   NotesOutlined,
+  QueueOutlined,
   OpenInNewOutlined,
   QuickreplyOutlined,
   RefreshOutlined,
@@ -67,6 +69,13 @@ import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { ShortcutTooltip } from "./ShortcutTooltip";
 
 const DND_PENDING_ITEM = "application/x-cowboy-pending-item";
+
+/** Names live in the tooltip; the chip itself is icon + count + key. */
+const COMPANION_HINT = {
+  plan: "Plan — steps done / total (␣L)",
+  queue: "Queue — prompts waiting to send (␣Q)",
+  drafts: "Drafts — saved, not queued (␣D)",
+} as const;
 
 type ActivePromptBuffer =
   | { kind: "prompt" }
@@ -645,43 +654,23 @@ export function DesktopPromptPane({
               sx={{ width: "1px", height: "13px", bgcolor: tokens.border.subtle, flexShrink: 0 }}
             />
 
-            <ShortcutTooltip
-              label={sourceMode ? "Markdown Raw Mode" : "Rich Text Mode"}
-              shortcut="␣M"
-              detail="Toggle between Rich editor and Raw monospace Markdown"
-            >
-              <ButtonBase
-                data-ui-source-mode-btn="true"
-                aria-label="Toggle Markdown source mode (␣M)"
-                aria-pressed={sourceMode}
-                onClick={() => setSourceMode((v) => !v)}
-                sx={{
-                  height: "22px",
-                  px: "6px",
-                  gap: "4px",
-                  flexShrink: 0,
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: sourceMode ? tokens.accent.softBg : "transparent",
-                  border: `1px solid ${sourceMode ? tokens.accent.softBorder : "transparent"}`,
-                  color: sourceMode ? tokens.accent.main : tokens.text.secondary,
-                  fontSize: "0.69rem",
-                  fontWeight: 600,
-                  whiteSpace: "nowrap",
-                  "&:hover": {
-                    bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover,
-                    color: sourceMode ? tokens.accent.main : tokens.text.primary,
-                  },
-                }}
-              >
-                {sourceMode ? (
-                  <CodeOutlined sx={{ fontSize: "0.82rem" }} />
+            <ChromeAction
+              label={
+                sourceMode
+                  ? "Raw Markdown (switch to rich text)"
+                  : "Rich text (switch to raw Markdown)"
+              }
+              icon={
+                sourceMode ? (
+                  <CodeOutlined sx={{ fontSize: "0.9rem" }} />
                 ) : (
-                  <NotesOutlined sx={{ fontSize: "0.82rem" }} />
-                )}
-                <span>{sourceMode ? "Raw" : "Rich"}</span>
-                <Keycap keys="␣M" size="xs" state={sourceMode ? "active" : "available"} />
-              </ButtonBase>
-            </ShortcutTooltip>
+                  <NotesOutlined sx={{ fontSize: "0.9rem" }} />
+                )
+              }
+              shortcut="␣M"
+              active={sourceMode}
+              onClick={() => setSourceMode((v) => !v)}
+            />
           </Box>
 
           {/* Row 2: Unified Session Utility Strip (Compact · Clear | Delivery) — zero redundant NORMAL badge */}
@@ -717,48 +706,39 @@ export function DesktopPromptPane({
                 </ButtonBase>
               </ShortcutTooltip>
 
-              <ShortcutTooltip
-                label="Clear conversation"
+              <ChromeAction
+                label="Clear conversation (reversible with Undo)"
+                icon={<CleaningServicesOutlined sx={{ fontSize: "0.9rem" }} />}
                 shortcut="⌘⇧L"
-                detail="Reset active turn context (reversible with Undo)"
-              >
-                <ButtonBase
-                  data-ui-clear-btn="true"
-                  aria-label="Clear conversation (⌘⇧L)"
-                  onClick={() =>
-                    onClearConversation
-                      ? onClearConversation()
-                      : onNotify("Cleared active turn context")
-                  }
-                  sx={secondaryFooterBtnSx(24)}
-                >
-                  <CleaningServicesOutlined sx={{ fontSize: "0.8rem" }} />
-                  <span>Clear</span>
-                  <Keycap keys="⌘⇧L" size="xs" />
-                </ButtonBase>
-              </ShortcutTooltip>
+                onClick={() =>
+                  onClearConversation
+                    ? onClearConversation()
+                    : onNotify("Cleared active turn context")
+                }
+              />
             </Box>
 
-            <ShortcutTooltip
-              label="Delivery mode"
+            <ChromeAction
+              label={
+                deliveryMode === "Steer"
+                  ? "Delivery: Steer — joins the running turn (⌥↵ to queue instead)"
+                  : "Delivery: Queue — waits for the next turn (⌥↵ to steer instead)"
+              }
+              icon={
+                deliveryMode === "Steer" ? (
+                  <AltRouteOutlined sx={{ fontSize: "0.9rem" }} />
+                ) : (
+                  <QueueOutlined sx={{ fontSize: "0.9rem" }} />
+                )
+              }
               shortcut="⌥↵"
-              detail="Steer interrupts active turn · Queue waits for next turn"
-            >
-              <ButtonBase
-                data-ui-delivery-toggle="true"
-                aria-label={`Delivery mode: ${deliveryMode} (⌥↵)`}
-                onClick={() => {
-                  const next = deliveryMode === "Steer" ? "Queue" : "Steer";
-                  setDeliveryMode(next);
-                  onNotify(`Delivery mode → ${next}`);
-                }}
-                sx={secondaryFooterBtnSx(24)}
-              >
-                <StatusDot tone={deliveryMode === "Steer" ? "accent" : "info"} size={6} />
-                <span>{deliveryMode}</span>
-                <Keycap keys="⌥↵" size="xs" />
-              </ButtonBase>
-            </ShortcutTooltip>
+              active={deliveryMode === "Steer"}
+              onClick={() => {
+                const next = deliveryMode === "Steer" ? "Queue" : "Steer";
+                setDeliveryMode(next);
+                onNotify(`Delivery mode → ${next}`);
+              }}
+            />
           </Box>
 
           {/* Row 3: Fixed Action Bar (Draft + Schedule left | Fixed Stop [⌘.] + Send [⌘↵] pinned far right) */}
@@ -903,7 +883,7 @@ export function DesktopPromptPane({
             py: "5px",
           }}
         >
-          <Stack direction="row" gap="xs" align="center" wrap>
+          <Stack direction="row" gap="xs" align="center" sx={{ flexWrap: "nowrap", minWidth: 0 }}>
             {(
               [
                 [
@@ -914,7 +894,7 @@ export function DesktopPromptPane({
                 [
                   "queue",
                   `Queue ${String(queueItems.length)}`,
-                  <ScheduleOutlined key="q" sx={{ fontSize: "0.85rem" }} />,
+                  <QueueOutlined key="q" sx={{ fontSize: "0.85rem" }} />,
                 ],
                 [
                   "drafts",
@@ -930,6 +910,8 @@ export function DesktopPromptPane({
                   key={id}
                   data-ui-companion-tab={id}
                   aria-pressed={active}
+                  aria-label={COMPANION_HINT[id]}
+                  title={COMPANION_HINT[id]}
                   onClick={() => setCompanionTab((prev) => (prev === id ? null : id))}
                   onDragOver={(e) => {
                     if (id !== "queue" && id !== "drafts") return;
@@ -975,7 +957,11 @@ export function DesktopPromptPane({
                 >
                   {icon}
                   <span>
-                    {isDropTarget ? (id === "queue" ? "Drop → Queue" : "Drop → Drafts") : label}
+                    {isDropTarget
+                      ? id === "queue"
+                        ? "Drop → Queue"
+                        : "Drop → Drafts"
+                      : label.split(" ")[1]}
                   </span>
                   <Keycap
                     keys={id === "plan" ? "␣L" : id === "queue" ? "␣Q" : "␣D"}
@@ -1155,7 +1141,7 @@ export function DesktopPromptPane({
                     "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                   }}
                 >
-                  Draft
+                  <EditNoteOutlined sx={{ fontSize: "0.85rem" }} />
                   {listFocused && cursorId === q.id ? <Keycap keys="R" size="xs" /> : null}
                 </ButtonBase>
                 {listFocused && cursorId === q.id ? (
@@ -1270,7 +1256,7 @@ export function DesktopPromptPane({
                     "&:hover": { bgcolor: tokens.accent.softBg },
                   }}
                 >
-                  Queue
+                  <QueueOutlined sx={{ fontSize: "0.85rem" }} />
                   {listFocused && cursorId === d.id ? <Keycap keys="Q" size="xs" /> : null}
                 </ButtonBase>
                 {listFocused && cursorId === d.id ? (

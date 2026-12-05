@@ -607,6 +607,14 @@ within one bar. In repeated pane headers the keycap is `available` only in
 the focused pane and `inactive` elsewhere. A solid primary button keeps its
 keycap visible with `Keycap surface="onSolid"` (Send `⌘↵`).
 
+**Keyed controls carry no text.** A control that shows its keycap does not
+also spell its name: icon + keycap (+ a count or reading when the control
+reports data, e.g. Plan `2/5`, Queue `2`, context `38%`). The name and a
+one-line explanation live in the hover tooltip and the accessible name. Each
+icon must be distinct enough to learn (Plan checklist, Queue stack, Drafts
+note, Schedule clock, Steer fork-arrow vs Queue stack). Text stays only where
+there is no key and no recognisable glyph.
+
 **Tight toolbars shed text, never keys.** When a bar runs out of width,
 drop optional text first (Send is an icon + `⌘↵`, not "Send"); never stack
 the keycap under the icon and never hide the key. Every control of a bar —
