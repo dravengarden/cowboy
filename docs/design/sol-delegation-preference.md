@@ -1,6 +1,10 @@
 # Prefer Sol delegation for Opus and Neon sessions
 
-Status: design, revision 2 (2026-12-05). Not implemented.
+Status: design, revision 3 (2026-12-05). Not implemented.
+
+Revision 3 applies the owner's answers: Fable and Astra parents are eligible;
+the quota gate admits while more than 1% remains (configurable); explicit
+owner requests bypass it; executor approvals surface in the parent (D11).
 
 ## 0. Review record (revision 1 → 2)
 
@@ -20,13 +24,13 @@ Design review: Antigravity Gemini Neon High, call
 
 ## 1. Problem and goal
 
-The owner plans with Claude Opus or Gemini Neon and wants suitable work
+The owner plans with Claude Opus or Fable, Gemini Neon or Codex Astra and wants suitable work
 executed by Codex Sol, which is cheaper and good at well-specified
 implementation. Today this only happens when the owner asks for it
 (`prepare-delegation` / `dispatch-plan`), so an Opus or Neon session usually
 does every task itself.
 
-Goal: an opt-in setting. When it is on, an Opus or Neon session prefers to
+Goal: an opt-in setting. When it is on, an Opus, Fable, Neon or Astra session prefers to
 hand suitable tasks to a Codex Sol executor (`sessions.delegate`) and chooses
 the Sol reasoning effort per task. When it is off, behavior is exactly as
 today.
@@ -37,8 +41,8 @@ must not waste tokens, and must not cause avoidable prompt-cache misses.
 ### Non-goals
 
 - Changing reviews or managed calls.
-- Delegation policy for Codex, Sonnet, Fable, Hydrogen, DeepSeek or any other
-  session.
+- Delegation policy for weaker models (Sonnet, Hydrogen, Sol itself, Luna,
+  DeepSeek and others).
 - The Controller deciding to delegate. The parent agent decides; the
   Controller supplies the rules, enforces the gates and reports state.
 - Spending Codex reset credits or extra usage.
@@ -91,10 +95,11 @@ A session is eligible when all hold:
 - Its resolved model is: `observed_configuration.model`, else
   `config_preferences.model`, else the pinned package's
   `default_preferences.model`.
-- Provider `claude-code` and `selection::family(model) == "opus"`, or
-  Provider `antigravity` and `family == "gemini-neon"` and the model is not
-  the orchestrator variant (`is_orchestrator_model`). Opus served through
-  Antigravity is not eligible.
+- Provider `claude-code` and `selection::family(model)` is `opus` or
+  `fable`; Provider `antigravity` and `family == "gemini-neon"` and the model
+  is not the orchestrator variant (`is_orchestrator_model`); or Provider
+  `codex` and `family == "astra"`. Opus served through Antigravity is not
+  eligible.
 - Ordinary session: not system, closing, trashed, a managed child, an
   orchestrated child, a `sessions.delegate` executor, or created by an agent
   through `sessions.create`.
@@ -200,8 +205,9 @@ returns its persisted receipt instead of re-checking live quota.
    (5 s timeout, within the existing per-account usage rate limits).
 3. Refuse with `codex_quota_unavailable` and a reason when: there is still no
    observation; any account-level window (bucket without `limitName`,
-   identified by `windowDurationMins`) has `usedPercent` at or above
-   `delegation.codex_max_used_percent` (Service key, default 85); or a raw
+   identified by `windowDurationMins`) has `100 - usedPercent` at or below
+   `delegation.codex_min_remaining_percent` (Service key, default 1, range
+   0–50); or a raw
    guard is present and negative (`ordinaryUsageAllowed == false`,
    `rateLimitReachedType` non-null, `spendControlReached == true`). Absent
    raw fields are ignored.
@@ -247,10 +253,45 @@ the delegation and of the turn that consumed its notice.
 - Older Web clients do not send `sol_delegation` on create; `None` uses the
   owner default.
 
-## 5. Open questions for the owner
+### D11. Executor approvals: fewer prompts, shown and answered in the parent
 
-1. Only Claude Code Opus and Antigravity Neon? (Fable, Sonnet, Hydrogen and
-   Opus served by Antigravity are excluded.)
-2. Quota threshold 85% for every account-level Codex window?
-3. Owner-requested delegations bypass the quota gate (D7) but not the
-   concurrency cap (D8). Acceptable?
+Goal: executors finish without asking anyone; when a request is unavoidable
+it is visible and answerable from the parent session.
+
+1. Prevention. Executors already inherit the parent's Tools policy. In
+   addition, edits and local commands inside the executor's own managed
+   worktree are allowed without a prompt (the worktree is isolated and owned
+   by the task). Requests remain for anything outside it: other paths,
+   remote or production mutations, network access the policy gates, logins.
+2. Linked display (owner). A pending request of an executor appears in its
+   parent:
+   - on the delegated-task card in the parent transcript: status "Waiting for
+     approval", a two-line summary (tool and command or path), and
+     **Allow once**, **Allow for this task**, **Deny**, **Open task**;
+   - in a strip above the parent's composer (like Queued Messages):
+     "N sub-tasks need approval", expandable to the same rows, so it is seen
+     even when the card has scrolled away;
+   - on the parent's row in the Sessions list as a count badge;
+   - a push notification opens the parent with the request focused.
+   "Allow for this task" adds a rule to that executor only and never changes
+   the parent.
+3. Planner approval (per-session option "Planner answers its executors'
+   requests", default on while Sol delegation is on). The request is
+   delivered to the parent as a notice (coalesced; next checkpoint if the
+   parent is busy). The parent answers with a new action
+   `sessions.permission_respond {session_id, request_id, option}`, accepted
+   only for its own executors and only for options the parent could take
+   itself without asking the owner. Logins, credentials, payments and
+   anything the parent would need the owner for escalate to the owner
+   (display above). Unanswered after 10 minutes, the request escalates to the
+   owner. Every planner decision shows on the card ("Allowed by planner").
+
+## 5. Decided by the owner (revision 3)
+
+1. Eligible parents: Claude Opus and Fable, Gemini Neon, Codex Astra. Weaker
+   models are not.
+2. Quota: delegate while more than 1% remains in every account-level Codex
+   window; configurable (`delegation.codex_min_remaining_percent`).
+3. Explicit owner requests bypass the quota gate (`owner_requested`).
+4. Executors should not need confirmation; when they do, the parent shows it
+   and can answer it (D11).
