@@ -701,17 +701,14 @@ export function DesktopWorkspaceSidebar({
                               ? tokens.accent.focusFill
                               : "transparent";
 
-                      // Selection = accent capsule (tint + full hairline ring); the Vim
-                      // cursor = neutral ring. No edge stripes (design language).
+                      // FOCUS.md "Visual hierarchy": the open item is a tinted fill, the
+                      // Vim cursor a crisp outline, both when they coincide. Never an
+                      // edge stripe/rail.
                       const rowShadow = showCopy
                         ? `inset 0 0 0 1px ${tokens.tones.warning.border}`
                         : isCursor
-                          ? isSelected
-                            ? `inset 0 0 0 1px ${tokens.accent.main}`
-                            : `inset 0 0 0 1px ${tokens.border.focusItem}`
-                          : isSelected
-                            ? `inset 0 0 0 1px ${tokens.accent.softBorder}`
-                            : "none";
+                          ? `inset 0 0 0 1px ${isSelected ? tokens.accent.softBorder : tokens.border.focusItem}`
+                          : "none";
 
                       return (
                         <Box

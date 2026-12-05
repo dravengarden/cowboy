@@ -40,6 +40,14 @@ These rules are the canonical Desktop-mode primitive contract. New controls,
 modals, product modes, and shortcut hints must reuse them rather than creating
 component-local keyboard semantics.
 
+**Keyboard first.** Desktop is designed from the keyboard outward: every
+button, toggle, choice and menu entry has a keyboard path from one of the
+primitives below, and its slot is drawn on the control (see "Shortcut slots
+and bars"). A control whose keyboard path is not designed yet is not done.
+Pointer affordances are a second way in, never the only one. When chrome is
+tight, collapse a control family into one keyboard-reachable control (a
+"Choice menu", below) rather than dropping its keys or its slot.
+
 ### The primitive set
 
 Every Desktop surface is built from the same six primitives. Learning them is
@@ -467,6 +475,14 @@ dialog buttons and lists `Process`/229 even with no field focused; those
 labels never disable a shortcut there.
 
 ### Modals
+
+Every global Desktop modal — pickers, the Command Palette, inspectors, forms
+and confirmations — is centred on both axes of the workbench by the single
+`ModalLayer` (scrim + placement). A modal never positions itself and never
+wraps its `Overlay` in a sizing box: `Overlay` owns the size tier
+(`compact`/`wide`/`workspace`), `ModalLayer` owns placement, so nothing can
+drift off-centre. Non-modal floating panels (the leader which-key panel, a BTW
+side question) are not modals and keep their anchored placement.
 
 Every Desktop dialog runs one grammar, implemented once in
 `commands/modalNavigation.ts` and read from the dialog's DOM, so a new dialog
@@ -958,6 +974,32 @@ keep their own keys and never get labels.
 
 ## Menus
 
+### Choice menus
+
+A mutually exclusive choice of three or more options in chrome (work-stage
+layout, density, sort order) is one `ChoiceMenu` chip, not a segmented row of
+buttons. The chip shows only the current choice (glyph and a short label), a
+caret, and the leader slot that opens it (`␣WL` for the layout). Two-way
+choices stay a single toggle with one slot.
+
+- **Open:** the chip's leader slot, or a click.
+- **Inside:** the list grammar below (`j/k`, `gg/G`, `l`/`Enter` apply,
+  `h`/`Esc` close); the first row is highlighted on open and the current
+  choice carries a check.
+- **Stable keys:** every option owns a key drawn on its row that never
+  changes: `1`–`9` for an ordered set (layouts by pane count), a mnemonic
+  letter otherwise. Secondary commands of the same family sit below a divider
+  with their own letter (`Z` Zen in the layout menu) and their global chord,
+  if any, as an inactive slot.
+- **Muscle memory:** because option keys are stable, the whole chord is one
+  motion that never needs the menu: `␣WL4` selects Master + 2 stack.
+
+Stable option keys are the opposite of Labels (core law 5): labels name
+dynamic targets for one press and change with the list; option keys name a
+fixed vocabulary and never change.
+
+### Vim list grammar
+
 Every Desktop menu, listbox and Select popup speaks the Vim list grammar:
 `j/k` move, `gg/G` jump to the first/last row, `l` (or `Enter`) activates and
 `h` (or `Esc`) closes. The central dispatcher re-dispatches these as the native
@@ -1070,9 +1112,18 @@ and resumed states change labels/availability without replacing the editor.
 Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its
 existing card and keyboard geometry.
 
-Only the focused region gets the subtle accent rail/background. The focused
-item uses the MUI selected/focus-visible treatment. Avoid simultaneous heavy
-outlines at pane, region and item levels.
+Only the focused region gets the subtle accent perimeter/background. The
+focused item uses the MUI selected/focus-visible treatment. Avoid simultaneous
+heavy outlines at pane, region and item levels.
+
+**No edge stripes.** No surface marks state with a coloured leading (or any
+single-edge) border, rail or inset stripe — not selected rows, notices,
+toasts, quotes, failed rows or pending messages. State is carried by the
+whole shape: a tinted fill (current/selected), a full 1px outline (cursor,
+focus), a tone-tinted surface with a full hairline border and a leading
+status glyph (notices: info, success, warning, error), or a tinted inset
+block (quotes). Timeline connectors between transcript steps are structure,
+not state, and are allowed.
 
 Desktop geometry has two levels. First-level interactive surfaces—including
 Top Bar controls, Session rows, Queue rows, and Draft rows—always use

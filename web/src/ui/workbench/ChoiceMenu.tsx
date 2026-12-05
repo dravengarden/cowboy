@@ -45,12 +45,13 @@ export interface ChoiceMenuProps<T extends string> {
 
 /**
  * Cowboy's single-choice control for Desktop chrome (design language:
- * `docs/design-language/keyboard-first.md`, "Choice menus").
+ * `web/src/desktop/FOCUS.md`, "Choice menus").
  *
  * - The trigger shows only the current choice plus the chord that opens it,
  *   so a five-way switch costs one chip of top-bar width.
- * - Inside the menu: `1`–`9` pick an option directly, `j/k`/arrows move,
- *   `Enter`/`l` apply, `Esc`/`h` close, action rows answer their letter.
+ * - Inside the menu the FOCUS.md list grammar applies (`j/k`, `gg/G`,
+ *   `l`/`Enter` apply, `h`/`Esc` close); each option also owns a stable key
+ *   (`1`–`9` for ordered sets) and action rows answer their letter.
  *   The first row is highlighted on open; the current choice carries a check.
  * - Because digits pick directly, `chord + digit` (e.g. `␣WL3`) is the
  *   muscle-memory path that never needs to look at the menu.
@@ -69,6 +70,7 @@ export function ChoiceMenu<T extends string>({
   const tokens = useUiTokens();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
   const [cursor, setCursor] = useState(0);
+  const pendingG = useRef(false);
   const rowCount = options.length + actions.length;
   const current = options.find((option) => option.id === value) ?? options[0];
 
@@ -94,11 +96,17 @@ export function ChoiceMenu<T extends string>({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       const key = event.key;
+      if (key !== "g") pendingG.current = false;
       let handled = true;
       if (key === "Escape" || key === "h") onOpenChange(false);
       else if (key === "j" || key === "ArrowDown") setCursor((c) => Math.min(rowCount - 1, c + 1));
       else if (key === "k" || key === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
-      else if (key === "Enter" || key === "l") choose(cursor);
+      else if (key === "G" || key === "End") setCursor(rowCount - 1);
+      else if (key === "Home") setCursor(0);
+      else if (key === "g") {
+        if (pendingG.current) setCursor(0);
+        pendingG.current = !pendingG.current;
+      } else if (key === "Enter" || key === "l") choose(cursor);
       else if (/^[1-9]$/.test(key) && Number(key) <= options.length) choose(Number(key) - 1);
       else {
         const actionIndex = actions.findIndex((action) => action.key === key.toLowerCase());

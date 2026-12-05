@@ -1170,6 +1170,11 @@ function DesktopCockpitInner({
       if (tag === "INPUT" || tag === "TEXTAREA") return;
 
       if (event.key === "Escape") {
+        // Esc unwinds the innermost layer: an armed leader first, then the toast.
+        if (!leaderOpen && toast) {
+          setToast(null);
+          setUndoHandler(null);
+        }
         pendingChordRef.current = null;
         setLeaderOpen(false);
         return;
@@ -1282,8 +1287,7 @@ function DesktopCockpitInner({
         requestAnimationFrame(() => promptEditorRef.current?.focus());
         return;
       }
-      if (toast && event.key === "x") { event.preventDefault(); setToast(null); setUndoHandler(null); }
-      else if (toast && undoHandler && event.key === "u") { event.preventDefault(); undoHandler(); }
+      if (toast && undoHandler && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") { event.preventDefault(); undoHandler(); }
       else if (event.key === " ") { event.preventDefault(); pendingChordRef.current = null; setLeaderOpen(true); }
       else if (event.key === "/") {
         event.preventDefault();
