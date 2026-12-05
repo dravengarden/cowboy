@@ -773,7 +773,7 @@ async function connectedRuntime({
     swarmPolicy,
     workflowAgentPolicy,
     diagnostics,
-    postEditInlineWaitMs: 350,
+    postEditInlineWaitMs: 0,
     canaryTrace: Boolean(canaryTraceFile),
   });
   const expectedTools = managed
