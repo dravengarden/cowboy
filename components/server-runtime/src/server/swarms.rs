@@ -31,6 +31,7 @@ use crate::store::swarms::{
 };
 
 use super::AppState;
+use super::capability_exposure::{self, Capability};
 use super::subagents::confirmed_session_mode;
 
 pub use board::{
@@ -51,6 +52,14 @@ impl SwarmError {
             code,
             message: message.into(),
         }
+    }
+
+    fn check_creation(state: &AppState, meta: &SessionMeta) -> Result<(), Self> {
+        if !capability_exposure::policy(state, meta).swarm {
+            let (code, message) = capability_exposure::refusal(Capability::Swarm, meta);
+            return Err(Self::new(code, message));
+        }
+        Ok(())
     }
 }
 
@@ -406,6 +415,7 @@ async fn ensure_or_load_coordinator_swarm(
     {
         return Ok(sw);
     }
+    SwarmError::check_creation(state, meta)?;
     if !session_supports_swarm(state, session_id) {
         return Err(SwarmError::new(
             "swarm_unavailable",

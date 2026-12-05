@@ -78,25 +78,32 @@ pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -
     let Some(info) = state.hub.session_info(&meta.id) else {
         return error("not_found");
     };
+    let meta = &info.meta;
     let mut value = status_view(
         &info,
         super::agent_tools::effective(state, meta).calls.enabled,
         grant,
     );
     value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
-    value["commands"] = json!({"enabled": command_actions::commands_enabled(state, meta)});
-    value["subagents"] = json!({
-        "enabled": subagent_actions::subagents_enabled(state, meta),
-        "worktrees": subagent_actions::subagents_worktrees(state, meta),
-    });
-    value["swarm"] = json!({
-        "enabled": swarm_actions::swarm_enabled(state, meta),
-    });
-    value["workflows"] = json!({
-        "enabled": workflow_actions::workflows_enabled(state, meta),
-    });
-    value["orchestrator_accepted"] =
-        json!(super::session_configuration::antigravity_orchestrator_accepted(state, meta));
+    let policy = super::capability_exposure::policy(state, meta);
+    if policy.commands && command_actions::commands_ready(state, meta) {
+        value["commands"] = json!({"enabled": true});
+    }
+    if policy.subagents {
+        value["subagents"] = json!({
+            "enabled": true,
+            "worktrees": subagent_actions::subagents_worktrees(state, meta),
+        });
+    }
+    if policy.swarm && swarm_actions::swarm_ready(state, meta) {
+        value["swarm"] = json!({"enabled": true});
+    }
+    if policy.workflows && workflow_actions::workflows_ready(state, meta) {
+        value["workflows"] = json!({"enabled": true});
+    }
+    if super::session_configuration::antigravity_orchestrator_accepted(state, meta) {
+        value["orchestrator_accepted"] = json!(true);
+    }
     value
 }
 

@@ -212,6 +212,14 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `plugins.auto_update_idle_limit` | `"12h"` | live |
 | Service | `notifications.delivery` | `true` | live |
 | Service | `projects.picker_hidden` | `[]` | live |
+| Service | `capabilities.commands` | `["antigravity:remote"]` | live |
+| Service | `capabilities.subagents` | `["antigravity:remote"]` | live |
+| Service | `capabilities.swarm` | `[]` | live |
+| Service | `capabilities.workflows` | `[]` | live |
+| Service | `capabilities.code_reads` | `["*:*"]` | live |
+| Service | `capabilities.code_extras` | `[]` | live |
+| Service | `capabilities.post_edit_observe` | `["*:*"]` | live |
+| Service | `capabilities.post_edit_inject` | `[]` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
 | Service | `widgets.html_apps` | `false` | live |
@@ -249,6 +257,45 @@ convenience. The `browser.*` keys govern Machine browser instances
 ([`machine-browser.md`](machine-browser.md)); a changed value applies to the
 next open, and running units keep the properties they were started with
 (`browser.ipv4_only` is the exception below).
+
+## Session capability defaults
+
+The Service's `[capabilities]` settings accept up to 32 selectors per key.
+Each selector uses `<provider>:<mode>`. A Provider is an exact lowercase ID
+of 1–64 ASCII letters, digits or hyphens, starting with a letter or digit.
+`*` matches any Provider. A session with an execution binding uses
+`remote` mode. A session without one uses `native`. Use `*` in the mode
+position to match both. An empty list matches no sessions.
+The operator edits these fleet-wide defaults in the Service configuration.
+The Agent API cannot change the selectors through `configuration.service_set`.
+
+For example, `commands = ["antigravity:remote", "codex:remote"]` also enables
+Cowboy background commands for remote Codex sessions when the Machine and
+session permissions support them. Commands, subagents, Swarm and Workflows
+remain unavailable for system, closing, trashed, orchestrated child and
+managed child sessions.
+
+`code_reads` controls diagnostics, hover and summaries. `code_extras`
+controls search, outlines, symbols and checks. For the post-edit policy,
+a match in `post_edit_inject` selects `inject`. Otherwise a match in
+`post_edit_observe` selects `shadow`, and an unmatched session uses `off`.
+
+Read a session's defaults, overrides, effective policy and revision from
+`GET /api/sessions/{id}/capabilities` or `tools.capabilities` in Cowboy MCP.
+An authenticated owner can use `PUT /api/sessions/{id}/capabilities` with a
+body such as `{"revision":0,"values":{"commands":true,"post_edit":"off"}}`.
+Omitted fields keep their overrides and `null` restores the Service default.
+A stale revision returns HTTP 409 with `revision_conflict` and the current
+override document. The Agent API operation `tools.capabilities_set` can
+narrow the target's effective policy. It returns `tools_widening_denied`
+for a wider policy.
+
+Continuations and duplicates that inherit settings copy explicit overrides
+and start at revision 0. Existing background commands, subagents, Swarm
+and Workflow records remain readable and stoppable when their capability
+is turned off. Before rolling back to a Controller that predates these keys,
+remove any explicit `[capabilities]` settings and validate the configuration
+with the predecessor's `cowboy config check`.
 
 ## Project picker visibility
 

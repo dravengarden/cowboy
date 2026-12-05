@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::AppState;
+use super::super::capability_exposure::{self, Capability};
 use super::super::subagents::{
     DefineSubagentRequest, MAX_SUBAGENT_READ_WAIT_SECS, SendSubagentRequest, StartSubagentRequest,
     SubagentError, SubagentView, define_subagent, kill_subagents,
@@ -24,14 +25,11 @@ fn refused(err: SubagentError) -> Value {
     json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}})
 }
 
-/// Whether `meta` may define/inspect/manage subagents (depth-1: refused for
-/// system sessions, managed children, and durable subagent children).
-#[must_use]
-pub(super) fn subagents_enabled(state: &AppState, meta: &SessionMeta) -> bool {
-    !meta.system
-        && !meta.closing
-        && !meta.is_orchestrated_child()
-        && !state.hub.is_managed_child(&meta.id)
+fn creation_refusal(state: &AppState, meta: &SessionMeta) -> Option<Value> {
+    (!capability_exposure::policy(state, meta).subagents).then(|| {
+        let (code, message) = capability_exposure::refusal(Capability::Subagents, meta);
+        refused(SubagentError::new(code, message))
+    })
 }
 
 /// Whether `meta` satisfies all prerequisites for Tier B isolated-worktree
@@ -39,7 +37,7 @@ pub(super) fn subagents_enabled(state: &AppState, meta: &SessionMeta) -> bool {
 /// runtime Machine >= 58).
 #[must_use]
 pub(super) fn subagents_worktrees(state: &AppState, meta: &SessionMeta) -> bool {
-    subagents_enabled(state, meta) && parent_supports_subagent_worktrees(state, &meta.id)
+    parent_supports_subagent_worktrees(state, &meta.id)
 }
 
 /// Read-only list of durable subagents and custom definitions (`cowboy_read`).
@@ -87,6 +85,9 @@ pub(super) async fn execute_define(
     meta: &SessionMeta,
     args: Value,
 ) -> Result<Value, &'static str> {
+    if let Some(refusal) = creation_refusal(state, meta) {
+        return Ok(refusal);
+    }
     let req: DefineSubagentRequest =
         serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match define_subagent(state, &meta.id, req).await {
@@ -101,6 +102,9 @@ pub(super) async fn execute_start(
     args: Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
+    if let Some(refusal) = creation_refusal(state, meta) {
+        return Ok(refusal);
+    }
     let req: StartSubagentRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match start_subagent(state, &meta.id, operation, req).await {
         Ok((view, replayed)) => Ok(success(json!({"subagent": view, "replayed": replayed}))),
@@ -114,6 +118,9 @@ pub(super) async fn execute_send(
     args: Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
+    if let Some(refusal) = creation_refusal(state, meta) {
+        return Ok(refusal);
+    }
     let req: SendSubagentRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match send_subagent_message(state, &meta.id, operation, req).await {
         Ok((view, replayed)) => Ok(success(json!({"subagent": view, "replayed": replayed}))),
@@ -186,5 +193,101 @@ pub(super) async fn execute_kill(
     match kill_subagents(state, &meta.id, req.subagent_ids, req.all).await {
         Ok(views) => Ok(success(json!({"subagents": views}))),
         Err(err) => Ok(refused(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::capability_exposure::test_support::Fixture;
+    use crate::store::subagents::{
+        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+    };
+
+    #[tokio::test]
+    async fn capability_exposure_refuses_subagent_creations_and_preserves_existing_access() {
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("subagent-parent", "claude-code", false).await;
+        let child = fixture.add("subagent-child", "claude-code", false).await;
+        for value in [
+            execute_define(
+                state,
+                &parent,
+                json!({"name":"reviewer","description":"Inspect","system_prompt":"Inspect"}),
+            )
+            .await
+            .unwrap(),
+            execute_start(state, &parent, json!({"prompt":"Inspect"}), "new-start")
+                .await
+                .unwrap(),
+            execute_send(
+                state,
+                &parent,
+                json!({"subagent_id":"sub-existing","prompt":"Inspect"}),
+                "new-send",
+            )
+            .await
+            .unwrap(),
+        ] {
+            assert_eq!(
+                value,
+                refused(SubagentError::new(
+                    "native_subagents_preferred",
+                    "Use the native Agent tool for subagents."
+                ))
+            );
+        }
+
+        let store = state.store.as_ref().unwrap();
+        let admitted = store
+            .admit_subagent_start(AdmitSubagentStart {
+                subagent_id: "sub-existing".into(),
+                parent_session_id: parent.id.clone(),
+                child_session_id: child.id.clone(),
+                operation_id: "old-start".into(),
+                args_hash: "hash".into(),
+                owner_user_id: parent.owner_user_id.clone().unwrap(),
+                provider_account_id: String::new(),
+                runtime_machine_id: "hawk".into(),
+                target_machine_id: "hawk".into(),
+                type_name: "research".into(),
+                role: "Inspector".into(),
+                workspace_mode: SubagentWorkspaceMode::Share,
+                model: None,
+                enable_write_tools: false,
+                enable_mcp_tools: false,
+                prompt_preview: "Inspect".into(),
+                clear_generation: 0,
+                now_ms: 1_000_000,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+        assert_eq!(
+            read_list(state, &parent, &json!({})).await.unwrap()["subagents"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            read_one(state, &parent, &json!({"subagent_id":"sub-existing"}))
+                .await
+                .unwrap()["subagent_id"],
+            "sub-existing"
+        );
+        assert_eq!(
+            execute_stop(state, &parent, json!({"subagent_id":"sub-existing"}))
+                .await
+                .unwrap()["state"],
+            "ok"
+        );
+        assert_eq!(
+            execute_kill(state, &parent, json!({"all":true}))
+                .await
+                .unwrap()["state"],
+            "ok"
+        );
     }
 }

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::AppState;
+use super::super::capability_exposure::{self, Capability};
 use super::super::workflows::rpc::submit_agent_finish;
 use super::super::workflows::{
     StartWorkflowRequest, WorkflowError, get_workflow_detail_view, list_workflows_view,
@@ -25,7 +26,7 @@ fn refused(err: WorkflowError) -> Value {
 
 /// Whether `meta` may host Stage 4 Target-hosted workflows as a root session.
 #[must_use]
-pub(super) fn workflows_enabled(state: &AppState, meta: &SessionMeta) -> bool {
+pub(super) fn workflows_ready(state: &AppState, meta: &SessionMeta) -> bool {
     session_supports_workflows(state, &meta.id)
 }
 
@@ -68,11 +69,9 @@ pub(super) async fn execute_start(
     args: Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
-    if meta.is_orchestrated_child() {
-        return Ok(refused(WorkflowError::new(
-            "child_session_forbidden",
-            "orchestrated child sessions cannot start workflows",
-        )));
+    if !capability_exposure::policy(state, meta).workflows {
+        let (code, message) = capability_exposure::refusal(Capability::Workflows, meta);
+        return Ok(refused(WorkflowError::new(code, message)));
     }
     let req: StartWorkflowRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match start_workflow(state, &meta.id, req, operation).await {
@@ -195,4 +194,91 @@ pub(super) async fn receipt(
         obj.insert("result".to_owned(), res);
     }
     Ok(success(payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::capability_exposure::test_support::Fixture;
+    use crate::store::workflows::{
+        AdmitWorkflow, AdmitWorkflowOutcome, SettleWorkflowTerminal, WorkflowState,
+    };
+
+    #[tokio::test]
+    async fn capability_exposure_refuses_workflow_start_and_preserves_existing_access() {
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("workflow-parent", "antigravity", true).await;
+        let started = execute_start(state, &parent, json!({"script":"print('hello')"}), "new")
+            .await
+            .unwrap();
+        assert_eq!(
+            started,
+            refused(WorkflowError::new(
+                "capability_disabled",
+                "Workflows are disabled for this session."
+            ))
+        );
+        let store = state.store.as_ref().unwrap();
+        let admitted = store
+            .admit_workflow(AdmitWorkflow {
+                workflow_id: "wf-existing".into(),
+                run_incarnation: "inc-existing".into(),
+                parent_session_id: parent.id.clone(),
+                owner_user_id: parent.owner_user_id.clone().unwrap(),
+                provider_account_id: String::new(),
+                runtime_machine_id: "ovh".into(),
+                target_machine_id: "hawk".into(),
+                operation_id: "old".into(),
+                args_hash: "hash".into(),
+                description: "Existing".into(),
+                cwd: parent.cwd.clone(),
+                script_path: None,
+                admitted_mode_rev: 1,
+                parent_cutoff_seq: 0,
+                trajectory_snapshot_json: "[]".into(),
+                definitions_json: "{}".into(),
+                sync_wait_reserved: false,
+                sync_wait_owner: None,
+                sync_wait_lease_until_ms: None,
+                deadline_ms: 2_000_000,
+                now_ms: 1_000_000,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(admitted, AdmitWorkflowOutcome::Admitted(_)));
+        store
+            .mark_workflow_running("wf-existing", "inc-existing", 1_001_000)
+            .await
+            .unwrap();
+        store
+            .settle_workflow_terminal(SettleWorkflowTerminal {
+                workflow_id: "wf-existing".into(),
+                terminal_state: WorkflowState::Completed,
+                exit_code: Some(0),
+                error_line: None,
+                error_message: None,
+                output_tail: "hello".into(),
+                output_total_bytes: 5,
+                output_truncated: false,
+                target_cleanup_confirmed: true,
+                notice_text: String::new(),
+                current_boot_id: "boot".into(),
+                suppress_notice: true,
+                now_ms: 1_002_000,
+            })
+            .await
+            .unwrap();
+        let list = read_list(state, &parent, &json!({})).await.unwrap();
+        assert_eq!(list["workflows"].as_array().unwrap().len(), 1);
+        let detail = read_get(state, &parent, &json!({"workflow_id":"wf-existing"}))
+            .await
+            .unwrap();
+        assert!(detail.is_object());
+        let stopped = execute_stop(state, &parent, json!({"workflow_id":"wf-existing"}))
+            .await
+            .unwrap();
+        assert_eq!(stopped["state"], "ok");
+        assert_eq!(stopped["value"]["state"], "completed");
+    }
 }
