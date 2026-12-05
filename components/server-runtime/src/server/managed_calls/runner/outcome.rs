@@ -10,7 +10,7 @@ use crate::managed_calls::lifecycle::{CallError, Record, State};
 
 const CYBER_FLAG_PREFIX: &str = "This content was flagged for possible cybersecurity risk.";
 
-fn provider_refusal(final_text: &str) -> Option<&'static str> {
+pub(crate) fn provider_refusal(final_text: &str) -> Option<&'static str> {
     let text = final_text.trim();
     (text.len() <= 2048 && text.starts_with(CYBER_FLAG_PREFIX)).then_some("cyber_flag")
 }

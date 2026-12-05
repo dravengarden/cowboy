@@ -12,6 +12,7 @@ pub enum DurablePromptBoundary {
         end_seq: u64,
         final_text: String,
         tool_calls: u32,
+        usage: Option<crate::agent_model::TurnUsage>,
     },
     Interrupted,
 }
@@ -217,6 +218,10 @@ macro_rules! read_evidence {
                 end_seq: u64::try_from(end)?,
                 final_text: answer.finish(),
                 tool_calls: u32::try_from(tool_calls).unwrap_or(u32::MAX),
+                usage: payload
+                    .get("usage")
+                    .filter(|value| !value.is_null())
+                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
             })
         }
     };
@@ -455,6 +460,7 @@ mod tests {
                     end_seq: 284,
                     final_text: format!("last {} reply", "x".repeat(chunks.len())),
                     tool_calls: 4,
+                    usage: None,
                 },
             })
         );
@@ -486,6 +492,7 @@ mod tests {
                     end_seq: 288,
                     final_text: String::new(),
                     tool_calls: 0,
+                    usage: None,
                 },
             })
         );
