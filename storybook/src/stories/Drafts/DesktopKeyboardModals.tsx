@@ -931,26 +931,36 @@ export function DesktopWorkspaceModal({
           ) : activeSection === "machines" ? (
             <Stack gap="md">
               <Surface variant="panel" radius="control" padding="sm">
-                <Row
-                  kind="kv"
-                  divided
-                  title="OVH · Linux Machine"
-                  subtitle={machineReading(ovh)}
-                  trailing={<StatusBadge label={ovh.status} tone="success" dot size="xs" />}
-                />
-                <Row
-                  kind="kv"
-                  divided
-                  title="Hawk (Primary Linux Build & Exec)"
-                  subtitle={machineReading(hawk)}
-                  trailing={<Progress variant="ring" value={memoryPct(hawk)} showPercent size={17} />}
-                />
-                <Row
-                  kind="kv"
-                  title="Falcon (macOS / arm64)"
-                  subtitle={machineReading(falcon)}
-                  trailing={<StatusBadge label={falcon.status} tone="neutral" size="xs" />}
-                />
+                {[
+                  { m: ovh, title: "OVH · Linux Machine" },
+                  { m: hawk, title: "Hawk (Primary Linux Build & Exec)" },
+                  { m: falcon, title: "Falcon (macOS / arm64)" },
+                ].map(({ m, title }, idx, rows) => (
+                  <Row
+                    key={m.id}
+                    kind="kv"
+                    divided={idx < rows.length - 1}
+                    title={title}
+                    subtitle={machineReading(m)}
+                    trailing={
+                      // Every machine row answers the same two questions in the
+                      // same slots: how loaded (labelled RAM meter) and is it up.
+                      <Stack direction="row" gap="sm" align="center">
+                        {m.resources ? (
+                          <Box sx={{ width: "92px" }}>
+                            <Progress value={memoryPct(m)} label="RAM" showPercent />
+                          </Box>
+                        ) : null}
+                        <StatusBadge
+                          label={m.status.charAt(0).toUpperCase() + m.status.slice(1)}
+                          tone={m.status === "online" ? "success" : m.status === "offline" ? "error" : "neutral"}
+                          dot
+                          size="xs"
+                        />
+                      </Stack>
+                    }
+                  />
+                ))}
               </Surface>
 
               <Stack direction="row" gap="xs" align="center">
@@ -1148,7 +1158,7 @@ export function DesktopLeaderHud({
     { keys: "TL", label: "Reload Runtime", action: "reload" },
     { keys: "TN", label: "Provider Updates", action: "updates" },
     { keys: "H", label: "Schedule Send", action: "schedule" },
-    { keys: "L", label: "Pin Prompt Target", action: "pin" },
+    { keys: "WT", label: "Prompt target (then 1–9, P pin)", action: "target-menu" },
     { keys: "B", label: "Toggle Sidebar", action: "sidebar" },
     { keys: "TT", label: "Toggle TopBar", action: "topbar" },
     { keys: "UZ", label: "Stage Zen", action: "zen" },

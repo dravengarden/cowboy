@@ -14,6 +14,8 @@ export interface ChoiceMenuOption<T extends string> {
   readonly icon?: ReactNode | undefined;
   /** Short label shown in the trigger next to the icon (e.g. `1+2`). */
   readonly short?: string | undefined;
+  /** Extra context on the option row (e.g. a relation badge). */
+  readonly trailing?: ReactNode | undefined;
 }
 
 export interface ChoiceMenuAction {
@@ -41,6 +43,15 @@ export interface ChoiceMenuProps<T extends string> {
   /** Secondary commands listed under the choices (e.g. Zen fullscreen). */
   actions?: readonly ChoiceMenuAction[] | undefined;
   onAction?: ((id: string) => void) | undefined;
+  /**
+   * Trigger emphasis: `neutral` chrome chip (default), `accent` for a chip that
+   * names where input goes, `warning` for a held/pinned state.
+   */
+  tone?: "neutral" | "accent" | "warning" | undefined;
+  /** State glyph drawn in the trigger after the label (e.g. a lock when pinned). */
+  status?: ReactNode | undefined;
+  /** Which trigger edge the menu aligns to. */
+  align?: "start" | "end" | undefined;
 }
 
 /**
@@ -66,6 +77,9 @@ export function ChoiceMenu<T extends string>({
   onOpenChange,
   actions = [],
   onAction,
+  tone = "neutral",
+  status,
+  align = "end",
 }: ChoiceMenuProps<T>): React.JSX.Element {
   const tokens = useUiTokens();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -122,6 +136,12 @@ export function ChoiceMenu<T extends string>({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, cursor, rowCount, options, actions, onChange, onOpenChange, onAction]);
 
+  const triggerBg =
+    tone === "warning" ? tokens.tones.warning.bg : tone === "accent" || open ? tokens.accent.softBg : tokens.surface.panel;
+  const triggerBorder =
+    tone === "warning" ? tokens.tones.warning.border : tone === "accent" || open ? tokens.accent.softBorder : tokens.border.subtle;
+  const triggerFg = tone === "warning" ? tokens.tones.warning.fg : tone === "accent" ? tokens.accent.main : tokens.text.secondary;
+
   const rowSx = (focused: boolean) => ({
     display: "flex",
     alignItems: "center",
@@ -150,22 +170,35 @@ export function ChoiceMenu<T extends string>({
           pr: "3px",
           gap: "5px",
           borderRadius: `${String(UI_RADIUS.control)}px`,
-          border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
-          bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
-          color: tokens.text.secondary,
-          "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
+          maxWidth: "100%",
+          border: `1px solid ${triggerBorder}`,
+          bgcolor: triggerBg,
+          color: triggerFg,
+          "&:hover": { borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder, filter: tone === "neutral" ? undefined : "brightness(1.06)" },
         }}
       >
         {current?.icon}
         {current?.short ? (
-          <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.68rem", fontWeight: 640, color: tokens.text.primary }}>
+          <Box
+            component="span"
+            sx={{
+              fontFamily: tone === "neutral" ? UI_FONT_FAMILY.mono : undefined,
+              fontSize: tone === "neutral" ? "0.68rem" : "0.71rem",
+              fontWeight: tone === "neutral" ? 640 : 660,
+              color: tone === "neutral" ? tokens.text.primary : "inherit",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
             {current.short}
           </Box>
         ) : null}
+        {status}
         <KeyboardArrowDownRounded sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }} />
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
       </ButtonBase>
-      <Popper open={open} anchorEl={anchorRef.current} placement="bottom-end" sx={{ zIndex: 60 }}>
+      <Popper open={open} anchorEl={anchorRef.current} placement={align === "start" ? "bottom-start" : "bottom-end"} sx={{ zIndex: 60 }}>
         <ClickAwayListener
           onClickAway={(event) => {
             if (anchorRef.current?.contains(event.target as Node)) return;
@@ -173,7 +206,7 @@ export function ChoiceMenu<T extends string>({
           }}
         >
           <Box role="menu" aria-label={label} sx={{ mt: "6px" }}>
-          <Surface variant="elevated" radius="panel" sx={{ width: "280px", p: "6px", boxShadow: tokens.shadow.overlay }}>
+          <Surface variant="elevated" radius="panel" sx={{ width: "300px", p: "6px", boxShadow: tokens.shadow.overlay }}>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: "8px", pt: "2px", pb: "6px" }}>
               <Text role="overline" tone="muted">
                 {label}
@@ -206,6 +239,7 @@ export function ChoiceMenu<T extends string>({
                       </Text>
                     ) : null}
                   </Box>
+                  {option.trailing}
                   {selected ? <CheckRounded sx={{ fontSize: "0.95rem", color: tokens.accent.main }} /> : null}
                   <Keycap keys={String(index + 1)} size="xs" state={focused ? "active" : "available"} />
                 </ButtonBase>

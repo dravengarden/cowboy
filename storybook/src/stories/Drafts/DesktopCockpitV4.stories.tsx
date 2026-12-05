@@ -358,6 +358,7 @@ function DesktopCockpitInner({
   const [detachedIds, setDetachedIds] = useState<PromptTarget[]>([]);
   const [btwOpen, setBtwOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChordRef = useRef<"g" | "w" | "t" | "u" | null>(null);
@@ -1031,6 +1032,7 @@ function DesktopCockpitInner({
     setLeaderOpen(false);
     if (action === "btw") setBtwOpen((v) => !v);
     else if (action === "layout-menu") setLayoutMenuOpen(true);
+    else if (action === "target-menu") setTargetMenuOpen(true);
     else if (action === "layout-cycle") {
       const idx = LAYOUT_CYCLE.indexOf(workLayout);
       const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length] ?? "1";
@@ -1224,6 +1226,7 @@ function DesktopCockpitInner({
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "l") setLayoutMenuOpen(true);
+          else if (k === "t") setTargetMenuOpen(true);
           else if (k === "=") runLeaderAction("layout-cycle");
           else if (k === "v") runLeaderAction("split-v");
           else if (k === "s") runLeaderAction("split-h");
@@ -1262,7 +1265,6 @@ function DesktopCockpitInner({
         else if (k === "h") runLeaderAction("schedule");
         else if (k === "s") runLeaderAction("statusbar");
         else if (k === "r") runLeaderAction("runconfig");
-        else if (k === "l") runLeaderAction("pin");
         else if (k === "p") runLeaderAction("prompt");
         else if (k === "a") runLeaderAction("approval");
         else if (k === ",") runLeaderAction("workspace");
@@ -1755,6 +1757,8 @@ function DesktopCockpitInner({
                 onVimModeChange={setPromptVimMode}
                 onActivate={() => setFocusedPaneId("prompt")}
                 onTogglePinned={() => setPromptPinned((v) => !v)}
+                targetMenuOpen={targetMenuOpen}
+                onTargetMenuOpenChange={setTargetMenuOpen}
                 onToggleZoom={() => setPromptZoomed((v) => !v)}
                 onChangeTarget={setPromptTarget}
                 onChangeDraftText={(val) => setDrafts((prev) => ({ ...prev, [promptTarget]: val }))}

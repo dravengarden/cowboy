@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, ButtonBase, Menu, MenuItem } from "@mui/material";
+import { Box, ButtonBase } from "@mui/material";
 import {
   AlternateEmailOutlined,
   ArrowBackOutlined,
@@ -34,6 +34,7 @@ import {
 } from "@mui/icons-material";
 import {
   Action,
+  ChoiceMenu,
   Divider,
   Keycap,
   PaneHeader,
@@ -95,6 +96,9 @@ export interface DesktopPromptPaneProps {
   onVimModeChange?: ((mode: "INSERT" | "NORMAL") => void) | undefined;
   onActivate: () => void;
   onTogglePinned: () => void;
+  /** Prompt target menu (`␣WT`), opened by the cockpit's leader handler. */
+  targetMenuOpen: boolean;
+  onTargetMenuOpenChange: (open: boolean) => void;
   onToggleZoom: () => void;
   onChangeTarget: (target: PromptTarget) => void;
   onChangeDraftText: (next: string) => void;
@@ -139,6 +143,8 @@ export function DesktopPromptPane({
   onVimModeChange,
   onActivate,
   onTogglePinned,
+  targetMenuOpen,
+  onTargetMenuOpenChange,
   onToggleZoom,
   onChangeTarget,
   onChangeDraftText,
@@ -156,7 +162,6 @@ export function DesktopPromptPane({
   const tokens = useUiTokens();
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalEditorRef ?? internalRef;
-  const [targetMenuAnchor, setTargetMenuAnchor] = useState<HTMLElement | null>(null);
   const { metas, mock } = useDesktopCockpitData();
   const targetMeta = metas[promptTarget];
   const activeOption = targetOptions.find((o) => o.id === promptTarget);
@@ -324,134 +329,41 @@ export function DesktopPromptPane({
           focused={focused}
           title={
             <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-              <ButtonBase
-                data-ui-prompt-target-pill={promptTarget}
-                aria-label={`Prompt target: ${targetMeta.label} (switch with ⌥1–⌥4)`}
-                onClick={(e) => setTargetMenuAnchor(e.currentTarget)}
-                sx={{
-                  height: "24px",
-                  px: "7px",
-                  gap: "5px",
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: promptPinned ? tokens.tones.warning.bg : tokens.accent.softBg,
-                  border: `1px solid ${promptPinned ? tokens.tones.warning.border : tokens.accent.softBorder}`,
-                  color: promptPinned ? tokens.tones.warning.fg : tokens.accent.main,
-                  fontSize: "0.71rem",
-                  fontWeight: 660,
-                  whiteSpace: "nowrap",
-                  maxWidth: "100%",
-                  overflow: "hidden",
-                  transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}`,
-                  "&:hover": { filter: "brightness(1.06)" },
-                }}
-              >
-                <StatusDot tone={promptPinned ? "warning" : targetMeta.tone} size={6} />
-                {activeOption?.slotNumber ? (
-                  <Box
-                    component="span"
-                    sx={{
-                      fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: "0.62rem",
-                      fontWeight: 760,
-                      opacity: 0.9,
-                    }}
-                  >
-                    {`[${String(activeOption.slotNumber)}]`}
-                  </Box>
-                ) : null}
-                <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {`→ ${targetMeta.shortLabel}`}
-                </Box>
-                <KeyboardArrowDownOutlined sx={{ fontSize: "0.85rem", opacity: 0.8, ml: "-2px" }} />
-              </ButtonBase>
-
-              <ButtonBase
-                data-ui-prompt-pin={promptPinned ? "pinned" : "auto"}
-                aria-pressed={promptPinned}
-                aria-label={
-                  promptPinned
-                    ? `Target pinned to ${targetMeta.shortLabel} (unlock with ␣L)`
-                    : "Target follows focused writable pane (pin with ␣L)"
-                }
-                title={
-                  promptPinned
-                    ? `Pinned to ${targetMeta.shortLabel} · press ␣L to unlock`
-                    : "Follows active writable pane · press ␣L to pin"
-                }
-                onClick={onTogglePinned}
-                sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                  height: "22px",
-                  px: "5px",
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: promptPinned ? tokens.tones.warning.bg : "transparent",
-                  border: `1px solid ${promptPinned ? tokens.tones.warning.border : "transparent"}`,
-                  color: promptPinned ? tokens.tones.warning.fg : tokens.text.muted,
-                  fontSize: "0.7rem",
-                  fontWeight: 620,
-                  flexShrink: 0,
-                  transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-                  "&:hover": {
-                    bgcolor: promptPinned ? tokens.tones.warning.bg : tokens.surface.hover,
-                    color: promptPinned ? tokens.tones.warning.fg : tokens.text.primary,
-                  },
-                }}
-              >
-                {promptPinned ? (
-                  <LockOutlined sx={{ fontSize: "0.85rem" }} />
-                ) : (
-                  <LockOpenOutlined sx={{ fontSize: "0.85rem" }} />
-                )}
-                <Keycap keys="␣L" size="xs" state={promptPinned ? "active" : "available"} />
-              </ButtonBase>
-
-              <Menu
-                open={Boolean(targetMenuAnchor)}
-                anchorEl={targetMenuAnchor}
-                onClose={() => setTargetMenuAnchor(null)}
-                slotProps={{
-                  paper: {
-                    sx: {
-                      minWidth: "240px",
-                      bgcolor: tokens.surface.elevated,
-                      border: `1px solid ${tokens.border.strong}`,
-                      borderRadius: `${String(UI_RADIUS.control)}px`,
-                      backgroundImage: "none",
+              {targetOptions.length > 1 ? (
+                <ChoiceMenu
+                  label="Prompt target"
+                  chord="␣WT"
+                  align="start"
+                  tone={promptPinned ? "warning" : "accent"}
+                  status={promptPinned ? <LockOutlined data-ui-prompt-pin="pinned" sx={{ fontSize: "0.8rem" }} /> : null}
+                  options={targetOptions.map((opt) => {
+                    const meta = metas[opt.id];
+                    return {
+                      id: opt.id,
+                      title: opt.slotNumber ? `[${String(opt.slotNumber)}] ${meta.label}` : meta.label,
+                      short: `${opt.slotNumber ? `[${String(opt.slotNumber)}] ` : ""}→ ${meta.shortLabel}`,
+                      icon: <StatusDot tone={promptPinned && opt.id === promptTarget ? "warning" : meta.tone} size={6} />,
+                      trailing: <StatusBadge label={meta.relationTag} tone={meta.tone} size="xs" />,
+                    };
+                  })}
+                  value={promptTarget}
+                  onChange={(next) => onChangeTarget(next)}
+                  open={targetMenuOpen}
+                  onOpenChange={onTargetMenuOpenChange}
+                  actions={[
+                    {
+                      id: "pin",
+                      title: promptPinned ? "Unpin target (auto target)" : "Pin target",
+                      key: "p",
+                      icon: promptPinned ? <LockOpenOutlined sx={{ fontSize: "1rem" }} /> : <LockOutlined sx={{ fontSize: "1rem" }} />,
+                      active: promptPinned,
                     },
-                  },
-                }}
-              >
-                {targetOptions.map((opt, idx) => {
-                  const meta = metas[opt.id];
-                  const selected = opt.id === promptTarget;
-                  return (
-                    <MenuItem
-                      key={opt.id}
-                      selected={selected}
-                      dense
-                      data-ui-target-menu-item={opt.id}
-                      onClick={() => {
-                        onChangeTarget(opt.id);
-                        setTargetMenuAnchor(null);
-                      }}
-                      sx={{ gap: "8px", fontSize: "0.76rem", justifyContent: "space-between" }}
-                    >
-                      <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-                        <StatusDot tone={meta.tone} size={6} />
-                        <Text role="caption" weight={selected ? 680 : 520} truncate>
-                          {opt.slotNumber ? `[${String(opt.slotNumber)}] ${meta.label}` : meta.label}
-                        </Text>
-                      </Stack>
-                      <Stack direction="row" gap="xxs" align="center" sx={{ flexShrink: 0 }}>
-                        <StatusBadge label={meta.relationTag} tone={meta.tone} size="xs" />
-                        {idx < 4 ? <Keycap keys={`⌥${String(idx + 1)}`} size="xs" /> : null}
-                      </Stack>
-                    </MenuItem>
-                  );
-                })}
-              </Menu>
+                  ]}
+                  onAction={(id) => {
+                    if (id === "pin") onTogglePinned();
+                  }}
+                />
+              ) : null}
             </Stack>
           }
           actions={

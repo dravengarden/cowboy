@@ -40,6 +40,9 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L8 | All global modals are centred on both axes via `ModalLayer`, including the Command Palette. | Decided | 2026-12-05 |
 | L9 | No edge-stripe/left-border highlights anywhere (rows, notices, toasts, quotes). Current = tinted fill, cursor = full outline, notices = tinted surface + hairline + status glyph (FOCUS.md "No edge stripes"). | Decided | 2026-12-05 |
 
+| L10 | The Prompt target and its pin are one control: a `ChoiceMenu` chip (`␣WT`, then `1`–`9` target, `P` pin/unpin). Pinned = warning tint + lock glyph; status line reads `PROMPT → MAIN (PIN)`. Hidden when only one target exists. No "Follow" wording; `␣L` stays Plan (FOCUS.md). | Decided | 2026-12-05 |
+| L11 | List rows that report a metric label it and use the same slots on every row (Machines: labelled `RAM nn%` meter + status badge on every machine), never an unlabelled ring on one row. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |
