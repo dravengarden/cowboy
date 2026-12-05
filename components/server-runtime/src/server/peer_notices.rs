@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::core::PromptProgress;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
+use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
 
 mod advisories;
 mod inline;
@@ -358,6 +359,144 @@ enum Outcome {
     Gone,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct TurnSummary {
+    final_text: String,
+    tool_calls: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ResolvedProgress {
+    progress: PromptProgress,
+    summary: Option<TurnSummary>,
+}
+
+impl From<PromptProgress> for ResolvedProgress {
+    fn from(progress: PromptProgress) -> Self {
+        Self {
+            progress,
+            summary: None,
+        }
+    }
+}
+
+/// A cold read must cross the write-behind fence, including events already
+/// taken from the queue but not yet committed by the writer. The Hub has no
+/// per-session commit watermark, so conservatively fence any durable fallback.
+async fn flush_prompt_evidence(hub: &Hub) -> anyhow::Result<()> {
+    if !hub.has_store_writer() {
+        return Ok(());
+    }
+    let barrier = hub
+        .store_barrier()
+        .ok_or_else(|| anyhow::anyhow!("prompt evidence barrier unavailable"))?;
+    match tokio::time::timeout(Duration::from_secs(5), barrier).await {
+        Ok(Ok(Ok(true))) => Ok(()),
+        _ => anyhow::bail!("prompt evidence barrier was not acknowledged"),
+    }
+}
+
+/// Shared by live watches, recovered watches and the prompt-progress route.
+/// A failed durable read is not evidence of a withdrawn or ended turn.
+async fn resolve_prompt_progress(
+    state: &AppState,
+    target: &str,
+    prompt: &str,
+) -> anyhow::Result<ResolvedProgress> {
+    resolve_prompt_progress_from(&state.hub, state.store.as_ref(), target, prompt).await
+}
+
+fn hot_progress(hub: &Hub, target: &str, prompt: &str) -> Option<ResolvedProgress> {
+    match hub.prompt_progress(target, prompt) {
+        PromptProgress::Unknown => None,
+        PromptProgress::Finished { echo_seq, .. } => {
+            // The echo may leave the hot tail between the two Hub reads.
+            let turn = hub.hot_turn_summary(target, echo_seq)?;
+            Some(ResolvedProgress {
+                progress: PromptProgress::Finished {
+                    stop_reason: turn.stop_reason,
+                    echo_seq,
+                },
+                summary: Some(TurnSummary {
+                    final_text: turn.final_text,
+                    tool_calls: turn.tool_calls,
+                }),
+            })
+        }
+        progress => Some(progress.into()),
+    }
+}
+
+async fn resolve_prompt_progress_from(
+    hub: &Hub,
+    store: Option<&Store>,
+    target: &str,
+    prompt: &str,
+) -> anyhow::Result<ResolvedProgress> {
+    if let Some(hot) = hot_progress(hub, target, prompt) {
+        return Ok(hot);
+    }
+    let Some(store) = store else {
+        return Ok(PromptProgress::Unknown.into());
+    };
+    let through = hub.last_event_seq(target);
+    flush_prompt_evidence(hub).await?;
+    let evidence = store.prompt_turn_evidence(target, prompt).await?;
+    let open = if let Some(evidence) = evidence {
+        match evidence.boundary {
+            DurablePromptBoundary::Finished {
+                stop_reason,
+                final_text,
+                tool_calls,
+                ..
+            } => {
+                return Ok(ResolvedProgress {
+                    progress: PromptProgress::Finished {
+                        stop_reason,
+                        echo_seq: evidence.echo_seq,
+                    },
+                    summary: Some(TurnSummary {
+                        final_text,
+                        tool_calls,
+                    }),
+                });
+            }
+            DurablePromptBoundary::Interrupted => {
+                return Ok(PromptProgress::Stopped(Status::Interrupted).into());
+            }
+            DurablePromptBoundary::Open => true,
+        }
+    } else {
+        false
+    };
+    let Some(status) = hub.status(target) else {
+        return Ok(PromptProgress::Gone.into());
+    };
+    let busy = hub.session_has_in_flight_prompt(target)
+        || matches!(status, Status::Busy | Status::Starting);
+    if open {
+        if busy {
+            return Ok(PromptProgress::Running.into());
+        }
+        // A TurnEnd could have arrived after the read snapshot was taken.
+        // Defer rather than reporting an interruption for that completed turn.
+        anyhow::ensure!(
+            hub.last_event_seq(target) == through,
+            "prompt evidence changed during durable read"
+        );
+        return Ok(PromptProgress::Stopped(status).into());
+    }
+    if busy && store.has_unretired_prompt_dispatch(target, prompt).await? {
+        return Ok(PromptProgress::Running.into());
+    }
+    // Likewise, do not mistake a newly persisted echo for a withdrawal.
+    anyhow::ensure!(
+        hub.last_event_seq(target) == through,
+        "prompt evidence changed during durable read"
+    );
+    Ok(hot_progress(hub, target, prompt).unwrap_or_else(|| PromptProgress::Unknown.into()))
+}
+
 async fn start_new_watch(
     state: &Arc<AppState>,
     slot: Slot,
@@ -413,9 +552,21 @@ async fn watch_prompt(
             return Terminal::Discard;
         }
         let now = Instant::now();
-        let progress = state
-            .hub
-            .prompt_progress(&watch.record.target, &watch.record.prompt);
+        let resolved = match resolve_prompt_progress(
+            state,
+            &watch.record.target,
+            &watch.record.prompt,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(target = %watch.record.target, prompt = %watch.record.prompt, %error,
+                    "peer watch prompt evidence unavailable; polling will retry");
+                continue;
+            }
+        };
+        let progress = resolved.progress;
         seen |= matches!(
             progress,
             PromptProgress::Queued | PromptProgress::Running | PromptProgress::Finished { .. }
@@ -442,26 +593,15 @@ async fn watch_prompt(
         match outcome {
             Ok(outcome) => {
                 reminders.withdraw_all(&state.hub, &watch.record.sender);
-                let (terminal, result) = completion(state, watch, &outcome).await;
-                registration.hide();
-                return match (inline.take(), result) {
-                    (Some(window), Some(result)) => {
-                        window
-                            .finish(
-                                inline::Delivery {
-                                    hub: &state.hub,
-                                    store: state.store.as_ref(),
-                                    registry: &state.peer_watches,
-                                    shutdown: &state.shutdown,
-                                },
-                                watch,
-                                terminal,
-                                result,
-                            )
-                            .await
-                    }
-                    _ => terminal,
-                };
+                return finish_watch(
+                    state,
+                    registration,
+                    watch,
+                    &outcome,
+                    resolved.summary.as_ref(),
+                    inline,
+                )
+                .await;
             }
             Err(now_ran) => ran = now_ran,
         }
@@ -527,6 +667,36 @@ async fn watch_prompt(
     }
     reminders.withdraw_all(&state.hub, &watch.record.sender);
     Terminal::Discard
+}
+
+async fn finish_watch(
+    state: &AppState,
+    registration: &registry::Registration,
+    watch: &Watch,
+    outcome: &Outcome,
+    summary: Option<&TurnSummary>,
+    inline: &mut Option<inline::Window>,
+) -> Terminal {
+    let (terminal, result) = completion(state, watch, outcome, summary).await;
+    registration.hide();
+    match (inline.take(), result) {
+        (Some(window), Some(result)) => {
+            window
+                .finish(
+                    inline::Delivery {
+                        hub: &state.hub,
+                        store: state.store.as_ref(),
+                        registry: &state.peer_watches,
+                        shutdown: &state.shutdown,
+                    },
+                    watch,
+                    terminal,
+                    result,
+                )
+                .await
+        }
+        _ => terminal,
+    }
 }
 
 fn observe_executor(state: &AppState, target: &str) -> Observed {
@@ -800,17 +970,12 @@ async fn completion(
     state: &AppState,
     watch: &Watch,
     outcome: &Outcome,
+    summary: Option<&TurnSummary>,
 ) -> (Terminal, Option<Value>) {
     let Some(title) = deliverable_title(&state.hub, &watch.record) else {
         return (Terminal::Discard, None);
     };
-    let reply = match outcome {
-        Outcome::Finished { echo_seq, .. } => state
-            .hub
-            .managed_turn(&watch.record.target, *echo_seq)
-            .map(|turn| tail(&turn.final_text)),
-        _ => None,
-    };
+    let reply = summary.map(|turn| tail(&turn.final_text));
     let mut text = notice_text(
         &watch.record.target,
         &title,
@@ -836,12 +1001,17 @@ async fn completion(
         Outcome::Gone => ("gone", None),
     };
     let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&watch.record.target));
-    (
-        Terminal::Notice { key, text },
-        Some(json!({
-            "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
-        })),
-    )
+    let mut result = json!({
+        "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
+    });
+    if matches!(outcome, Outcome::Finished { .. })
+        && state.hub.is_delegated_executor(&watch.record.target)
+        && let Some(turn) = summary
+    {
+        text.push_str(&format!("\nTurn facts: {} tool calls.", turn.tool_calls));
+        result["turn_facts"] = json!({"tool_calls": turn.tool_calls});
+    }
+    (Terminal::Notice { key, text }, Some(result))
 }
 
 /// The target's title for a notice, or `None` when the notice must not be
@@ -954,11 +1124,24 @@ async fn progress(
     Query(query): Query<ProgressQuery>,
 ) -> Response {
     let deadline = Instant::now() + Duration::from_millis(query.wait_ms.min(MAX_LONG_POLL_MS));
-    let mut progress = state.hub.prompt_progress(&session_id, &prompt);
-    while progress.pending() && Instant::now() + POLL / 2 < deadline {
+    let resolved = loop {
+        let resolved = match resolve_prompt_progress(&state, &session_id, &prompt).await {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "prompt progress evidence unavailable");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "prompt evidence unavailable",
+                )
+                    .into_response();
+            }
+        };
+        if !resolved.progress.pending() || Instant::now() + POLL / 2 >= deadline {
+            break resolved;
+        }
         tokio::time::sleep(POLL / 2).await;
-        progress = state.hub.prompt_progress(&session_id, &prompt);
-    }
+    };
+    let progress = resolved.progress;
     if progress == PromptProgress::Gone {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     }
@@ -966,12 +1149,9 @@ async fn progress(
     let mut body = json!({"session_id": session_id, "prompt": prompt,
         "state": progress.code(), "status": status});
     match progress {
-        PromptProgress::Finished {
-            stop_reason,
-            echo_seq,
-        } => {
+        PromptProgress::Finished { stop_reason, .. } => {
             body["stop_reason"] = json!(stop_reason);
-            if let Some(turn) = state.hub.managed_turn(&session_id, echo_seq) {
+            if let Some(turn) = resolved.summary {
                 body["reply_tail"] = json!(tail(&turn.final_text));
             }
         }
@@ -982,8 +1162,435 @@ async fn progress(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::core::{Envelope, Event, RestoredSession};
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    use crate::store::LoadedSession;
+
+    struct UnusedAgentApi;
+
+    impl crate::server::agent_api_bridge::AgentApiBridge for UnusedAgentApi {
+        fn status(
+            &self,
+            _: &Arc<AppState>,
+            _: &crate::core::SessionMeta,
+            _: &crate::managed_calls::protocol::Grant,
+        ) -> Value {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn invoke<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: &'a str,
+            _: Value,
+            _: Option<&'a str>,
+            _: crate::server::agent_api_bridge::Invocation,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn read<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::machine_control::ConnectionToken,
+            _: &'a crate::managed_calls::protocol::Grant,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: crate::server::agent_api_bridge::AgentApiProgram,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+
+        fn recover_decisions<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            panic!("Agent API is not part of this fixture")
+        }
+    }
+
+    pub(in crate::server) async fn fixture() -> Fixture {
+        Fixture::new(Arc::new(UnusedAgentApi)).await
+    }
+
+    pub(in crate::server) fn restore_loaded(hub: &Hub, loaded: LoadedSession) {
+        hub.restore_reconciling_runtime(vec![RestoredSession {
+            meta: loaded.meta,
+            log: loaded.events,
+            event_count: loaded.event_count,
+            reached_start: loaded.reached_start,
+            next_seq: loaded.next_seq,
+            queue: loaded.queue,
+            drafts: loaded.drafts,
+            config_options: loaded.config_options,
+            config_preferences: loaded.config_preferences,
+            mobile_review_state: loaded.mobile_review_state,
+            folder_id: loaded.folder_id,
+            last_event_at_ms: loaded.last_event_at_ms,
+        }]);
+    }
+
+    pub(in crate::server) fn worker(id: &str, status: &str) -> crate::runtime_wire::WorkerSnapshot {
+        serde_json::from_value(json!({
+            "session_id": id, "worker_epoch": "test-epoch", "generation": "test-generation",
+            "state": status, "agent_session_id": "native-session"
+        }))
+        .unwrap()
+    }
+
+    pub(in crate::server) fn open_watch(state: &Arc<AppState>, target: &str) -> impl Drop {
+        let watch = Watch::new(
+            "planner".into(),
+            Some(OWNER_ID.into()),
+            target.into(),
+            "brief".into(),
+            false,
+        );
+        registry::Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch)
+    }
+
+    pub(super) const LONG_TOOL_COUNT: usize =
+        cowboy::model::HOT_TAIL + cowboy::model::HOT_TAIL_TRIM_BATCH + 64;
+
+    async fn persisted_dispatch(
+        store: &Store,
+        target: &str,
+    ) -> crate::prompt_origin::PromptDispatchRecord {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+        let origin = DeliveryOrigin::peer("planner");
+        store
+            .record_prompt_dispatch(&PromptDispatchRecord {
+                session_id: target.into(),
+                cmid: "brief".into(),
+                origin: origin.clone(),
+                trigger: origin,
+                dispatched_at_ms: 100,
+                undelivered_retired: false,
+                dispatch_seq: 0,
+            })
+            .await
+            .unwrap();
+        store
+            .prompt_dispatch(target, "brief")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub(super) fn long_turn(target: &str, finished: bool) -> Vec<Envelope> {
+        let update = |seq, cmid: Option<&str>, update| Envelope {
+            session_id: target.to_owned(),
+            seq,
+            cmid: cmid.map(str::to_owned),
+            event: Event::Update { update },
+        };
+        let mut rows = vec![update(
+            0,
+            Some("brief"),
+            json!({"sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"brief"}}),
+        )];
+        rows.extend((1..=LONG_TOOL_COUNT as u64).map(|seq| update(
+            seq,
+            None,
+            json!({"sessionUpdate":"tool_call", "toolCallId":format!("tool-{seq}"), "status":"completed"}),
+        )));
+        if finished {
+            rows.push(update(LONG_TOOL_COUNT as u64 + 1, None,
+                json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"durable final reply"}})));
+            rows.push(Envelope {
+                session_id: target.into(),
+                seq: LONG_TOOL_COUNT as u64 + 2,
+                cmid: None,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            });
+        }
+        rows
+    }
+
+    pub(super) async fn store_long_turn(fixture: &Fixture, target: &str, finished: bool) {
+        fixture.add(target, "codex", false).await;
+        let store = fixture.state.store.as_ref().unwrap();
+        let dispatch = persisted_dispatch(store, target).await;
+        let rows = long_turn(target, finished);
+        store
+            .upsert_event_batch(
+                &rows,
+                &[(target.to_owned(), rows.last().unwrap().seq + 1)].into(),
+            )
+            .await
+            .unwrap();
+        store
+            .update_status(
+                target,
+                if finished {
+                    Status::Running
+                } else {
+                    Status::Busy
+                },
+            )
+            .await
+            .unwrap();
+        let loaded = store
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.meta.id == target)
+            .unwrap();
+        assert!(!loaded.reached_start);
+        restore_loaded(&fixture.state.hub, loaded);
+        fixture.state.hub.hydrate_prompt_dispatches(vec![dispatch]);
+        if !finished {
+            assert!(
+                fixture
+                    .state
+                    .hub
+                    .accept_runtime_snapshot(&worker(target, "busy"))
+            );
+        }
+        assert_eq!(
+            fixture.state.hub.prompt_progress(target, "brief"),
+            PromptProgress::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_watch_live_long_turn_waits_for_durable_reply_and_tools() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", directory.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let meta = crate::store::fixtures::session("peer");
+        store.insert_session(&meta).await.unwrap();
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, writes) = crate::core::StoreSink::channel(LONG_TOOL_COUNT * 2, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        assert!(hub.project_persisted_session(meta));
+        hub.hydrate_prompt_dispatches(vec![persisted_dispatch(&store, "peer").await]);
+        hub.set_status("peer", Status::Busy, None);
+        let rows = long_turn("peer", true);
+        for (index, row) in rows.into_iter().enumerate() {
+            hub.push_tagged("peer", row.event, row.cmid);
+            if index == 0 {
+                assert_eq!(
+                    hub.prompt_progress("peer", "brief"),
+                    PromptProgress::Running
+                );
+            }
+        }
+        // Even a later busy turn must not mask this turn's durable ending.
+        hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"later"}
+                }),
+            },
+            Some("later".into()),
+        );
+        assert_eq!(hub.status("peer"), Some(Status::Busy));
+        assert_eq!(
+            hub.prompt_progress("peer", "brief"),
+            PromptProgress::Unknown
+        );
+        // No writer was running yet, so even the echo is still uncommitted.
+        // Its barrier must flush through TurnEnd, not read a stale snapshot.
+        assert!(
+            store
+                .prompt_turn_evidence("peer", "brief")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let writer = tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            writes,
+            health,
+            shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        let resolved = resolve_prompt_progress_from(&hub, Some(&store), "peer", "brief")
+            .await
+            .unwrap();
+        assert!(matches!(
+            settle(resolved.progress, true, Some(Status::Busy)),
+            Ok(Outcome::Finished { .. })
+        ));
+        assert_eq!(
+            resolved.summary,
+            Some(TurnSummary {
+                final_text: "durable final reply".into(),
+                tool_calls: LONG_TOOL_COUNT as u32,
+            })
+        );
+        stop.send(true).unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_notice_prompt_progress_reads_a_finished_reply_after_restore() {
+        let fixture = fixture().await;
+        store_long_turn(&fixture, "executor", true).await;
+        let response = progress(
+            State(fixture.state.clone()),
+            Path(("executor".into(), "brief".into())),
+            Query(ProgressQuery { wait_ms: 0 }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["state"], "finished");
+        assert_eq!(body["stop_reason"], "end_turn");
+        assert_eq!(body["reply_tail"], "durable final reply");
+    }
+
+    #[tokio::test]
+    async fn prompt_progress_uses_durable_dispatch_if_the_hot_history_has_no_echo() {
+        let fixture = fixture().await;
+        fixture.add("executor", "codex", false).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        state.hub.set_status("executor", Status::Busy, None);
+        persisted_dispatch(store, "executor").await;
+        assert_eq!(
+            state.hub.prompt_progress("executor", "brief"),
+            PromptProgress::Unknown
+        );
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "brief")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Running
+        );
+        store
+            .update_pending_with_notice_ops("executor", &[], &[], &[], &[], &["brief".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "brief")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Unknown
+        );
+
+        // A retained echo is conclusive without consulting the Store.
+        state.hub.push_tagged(
+            "executor",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"next"}
+                }),
+            },
+            Some("next".into()),
+        );
+        store
+            .execute_for_test("ALTER TABLE events RENAME TO unavailable_events")
+            .await
+            .unwrap();
+        assert_eq!(
+            resolve_prompt_progress(state, "executor", "next")
+                .await
+                .unwrap()
+                .progress,
+            PromptProgress::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_notice_turn_facts_are_only_for_delegated_finished_turns() {
+        let fixture = fixture().await;
+        let state = &fixture.state;
+        fixture.add("planner", "codex", false).await;
+        fixture.add("peer", "codex", false).await;
+        let key = format!("{}peer", crate::core::settings_keys::DELEGATION_TASK_PREFIX);
+        state.hub.set_status("peer", Status::Busy, None);
+        state.hub.push_tagged(
+            "peer",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk", "content":{"text":"brief"}
+                }),
+            },
+            Some("brief".into()),
+        );
+        for (cmid, count) in [("brief", 0), ("second", 2)] {
+            let watch = Watch::new(
+                "planner".into(),
+                Some(OWNER_ID.into()),
+                "peer".into(),
+                cmid.into(),
+                false,
+            );
+            if count != 0 {
+                state.hub.push_tagged(
+                    "peer",
+                    Event::Update {
+                        update: json!({
+                            "sessionUpdate":"user_message_chunk", "content":{"text":"next"}
+                        }),
+                    },
+                    Some(cmid.into()),
+                );
+                for id in ["first", "second"] {
+                    state.hub.push(
+                        "peer",
+                        Event::Update {
+                            update: json!({
+                                "sessionUpdate":"tool_call", "toolCallId":id
+                            }),
+                        },
+                    );
+                }
+            }
+            state.hub.push(
+                "peer",
+                Event::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            );
+            let resolved = resolve_prompt_progress(state, "peer", cmid).await.unwrap();
+            let outcome = settle(resolved.progress, true, Some(Status::Running)).unwrap();
+            for delegated in [false, true] {
+                state.hub.set_setting(
+                    key.clone(),
+                    if delegated {
+                        json!({"task_id":"t"})
+                    } else {
+                        Value::Null
+                    },
+                );
+                let (terminal, receipt) =
+                    completion(state, &watch, &outcome, resolved.summary.as_ref()).await;
+                let Terminal::Notice { text, .. } = terminal else {
+                    panic!("missing notice")
+                };
+                let receipt = receipt.unwrap();
+                assert_eq!(
+                    text.contains(&format!("Turn facts: {count} tool calls.")),
+                    delegated
+                );
+                assert_eq!(
+                    receipt.get("turn_facts").cloned(),
+                    delegated.then(|| json!({"tool_calls":count}))
+                );
+            }
+        }
+    }
 
     pub(super) fn hub() -> crate::core::Hub {
         let hub = crate::core::Hub::new();

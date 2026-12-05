@@ -489,7 +489,7 @@ impl Hub {
         &self,
         session_id: &str,
         min_idle: std::time::Duration,
-        min_context_tokens: u64,
+        min_context_tokens: impl Into<Option<u64>>,
         expected_policy_epoch: u64,
         keepalive_proof: Option<&KeepaliveInactiveProof>,
     ) -> Result<(), String> {
@@ -507,7 +507,10 @@ impl Hub {
         {
             return Err("session is active or has queued work".to_owned());
         }
-        if s.meta.context_usage_stale() || s.meta.context_used < min_context_tokens {
+        if min_context_tokens
+            .into()
+            .is_some_and(|min| s.meta.context_usage_stale() || s.meta.context_used < min)
+        {
             return Err("session context does not qualify for renewal".to_owned());
         }
         if s.last_activity.elapsed() < min_idle {
@@ -552,6 +555,49 @@ pub(super) fn restored_hibernated(
 mod tests {
     use super::*;
     use crate::core::runtime_reconciliation_tests::restored_busy;
+
+    #[test]
+    fn rollover_hibernation_without_a_context_floor_still_requires_idle_admission() {
+        let hub = Hub::new();
+        let id = "delegated";
+        hub.restore_reconciling_runtime(vec![restored_busy(id)]);
+        let idle = std::time::Duration::from_mins(30);
+        let epoch = hub.rollover_policy_epoch();
+        let admit = |floor| hub.admit_idle_hibernation(id, idle, floor, epoch, None);
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.meta.status = Status::Running;
+            s.in_flight = false;
+            s.last_activity = std::time::Instant::now() - std::time::Duration::from_mins(31);
+            s.meta.context_used = 10_000;
+            s.meta.usage = Some(crate::agent_model::SessionUsage {
+                used: 10_000,
+                size: 100_000,
+                raw: serde_json::Value::Null,
+                observed_at_ms: 1,
+                compacted_at_ms: Some(2),
+            });
+        }
+        assert!(admit(Some(80_000)).is_err());
+        assert!(
+            admit(Some(0)).is_err(),
+            "ordinary hibernation still refuses stale usage"
+        );
+        assert!(admit(None).is_ok());
+        hub.set_background_tasks(id, 1);
+        assert!(admit(None).is_err());
+        hub.set_background_tasks(id, 0);
+        hub.set_status(id, Status::Busy, None);
+        assert!(admit(None).is_err());
+        hub.set_status(id, Status::Running, None);
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.last_activity = std::time::Instant::now() - std::time::Duration::from_mins(29);
+        }
+        assert!(admit(None).is_err());
+    }
 
     #[test]
     fn committed_boundary_outlives_hot_tail_and_a_clear_fences_durable_lookup() {

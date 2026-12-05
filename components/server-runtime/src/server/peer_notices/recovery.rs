@@ -290,7 +290,9 @@ fn restart_action(progress: PromptProgress, elapsed: Duration) -> RestartAction 
             stop_reason,
             echo_seq,
         }),
-        _ => RestartAction::Unknown(progress.code()),
+        PromptProgress::Stopped(status) => RestartAction::Finished(Outcome::Stopped(status)),
+        PromptProgress::Gone => RestartAction::Finished(Outcome::Gone),
+        PromptProgress::Unknown => RestartAction::Unknown(progress.code()),
     }
 }
 
@@ -364,15 +366,22 @@ async fn recover_active(
                 reconcile_age >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,
             )
         });
-    let progress = state.hub.prompt_progress(&record.target, &record.prompt);
-    if waits_for_runtime(&progress, elapsed, reconciling) {
+    let resolved = match resolve_prompt_progress(state, &record.target, &record.prompt).await {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            tracing::warn!(target = %record.target, prompt = %record.prompt, %error,
+                "peer watch recovery prompt evidence unavailable; recovery will retry");
+            return ActiveRecovery::Deferred;
+        }
+    };
+    if waits_for_runtime(&resolved.progress, elapsed, reconciling) {
         return ActiveRecovery::Deferred;
     }
     let watch = Watch {
         record: record.clone(),
         grace: None,
     };
-    match restart_action(progress, elapsed) {
+    match restart_action(resolved.progress, elapsed) {
         RestartAction::Watch { remaining, ran } => {
             let Ok(Some(slot)) = reserve() else {
                 return ActiveRecovery::Deferred;
@@ -388,9 +397,11 @@ async fn recover_active(
             );
             ActiveRecovery::Rearmed
         }
-        RestartAction::Finished(outcome) => {
-            ActiveRecovery::Terminal(completion(state, &watch, &outcome).await.0)
-        }
+        RestartAction::Finished(outcome) => ActiveRecovery::Terminal(
+            completion(state, &watch, &outcome, resolved.summary.as_ref())
+                .await
+                .0,
+        ),
         RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::Notice {
             key: format!("{}:{}:restart", record.target, record.prompt),
             text: catch_up_text(record, &title, progress),
@@ -406,15 +417,150 @@ fn catch_up_text(record: &PeerWatch, title: &str, state: &str) -> String {
     let PeerWatch { target, prompt, .. } = record;
     format!(
         "[Cowboy] Cowboy restarted while watching your message {prompt} to session {target}{title}; \
-         the outcome is unknown. Current state: {state}. Read it with cowboy_read: \
-         cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}}); send a new message with \
-         notify:true if you need to keep watching."
+         current state: {state}. Inspect it with cowboy_read: \
+         cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}}) before deciding whether to follow up."
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests as fixtures;
     use super::*;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+
+    fn old_record(target: &str) -> PeerWatch {
+        let mut record = Watch::new(
+            "planner".into(),
+            Some(OWNER_ID.into()),
+            target.into(),
+            "brief".into(),
+            false,
+        )
+        .record;
+        record.generation = "previous-controller".into();
+        record
+    }
+
+    #[tokio::test]
+    async fn peer_watch_rearms_a_restored_running_or_queued_prompt() {
+        let fixture = fixtures::fixture().await;
+        fixture.add("planner", "codex", false).await;
+        fixtures::store_long_turn(&fixture, "executor", false).await;
+        let state = &fixture.state;
+        let record = old_record("executor");
+        let store = state.store.as_ref().unwrap();
+        store.insert_peer_watch(&record).await.unwrap();
+        let record = store
+            .peer_watches_before_generation(&GENERATION)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(matches!(
+            recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT).await,
+            ActiveRecovery::Rearmed
+        ));
+        assert!(state.peer_watches.has_open_watch_for_target("executor"));
+
+        fixture.add("queued", "codex", false).await;
+        state.hub.set_status("queued", Status::Busy, None);
+        state.hub.submit(
+            "queued",
+            "brief".into(),
+            Vec::new(),
+            Some("brief".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert!(matches!(
+            recover_active(
+                state,
+                &old_record("queued"),
+                RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT
+            )
+            .await,
+            ActiveRecovery::Rearmed
+        ));
+        assert!(state.peer_watches.has_open_watch_for_target("queued"));
+    }
+
+    fn assert_durable_notice(terminal: Terminal) {
+        let Terminal::Notice { key, text } = terminal else {
+            panic!("completion notice missing")
+        };
+        assert_eq!(key, "executor:brief");
+        assert!(text.contains("finished the turn for your message brief: end_turn."));
+        assert!(text.contains("durable final reply"));
+        assert!(text.contains(&format!(
+            "Turn facts: {} tool calls.",
+            fixtures::LONG_TOOL_COUNT
+        )));
+        assert!(!text.contains("result is no longer in memory"));
+    }
+
+    #[tokio::test]
+    async fn peer_watch_recovery_and_live_poll_defer_failed_reads_then_finish_from_store() {
+        let fixture = fixtures::fixture().await;
+        fixture.add("planner", "codex", false).await;
+        fixtures::store_long_turn(&fixture, "executor", true).await;
+        let state = &fixture.state;
+        state.hub.set_setting(
+            format!(
+                "{}executor",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX
+            ),
+            json!({"task_id":"build"}),
+        );
+        let record = old_record("executor");
+        let store = state.store.as_ref().unwrap();
+        // A missing table in this private fixture represents a transient
+        // durable read failure, while the Hub cannot see the prompt's echo.
+        store
+            .execute_for_test("ALTER TABLE events RENAME TO unavailable_events")
+            .await
+            .unwrap();
+        assert!(matches!(
+            recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT).await,
+            ActiveRecovery::Deferred
+        ));
+        let watch = Watch {
+            record,
+            grace: None,
+        };
+        let registration =
+            registry::Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch);
+        let mut inline = None;
+        let mut live = Box::pin(watch_prompt(
+            state,
+            &registration,
+            &watch,
+            DeadlineClock::now() + Duration::from_secs(30),
+            true,
+            &mut inline,
+        ));
+        assert!(
+            tokio::time::timeout(POLL + Duration::from_millis(500), &mut live)
+                .await
+                .is_err()
+        );
+        assert!(state.peer_watches.has_open_watch_for_target("executor"));
+        store
+            .execute_for_test("ALTER TABLE unavailable_events RENAME TO events")
+            .await
+            .unwrap();
+        let terminal = tokio::time::timeout(POLL * 3, live).await.unwrap();
+        assert_durable_notice(terminal);
+        assert!(!state.peer_watches.has_open_watch_for_target("executor"));
+        let ActiveRecovery::Terminal(terminal) = recover_active(
+            state,
+            &watch.record,
+            RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,
+        )
+        .await
+        else {
+            panic!("finished watch did not recover its completion")
+        };
+        assert_durable_notice(terminal);
+    }
 
     #[test]
     fn peer_watch_recovery_respects_evidence_and_original_deadline() {
@@ -457,6 +603,14 @@ mod tests {
         assert_eq!(
             restart_action(P::Unknown, age),
             RestartAction::Unknown("unknown")
+        );
+        assert_eq!(
+            restart_action(P::Stopped(Status::Crashed), age),
+            RestartAction::Finished(Outcome::Stopped(Status::Crashed))
+        );
+        assert_eq!(
+            restart_action(P::Gone, age),
+            RestartAction::Finished(Outcome::Gone)
         );
     }
 
@@ -544,7 +698,7 @@ mod tests {
         .record;
         assert_eq!(
             catch_up_text(&record, " (Build export)", "unknown"),
-            "[Cowboy] Cowboy restarted while watching your message prompt to session executor (Build export); the outcome is unknown. Current state: unknown. Read it with cowboy_read: cowboy.sessions.history(\"executor\",{limit:6,chars:2000}); send a new message with notify:true if you need to keep watching."
+            "[Cowboy] Cowboy restarted while watching your message prompt to session executor (Build export); current state: unknown. Inspect it with cowboy_read: cowboy.sessions.history(\"executor\",{limit:6,chars:2000}) before deciding whether to follow up."
         );
     }
 }

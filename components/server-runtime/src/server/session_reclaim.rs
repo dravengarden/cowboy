@@ -63,11 +63,12 @@ pub struct Candidate {
     pub background_tasks: u32,
     pub system: bool,
     pub subagent: bool,
+    pub delegated: bool,
     pub cache_protection: bool,
 }
 
 /// The longest-idle session that may be hibernated, if any. Idle durable
-/// subagent children (`subagent: true`) are prioritized ahead of ordinary user
+/// subagent children and delegated executors are prioritized ahead of ordinary user
 /// sessions so they release OVH slots first under capacity/memory pressure.
 pub fn choose(candidates: &[Candidate], min_idle: Duration) -> Option<&str> {
     candidates
@@ -81,7 +82,12 @@ pub fn choose(candidates: &[Candidate], min_idle: Duration) -> Option<&str> {
                 && !candidate.cache_protection
                 && candidate.idle_for >= min_idle
         })
-        .max_by_key(|candidate| (candidate.subagent, candidate.idle_for))
+        .max_by_key(|candidate| {
+            (
+                candidate.subagent || candidate.delegated,
+                candidate.idle_for,
+            )
+        })
         .map(|candidate| candidate.id.as_str())
 }
 
@@ -233,6 +239,7 @@ pub fn candidates_in(
                 .config_preferences(&session.id)
                 .unwrap_or_else(|| serde_json::json!({}));
             let subagent = session.is_orchestrated_child();
+            let delegated = hub.is_delegated_executor(&session.id);
             Some(Candidate {
                 holds_slot: holds_worker_slot(router, &session),
                 in_flight: hub.session_has_in_flight_prompt(&session.id),
@@ -247,6 +254,7 @@ pub fn candidates_in(
                 background_tasks: session.background_tasks,
                 system: session.system,
                 subagent,
+                delegated,
             })
         })
         .collect()
@@ -477,6 +485,7 @@ mod tests {
             background_tasks: 0,
             system: false,
             subagent: false,
+            delegated: false,
             cache_protection: false,
         }
     }
@@ -499,6 +508,27 @@ mod tests {
         };
         let sessions = [idle("user-old", 400), sub];
         assert_eq!(choose(&sessions, hour), Some("sub-child"));
+    }
+
+    #[test]
+    fn prioritizes_idle_delegated_executor_at_the_same_tier_as_a_subagent() {
+        let hour = Duration::from_hours(1);
+        let delegated = Candidate {
+            delegated: true,
+            ..idle("executor", 90)
+        };
+        let subagent = Candidate {
+            subagent: true,
+            ..idle("sub-child", 65)
+        };
+        let sessions = [idle("user-old", 400), subagent, delegated];
+        assert_eq!(choose(&sessions, hour), Some("executor"));
+        let mut sessions = sessions;
+        sessions[1].idle_for = Duration::from_mins(91);
+        assert_eq!(choose(&sessions, hour), Some("sub-child"));
+        sessions[1].status = Status::Busy;
+        sessions[2].in_flight = true;
+        assert_eq!(choose(&sessions, hour), Some("user-old"));
     }
 
     #[test]

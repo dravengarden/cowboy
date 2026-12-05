@@ -80,6 +80,25 @@ fn now_ms() -> u64 {
 }
 
 impl Registry {
+    pub fn has_open_watch_for_target(&self, target: &str) -> bool {
+        self.entries.lock().keys().any(|(t, _)| t == target)
+    }
+
+    /// Hold the registry fence through the synchronous hibernation admission.
+    /// A concurrent watch registration cannot slip between the final check
+    /// and command enqueue.
+    pub fn without_open_watch_for_target<T>(
+        &self,
+        target: &str,
+        admit: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let entries = self.entries.lock();
+        if entries.keys().any(|(t, _)| t == target) {
+            return None;
+        }
+        Some(admit())
+    }
+
     fn add(
         &self,
         watch: &Watch,
@@ -351,7 +370,11 @@ mod tests {
     fn peer_watch_registry_tracks_changes_and_removes_only_its_own_entry() {
         let registry = Registry::default();
         let watch = watch("sender", "target", "owner");
+        assert!(!registry.has_open_watch_for_target("target"));
         let (key, token, _) = registry.add(&watch, &PromptProgress::Queued, None);
+        assert!(registry.has_open_watch_for_target("target"));
+        assert!(!registry.has_open_watch_for_target("sender"));
+        assert_eq!(registry.without_open_watch_for_target("target", || 1), None);
         let snapshot = registry.snapshot("sender", Some("owner"));
         assert_eq!(snapshot.len(), 1);
         let queued = snapshot[0].observed;
@@ -386,6 +409,11 @@ mod tests {
         assert!(!registry.update(&key, token, queued, None));
         assert!(registry.remove(&key, replacement));
         assert!(registry.snapshot("sender", Some("owner")).is_empty());
+        assert!(!registry.has_open_watch_for_target("target"));
+        assert_eq!(
+            registry.without_open_watch_for_target("target", || 1),
+            Some(1)
+        );
     }
 
     #[test]

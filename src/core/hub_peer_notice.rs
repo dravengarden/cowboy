@@ -3,6 +3,7 @@
 //! ("Session completion notices").
 
 use super::*;
+use crate::store::agent_api_operations::prompt_evidence::FinalAssistantText;
 
 /// Where one queued prompt stands in its target session. A result is bound
 /// to the prompt's own turn: the first `TurnEnd` after its echoed user
@@ -25,6 +26,13 @@ pub enum PromptProgress {
     /// that never reached the worker, or evidence that left the bounded hot
     /// window. Only an observer that saw it queued can call it withdrawn.
     Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct HotTurnSummary {
+    pub stop_reason: String,
+    pub final_text: String,
+    pub tool_calls: u32,
 }
 
 impl PromptProgress {
@@ -66,6 +74,15 @@ pub struct PeerNoticeQueueWrite {
 }
 
 impl Hub {
+    #[must_use]
+    pub fn is_delegated_executor(&self, session_id: &str) -> bool {
+        self.setting(&format!(
+            "{}{session_id}",
+            settings_keys::DELEGATION_TASK_PREFIX
+        ))
+        .is_some()
+    }
+
     pub fn broadcast_peer_watches_updated(&self, session_id: &str) {
         self.fanout(Outbound::PeerWatchesUpdated {
             session_id: session_id.to_owned(),
@@ -142,8 +159,19 @@ impl Hub {
         let Some(echo) = echo else {
             // Dispatched but not echoed: still starting, or the dispatch
             // never reached the worker (a preflight requeue or failure).
-            let dispatched = s.dispatched_cmids.iter().any(|p| p.cmid == cmid);
-            return if dispatched && busy {
+            let dispatched = s.dispatched_cmids.iter().any(|p| p.cmid == cmid)
+                || s.dispatched_origins
+                    .get(cmid)
+                    .is_some_and(|record| !record.undelivered_retired);
+            // With a cut hot prefix, provenance alone cannot tell whether
+            // this prompt already echoed and finished before a later Busy
+            // turn. Only an un-echoed dispatch in this process's current
+            // epoch is conclusive; otherwise let the durable reader decide.
+            let echo_absent = s.reached_start
+                || s.dispatched_cmids
+                    .iter()
+                    .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch && !p.echoed);
+            return if dispatched && busy && echo_absent {
                 PromptProgress::Running
             } else {
                 PromptProgress::Unknown
@@ -175,6 +203,68 @@ impl Hub {
         } else {
             PromptProgress::Stopped(s.meta.status)
         }
+    }
+
+    /// Summarize the prompt's own completed turn, but only when its entire
+    /// interval is still in the hot log. Never count a trimmed tool prefix
+    /// as a zero-work turn.
+    #[must_use]
+    pub fn hot_turn_summary(&self, session_id: &str, echo_seq: u64) -> Option<HotTurnSummary> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        if !s.reached_start && s.log.first().is_none_or(|entry| entry.seq > echo_seq) {
+            return None;
+        }
+        let echo = s
+            .log
+            .binary_search_by_key(&echo_seq, |entry| entry.seq)
+            .ok()?;
+        if !is_user_message_chunk(&s.log[echo]) {
+            return None;
+        }
+        let cmid = s.log[echo].cmid.as_deref();
+        let turn = &s.log[echo + 1..];
+        let end = turn
+            .iter()
+            .position(|entry| matches!(entry.event, Event::TurnEnd { .. }))?;
+        if turn[..end].iter().any(|entry| {
+            is_user_message_chunk(entry)
+                && !is_steering_echo(entry)
+                && entry.cmid.is_some()
+                && entry.cmid.as_deref() != cmid
+        }) {
+            return None;
+        }
+        let Event::TurnEnd { stop_reason, .. } = &turn[end].event else {
+            return None;
+        };
+        let updates = turn[..end].iter().filter_map(|entry| match &entry.event {
+            Event::Update { update } => Some(update),
+            _ => None,
+        });
+        let mut tool_ids = HashSet::new();
+        let mut anonymous = 0_u32;
+        for update in updates.clone() {
+            let kind = update["sessionUpdate"].as_str();
+            if matches!(kind, Some("tool_call" | "tool_call_update")) {
+                if let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) {
+                    tool_ids.insert(id);
+                } else if kind == Some("tool_call") {
+                    anonymous = anonymous.saturating_add(1);
+                }
+            }
+        }
+        let mut answer = FinalAssistantText::new(&s.meta.provider, &s.meta.provider_version);
+        for update in updates.rev() {
+            if !answer.push(update) {
+                break;
+            }
+        }
+        Some(HotTurnSummary {
+            stop_reason: stop_reason.clone(),
+            final_text: answer.finish(),
+            tool_calls: anonymous.saturating_add(u32::try_from(tool_ids.len()).unwrap_or(u32::MAX)),
+        })
     }
 
     /// Admit an exact queue snapshot under the pending-commit ordering fence.
@@ -299,6 +389,86 @@ mod tests {
                 usage: None,
             },
         );
+    }
+
+    #[test]
+    fn prompt_progress_observes_restored_unretired_dispatch_without_arming_local_epoch() {
+        use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime(vec![
+            crate::core::runtime_reconciliation_tests::restored_busy("peer"),
+        ]);
+        let origin = DeliveryOrigin::peer("planner");
+        hub.hydrate_prompt_dispatches(
+            [("active", false, 2), ("retired", true, 1)]
+                .into_iter()
+                .map(|(cmid, retired, seq)| PromptDispatchRecord {
+                    session_id: "peer".into(),
+                    cmid: cmid.into(),
+                    origin: origin.clone(),
+                    trigger: origin.clone(),
+                    dispatched_at_ms: 100,
+                    undelivered_retired: retired,
+                    dispatch_seq: seq,
+                })
+                .collect(),
+        );
+        assert_eq!(
+            hub.prompt_progress("peer", "active"),
+            PromptProgress::Running
+        );
+        assert_eq!(
+            hub.prompt_progress("peer", "retired"),
+            PromptProgress::Unknown
+        );
+        assert!(
+            hub.inner.sessions.lock()["peer"]
+                .dispatched_cmids
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn prompt_progress_hot_summary_requires_a_complete_turn_and_counts_distinct_tools() {
+        use serde_json::json;
+
+        let hub = hub_with("peer", "codex");
+        echo(&hub, "peer", "op");
+        let seq = hub.last_event_seq("peer").unwrap();
+        assert!(hub.hot_turn_summary("peer", seq).is_none());
+        for update in [
+            json!({"sessionUpdate":"tool_call", "toolCallId":"one"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"one", "status":"completed"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"two"}),
+            json!({"sessionUpdate":"tool_call"}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":""}),
+            json!({"sessionUpdate":"tool_call_update"}),
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"earlier","content":{"text":"not this"}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"or this"}}),
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"last","content":{"text":"final "}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"reply"}}),
+            json!({"sessionUpdate":"notice","title":"advisory"}),
+        ] {
+            hub.push("peer", Event::Update { update });
+        }
+        turn_end(&hub, "peer", "end_turn");
+        echo(&hub, "peer", "next");
+        turn_end(&hub, "peer", "cancelled");
+        let summary = hub.hot_turn_summary("peer", seq).unwrap();
+        assert_eq!(summary.stop_reason, "end_turn");
+        assert_eq!(summary.tool_calls, 4);
+        assert_eq!(summary.final_text, "final reply");
+        assert_eq!(
+            summary.final_text,
+            hub.managed_turn("peer", seq).unwrap().final_text
+        );
+        let mut sessions = hub.inner.sessions.lock();
+        let session = sessions.get_mut("peer").unwrap();
+        session.log.retain(|entry| entry.seq > seq);
+        session.reached_start = false;
+        drop(sessions);
+        assert!(hub.hot_turn_summary("peer", seq).is_none());
     }
 
     #[tokio::test]

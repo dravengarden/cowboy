@@ -115,7 +115,7 @@ impl Supervisor {
         &self,
         session_id: &str,
         min_idle: std::time::Duration,
-        min_context_tokens: u64,
+        min_context_tokens: impl Into<Option<u64>>,
         expected_policy_epoch: u64,
         keepalive_proof: Option<&KeepaliveRuntimeProof>,
         connection_is_current: F,
