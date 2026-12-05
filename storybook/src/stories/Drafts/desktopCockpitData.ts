@@ -176,18 +176,20 @@ function sessionBadges(
   if (a?.approvals)
     out.push({
       id: "approval",
-      label: `${String(a.approvals)} approval`,
+      label: "Approval needed",
+      count: a.approvals,
       tone: "warning",
       icon: "approval",
-      hint: "Waiting for your approval",
+      hint: "The agent is waiting for your approval",
     });
   if (a?.questions)
     out.push({
       id: "question",
-      label: `${String(a.questions)} question`,
+      label: "Question",
+      count: a.questions,
       tone: "warning",
       icon: "question",
-      hint: "The agent asked a question",
+      hint: "The agent asked you a question",
     });
   if (session.status === "interrupted" || session.status === "crashed")
     out.push({
@@ -195,41 +197,41 @@ function sessionBadges(
       label: "Interrupted",
       tone: "warning",
       icon: "interrupted",
-      hint: "Turn interrupted — resume or retry",
+      hint: "The turn stopped — resume or retry",
     });
   if (session.paused)
     out.push({
       id: "paused",
-      label: "Paused",
+      label: "Queue paused",
       tone: "warning",
       icon: "paused",
-      hint: "Queue drain paused",
+      hint: "Queued prompts will not send until resumed",
     });
   if (session.provider_update_available)
     out.push({
       id: "update",
-      label: session.provider_update_available.version,
+      label: `Update ${session.provider_update_available.version}`,
       tone: "accent",
       icon: "update",
-      hint: `Provider update ${session.provider_update_available.version} available (␣TN)`,
+      hint: `Provider update available — ␣TN to apply`,
     });
   const workers = children.filter((c) => c.relation === "spawned").length;
   const forks = children.filter((c) => c.relation === "forked").length;
   if (workers)
     out.push({
       id: "workers",
-      label: String(workers),
+      label: "Spawned workers",
+      count: workers,
+      tone: "info",
       icon: "workers",
-      hint: `${String(workers)} spawned workers`,
     });
-  if (forks)
-    out.push({ id: "fork", label: String(forks), icon: "fork", hint: `${String(forks)} forks` });
+  if (forks) out.push({ id: "fork", label: "Forks", count: forks, tone: "warning", icon: "fork" });
   if (session.background_tasks)
     out.push({
       id: "bg",
-      label: String(session.background_tasks),
+      label: "Background tasks",
+      count: session.background_tasks,
       icon: "background",
-      hint: `${String(session.background_tasks)} background tasks`,
     });
   if (
     session.context_used &&
@@ -239,10 +241,10 @@ function sessionBadges(
     const pct = Math.round((100 * session.context_used) / session.context_size);
     out.push({
       id: "context",
-      label: `${String(pct)}%`,
+      label: `Context ${String(pct)}% full`,
       tone: pct >= 90 ? "error" : "warning",
       icon: "context",
-      hint: `Context ${String(pct)}% full — compact soon`,
+      hint: "Compact soon (⌘⇧.)",
     });
   }
   if (session.next_schedule_ms) {
@@ -250,9 +252,9 @@ function sessionBadges(
     const hhmm = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
     out.push({
       id: "schedule",
-      label: hhmm,
+      label: `Scheduled ${hhmm} UTC`,
       icon: "schedule",
-      hint: `Next scheduled send ${hhmm} UTC`,
+      hint: "Next scheduled send",
     });
   }
   return out;

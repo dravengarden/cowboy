@@ -5,8 +5,13 @@ import { useUiTokens } from "./useUiTokens";
 
 export interface MicroBadgeSpec {
   readonly id: string;
-  /** Shortest meaningful text: `1 approval`, `2 bg`, `→3.129`, `09:00`. */
+  /**
+   * The badge's meaning in words. It is NOT drawn — it becomes the tooltip
+   * title and accessible name; the badge shows only its glyph (+ `count`).
+   */
   readonly label: string;
+  /** A number that is data (workers, forks, notes, approvals): drawn beside the glyph. */
+  readonly count?: number | undefined;
   readonly tone?: UiTone | undefined;
   readonly icon?: ReactNode | undefined;
   /** Full sentence for the tooltip / accessible name. */
@@ -14,12 +19,13 @@ export interface MicroBadgeSpec {
 }
 
 /**
- * The row-fact badge of dense lists (FOCUS.md "Row badge line"): 15px tall,
- * 10px text, tone-tinted fill, no border, tail radius, optional 11px glyph.
- * Badges never sit beside a title; they share one optional third line.
+ * The row-fact badge of dense lists (FOCUS.md "Row badges"): a coloured glyph
+ * on a tone tint (16px), plus a number only when the number is the data. No
+ * words — the meaning is the tooltip (label + hint) and the accessible name.
  */
 export function MicroBadge({
   label,
+  count,
   tone = "neutral",
   icon,
   hint,
@@ -30,13 +36,15 @@ export function MicroBadge({
     <Box
       component="span"
       role="note"
-      aria-label={hint ?? label}
+      aria-label={hint ? `${label} — ${hint}` : label}
       sx={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "3px",
-        height: "15px",
-        px: "4px",
+        justifyContent: "center",
+        gap: "2px",
+        height: "16px",
+        minWidth: "16px",
+        px: count !== undefined ? "3px" : 0,
         borderRadius: `${String(UI_RADIUS.tail)}px`,
         bgcolor: tone === "neutral" ? tokens.surface.hover : palette.bg,
         color: tone === "neutral" ? tokens.text.secondary : palette.fg,
@@ -47,19 +55,31 @@ export function MicroBadge({
         fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
         flexShrink: 0,
-        "& svg": { fontSize: "0.6875rem" },
+        "& svg": { fontSize: "0.75rem" },
       }}
     >
       {icon}
-      {label}
+      {count !== undefined ? <span>{String(count)}</span> : null}
     </Box>
   );
-  return hint ? (
-    <Tooltip title={hint} placement="bottom" disableInteractive>
+  return (
+    <Tooltip
+      title={
+        hint ? (
+          <span>
+            <strong>{label}</strong>
+            <br />
+            {hint}
+          </span>
+        ) : (
+          label
+        )
+      }
+      placement="bottom"
+      disableInteractive
+    >
       {badge}
     </Tooltip>
-  ) : (
-    badge
   );
 }
 
@@ -69,7 +89,7 @@ export function MicroBadge({
  */
 export function MicroBadgeLine({
   badges,
-  max = 4,
+  max = 5,
 }: {
   badges: readonly MicroBadgeSpec[];
   max?: number | undefined;

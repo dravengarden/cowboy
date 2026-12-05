@@ -635,8 +635,7 @@ menus. One `StatusGlyph` carries the state — a spinning mark while running,
 a coloured check / error / pause / hourglass otherwise, a tinted kind icon
 for relationships (fork, spawned worker), a target mark for the Prompt
 target (a lock when pinned) — and the word lives in the tooltip and the
-accessible name. Counts stay as a quiet number without a box. Facts that need a word in rows go on the row's badge line (see "Row badge
-line").
+accessible name. Counts stay as a quiet number without a box. Facts in rows are glyph badges (see "Row badges").
 
 **Top tabs.** Every visible top tab shows its digit: `␣1`…`␣9`, `␣0` for the
 tenth. Compact inactive tabs draw the bare digit; the active tab the full
@@ -651,6 +650,11 @@ title *is* the view switcher — a `ChoiceMenu` chip (`[📁 Workspace ⌄ ␣S]
 whose menu lists Workspace, Automations and Trash with digits `1`–`3`, so
 `␣S1`…`␣S3` stay one motion. Rejected: subscript digits, stacked keycaps, a
 row of boxed buttons, a segmented bar.
+
+**Hit targets.** Desktop interactive rows and headers are at least 32px
+tall (MUI dense list) and the whole row is the target, not just its text;
+icon-only buttons are at least 28×28px. Disclosure uses the dropdown
+chevron (⌄ collapsed, ⌃ expanded).
 
 **Sidebar rows.** Rows spend no width on chrome: no drag grip column (the
 whole row drags), the leading glyph sits in the folder chevron's column and
@@ -1222,16 +1226,18 @@ and when both coincide a deeper accent tint. Rows never use outlines, leading
 rails or edge stripes for state; the focused region's perimeter is the only
 outline in the sidebar.
 
-**Row badge line.** Dense lists (Sessions, workspace items, children) use
-at most three lines: title; meta (machine · model · account, or kind ·
-detail); and an optional third line of `MicroBadge`s — 15px, 10px text,
-tone-tinted fill, no border, icon + the shortest meaning (`1 approval`,
-`Interrupted`, `Paused`, `0.2.70`, `↳2`, `⑂1`, `3` notes, `Live`, `Armed`,
-`86%` context, `09:00` schedule). Attention badges come first; at most four
-show, the rest fold into `+n` with the list in its tooltip; every badge has
-a tooltip sentence. The line exists only when there is a fact to show, so
-quiet rows stay two lines. Badges never sit beside the title, and healthy
-states (Ready, Idle, Doc) stay wordless — the leading glyph carries them.
+**Row badges.** Badges are coloured glyphs, never words — a core rule of
+the design language. A `MicroBadge` is a 16px tone-tinted glyph, plus a
+number only when the number is the data (`↳2` workers, `⑂1` forks, `📝3`
+notes, `✋1` approvals). Its meaning — a short title and one sentence — lives
+in the tooltip and the accessible name ("Queue paused — queued prompts will
+not send until resumed"). Colour carries severity (warning = needs you,
+accent = available action, info/neutral = context, success = live). In
+dense lists they sit right-aligned at the end of the meta line, so rows stay
+two lines; attention badges come first, at most five show and the rest fold
+into `+n`. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
+carries them. Version numbers, times and states are tooltip text, never
+badge text.
 
 **Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
 style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,

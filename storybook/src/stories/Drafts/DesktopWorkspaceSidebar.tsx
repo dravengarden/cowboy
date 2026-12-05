@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, ButtonBase } from "@mui/material";
+import { Box, ButtonBase, Tooltip } from "@mui/material";
 import {
+  CenterFocusStrongOutlined,
   CloudOffOutlined,
   DataUsageOutlined,
   HelpOutlineOutlined,
@@ -16,6 +17,7 @@ import {
   ChevronRightOutlined,
   DeleteOutlineOutlined,
   DescriptionOutlined,
+  ExpandLessOutlined,
   ExpandMoreOutlined,
   FolderOutlined,
   LanguageOutlined,
@@ -32,6 +34,7 @@ import {
   Navigator,
   Stack,
   Keycap,
+  MicroBadge,
   MicroBadgeLine,
   StatusBadge,
   StatusDot,
@@ -644,23 +647,27 @@ export function DesktopWorkspaceSidebar({
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: "4px",
-                    px: "6px",
-                    height: "26px",
+                    gap: "2px",
+                    height: "32px",
                   }}
                 >
+                  {/* The whole header row is the fold target (32px, MUI dense list height). */}
                   <ButtonBase
                     onClick={() => toggleWorkspaceFold(ws.id)}
+                    aria-expanded={!collapsed}
                     sx={{
                       flex: 1,
                       minWidth: 0,
+                      height: "100%",
                       display: "flex",
                       alignItems: "center",
                       gap: "4px",
+                      px: "6px",
                       justifyContent: "flex-start",
                       textAlign: "left",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
                       color: tokens.text.secondary,
-                      "&:hover": { color: tokens.text.primary },
+                      "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
                     }}
                   >
                     {collapsed ? (
@@ -700,27 +707,35 @@ export function DesktopWorkspaceSidebar({
                   {isWsDropTarget && dropCue?.kind === "workspace" ? (
                     <StatusBadge label={dropCue.label} tone="accent" size="xs" />
                   ) : collapsed && runningCount > 0 ? (
-                    <StatusBadge
-                      label={`${String(runningCount)} live`}
+                    <MicroBadge
+                      id="live"
+                      label="Running sessions"
+                      count={runningCount}
                       tone="accent"
-                      dot
-                      size="xs"
+                      icon={<LoadingMark tone="accent" size={10} />}
                     />
                   ) : (
-                    <ButtonBase
-                      title={`Focus ${ws.name} only`}
-                      onClick={() => setFocusWorkspaceId((prev) => (prev === ws.id ? null : ws.id))}
-                      sx={{
-                        px: "4px",
-                        height: "18px",
-                        borderRadius: `${String(UI_RADIUS.tail)}px`,
-                        fontSize: "0.62rem",
-                        color: tokens.text.muted,
-                        "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                      }}
-                    >
-                      {focusWorkspaceId === ws.id ? "All" : "Focus"}
-                    </ButtonBase>
+                    <Tooltip title={`Show only ${ws.name}`} placement="bottom" disableInteractive>
+                      <ButtonBase
+                        aria-label={`Focus ${ws.name} only`}
+                        aria-pressed={focusWorkspaceId === ws.id}
+                        onClick={() =>
+                          setFocusWorkspaceId((prev) => (prev === ws.id ? null : ws.id))
+                        }
+                        sx={{
+                          width: "28px",
+                          height: "28px",
+                          borderRadius: `${String(UI_RADIUS.inset)}px`,
+                          color:
+                            focusWorkspaceId === ws.id ? tokens.accent.main : tokens.text.muted,
+                          bgcolor:
+                            focusWorkspaceId === ws.id ? tokens.accent.softBg : "transparent",
+                          "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                        }}
+                      >
+                        <CenterFocusStrongOutlined sx={{ fontSize: "0.95rem" }} />
+                      </ButtonBase>
+                    </Tooltip>
                   )}
                 </Box>
 
@@ -862,20 +877,33 @@ export function DesktopWorkspaceSidebar({
                               >
                                 {item.title}
                               </Text>
-                              <Text role="micro" tone="muted" truncate>
-                                {item.subtitle}
-                              </Text>
-                              {/* Optional third line: the row's facts as micro badges (FOCUS.md "Row badge line"). */}
-                              {item.badges && item.badges.length > 0 ? (
-                                <Box sx={{ mt: "3px" }}>
+                              {/* Line 2: meta, then the row's facts as coloured glyphs at its
+                                  end (FOCUS.md "Row badges") — no words, tooltips carry meaning. */}
+                              <Box
+                                sx={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                  minWidth: 0,
+                                }}
+                              >
+                                <Text
+                                  role="micro"
+                                  tone="muted"
+                                  truncate
+                                  sx={{ flex: 1, minWidth: 0 }}
+                                >
+                                  {item.subtitle}
+                                </Text>
+                                {item.badges && item.badges.length > 0 ? (
                                   <MicroBadgeLine
                                     badges={item.badges.map((b) => ({
                                       ...b,
                                       icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
                                     }))}
                                   />
-                                </Box>
-                              ) : null}
+                                ) : null}
+                              </Box>
                             </Box>
                             {isCursor && !isSelected ? (
                               <Keycap keys="↵" size="xs" state="active" />
@@ -924,9 +952,9 @@ export function DesktopWorkspaceSidebar({
                                 }}
                               >
                                 {expandedParents[item.id] ? (
-                                  <ExpandMoreOutlined />
+                                  <ExpandLessOutlined />
                                 ) : (
-                                  <ChevronRightOutlined />
+                                  <ExpandMoreOutlined />
                                 )}
                               </Box>
                             ) : null}

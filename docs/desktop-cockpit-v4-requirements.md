@@ -43,7 +43,7 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L10 | The Prompt target and its pin are one control: a `ChoiceMenu` chip (`␣WT`, then `1`–`9` target, `P` pin/unpin). Pinned = warning tint + lock glyph; status line reads `PROMPT → MAIN (PIN)`. Hidden when only one target exists. No "Follow" wording; `␣L` stays Plan (FOCUS.md). | Decided | 2026-12-05 |
 | L11 | List rows that report a metric label it and use the same slots on every row (Machines: labelled `RAM nn%` meter + status badge on every machine), never an unlabelled ring on one row. | Decided | 2026-12-05 |
 
-| L12 | Sidebar rows: up to three lines — title; meta; optional `MicroBadge` line (attention first, ≤4 + `+n`, tooltips). Healthy states stay glyph-only; the trailing slot keeps only the children chevron or cursor `↵`. Supersedes the earlier "attention word in line 2" design. | Decided | 2026-12-05 |
+| L12 | Row badges are coloured glyphs, never words (core design-language rule): 16px `MicroBadge`, number only when it is the data, meaning in the tooltip; right-aligned at the end of the meta line so rows stay two lines; attention first, ≤5 + `+n`. Supersedes the third-line text-badge design. | Decided | 2026-12-05 |
 | L13 | Row highlight is fill only: open item = accent tint, Vim cursor = neutral raised fill, both = deeper tint. No outline on rows (owner dislikes bordered highlights in the sidebar). | Decided | 2026-12-05 |
 | L14 | Sidebar views move to a top activity bar (VS Code style), icons + leader slots only, Workspace first: `␣S1` Workspace, `␣S2` Automations, `␣S3` Trash; the bottom Auto/Trash bar is removed. | Decided | 2026-12-05 |
 | L15 | Solid primary buttons keep their keycap visible (`Keycap surface="onSolid"`), e.g. Send `⌘↵`. | Decided | 2026-12-05 |
@@ -74,6 +74,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L34 | Config summaries are always high-density: access · model · effort only; model drops the provider family and reads "variant version" (`Neon 4`); non-default switches only. Applies to the run-config strip and sidebar rows. | Decided | 2026-12-05 |
 
 | L35 | Prompt utility row adds Slash commands `[/ ␣/]` and Fork `[⑂ ␣TF]`; Steer uses a merge glyph so it cannot be confused with Fork. | Decided | 2026-12-05 |
+
+| L36 | Hit targets: rows/headers ≥ 32px with the whole row clickable; icon buttons ≥ 28px (folder header, Focus). Disclosure uses the dropdown chevron. | Decided | 2026-12-05 |
 
 ## 3. Navigation and focus
 

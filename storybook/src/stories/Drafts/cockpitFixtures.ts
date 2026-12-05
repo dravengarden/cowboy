@@ -494,7 +494,10 @@ export type RowBadgeIcon =
 /** One fact on a row's badge line (FOCUS.md "Row badge line"). */
 export interface RowBadge {
   readonly id: string;
+  /** Meaning in words — tooltip only, never drawn. */
   readonly label: string;
+  /** Drawn number when the number is the data. */
+  readonly count?: number | undefined;
   readonly tone?: "neutral" | "accent" | "info" | "success" | "warning" | "error" | undefined;
   readonly icon?: RowBadgeIcon | undefined;
   readonly hint?: string | undefined;
@@ -601,7 +604,15 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
         title: "v3-envelope-spec.md",
         subtitle: "Canvas · synced",
         badge: "Doc",
-        badges: [{ id: "notes", label: "3", icon: "notes", hint: "3 review notes" }],
+        badges: [
+          {
+            id: "notes",
+            label: "Review notes",
+            count: 3,
+            icon: "notes",
+            hint: "3 notes on this canvas",
+          },
+        ],
         tone: "accent",
         draftBody:
           "Verify Cardea v3 CBOR header magic 0xCA03, downgrade rejection error codes, and APNs 410 outbox terminal states.",
