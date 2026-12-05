@@ -20,6 +20,64 @@ fn removal_failure_is_not_erased_by_empty_post_inventory() {
     assert!(!super::removal_failed(&[]));
 }
 
+fn left(steps: &[&str], removals: &[&str]) -> super::MachinePlan {
+    super::MachinePlan {
+        machine: "ovh".into(),
+        steps: steps
+            .iter()
+            .map(|plugin| super::ConvergeStep {
+                kind: StepKind::Upgrade,
+                plugin: (*plugin).into(),
+                from: Some("1.0.22".into()),
+                to: "1.0.23".into(),
+                digest: "sha256:00".into(),
+                operation_id: operation_id("ovh", plugin, "1.0.23"),
+            })
+            .collect(),
+        removals: removals
+            .iter()
+            .map(|plugin| super::RemovalStep {
+                plugin: (*plugin).into(),
+                version: "1.0.15".into(),
+            })
+            .collect(),
+        skipped: Vec::new(),
+    }
+}
+
+#[test]
+fn a_lagging_report_is_awaited_only_for_work_this_run_completed() {
+    use serde_json::json;
+    let applied = [
+        json!({"plugin":"codex","http_status":204}),
+        json!({"plugin":"review","http_status":204}),
+        json!({"plugin":"grok","http_status":409,"detail":{"code":"plugin_sdk_unsupported"}}),
+    ];
+    let removed = [
+        json!({"plugin":"matrix","removed":true,"http_status":200}),
+        json!({"plugin":"zed","removed":false,"reason":"1 session(s) would be removed with it"}),
+    ];
+    let completed = super::completed_plugins(&applied, &removed);
+    assert_eq!(
+        completed.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["codex", "matrix", "review"]
+    );
+    // The last installation completed but the Machine has not reported it yet.
+    assert!(super::awaiting_report(&left(&["review"], &[]), &completed));
+    assert!(super::awaiting_report(
+        &left(&["codex"], &["matrix"]),
+        &completed
+    ));
+    // A refused installation or a kept removal never appears by waiting.
+    assert!(!super::awaiting_report(
+        &left(&["review", "grok"], &[]),
+        &completed
+    ));
+    assert!(!super::awaiting_report(&left(&[], &["zed"]), &completed));
+    // Nothing left is converged, not awaited.
+    assert!(!super::awaiting_report(&left(&[], &[]), &completed));
+}
+
 fn release(plugin: &str, version: &str, state: &str) -> CatalogRelease {
     CatalogRelease {
         plugin_id: plugin.to_owned(),

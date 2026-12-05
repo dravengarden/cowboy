@@ -2639,7 +2639,7 @@ impl Broker {
                         session = %selected.session_id,
                         failed_generation = %selected.generation,
                         fallback_generation = %previous,
-                        error = %error,
+                        error = %format!("{error:#}"),
                         "worker generation failed; falling back"
                     );
                     selected.generation = previous;
