@@ -651,6 +651,7 @@ export function DesktopWorkspaceSidebar({
         >
           {visibleWorkspaces.map((ws) => {
             const collapsed = Boolean(collapsedIds[ws.id]) && !query;
+            const rowActive = focused && ws.items.some((i) => i.id === effectiveCursorId);
             const runningCount = ws.items.filter((i) => i.running).length;
             const isWsDropTarget = dropCue?.kind === "workspace" && dropCue.workspaceId === ws.id;
 
@@ -697,7 +698,8 @@ export function DesktopWorkspaceSidebar({
                   transition: `background-color ${UI_MOTION.instant}`,
                 }}
               >
-                {/* Workspace Group Header */}
+                {/* Workspace Group Header — row actions (+, focus) appear on hover or
+                    while the cursor is inside this folder (FOCUS.md "Row actions"). */}
                 <Box
                   sx={{
                     display: "flex",
@@ -772,21 +774,14 @@ export function DesktopWorkspaceSidebar({
                       aria-label={`New session in ${ws.name}`}
                       onClick={() => createIn("session", ws.id)}
                       sx={{
-                        width: "28px",
+                        width: "24px",
                         height: "24px",
                         flexShrink: 0,
-                        borderRadius: `${String(UI_RADIUS.control)}px`,
-                        border: `1px solid ${tokens.border.subtle}`,
-                        bgcolor: tokens.surface.panel,
-                        color: tokens.text.secondary,
-                        opacity:
-                          focused && ws.items.some((i) => i.id === effectiveCursorId) ? 1 : 0,
+                        borderRadius: `${String(UI_RADIUS.inset)}px`,
+                        color: tokens.text.muted,
+                        opacity: rowActive ? 1 : 0,
                         transition: "opacity 120ms",
-                        "&:hover": {
-                          bgcolor: tokens.surface.hover,
-                          color: tokens.text.primary,
-                          borderColor: tokens.border.strong,
-                        },
+                        "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                         "&:focus-visible": { opacity: 1 },
                       }}
                     >
@@ -822,22 +817,22 @@ export function DesktopWorkspaceSidebar({
                         onClick={() =>
                           setFocusWorkspaceId((prev) => (prev === ws.id ? null : ws.id))
                         }
+                        data-folder-add=""
                         sx={{
-                          width: "28px",
+                          width: "24px",
                           height: "24px",
-                          borderRadius: `${String(UI_RADIUS.control)}px`,
-                          border: `1px solid ${focusWorkspaceId === ws.id ? tokens.accent.softBorder : tokens.border.subtle}`,
+                          flexShrink: 0,
+                          borderRadius: `${String(UI_RADIUS.inset)}px`,
+                          // Row actions are hidden until hover/cursor and drawn ghost; the
+                          // one focused folder keeps its exit glyph visible and tinted.
+                          opacity: focusWorkspaceId === ws.id || rowActive ? 1 : 0,
                           bgcolor:
-                            focusWorkspaceId === ws.id
-                              ? tokens.accent.softBg
-                              : tokens.surface.panel,
+                            focusWorkspaceId === ws.id ? tokens.accent.softBg : "transparent",
                           color:
-                            focusWorkspaceId === ws.id ? tokens.accent.main : tokens.text.secondary,
-                          "&:hover": {
-                            bgcolor: tokens.surface.hover,
-                            color: tokens.text.primary,
-                            borderColor: tokens.border.strong,
-                          },
+                            focusWorkspaceId === ws.id ? tokens.accent.main : tokens.text.muted,
+                          transition: "opacity 120ms",
+                          "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                          "&:focus-visible": { opacity: 1 },
                         }}
                       >
                         {focusWorkspaceId === ws.id ? (

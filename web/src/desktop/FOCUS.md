@@ -524,12 +524,12 @@ command palette.
 
 ### Create
 
-**Desktop entry points.** The sidebar header carries a `ChoiceMenu` chip
-`[+ ⌄ ␣N]` next to Filter. `␣N` (or a click) opens "New in <folder>": Session
+**Desktop entry points.** The sidebar header carries a command-menu chip
+`[+ ␣N]` (no caret) next to Filter. `␣N` (or a click) opens "New in <folder>": Session
 `S`, Draft `D`, Folder `F`, Remote browser `B` — an unordered set, so
 mnemonic letters, and `␣NS` is one motion. The new item lands in the folder
 under the sidebar cursor, else the focused folder, else the first. Each
-folder header also has a row-scoped `[+]` (new session in that folder),
+folder header also has a ghost row action `+` (new session in that folder),
 shown on hover and while the cursor is inside the folder.
 
 Create is the reference dialog for the grammar above. It opens in the title
@@ -628,6 +628,12 @@ there is no key and no recognisable glyph.
 including status-line controls (the quota strip `␣TU`, Leader `␣`) and
 per-row header actions — draws the chip frame. Plain unframed text is
 reserved for read-only status (`NORMAL`, `LIVE`, `GRID:1`).
+
+**Row actions are the exception.** Actions repeated on every row of a list
+(folder `+`, folder focus ⛶, a row's edit) never form a standing column of
+chips: they are ghost glyphs (no frame, 24px hit area), hidden until the row
+is hovered or holds the keyboard cursor. The only persistent row glyph is a
+state the user set (the focused folder keeps its tinted exit glyph).
 
 **One state, one glyph pair.** A control that toggles between two states
 uses the same glyph family everywhere and swaps glyph with state: enter /

@@ -231,9 +231,12 @@ export function ChoiceMenu<T extends string>({
           </Box>
         ) : null}
         {status}
-        <KeyboardArrowDownRounded
-          sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }}
-        />
+        {/* A command menu (no current value) is just glyph + key: no caret. */}
+        {current ? (
+          <KeyboardArrowDownRounded
+            sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }}
+          />
+        ) : null}
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
       </ButtonBase>
       <Popper
