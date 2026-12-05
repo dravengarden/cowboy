@@ -152,26 +152,9 @@ async fn target_for(
         return Err("account_usage_unsupported");
     }
     let machines = store.list_machines().await.map_err(|_| "unavailable")?;
-    let mut machines: Vec<_> = machines
-        .iter()
-        .filter(|machine| !machine.revoked)
-        // A reset considers only logins whose Machine can spend one under
-        // host policy, before ranking: an old or disallowed login never
-        // masks an eligible one.
-        .filter(|machine| {
-            purpose == Purpose::Usage || resets_on(state, &account.provider_id, &machine.id)
-        })
-        .collect();
-    // Prefer the login whose Machine can serve every named-usage operation
-    // (reads and resets) under host policy, so an old or disallowed login
-    // never masks an eligible one; the order is deterministic.
-    machines.sort_by_key(|machine| {
-        (
-            machine_rank(state, &account.provider_id, &machine.id),
-            machine.id.clone(),
-        )
-    });
+    let machines = ranked_native_machines(state, account, purpose, &machines);
     let (mut outdated, mut pending, mut unsupported, mut read_only) = (false, false, false, false);
+    let mut capability_missing = false;
     for machine in machines {
         let Some((operation, completion)) = store
             .native_login_for_session(owner, id, &machine.id)
@@ -237,6 +220,14 @@ async fn target_for(
             read_only = true;
             continue;
         }
+        if state
+            .machine_control
+            .check_account_admission(&machine.id, &account.provider_id, id)
+            .is_err()
+        {
+            capability_missing = true;
+            continue;
+        }
         return Ok(Resolved::Native(Box::new(Target {
             operation,
             completion,
@@ -245,7 +236,9 @@ async fn target_for(
             installed,
         })));
     }
-    Err(if purpose == Purpose::Reset && read_only {
+    Err(if capability_missing {
+        "broker_capability_missing"
+    } else if purpose == Purpose::Reset && read_only {
         // Verified logins exist, but none can spend a reset.
         "account_reset_unsupported"
     } else if pending {
@@ -257,6 +250,39 @@ async fn target_for(
     } else {
         "native_login_required"
     })
+}
+
+fn ranked_native_machines<'a>(
+    state: &AppState,
+    account: &crate::store::provider_accounts::Account,
+    purpose: Purpose,
+    machines: &'a [crate::store::MachineRecord],
+) -> Vec<&'a crate::store::MachineRecord> {
+    let mut machines: Vec<_> = machines
+        .iter()
+        .filter(|machine| !machine.revoked)
+        // A reset considers only logins whose Machine can spend one under
+        // host policy, before ranking: an old or disallowed login never
+        // masks an eligible one.
+        .filter(|machine| {
+            purpose == Purpose::Usage
+                || resets_on(state, &account.provider_id, &machine.id)
+                || state
+                    .machine_control
+                    .check_account_admission(&machine.id, &account.provider_id, &account.id)
+                    .is_err()
+        })
+        .collect();
+    // Prefer the login whose Machine can serve every named-usage operation
+    // (reads and resets) under host policy, so an old or disallowed login
+    // never masks an eligible one; the order is deterministic.
+    machines.sort_by_key(|machine| {
+        (
+            machine_rank(state, &account.provider_id, &machine.id),
+            machine.id.clone(),
+        )
+    });
+    machines
 }
 
 /// Whether a login's Machine can spend a named reset under host policy.
@@ -414,8 +440,14 @@ fn error_message(code: &str) -> &str {
         "native_usage_authentication_required" => {
             "This Machine's native login needs renewal. Sign in again to refresh usage."
         }
-        "native_usage_busy" | "machine_usage_busy" => {
+        "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Cowboy will retry the usage query automatically."
+        }
+        "broker_capability_missing" => {
+            "The Machine no longer advertises this account's required serialized admission."
+        }
+        "containment_unavailable" | "account_exit_unconfirmed" => {
+            "The Machine could not confirm exclusive process ownership for this account."
         }
         "runtime_not_allowed" => {
             "This Provider cannot currently run on the Machine that would query its usage."
@@ -772,6 +804,10 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             "machine_unavailable"
             | "machine_usage_update_required"
             | "machine_connection_changed"
+            | "account_busy"
+            | "broker_capability_missing"
+            | "containment_unavailable"
+            | "account_exit_unconfirmed"
             | "native_usage_busy"
             | "machine_usage_busy"
             | "account_binding_changed"
@@ -845,6 +881,12 @@ async fn collect(state: &AppState, owner: &str, target: &Target) -> Result<Value
 }
 
 fn dispatch_error(code: &str) -> &'static str {
+    if matches!(
+        code,
+        "broker_capability_missing" | "account_busy" | "containment_unavailable"
+    ) {
+        return crate::machine_protocol::native_usage_error_code(code);
+    }
     match code {
         "Machine pending request budget exceeded" => "machine_usage_busy",
         "Machine is not connected" | "Machine disconnected" => "machine_unavailable",

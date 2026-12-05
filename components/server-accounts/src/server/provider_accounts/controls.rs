@@ -236,6 +236,10 @@ impl Env for AppEnv {
             // Every refusal before the command is enqueued says so
             // (`logout::UNSENT`): an unblock may still cancel the target.
             let unsent = |detail: &str| format!("{}{detail}", logout::UNSENT);
+            state
+                .machine_control
+                .check_account_admission(&machine, &request.provider_id, &request.account_id)
+                .map_err(unsent)?;
             let store = state.store.as_ref().ok_or_else(|| unsent("unavailable"))?;
             // The connection is captured before the enrollment is checked: a
             // re-enrollment after this point replaces the captured

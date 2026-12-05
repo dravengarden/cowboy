@@ -468,6 +468,14 @@ async fn dispatch(
 ) -> Result<Value, NativeResetFailure> {
     let store = state.store.as_ref().ok_or(unsent("unavailable"))?;
     let completion = &target.completion;
+    state
+        .machine_control
+        .check_account_admission(
+            &completion.machine_id,
+            &completion.profile.provider_id,
+            &completion.profile.account_id,
+        )
+        .map_err(unsent)?;
     let (connection, version) = state
         .machine_control
         .connection_protocol(&completion.machine_id)

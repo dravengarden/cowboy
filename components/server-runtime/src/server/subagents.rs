@@ -627,6 +627,7 @@ pub async fn start_subagent(
 ) -> Result<(SubagentView, bool), SubagentError> {
     let (workspace_mode, parent_meta, parent_binding) =
         validate_start_request(state, parent_session_id, &req)?;
+    refuse_serialized_subagent(state, &parent_meta)?;
     let validated_model =
         validate_requested_model(&state.hub, parent_session_id, req.model.as_deref())?;
     let resolved = resolve_type(state, parent_session_id, req.type_name.as_deref()).await?;
@@ -987,6 +988,7 @@ pub async fn send_subagent_message(
         .hub
         .session_info(parent_session_id)
         .ok_or_else(|| SubagentError::new("session_not_found", "parent session not found"))?;
+    refuse_serialized_subagent(state, &parent_info.meta)?;
     let confirmed_mode = confirmed_session_mode(&state.hub, parent_session_id);
     if !is_unrestricted_mode(&parent_info.meta.provider, confirmed_mode.as_deref()) {
         return Err(SubagentError::new(
@@ -1399,6 +1401,30 @@ pub fn format_subagent_notice(
         rec.subagent_id, rec.subagent_id
     ));
     text
+}
+
+/// Tier B inherits the parent's credential scope and requires another
+/// worker. A serialized parent cannot wait for that second account owner.
+fn refuse_serialized_subagent(state: &AppState, parent: &SessionMeta) -> Result<(), SubagentError> {
+    state
+        .machine_control
+        .check_account_admission(
+            &parent.machine_id,
+            &parent.provider,
+            &parent.provider_account_id,
+        )
+        .map_err(|code| SubagentError::new(code, code))?;
+    if state.machine_control.account_is_serialized(
+        &parent.machine_id,
+        &parent.provider,
+        &parent.provider_account_id,
+    ) {
+        return Err(SubagentError::new(
+            "account_busy",
+            "The serialized account belongs to the parent worker; stop it before starting another account operation.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

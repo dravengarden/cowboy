@@ -928,6 +928,7 @@ mod tests {
         .unwrap();
         runtime
             .project_trace_fixture(Frame::CommandAck {
+                busy: None,
                 session_id,
                 command_id,
                 accepted,

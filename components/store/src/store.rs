@@ -62,6 +62,7 @@ mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
+pub mod serialized_requirements;
 mod session_trash;
 pub mod subagents;
 pub mod swarms;

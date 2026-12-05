@@ -129,7 +129,11 @@ const LIMITS_HELP: &str = "max_per_turn: calls one owner turn of this session ma
     at once.";
 
 pub fn error(code: &str, admission: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}})
+    let mut value = json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}});
+    if code == "account_busy" {
+        value["error"]["retryable"] = json!(true);
+    }
+    value
 }
 
 /// A ledger read failure keeps the schema-1 `capacity` code existing callers

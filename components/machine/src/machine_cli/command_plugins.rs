@@ -156,6 +156,7 @@ pub(super) fn handle(
                     })
                     .await;
                 let _ = events.send(MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted,
                     detail,
@@ -173,6 +174,7 @@ pub(super) fn handle(
                 let detail = result.err().map(|error| format!("{error:#}"));
                 publish_plugin_inventory_if_ok(&providers, &events, "after uninstall").await;
                 let _ = events.send(MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted,
                     detail,
@@ -190,6 +192,7 @@ pub(super) fn handle(
                 let detail = result.err().map(|error| format!("{error:#}"));
                 publish_plugin_inventory_if_ok(&providers, &events, "after reactivation").await;
                 let _ = events.send(MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted,
                     detail,
@@ -230,6 +233,7 @@ pub(super) fn handle(
                     observed_at_ms: unix_ms(),
                 });
                 let _ = events.send(MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted,
                     detail: match result {
@@ -299,6 +303,7 @@ async fn refresh_inventory_task(
         (Ok(_), None) => (true, None),
     };
     let _ = events.send(MachineEvent::CommandResult {
+        busy: None,
         request_id,
         accepted,
         detail,

@@ -9,6 +9,7 @@ pub(super) fn start(
     providers: Arc<MachinePluginStore>,
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     sessions: LoginSessions,
+    lease: Option<crate::account_admission::Lease>,
 ) {
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let (input_tx, input_rx) = tokio::sync::mpsc::channel(1);
@@ -17,6 +18,7 @@ pub(super) fn start(
         let std::collections::hash_map::Entry::Vacant(entry) = entries.entry(request.clone())
         else {
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id: request,
                 accepted: false,
                 detail: Some("authentication request is already active".into()),
@@ -39,9 +41,15 @@ pub(super) fn start(
             input: input_rx,
             sessions,
         };
-        let result = run(&request, &provider, &spec, &providers, &events, &mut login).await;
+        let result = crate::account_admission::finite(
+            lease,
+            &providers,
+            run(&request, &provider, &spec, &providers, &events, &mut login),
+        )
+        .await;
         login.sessions.lock().remove(&request);
         let _ = events.send(MachineEvent::LoginState {
+            busy: None,
             request_id: request,
             provider,
             state: if result.is_ok() {
@@ -133,7 +141,7 @@ async fn run(
         let _ = providers.record_native_login_unstarted(provider, spec.generation, request);
         return Err("native login containment unavailable; profile remains reserved".to_owned());
     };
-    let child = spawn_bound_login(
+    let child = spawn_admitted_login(
         login,
         providers,
         provider,
@@ -257,6 +265,7 @@ struct ChallengeRelay<'a> {
 impl ChallengeRelay<'_> {
     fn starting(&self) {
         let _ = self.events.send(MachineEvent::LoginState {
+            busy: None,
             request_id: self.request.into(),
             provider: self.provider.into(),
             state: AuthState::Pending,
@@ -289,6 +298,42 @@ impl ChallengeRelay<'_> {
             });
             self.sent = true;
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_admitted_login(
+    login: &LoginIo,
+    providers: &MachinePluginStore,
+    provider: &str,
+    generation: u64,
+    request: &str,
+    deadline: tokio::time::Instant,
+    identity: &crate::cgroup::ContainmentIdentity,
+    unit_guard: &mut network_policy::TransientUnitGuard,
+    process: &mut tokio::process::Command,
+) -> Result<tokio::process::Child, String> {
+    let unit = unit_guard
+        .unit_binding()
+        .map(|(name, path)| (name.to_owned(), path.map(str::to_owned)));
+    let mut spawn = || {
+        spawn_bound_login(
+            login, providers, provider, generation, request, deadline, identity, unit_guard,
+            process,
+        )
+    };
+    if let Some(lease) = crate::account_admission::current() {
+        lease
+            .spawn_bound(
+                identity,
+                unit.as_ref()
+                    .map(|(unit, path)| (unit.as_str(), path.as_deref())),
+                None,
+                || spawn().map_err(anyhow::Error::msg),
+            )
+            .map_err(|error| error.to_string())
+    } else {
+        spawn()
     }
 }
 

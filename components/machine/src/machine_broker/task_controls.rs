@@ -42,6 +42,7 @@ pub(super) fn stop(broker: &Broker, session_id: String, command: WorkerCommand) 
         });
     if !sent {
         broker.send_controller(Frame::CommandAck {
+            busy: None,
             session_id,
             command_id: id,
             accepted: false,

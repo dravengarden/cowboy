@@ -1611,6 +1611,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-old".into(),
                 accepted: true,
@@ -1651,6 +1652,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-late".into(),
                 accepted: false,

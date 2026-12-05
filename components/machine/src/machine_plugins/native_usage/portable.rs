@@ -60,6 +60,9 @@ impl HostAdmission {
     }
 
     pub(in crate::machine_plugins) fn remaining(&self) -> Result<Duration> {
+        if let Some(lease) = crate::account_admission::current() {
+            lease.check()?;
+        }
         ensure!(
             self.connected.load(Ordering::Acquire),
             "machine_connection_changed"
@@ -722,7 +725,11 @@ impl MachinePluginStore {
             .await
             .0
             .map_err(|failure| {
-                anyhow::anyhow!(portable_usage_error_code(&format!("{:#}", failure.error)))
+                if crate::account_admission::busy(&failure.error).is_some() {
+                    failure.error
+                } else {
+                    anyhow::anyhow!(portable_usage_error_code(&format!("{:#}", failure.error)))
+                }
             })
     }
 }

@@ -19,6 +19,7 @@ fn reply(control: &MachineControl, connection: &ConnectionToken, request_id: Str
     control.record_remote(
         connection,
         MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: true,
             detail: None,

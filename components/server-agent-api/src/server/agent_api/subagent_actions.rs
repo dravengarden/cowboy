@@ -20,7 +20,12 @@ fn success(value: Value) -> Value {
 }
 
 fn refused(err: SubagentError) -> Value {
-    json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}})
+    let mut value =
+        json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}});
+    if err.code == "account_busy" {
+        value["error"]["retryable"] = json!(true);
+    }
+    value
 }
 
 /// Whether `meta` may define/inspect/manage subagents (depth-1: refused for

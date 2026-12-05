@@ -10,6 +10,9 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
+            Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
+                SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+            }
             Self::McpTransport { .. }
             | Self::Browser { .. }
             | Self::MemoryRelay { .. }
@@ -43,21 +46,7 @@ impl MachineCommand {
             {
                 PROVIDER_ACCOUNT_PROTOCOL_VERSION
             }
-            Self::Execution { request, .. }
-                if matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if !round.documents.is_empty()) =>
-            {
-                MANAGED_CONTEXT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    &request.action,
-                    execution::Action::DeliverManagedArtifact { .. }
-                ) || matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1) =>
-            {
-                MANAGED_IMAGE_PROTOCOL_VERSION
-            }
+            Self::Execution { request, .. } => execution_protocol(&request.action),
             Self::AdapterRequest { adapter, .. } if adapter == session_code::ADAPTER => {
                 session_code::PROTOCOL_VERSION
             }
@@ -65,33 +54,7 @@ impl MachineCommand {
                 code_observer::PROTOCOL_VERSION
             }
             Self::Projects { .. } => PROJECT_REGISTRY_PROTOCOL_VERSION,
-            Self::Execution { request, .. }
-                if matches!(request.action, execution::Action::Recover { .. }) =>
-            {
-                EXECUTION_RECOVERY_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    request.action,
-                    execution::Action::PrepareManagedEnvironment { .. }
-                ) =>
-            {
-                MANAGED_ENVIRONMENT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(&request.action,
-                execution::Action::InstallCallGateway { grant } | execution::Action::RevokeCallGateway { grant } if grant.mcp) =>
-            {
-                MCP_TRANSPORT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. } if request.action.automation_execution() => {
-                AUTOMATION_EXECUTION_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. } if request.action.managed_call() => {
-                MANAGED_CALL_PROTOCOL_VERSION
-            }
             Self::ManagedCallReply { .. } => MANAGED_CALL_PROTOCOL_VERSION,
-            Self::Execution { .. } => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
             // Only a carried root identity needs the newer Machine. Ordinary
             // adapter traffic keeps its original floor below.
             Self::AdapterRequest {
@@ -230,5 +193,30 @@ impl MachineCommand {
             }
             _ => self.minimum_protocol(),
         }
+    }
+}
+
+fn execution_protocol(action: &execution::Action) -> u16 {
+    match action {
+        execution::Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
+            MANAGED_CONTEXT_PROTOCOL_VERSION
+        }
+        execution::Action::DeliverManagedArtifact { .. } => MANAGED_IMAGE_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedRound { round }
+            if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
+        {
+            MANAGED_IMAGE_PROTOCOL_VERSION
+        }
+        execution::Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
+        execution::Action::InstallCallGateway { grant }
+        | execution::Action::RevokeCallGateway { grant }
+            if grant.mcp =>
+        {
+            MCP_TRANSPORT_PROTOCOL_VERSION
+        }
+        _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+        _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
+        _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
     }
 }

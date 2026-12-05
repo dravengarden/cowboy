@@ -141,6 +141,8 @@ struct Candidate {
     /// Host runtime policy admits the collector Plugin and every sidecar
     /// Plugin it starts there.
     allowed: bool,
+    /// The Controller's sticky serialized requirements are still advertised.
+    admission_supported: bool,
     /// The owner's live (worker-running, untrashed) sessions on this account
     /// there.
     sessions: usize,
@@ -166,9 +168,10 @@ fn choose(candidates: &[Candidate]) -> Result<&str, &'static str> {
     if candidates.is_empty() {
         return Err("portable_usage_machine_unavailable");
     }
-    let checks: [(Check, &'static str); 4] = [
+    let checks: [(Check, &'static str); 5] = [
         (|c| c.allowed, "runtime_not_allowed"),
         (|c| c.refresh_safe, "portable_usage_refresh_unsupported"),
+        (|c| c.admission_supported, "broker_capability_missing"),
         (|c| c.current, "machine_usage_update_required"),
         (|c| c.complete, "portable_usage_collector_unavailable"),
     ];
@@ -201,6 +204,7 @@ pub fn placement_refusal(code: &str) -> bool {
             | "runtime_not_allowed"
             | "portable_usage_refresh_unsupported"
             | "machine_usage_update_required"
+            | "broker_capability_missing"
             | "portable_usage_collector_unavailable"
     )
 }
@@ -262,6 +266,19 @@ pub fn placement(
                         .map(|sidecar| sidecar.plugin_id.as_str()),
                 )
                 .all(|plugin| state.supervisor.vendor_request_allowed(plugin, machine)),
+            admission_supported: std::iter::once(target.plugin_id.as_str())
+                .chain(
+                    sidecars
+                        .iter()
+                        .flatten()
+                        .map(|sidecar| sidecar.plugin_id.as_str()),
+                )
+                .all(|plugin| {
+                    state
+                        .machine_control
+                        .check_account_admission(machine, plugin, id)
+                        .is_ok()
+                }),
             sessions: sessions
                 .iter()
                 .filter(|meta| {
@@ -484,6 +501,7 @@ mod tests {
             machine_id: machine.into(),
             current,
             allowed,
+            admission_supported: true,
             sessions,
             refresh_safe: true,
             complete: true,
@@ -550,6 +568,17 @@ mod tests {
                 candidate("hawk", true, true, 0),
             ]),
             Ok("hawk")
+        );
+    }
+
+    #[test]
+    fn account_admission_portable_placement_refuses_latched_downgrade() {
+        let mut old = candidate("old", false, true, 10);
+        old.admission_supported = false;
+        assert_eq!(choose(&[old.clone()]), Err("broker_capability_missing"));
+        assert_eq!(
+            choose(&[old, candidate("current", true, true, 0)]),
+            Ok("current")
         );
     }
 

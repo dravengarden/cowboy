@@ -308,6 +308,7 @@ pub(super) fn enqueue_leased_core_command(
             "Machine core command queue full; refusing command"
         );
         let _ = ctrl_tx.send(Frame::CommandAck {
+            busy: None,
             session_id,
             command_id,
             accepted: false,
@@ -1194,6 +1195,7 @@ impl super::Broker {
         };
         if let Some((bound_tx, command_id, reason, removed_for_crashed)) = reject {
             let frame = Frame::CommandAck {
+                busy: None,
                 session_id: session_id.to_owned(),
                 command_id,
                 accepted: false,
@@ -1501,6 +1503,7 @@ impl super::Broker {
         }
         for (command_id, reason) in rejects {
             self.send_controller(Frame::CommandAck {
+                busy: None,
                 session_id: session_id.to_owned(),
                 command_id,
                 accepted: false,

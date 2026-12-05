@@ -265,6 +265,20 @@ impl Broker {
         let (candidates, mut failures) = self.account_session_candidates(provider_id, account_id);
         let mut stopped = Vec::new();
         for session_id in candidates {
+            match self.claim_account_stop(&session_id, account_id) {
+                Ok(Some(ticket)) => {
+                    match self.stop_admission_worker(ticket).await {
+                        Ok(()) => stopped.push(session_id),
+                        Err(error) => failures.push(format!("{session_id}: {error:#}")),
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    failures.push(format!("{session_id}: {error:#}"));
+                    continue;
+                }
+            }
             let gate = self.session_lifecycle_gate(&session_id);
             let _guard = gate.lock().await;
             let launch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -659,8 +673,23 @@ impl Broker {
         command_id: String,
     ) {
         let session_id = session.session_id.clone();
-        let result = self.readmit_account_session(session, &binding).await;
+        let result = match self.claim_worker_spawn(&session) {
+            Ok(lease) => {
+                crate::account_admission::finite(
+                    lease,
+                    &self.args.provider_store,
+                    self.readmit_account_session(session, &binding),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let busy = result
+            .as_ref()
+            .err()
+            .and_then(crate::account_admission::busy);
         self.send_controller(Frame::CommandAck {
+            busy,
             session_id,
             command_id,
             accepted: result.is_ok(),
@@ -1974,3 +2003,6 @@ mod account_fence_tests {
         drop(purge_guard);
     }
 }
+
+mod serialized;
+pub(super) use serialized::reconcile_admissions;

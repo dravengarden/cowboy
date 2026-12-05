@@ -743,6 +743,7 @@ impl Broker {
     /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1, R5-H4).
     /// Returns the validated Direct PID when a Direct watchdog should be armed.
     pub(super) fn try_admit_rollout_cutover(&self, session_id: &str) -> Option<u32> {
+        let mut admission = self.claim_serialized_cutover(session_id).ok()?;
         let workers = self.workers.lock();
         let dispatched = self.dispatched_prompts.lock();
         let state = self.crashed_drains.inner.lock();
@@ -776,6 +777,12 @@ impl Broker {
                 command_id: format!("rollout-stop-{session_id}"),
             },
         );
+        if admission
+            .as_ref()
+            .is_some_and(|lease| lease.check().is_err())
+        {
+            return None;
+        }
         if worker
             .tx
             .send(Frame::WorkerCommand {
@@ -785,6 +792,11 @@ impl Broker {
             .is_err()
         {
             return None;
+        }
+        if let Some(lease) = admission.take() {
+            self.serialized_cutovers
+                .lock()
+                .insert(session_id.to_owned(), lease);
         }
         replacing.insert(session_id.to_owned(), snapshot.generation.clone());
         if self.args.spawn_mode == SpawnMode::Direct {
@@ -1182,6 +1194,7 @@ impl Broker {
         }
         self.awaiting_reconnect.lock().remove(session_id);
         self.replacing.lock().remove(session_id);
+        self.serialized_cutovers.lock().remove(session_id);
         if let Some(entry) = retry_entry {
             let mut snapshot = peer.snapshot.clone();
             snapshot.state = WorkerState::Crashed;
@@ -2425,6 +2438,7 @@ mod tests {
             "70-1",
             1,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s-r12-m1".into(),
                 command_id: "dc-refuse".into(),
                 accepted: false,
@@ -2746,6 +2760,7 @@ mod tests {
                 command_id,
                 accepted,
                 reason,
+                ..
             } => {
                 assert_eq!(session_id, "s-b");
                 assert_eq!(command_id, "dc-b");
@@ -3077,6 +3092,7 @@ mod tests {
             "ep-1",
             1,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s-timeout".into(),
                 command_id: "dc-1".into(),
                 accepted: true,

@@ -121,6 +121,9 @@ fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
         && !detail.contains("acp connection: Resource not found:")
         // Memory is the Device's, not the generation's.
         && !detail.contains(LAUNCH_REFUSED_FOR_MEMORY)
+        && !detail.contains("account_busy")
+        && !detail.contains("containment_unavailable")
+        && !detail.contains("account admission")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,6 +482,7 @@ struct Broker {
     post_edit: Arc<post_edit::PostEditState>,
     crashed_drains: crashed_drain::State,
     replacing: Mutex<HashMap<String, String>>,
+    serialized_cutovers: Mutex<HashMap<String, crate::account_admission::Lease>>,
     /// Session-local rollback pins. A healthy fallback must remain available
     /// even though the global desired generation is still marked unhealthy.
     fallback_pins: Mutex<HashMap<String, String>>,
@@ -550,6 +554,7 @@ impl Broker {
             post_edit: Arc::new(post_edit::PostEditState::default()),
             crashed_drains: crashed_drain::State::default(),
             replacing: Mutex::new(HashMap::new()),
+            serialized_cutovers: Mutex::default(),
             fallback_pins: Mutex::new(HashMap::new()),
             fallback_targets: Mutex::new(HashMap::new()),
             unhealthy_generations: Mutex::new(HashMap::new()),
@@ -1222,6 +1227,7 @@ impl Broker {
         reports_worker_pins: bool,
     ) -> Result<()> {
         self.check_deletion_journal()?;
+        self.admit_worker_registration(&registration.session_id)?;
         let mut named_account = None;
         if let Some(exit) = self
             .args
@@ -1393,6 +1399,13 @@ impl Broker {
         outer: Option<u16>,
         mut frame: Frame,
     ) {
+        if let Frame::CommandAck { busy, .. } = &mut frame
+            && outer.is_some_and(|v| {
+                v < crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+            })
+        {
+            *busy = None;
+        }
         if let Frame::Snapshot { mut worker } = frame {
             wrap_up::backfill_departing_launch(self, &mut worker);
             worker.incarnation = self.reported_lineage(&worker.session_id);
@@ -1451,6 +1464,7 @@ impl Broker {
 
     fn command_rejected(&self, session_id: &str, command_id: String, reason: String) {
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.to_owned(),
             command_id,
             accepted: false,
@@ -2022,10 +2036,20 @@ impl Broker {
     async fn ensure_session(self: &Arc<Self>, session: StartSession) {
         let ensure_seq =
             Some(active_ensure_ingress_seq().unwrap_or_else(|| self.next_ensure_seq()));
+        let lease = match self.claim_worker_ensure(&session) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.reject_admission_ensure(&session, ensure_seq, error);
+                return;
+            }
+        };
         let gate = self.session_lifecycle_gate(&session.session_id);
         let guard = gate.lock().await;
-        self.ensure_session_in_lifecycle(session, &guard, true, ensure_seq)
-            .await;
+        crate::account_admission::scope(
+            lease,
+            self.ensure_session_in_lifecycle(session, &guard, true, ensure_seq),
+        )
+        .await;
     }
 
     async fn ensure_session_in_lifecycle(
@@ -2035,6 +2059,16 @@ impl Broker {
         require_active_lease: bool,
         ensure_seq: Option<u64>,
     ) {
+        if let Some(lease) = crate::account_admission::current()
+            && let Err(error) = lease.check_worker(
+                &session.provider,
+                &session.provider_account_id,
+                &session.session_id,
+            )
+        {
+            self.reject_admission_ensure(&session, ensure_seq, error);
+            return;
+        }
         if !self
             .admit_ensure_account_binding(&session, require_active_lease, ensure_seq)
             .await
@@ -2125,48 +2159,18 @@ impl Broker {
                 return;
             }
             Some(Ok(worker)) => {
-                // A legacy worker can publish its terminal event and then
-                // remain connected forever. Take ownership from a rollout
-                // that was waiting for that impossible disconnect.
-                self.replacing.lock().remove(&session.session_id);
-                self.clear_terminal_exit_state(&session.session_id);
-                tracing::warn!(
-                    session = %session.session_id,
-                    state = ?worker.snapshot.state,
-                    generation = %worker.snapshot.generation,
-                    drain_requested = worker.snapshot.drain_requested,
-                    desired_generation = %desired_generation,
-                    "recycling stale worker before session revive"
-                );
-                let _ = worker.tx.send(Frame::WorkerCommand {
-                    session_id: session.session_id.clone(),
-                    command: WorkerCommand::Stop {
-                        command_id: format!("revive-stop-{}", session.session_id),
-                    },
-                });
-                if self.args.spawn_mode == SpawnMode::Direct {
-                    let workers = Arc::clone(&self.direct_worker_pids);
-                    let pid = workers.lock().get(&session.session_id).copied();
-                    if let Some(pid) = pid
-                        && !enforce_direct_worker_exit(
-                            workers,
-                            session.session_id.clone(),
-                            pid,
-                            DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT,
-                            DIRECT_WORKER_TERM_TIMEOUT,
-                            DIRECT_WORKER_KILL_TIMEOUT,
-                        )
-                        .await
-                    {
-                        tracing::error!(
-                            session = %session.session_id,
-                            pid,
-                            "stale direct worker remained owned after KILL timeout"
-                        );
-                    }
-                }
+                self.recycle_stale_ensure_worker(&session, worker, &desired_generation)
+                    .await
             }
             None => {}
+        }
+        if let Some(lease) = crate::account_admission::current()
+            && lease.replacement().unwrap_or(false)
+            && let Err(error) = lease.stop_predecessor(&self.args.provider_store).await
+        {
+            self.launching.lock().remove(&session.session_id);
+            self.reject_admission_ensure(&session, ensure_seq, error);
+            return;
         }
         self.awaiting_reconnect.lock().remove(&session.session_id);
         self.session_states
@@ -2176,7 +2180,8 @@ impl Broker {
             return;
         }
         let broker = Arc::clone(self);
-        tokio::spawn(async move {
+        let lease = crate::account_admission::current();
+        tokio::spawn(crate::account_admission::scope(lease, async move {
             let result = broker.spawn_with_fallback(session.clone(), None).await;
             broker.launching.lock().remove(&session.session_id);
             if let Err(error) = result {
@@ -2207,14 +2212,14 @@ impl Broker {
                     .lock()
                     .insert(session.session_id.clone(), error.to_string());
                 broker.publish_session_state(&session.session_id, WorkerState::Crashed);
-                broker.command_rejected(
+                broker.reject_admission_command(
                     &session.session_id,
                     format!("ensure:{}", session.session_id),
-                    error.to_string(),
+                    &error,
                 );
                 drop(cancelled);
             }
-        });
+        }));
     }
 
     fn admit_reset_deletion_journal(&self, session_id: &str) -> Result<()> {
@@ -2298,6 +2303,7 @@ impl Broker {
             worker: Box::new(snapshot),
         });
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id,
             command_id,
             accepted: true,
@@ -2311,6 +2317,13 @@ impl Broker {
         command_id: String,
         account_id: crate::provider_account::ProviderAccountId,
     ) {
+        let ticket = match self.claim_account_stop(&session_id, &account_id) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.reject_admission_command(&session_id, command_id, &error);
+                return;
+            }
+        };
         let gate = self.session_lifecycle_gate(&session_id);
         let _guard = gate.lock().await;
         let session = self.sessions.lock().get(&session_id).cloned();
@@ -2363,6 +2376,13 @@ impl Broker {
         if let Some(session) = &session {
             self.revoke_cache_protection(session, &session_id, "account_quiesced");
         }
+        if let Some(ticket) = ticket
+            && let Err(error) = self.stop_admission_worker_locked(&session_id, ticket).await
+        {
+            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
+            self.reject_admission_command(&session_id, command_id, &error);
+            return;
+        }
         // A concurrent launch can outlive its Stop command. Keep the fence and
         // let the caller retry once that launch has observed cancellation.
         if self.launching.lock().contains(&session_id) {
@@ -2408,6 +2428,7 @@ impl Broker {
         // Retain the declaration, native thread and launch fence. The account
         // lifecycle must separately authorize any future resume.
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id,
             command_id,
             accepted: true,
@@ -2432,6 +2453,9 @@ impl Broker {
         let id = &session.session_id;
         let gate = self.session_lifecycle_gate(id);
         let _guard = gate.lock().await;
+        if let Some(lease) = crate::account_admission::current() {
+            lease.check_worker(&session.provider, &session.provider_account_id, id)?;
+        }
         self.check_deletion_journal()?;
         if let Some(journal) = self.deletion_journal.lock().as_ref() {
             ensure!(!journal.deleted().contains(id), "session was deleted");
@@ -3089,6 +3113,7 @@ impl Broker {
         exit_detail: Option<String>,
     ) {
         if !self.sessions.lock().contains_key(&session_id) {
+            self.serialized_cutovers.lock().remove(&session_id);
             let permanent_delete = self
                 .permanently_deleted_sessions
                 .lock()
@@ -3110,6 +3135,7 @@ impl Broker {
             self.finalize_unreplaced_disconnect(session_id, peer, exit_detail);
             return;
         };
+        let admission = self.serialized_cutovers.lock().remove(&session_id);
         self.terminal_exits.lock().remove(&session_id);
         let desired_generation = self.desired_generation.lock().clone();
         let session = {
@@ -3135,11 +3161,20 @@ impl Broker {
             return;
         }
         let broker = Arc::clone(self);
-        tokio::spawn(async move {
+        tokio::spawn(crate::account_admission::scope(admission, async move {
             let _permit = broker.cutover_permit(&session_id).await;
-            let result = broker
-                .spawn_with_fallback(session, Some(old_generation.clone()))
-                .await;
+            let predecessor = match crate::account_admission::current() {
+                Some(lease) => lease.stop_predecessor(&broker.args.provider_store).await,
+                None => Ok(()),
+            };
+            let result = match predecessor {
+                Ok(()) => {
+                    broker
+                        .spawn_with_fallback(session, Some(old_generation.clone()))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             broker.launching.lock().remove(&session_id);
             match result {
                 Ok(()) => {
@@ -3165,7 +3200,7 @@ impl Broker {
                     drop(cancelled);
                 }
             }
-        });
+        }));
     }
 
     /// Wait for a rollout launch slot. A session someone is waiting on (a
@@ -3206,6 +3241,10 @@ impl Broker {
         &self,
         session: &StartSession,
     ) -> Result<oneshot::Receiver<std::result::Result<std::process::ExitStatus, String>>> {
+        let lease = self.worker_dispatch_admission(session)?;
+        if let Some(lease) = &lease {
+            lease.before_worker_spawn(&self.args.provider_store).await?;
+        }
         let provider = self.resolve_launch_provider(session).await?;
         let session_environment = self.prepare_launch_environment(session, &provider).await?;
         let worker_command = self
@@ -3230,6 +3269,8 @@ impl Broker {
         } else {
             BTreeMap::new()
         };
+        let dispatch_id = (lease.is_some() && self.args.spawn_mode == SpawnMode::SystemdUser)
+            .then(uuid::Uuid::new_v4);
         let mut command = match self.args.spawn_mode {
             SpawnMode::Direct => {
                 let mut command = Command::new(&worker_command);
@@ -3335,6 +3376,12 @@ impl Broker {
                     command.arg("--pipe");
                     command.stdin(std::process::Stdio::piped());
                 }
+                if let Some(dispatch) = dispatch_id {
+                    command.arg(format!(
+                        "--setenv={}={dispatch}",
+                        crate::account_admission::WORKER_DISPATCH_ENV
+                    ));
+                }
                 command.arg(&worker_command);
                 command
             }
@@ -3385,144 +3432,8 @@ impl Broker {
             // not just the worker parent.
             command.as_std_mut().process_group(0);
         }
-        // Close the final race between the async owner check above and spawn:
-        // two concurrent launch tasks must never overwrite each other's PID.
-        // `Command::spawn` is synchronous, so this lock is not held across an
-        // await point. Pre-verify any carried release off Tokio before taking locks.
-        let launch_portable = provider
-            .as_ref()
-            .and_then(|p| p.portable_auth_evidence.as_ref());
-        let carry_proof = account_worker::prepare_carry_async(
-            &self.args.provider_store,
-            session,
-            launch_portable.cloned(),
-        )
-        .await?;
-        let mut direct_workers = if self.args.spawn_mode == SpawnMode::Direct {
-            let workers = self.direct_worker_pids.lock();
-            ensure!(
-                !self
-                    .direct_worker_trees
-                    .lock()
-                    .contains(&session.session_id),
-                "previous direct worker subtree exit is unconfirmed"
-            );
-            ensure!(
-                !workers.contains_key(&session.session_id),
-                "direct worker {} acquired a process owner during launch",
-                session.session_id
-            );
-            Some(workers)
-        } else {
-            None
-        };
-        let containment = if self.args.spawn_mode == SpawnMode::Direct
-            && !session.provider_account_id.is_default()
-        {
-            Some(
-                crate::cgroup::Containment::prepare(&mut command)
-                    .context("preparing named Direct worker containment")?,
-            )
-        } else {
-            None
-        };
-        // Every named launch invalidates earlier proof, including switching
-        // from Direct to systemd. A failed spawn leaves no process to reap.
-        let (mut child, contained_launch) = account_worker::spawn_bound(
-            &mut command,
-            &self.args.provider_store,
-            session,
-            containment
-                .as_ref()
-                .map(crate::cgroup::Containment::identity),
-            carry_proof.as_ref(),
-            launch_portable,
-        )
-        .with_context(|| match self.args.spawn_mode {
-            SpawnMode::Direct => "spawning worker process",
-            SpawnMode::SystemdUser => "starting transient worker unit",
-        })?;
-        let session_id = session.session_id.clone();
-        let direct_pid = if self.args.spawn_mode == SpawnMode::Direct {
-            let pid = child
-                .id()
-                .context("direct worker did not expose its process id")?;
-            direct_workers
-                .as_mut()
-                .expect("direct worker registry lock")
-                .insert(session_id.clone(), pid);
-            Some(pid)
-        } else {
-            None
-        };
-        drop(direct_workers);
-        let direct_worker_pids = Arc::clone(&self.direct_worker_pids);
-        let direct_worker_trees = Arc::clone(&self.direct_worker_trees);
-        let provider_store = Arc::clone(&self.args.provider_store);
-        let provider_account = session.provider_account_id.clone();
-        let systemd_unit = (self.args.spawn_mode == SpawnMode::SystemdUser
-            && contained_launch.is_some())
-        .then(|| {
-            format!(
-                "{}.service",
-                worker_unit_name(&self.args.socket, &session_id)
-            )
-        });
-        if containment.is_some() {
-            direct_worker_trees.lock().insert(session_id.clone());
-        }
-        let (exit_tx, exit_rx) = oneshot::channel();
-        tokio::spawn(async move {
-            // Taking stdin gives this scope ownership on success, error and
-            // cancellation. Dropping an incomplete token refuses startup.
-            let result = systemd_exit::wait_with_launch_gate(
-                &provider_store,
-                &session_id,
-                systemd_unit.as_deref(),
-                contained_launch,
-                &mut child,
-            )
-            .await;
-            if let Some(containment) = containment {
-                let tree_exited = containment.finish().await.is_ok();
-                let recorded = tree_exited
-                    && result.is_ok()
-                    && contained_launch.is_some_and(|launch| {
-                        provider_store
-                            .record_account_worker_exit(&session_id, &provider_account, launch)
-                            .is_ok()
-                    });
-                if recorded {
-                    direct_worker_trees.lock().remove(&session_id);
-                } else {
-                    tracing::error!(session = %session_id, "retaining Direct worker subtree fence after cleanup failure");
-                }
-            }
-            if let Some(pid) = direct_pid {
-                if reap_direct_worker_group(&direct_worker_pids, &session_id, pid).await {
-                    let mut workers = direct_worker_pids.lock();
-                    if workers.get(&session_id).copied() == Some(pid) {
-                        workers.remove(&session_id);
-                    }
-                } else {
-                    tracing::error!(
-                        session = %session_id,
-                        pid,
-                        "retaining direct worker owner fence after process-group cleanup failure"
-                    );
-                }
-            }
-            match &result {
-                Ok(status) => {
-                    tracing::info!(session = %session_id, %status, "worker process exited")
-                }
-                Err(error) => {
-                    tracing::warn!(session = %session_id, %error, "waiting for worker failed")
-                }
-            }
-            let _ = exit_tx.send(result);
-        });
-        Ok(exit_rx)
+        self.launch_worker_process(session, command, provider.as_ref(), lease, dispatch_id)
+            .await
     }
 }
 
@@ -3834,6 +3745,9 @@ async fn run_broker(
     let _monitor = BrokerMonitor(tokio::spawn(monitor_workers(Arc::clone(&broker))));
     let sampler = Arc::clone(&broker);
     let _liveness = BrokerMonitor(tokio::spawn(async move { sampler.liveness.run().await }));
+    let _admission_recovery = BrokerMonitor(tokio::spawn(account_unit::reconcile_admissions(
+        Arc::clone(&broker),
+    )));
     let _account_recovery = BrokerMonitor(tokio::spawn(recover_account_stops(
         Arc::clone(&broker),
         account_stops,
@@ -4370,6 +4284,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                 // A lost acknowledgement observes the replacement already
                 // owned by this lifetime; never interrupts it a second time.
                 broker.send_controller(Frame::CommandAck {
+                    busy: None,
                     session_id: session.session_id.clone(),
                     command_id,
                     accepted: true,
@@ -4430,6 +4345,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             });
             if !sent {
                 broker.send_controller(Frame::CommandAck {
+                    busy: None,
                     session_id,
                     command_id,
                     accepted: false,
@@ -4474,6 +4390,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             });
             if !sent {
                 broker.send_controller(Frame::CommandAck {
+                    busy: None,
                     session_id,
                     command_id,
                     accepted: false,
@@ -4571,93 +4488,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             session_id,
             command_id,
         } => {
-            // Serialize permanent deletion with reset and asynchronous target
-            // cleanup. Whichever controller command acquires this fence last
-            // owns the session lifecycle decision.
-            let cleanup_gate = broker.session_lifecycle_gate(&session_id);
-            let _cleanup_guard = cleanup_gate.lock().await;
-            if !lease_active(broker) {
-                return;
-            }
-            if let Err(error) = broker.record_deletion(&session_id).await {
-                broker.command_rejected(
-                    &session_id,
-                    command_id,
-                    format!("durable Session deletion was not confirmed: {error}"),
-                );
-                return;
-            }
-            // The journal commit above is the deletion decision; a record that
-            // cannot be dropped is harmless because every reader treats the ID
-            // as terminal.
-            if let Err(error) = broker.end_incarnation(&session_id).await {
-                tracing::warn!(session = %session_id, %error,
-                    "deleted Session's incarnation record was retained");
-            }
-            let cleanup_command_id = command_id.clone();
-            let cleanup_session = broker.sessions.lock().get(&session_id).cloned();
-            let cleanup_cwd = cleanup_session.as_ref().map(|session| session.cwd.clone());
-            if let Some(session) = &cleanup_session {
-                broker.revoke_cache_protection(session, &session_id, "session_deleted");
-            }
-            broker.resetting_sessions.lock().remove(&session_id);
-            {
-                // Scoped, not dropped: the guard must not be live across the
-                // continuation write below.
-                let mut cancelled = broker.cancelled_sessions.lock();
-                cancelled.insert(session_id.clone());
-                broker
-                    .permanently_deleted_sessions
-                    .lock()
-                    .insert(session_id.clone());
-                broker.dispatched_prompts.lock().retire_session(&session_id);
-                broker.clear_generation_failures_for_session(&session_id);
-                broker.clear_deleted_session_state(&session_id);
-            }
-            // Preserve Antigravity shared-home conversation files until
-            // confirmed writer exit and Controller-authoritative refcount GC.
-            if let Some(cwd) = cleanup_cwd {
-                match crate::session_workspace::capture_cleanup_workspace(
-                    broker.args.worktree_root.for_session(&session_id),
-                    &session_id,
-                    Path::new(&cwd),
-                ) {
-                    Ok(workspace) => {
-                        match workspace.root_identity() {
-                            Ok(root) => {
-                                broker.record_cleanup_continuation(&session_id, root).await;
-                            }
-                            Err(error) => tracing::warn!(session = %session_id, %error,
-                                "deleted session cleanup will not resume after a Machine restart"),
-                        }
-                        broker.deleted_session_workspaces.lock().insert(
-                            session_id.clone(),
-                            DeletedWorkspace {
-                                workspace,
-                                command_id: cleanup_command_id.clone(),
-                            },
-                        );
-                    }
-                    Err(error) => tracing::warn!(session = %session_id, %error,
-                        "preserving deleted session artifacts because the worktree could not be captured"),
-                }
-            }
-            if broker.workers.lock().contains_key(&session_id) {
-                broker.route_worker(&session_id, WorkerCommand::Stop { command_id });
-            } else {
-                broker.send_controller(Frame::CommandAck {
-                    session_id: session_id.clone(),
-                    command_id,
-                    accepted: true,
-                    reason: None,
-                });
-                // The IPC peer can disappear before the owned direct process.
-                // Deletion must still arm the process-group watchdog.
-                broker.arm_direct_worker_stop(&session_id);
-            }
-            broker.clear_crashed_drain(&session_id, "session was deleted", true);
-            broker.arm_deleted_worker_unit_stop(&session_id);
-            broker.cleanup_deleted_session(&session_id, &cleanup_command_id);
+            broker.handle_owner_stop(session_id, command_id).await;
         }
         cmd @ CoreCommand::DrainCrashedWorker { .. } => {
             broker.handle_drain_crashed_command(cmd).await
@@ -8467,6 +8298,7 @@ mod tests {
         // A subsequent frame proves the reader consumed the invalid snapshot;
         // no elapsed-time assumption is needed to assert absence of projection.
         let marker = Frame::CommandAck {
+            busy: None,
             session_id: "sess-1".into(),
             command_id: "marker".into(),
             accepted: true,
@@ -12121,6 +11953,7 @@ mod tests {
             "epoch-1",
             1,
             Frame::CommandAck {
+                busy: None,
                 session_id: launch.session_id.clone(),
                 command_id: "cmd-in-transit".into(),
                 accepted: false,

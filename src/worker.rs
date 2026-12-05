@@ -1382,6 +1382,7 @@ fn command_ack(
     reason: Option<String>,
 ) -> Frame {
     Frame::CommandAck {
+        busy: None,
         session_id: shared.session_id.clone(),
         command_id,
         accepted,

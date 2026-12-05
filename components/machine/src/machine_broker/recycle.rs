@@ -371,6 +371,7 @@ impl Broker {
         }
         self.clear_rejected_adopt_declaration(id, Some(seq));
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: id.clone(),
             command_id: format!("ensure:{id}"),
             accepted: true,
@@ -535,6 +536,7 @@ impl Broker {
             self.arm_reconnect_timeout(session_id.clone());
         }
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.clone(),
             command_id: format!("ensure:{session_id}"),
             accepted: true,
@@ -571,6 +573,7 @@ impl Broker {
             },
         );
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.to_owned(),
             command_id,
             accepted,
@@ -610,6 +613,7 @@ impl Broker {
             recorded.reason
         };
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.to_owned(),
             command_id: command_id.to_owned(),
             accepted: recorded.accepted,
@@ -886,6 +890,17 @@ impl Broker {
     ) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
+        let admission = match self.claim_worker_replacement(&session) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.reject_admission_command(&session_id, command_id, &error);
+                return;
+            }
+        };
+        let admission_scope = (
+            session.provider.clone(),
+            session.provider_account_id.clone(),
+        );
         let _account_gate = self
             .lock_optional_account_fence(&session.provider_account_id)
             .await;
@@ -915,6 +930,13 @@ impl Broker {
         if !lease_active(self) {
             return;
         }
+        if let Some(lease) = &admission
+            && let Err(error) =
+                lease.check_worker(&session.provider, &session.provider_account_id, &session_id)
+        {
+            self.reject_admission_command(&session_id, command_id, &error);
+            return;
+        }
         let Some((resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
             &session_id,
             &command_id,
@@ -924,6 +946,27 @@ impl Broker {
         ) else {
             return;
         };
+        if admission_scope
+            != (
+                resolved.provider.clone(),
+                resolved.provider_account_id.clone(),
+            )
+            && (admission.is_some()
+                || !matches!(
+                    self.args
+                        .provider_store
+                        .admissions
+                        .policy(&resolved.provider, &resolved.provider_account_id),
+                    Ok(crate::account_admission::AdmissionPolicy::Concurrent)
+                ))
+        {
+            self.command_rejected(
+                &session_id,
+                command_id,
+                "account admission scope changed".into(),
+            );
+            return;
+        }
         session = resolved;
         if !self
             .admit_reset_preconditions(&session_id, &command_id, incumbent_epoch.clone(), &session)
@@ -937,6 +980,26 @@ impl Broker {
             .lock()
             .insert(session_id.clone(), command_id.clone());
 
+        self.finish_reset_replacement(
+            session,
+            session_id,
+            command_id,
+            incumbent_epoch,
+            admission,
+            &_cleanup_guard,
+        )
+        .await;
+    }
+
+    async fn finish_reset_replacement(
+        self: &Arc<Self>,
+        session: StartSession,
+        session_id: String,
+        command_id: String,
+        incumbent_epoch: Option<String>,
+        admission: Option<crate::account_admission::Lease>,
+        cleanup_guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) {
         // Retain narrowly scoped target-cleanup authority for the departing
         // epoch until recycle finishes so terminate/read/uncertainty can settle.
         let mut departing_cleanup = super::wrap_up::capture_departing_cleanup(self, &session_id);
@@ -949,7 +1012,14 @@ impl Broker {
         self.clear_pending_commands_and_retire_unhanded(&session_id);
         self.clear_terminal_exit_state(&session_id);
         self.unpin_fallback(&session_id);
-        if !self.force_recycle_failed_start(&session_id).await {
+        let predecessor_confirmed = match &admission {
+            Some(lease) => lease
+                .stop_predecessor(&self.args.provider_store)
+                .await
+                .is_ok(),
+            None => true,
+        };
+        if !predecessor_confirmed || !self.force_recycle_failed_start(&session_id).await {
             self.resetting_sessions.lock().remove(&session_id);
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
@@ -1013,8 +1083,25 @@ impl Broker {
             return;
         }
         self.resetting_sessions.lock().remove(&session_id);
-        self.ensure_session_in_lifecycle(session, &_cleanup_guard, false, None)
-            .await;
+        if let Some(lease) = &admission
+            && let Err(error) = lease.advance(&self.args.provider_store).await
+        {
+            self.fence_failed_reset(&session_id, true);
+            self.record_and_ack_reset_outcome(
+                &session_id,
+                command_id,
+                incumbent_epoch,
+                false,
+                true,
+                Some(error.to_string()),
+            );
+            return;
+        }
+        crate::account_admission::scope(
+            admission,
+            self.ensure_session_in_lifecycle(session, cleanup_guard, false, None),
+        )
+        .await;
         self.record_and_ack_reset_outcome(
             &session_id,
             command_id,

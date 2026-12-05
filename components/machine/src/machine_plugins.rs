@@ -136,10 +136,22 @@ impl From<anyhow::Error> for PluginHostInvocationFailure {
 
 struct PreparedUsageSidecars {
     children: Vec<tokio::process::Child>,
+    admissions: std::collections::HashMap<String, crate::account_admission::Lease>,
     targets: Vec<serde_json::Value>,
 }
 
 impl PreparedUsageSidecars {
+    async fn stop_and_settle(&mut self, store: &MachinePluginStore) {
+        for child in &mut self.children {
+            let _ = child.kill().await;
+        }
+        for (_, lease) in self.admissions.drain() {
+            if let Err(error) = lease.finish(store).await {
+                tracing::warn!(%error, "retaining serialized usage sidecar ownership");
+            }
+        }
+    }
+
     fn configure_environment(&self, environment: &mut BTreeMap<String, String>) -> Result<()> {
         if !self.targets.is_empty() {
             environment.insert(
@@ -303,6 +315,7 @@ pub struct MachinePluginStore {
     root: PathBuf,
     auth_root: PathBuf,
     auth_base: PathBuf,
+    pub(crate) admissions: crate::account_admission::Admissions,
     account_id: crate::provider_account::ProviderAccountId,
     platform: Platform,
     architecture: String,
@@ -403,6 +416,7 @@ impl MachinePluginStore {
         let store = Self {
             root,
             auth_base: auth_root.clone(),
+            admissions: crate::account_admission::Admissions::new(&auth_root),
             account_id: crate::provider_account::ProviderAccountId::default(),
             auth_root,
             platform,
@@ -1364,6 +1378,7 @@ impl MachinePluginStore {
         } else {
             PreparedUsageSidecars {
                 children: Vec::new(),
+                admissions: std::collections::HashMap::new(),
                 targets: Vec::new(),
             }
         };
@@ -1383,15 +1398,13 @@ impl MachinePluginStore {
             .map_err(anyhow::Error::from)
             .map_err(PluginHostInvocationFailure::from)?;
         if let Some(Err(error)) = admission.map(native_usage::HostAdmission::remaining) {
-            for child in &mut prepared_sidecars.children {
-                let _ = child.kill().await;
-            }
+            prepared_sidecars.stop_and_settle(self).await;
             return Err(error.into());
         }
         let preparation_ms = admitted_at.elapsed().as_millis();
         tracing::info!(%plugin_id, ?operation, queue_ms, preparation_ms, "Plugin host preparation completed");
         let command_started = Instant::now();
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             command_args,
             &input,
@@ -1414,9 +1427,7 @@ impl MachinePluginStore {
         )
         .await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
-        for child in &mut prepared_sidecars.children {
-            let _ = child.kill().await;
-        }
+        prepared_sidecars.stop_and_settle(self).await;
         native_usage::remove_private_home(private, operation)?;
         let output = output.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,
@@ -1692,6 +1703,7 @@ impl MachinePluginStore {
         let allowed = admission.and_then(native_usage::HostAdmission::sidecars);
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            admissions: std::collections::HashMap::new(),
             targets: Vec::new(),
         };
         // Agent inventory verifies every retained runtime. A collector with no
@@ -1781,13 +1793,29 @@ impl MachinePluginStore {
             },
         )
         .await?;
+        let primary = crate::account_admission::current();
+        prepared.admissions = self.reserve_usage_sidecar_accounts(
+            resolved_targets
+                .iter()
+                .map(|(_, plugin, _, _, _)| plugin.as_str()),
+            primary.as_ref(),
+        )?;
         for (target, plugin_id, package, sidecar, launch) in resolved_targets {
-            match start_usage_sidecar(
-                &package,
-                &sidecar,
-                &launch,
-                (&self.platform, &self.architecture),
-                admission,
+            let lease = prepared
+                .admissions
+                .get(&plugin_id)
+                .cloned()
+                .or_else(|| primary.clone());
+            let serialized = lease.is_some();
+            match crate::account_admission::scope(
+                lease,
+                start_usage_sidecar(
+                    &package,
+                    &sidecar,
+                    &launch,
+                    (&self.platform, &self.architecture),
+                    admission,
+                ),
             )
             .await
             {
@@ -1799,6 +1827,9 @@ impl MachinePluginStore {
                     }));
                 }
                 Err(error) => {
+                    if serialized {
+                        return Err(error);
+                    }
                     tracing::warn!(
                         %error,
                         plugin_id,
@@ -2005,9 +2036,13 @@ impl MachinePluginStore {
         let lifecycle = self.lock_lifecycle_owned().await;
         let store = self.clone();
         let envelope = envelope.clone();
+        let admission = crate::account_admission::current();
         tokio::task::spawn_blocking(move || {
             let _native_observation = native_observation;
             let _lifecycle = lifecycle;
+            if let Some(lease) = &admission {
+                lease.check()?;
+            }
             store.apply_scoped_auth_blocking(&envelope)
         })
         .await
@@ -4762,9 +4797,13 @@ async fn start_usage_sidecar(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     admitted()?;
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("spawning usage sidecar {}", executable.display()))?;
+    let mut child = if let Some(lease) = crate::account_admission::current() {
+        lease.spawn_collector(&mut command)?
+    } else {
+        command
+            .spawn()
+            .with_context(|| format!("spawning usage sidecar {}", executable.display()))?
+    };
     let wait = Instant::now() + Duration::from_millis(*timeout_ms);
     let deadline = admission.map_or(wait, |admission| admission.deadline().min(wait));
     let client = reqwest::Client::builder()

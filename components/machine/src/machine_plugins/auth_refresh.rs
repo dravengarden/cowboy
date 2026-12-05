@@ -203,23 +203,31 @@ impl MachinePluginStore {
 impl RefreshProbe {
     async fn validate(&self, timeout: Duration) -> Result<()> {
         let home = self.directory.0.join("home");
-        let status = tokio::time::timeout(
-            timeout,
-            tokio::process::Command::new(&self.command)
-                .args(&self.arguments)
-                .env_clear()
-                .envs(&self.environment)
-                .env("HOME", &home)
-                .env("XDG_CONFIG_HOME", home.join(".config"))
-                .env("XDG_DATA_HOME", home.join(".local/share"))
-                .env("XDG_CACHE_HOME", home.join(".cache"))
-                .current_dir(&home)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status(),
-        )
+        let mut command = tokio::process::Command::new(&self.command);
+        command
+            .args(&self.arguments)
+            .env_clear()
+            .envs(&self.environment)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(timeout, async {
+            if let Some(lease) = crate::account_admission::current() {
+                lease
+                    .spawn_collector(&mut command)?
+                    .wait()
+                    .await
+                    .map_err(anyhow::Error::from)
+            } else {
+                command.status().await.map_err(anyhow::Error::from)
+            }
+        })
         .await
         .context("credential refresh probe timed out")??;
         ensure!(

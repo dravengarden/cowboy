@@ -431,6 +431,10 @@ async fn prepare(
     {
         return Err("machine_not_permitted".into());
     }
+    state
+        .machine_control
+        .check_account_admission(&request.machine_id, &account.provider_id, &account_id)
+        .map_err(str::to_owned)?;
     let (connection, _) = state
         .machine_control
         .connection_protocol(&request.machine_id)

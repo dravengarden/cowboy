@@ -127,7 +127,11 @@ impl NativeResetRequest {
 /// started: refusals and failures before the spend (the identity read or the
 /// spawn included). Nothing else, and no normalised or free-text detail, is
 /// evidence that nothing was sent.
-pub const PRE_START_RESET_REFUSALS: [&str; 19] = [
+pub const PRE_START_RESET_REFUSALS: [&str; 23] = [
+    "account_busy",
+    "containment_unavailable",
+    "broker_capability_missing",
+    "account_exit_unconfirmed",
     "native_reset_request_invalid",
     "native_reset_expired",
     "native_reset_unsupported",
@@ -161,6 +165,10 @@ pub fn reset_refusal_unsent(started: Option<bool>, raw_code: &str) -> bool {
 /// never an account API error or a log field.
 pub fn native_usage_error_code(value: &str) -> &'static str {
     match value {
+        "account_busy" => "account_busy",
+        "containment_unavailable" => "containment_unavailable",
+        "broker_capability_missing" => "broker_capability_missing",
+        "account_exit_unconfirmed" => "account_exit_unconfirmed",
         "native_usage_busy" => "native_usage_busy",
         "native_usage_admission_expired" => "native_usage_admission_expired",
         "native_usage_profile_changed" => "native_usage_profile_changed",

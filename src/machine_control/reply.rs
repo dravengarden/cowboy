@@ -12,6 +12,7 @@ pub enum ReplyKind {
     Mcp,
     NativeBinding,
     NativeLogout,
+    AccountAdmission,
     LoginStop,
     WorkerExit,
     AccountFence,
@@ -41,7 +42,15 @@ pub enum ReplyKind {
 pub enum Reply {
     Mcp(serde_json::Value),
     NativeBinding(Option<Box<crate::provider_account::PreparedBinding>>),
-    NativeLogout(Option<crate::provider_account::NativeLogoutObservation>),
+    NativeLogout(
+        Option<crate::provider_account::NativeLogoutObservation>,
+        Option<crate::machine_protocol::account_admission::AccountBusy>,
+    ),
+    AccountAdmission {
+        holder: Option<crate::machine_protocol::account_admission::Holder>,
+        stopped: bool,
+        detail: Option<String>,
+    },
     LoginStop(Option<crate::provider_account::LoginStopObservation>),
     WorkerExit(Option<crate::provider_account::WorkerExitObservation>),
     /// The daemon's confirmation, or the Machine's refusal detail.
@@ -78,6 +87,7 @@ pub enum Reply {
     /// generic rejection it sent instead.
     Browser(Result<Box<machine_browser::StateEvent>, String>),
     PluginHost {
+        busy: Option<crate::machine_protocol::account_admission::AccountBusy>,
         accepted: bool,
         started: bool,
         payload: Option<serde_json::Value>,
@@ -90,7 +100,8 @@ impl Reply {
         match self {
             Self::Mcp(_) => ReplyKind::Mcp,
             Self::NativeProfile(_) => ReplyKind::NativeProfile,
-            Self::NativeLogout(_) => ReplyKind::NativeLogout,
+            Self::NativeLogout(..) => ReplyKind::NativeLogout,
+            Self::AccountAdmission { .. } => ReplyKind::AccountAdmission,
             Self::LoginStop(_) => ReplyKind::LoginStop,
             Self::WorkerExit(_) => ReplyKind::WorkerExit,
             Self::AccountFence(_) => ReplyKind::AccountFence,
@@ -187,7 +198,21 @@ impl Reply {
             MachineEvent::NativeLogoutObserved {
                 request_id,
                 observation,
-            } => (request_id, Self::NativeLogout(observation)),
+                busy,
+            } => (request_id, Self::NativeLogout(observation, busy)),
+            MachineEvent::AccountAdmissionObserved {
+                request_id,
+                holder,
+                stopped,
+                detail,
+            } => (
+                request_id,
+                Self::AccountAdmission {
+                    holder,
+                    stopped,
+                    detail,
+                },
+            ),
             MachineEvent::NativeProfileObserved {
                 request_id,
                 profile,
@@ -238,5 +263,83 @@ impl Reply {
             } => (request_id, Self::TelemetryBinding(observation)),
             event => return Err(event),
         })
+    }
+}
+
+impl super::MachineControl {
+    pub async fn query_account_admission(
+        &self,
+        machine: &str,
+        provider: &str,
+        account: &crate::provider_account::ProviderAccountId,
+    ) -> Result<Option<crate::machine_protocol::account_admission::Holder>, String> {
+        self.account_admission_request(machine, provider, account, None)
+            .await
+    }
+
+    pub async fn stop_account_admission(
+        &self,
+        machine: &str,
+        provider: &str,
+        account: &crate::provider_account::ProviderAccountId,
+        operation: &str,
+    ) -> Result<Option<crate::machine_protocol::account_admission::Holder>, String> {
+        self.account_admission_request(machine, provider, account, Some(operation))
+            .await
+    }
+
+    async fn account_admission_request(
+        &self,
+        machine: &str,
+        provider: &str,
+        account: &crate::provider_account::ProviderAccountId,
+        operation: Option<&str>,
+    ) -> Result<Option<crate::machine_protocol::account_admission::Holder>, String> {
+        use super::{MachineCommand, RequestBinding};
+        let connection = self.operation_connection(machine)?;
+        let request_id = self.request_id("account-admission")?;
+        let command = match operation {
+            Some(operation) => MachineCommand::StopAccountAdmission {
+                request_id: request_id.clone(),
+                provider: provider.to_owned(),
+                account_id: account.clone(),
+                operation_id: operation.to_owned(),
+            },
+            None => MachineCommand::QueryAccountAdmission {
+                request_id: request_id.clone(),
+                provider: provider.to_owned(),
+                account_id: account.clone(),
+            },
+        };
+        let (rx, _pending) = self.begin_request(
+            machine,
+            &request_id,
+            command,
+            ReplyKind::AccountAdmission,
+            Some(RequestBinding::Connection(&connection)),
+        )?;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(75), rx).await;
+        if !self.is_current(&connection) {
+            return Err("machine_connection_changed".into());
+        }
+        match reply {
+            Ok(Ok(Reply::AccountAdmission {
+                holder,
+                stopped,
+                detail: None,
+            })) if operation.is_none() || stopped => {
+                if holder.as_ref().is_some_and(|holder| {
+                    holder.busy.provider != provider || holder.busy.account_id != *account
+                }) {
+                    return Err("account admission reply scope mismatch".into());
+                }
+                Ok(holder)
+            }
+            Ok(Ok(Reply::AccountAdmission {
+                detail: Some(error),
+                ..
+            })) => Err(error),
+            _ => Err("account admission observation unconfirmed".into()),
+        }
     }
 }

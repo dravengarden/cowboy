@@ -61,6 +61,42 @@ impl ContainmentIdentity {
         self.owner.boot
     }
 
+    /// Passive exit proof for a retired launch. Never signal a populated
+    /// group. Once empty, remove the exact group just as terminate does, so
+    /// an outstanding pre-exec membership FD cannot revive the lifetime.
+    pub async fn confirm_empty(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if ProcessOwner::current()?.boot != self.boot() {
+                return Ok(());
+            }
+            match std::fs::symlink_metadata(&self.directory) {
+                Ok(meta) => {
+                    if !meta.is_dir() || meta.dev() != self.device || meta.ino() != self.inode {
+                        return Err(io::Error::other("containment incarnation changed"));
+                    }
+                    let events = std::fs::read_to_string(self.directory.join("cgroup.events"))?;
+                    if events
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("populated "))
+                        .collect::<Vec<_>>()
+                        != ["0"]
+                    {
+                        return Err(io::Error::other("process tree exit unconfirmed"));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            // Revalidates the original cgroupfs root and exact identity even
+            // for a missing leaf; missing ancestors never prove exit.
+            self.terminate().await
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(io::Error::other("native process containment unavailable"))
+    }
+
     /// Caller must own explicit stop authority for this exact launch. A missing
     /// group on the original boot is safe only because rmdir closes membership:
     /// no child can subsequently join through a previously opened descriptor.
@@ -97,6 +133,28 @@ impl Containment {
         #[cfg(target_os = "linux")]
         {
             linux::prepare(command)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = command;
+            Err(io::Error::other("native process containment unavailable"))
+        }
+    }
+
+    /// Attach another command belonging to this same operation (e.g. a
+    /// collector with a sidecar), through the original opened group only.
+    pub fn attach(&self, command: &mut tokio::process::Command) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            let membership = openat(
+                &self.directory,
+                "cgroup.procs",
+                OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            linux::attach_before_exec(command, membership.into());
+            Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {

@@ -67,6 +67,9 @@ impl Invocation {
     }
 
     fn remaining(&self) -> Result<Duration> {
+        if let Some(lease) = crate::account_admission::current() {
+            lease.check()?;
+        }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         ensure!(
             self.connected.load(Ordering::Acquire) && !remaining.is_zero(),
@@ -368,7 +371,7 @@ impl MachinePluginStore {
             .command
             .split_first()
             .context("native_usage_collector_unavailable")?;
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             arguments,
             &serde_json::to_vec(&payload)?,
@@ -380,8 +383,13 @@ impl MachinePluginStore {
             },
         )
         .await
-        .map_err(|error| error.error)
-        .context("native_usage_collector_failed")?;
+        .map_err(|failure| {
+            if failure.error.to_string() == "containment_unavailable" {
+                failure.error
+            } else {
+                failure.error.context("native_usage_collector_failed")
+            }
+        })?;
         if lifecycle.is_none() {
             lifecycle = Some(
                 tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
@@ -532,6 +540,14 @@ impl MachinePluginStore {
         }
         before_expiry(&invocation, dispatch)?;
         let (report, identity_started) = run_unstarted(&checked, &check).await?;
+        if let Some(lease) = crate::account_admission::current() {
+            // The spend cannot start while the identity collector's tree is
+            // still alive. Keep the account reservation between stages.
+            lease
+                .advance(self)
+                .await
+                .context("account_exit_unconfirmed")?;
+        }
         verify_reported_identity(&checked.environment, &report)?;
         // The spend is the reset's second paced start: wait for its slot and
         // a full spacing after the identity read's process actually spawned
@@ -582,7 +598,7 @@ impl MachinePluginStore {
             .command
             .split_first()
             .context("native_usage_collector_unavailable")?;
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             arguments,
             &serde_json::to_vec(&payload).map_err(anyhow::Error::from)?,
@@ -595,6 +611,8 @@ impl MachinePluginStore {
             // A spend that provably never spawned is a pre-start refusal.
             error: anyhow::anyhow!(if failure.started {
                 "native_reset_outcome_unknown"
+            } else if failure.error.to_string() == "containment_unavailable" {
+                "containment_unavailable"
             } else {
                 "native_reset_preflight_failed"
             }),
@@ -749,7 +767,7 @@ async fn run_unstarted(
         .context("native_usage_collector_unavailable")?;
     // Captured when the process actually spawned; the spacing runs from it.
     let mut started = None;
-    let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+    let output = crate::account_admission::run_plugin(
         program,
         arguments,
         &serde_json::to_vec(payload)?,
@@ -757,7 +775,13 @@ async fn run_unstarted(
         || started = Some(std::time::Instant::now()),
     )
     .await
-    .map_err(|_| anyhow::anyhow!("native_reset_preflight_failed"))?;
+    .map_err(|failure| {
+        anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
+            "containment_unavailable"
+        } else {
+            "native_reset_preflight_failed"
+        })
+    })?;
     let started = started.context("native_reset_preflight_failed")?;
     // An authentication failure keeps its category so the Service backs off.
     decode_host_response(&output)

@@ -209,12 +209,7 @@ fn observed_account(
         .then(|| child.provider_account_id.clone())
 }
 
-fn fail(code: &'static str, detail: Option<String>) -> impl FnOnce(&mut Record) {
-    move |record| {
-        record.state = State::Failed;
-        record.error = Some(CallError::new(code, detail));
-    }
-}
+use configuration::fail;
 
 async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
     let Some(store) = state.store.clone() else {
@@ -1345,7 +1340,9 @@ async fn observe(state: &Arc<AppState>, store: &Store, record: &Record) -> Step 
                     next.state = State::Cancelled;
                 } else {
                     next.state = State::Failed;
-                    next.error = Some(CallError::new("child_crashed", detail));
+                    let code = configuration::admission_failure(detail.as_deref())
+                        .unwrap_or("child_crashed");
+                    next.error = Some(CallError::new(code, detail));
                 }
             })
             .await;

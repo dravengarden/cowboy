@@ -104,8 +104,11 @@ pub(super) async fn run(
         let _ = providers.record_native_logout_unstarted(provider, generation, operation);
         return Err("native logout containment unavailable".to_owned());
     };
-    let child = providers
-        .bind_and_spawn_native_logout_process(
+    let unit = unit_guard
+        .unit_binding()
+        .map(|(name, path)| (name.to_owned(), path.map(str::to_owned)));
+    let mut spawn = || {
+        providers.bind_and_spawn_native_logout_process(
             provider,
             generation,
             operation,
@@ -113,10 +116,24 @@ pub(super) async fn run(
             unit_guard.unit_binding(),
             || command.spawn(),
         )
-        .map_err(|_| {
+    };
+    let child = match if let Some(lease) = crate::account_admission::current() {
+        lease.spawn_bound(
+            containment.identity(),
+            unit.as_ref()
+                .map(|(unit, path)| (unit.as_str(), path.as_deref())),
+            None,
+            spawn,
+        )
+    } else {
+        spawn()
+    } {
+        Ok(child) => child,
+        Err(_) => {
             unit_guard.disarm();
-            "native logout spawn unconfirmed".to_owned()
-        })?;
+            return Err("native logout spawn unconfirmed".into());
+        }
+    };
     let (_cancel_owner, mut cancel) = tokio::sync::watch::channel(false);
     let (_input_owner, mut input) = tokio::sync::mpsc::channel(1);
     let status = match login_process::run_contained(

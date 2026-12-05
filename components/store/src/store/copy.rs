@@ -51,6 +51,7 @@ const TABLES: &[&str] = &[
     "cardea_operation_capacity",
     "cardea_operations",
     "machines",
+    "serialized_account_requirements",
     "usage_execution_machines",
     "plugin_install_operations",
     "plugin_install_staging_resolutions",

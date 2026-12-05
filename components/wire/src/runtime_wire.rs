@@ -18,6 +18,7 @@ pub use crate::worker_task::{
 
 use std::io;
 
+pub mod account_admission;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -1212,6 +1213,8 @@ pub enum Frame {
         after_runtime_seq: u64,
     },
     CommandAck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         session_id: String,
         command_id: String,
         accepted: bool,

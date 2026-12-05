@@ -352,6 +352,9 @@ impl Supervisor {
         if !self.router.connected(machine_id) {
             return Err(format!("machine {machine_id:?} is not connected"));
         }
+        if let Some(runtime) = self.router.runtime(machine_id) {
+            runtime.check_account_admission(provider, &account_id.cloned().unwrap_or_default())?;
+        }
         if digest.is_empty() {
             provider::lookup(provider).ok_or_else(|| format!("unknown provider {provider:?}"))?;
         } else {
@@ -1058,6 +1061,9 @@ impl Supervisor {
         }
         self.runtime_restrictions
             .check(&meta.provider, &meta.machine_id)?;
+        if let Some(runtime) = self.router.runtime(&meta.machine_id) {
+            runtime.check_account_admission(&meta.provider, &meta.provider_account_id)?;
+        }
         let configuration = session_configuration(&meta);
         let budget = self.managed_context_budget(session_id, &configuration);
         let cache_protection = self.managed_cache_protection(session_id, &configuration);
