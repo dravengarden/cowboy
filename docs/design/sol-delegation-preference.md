@@ -1,6 +1,22 @@
 # Prefer Sol delegation for Opus and Neon sessions
 
-Status: design, revision 1 (2026-12-05). Not implemented.
+Status: design, revision 2 (2026-12-05). Not implemented.
+
+## 0. Review record (revision 1 → 2)
+
+Design review: Antigravity Gemini Neon High, call
+`call-fcd8a68b9ebd3fe843596543`, verdict `needs-attention`.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| R1 | critical | `session_capabilities` `Override` is `deny_unknown_fields`; a new field breaks rollback and wipes other overrides | D1: own key `session_sol_delegation:<id>` |
+| R2 | high | `claim_carrier` is single-shot; no restart-safe stripping, wrong ordering versus dispatch provenance, no model-switch delta, forks | D4: dedicated delivery state, claimed after provenance, deltas derived from state |
+| R3 | high | Quota fields, window identities, `needs_read` and synchronous status were wrong | D7: `usage::read_one` on the resolved account, windows by `windowDurationMins`, cache-only status |
+| R4 | high | Gate contradicted Q3; `codex-deepseek`; replay ordering | D7: Provider `codex` only, owner-request bypass, gate after receipt replay |
+| R5 | high | Model matching, default presets at creation, orchestrator Neon, agent-created children | D2/D3: resolved model + `selection::family`, owner root creations only |
+| R6 | high | Cyber pause windows, durability, enforcement, truncation, wording | D6: durable rolling rule enforced at admission; refusal detection before truncation |
+| R7 | medium | "Active" executor undefined; race | D8: open watches + atomic reservation |
+| R8 | medium | Create wire field, agent write boundary, help topic, token attribution | D3/D4/D9/D10 |
 
 ## 1. Problem and goal
 
@@ -10,217 +26,231 @@ implementation. Today this only happens when the owner asks for it
 (`prepare-delegation` / `dispatch-plan`), so an Opus or Neon session usually
 does every task itself.
 
-Goal: an opt-in setting. When it is on, an Opus or Neon session prefers to hand
-suitable tasks to a Codex Sol executor (`sessions.delegate`) and chooses the
-Sol reasoning effort per task. When it is off, behavior is exactly as today.
+Goal: an opt-in setting. When it is on, an Opus or Neon session prefers to
+hand suitable tasks to a Codex Sol executor (`sessions.delegate`) and chooses
+the Sol reasoning effort per task. When it is off, behavior is exactly as
+today.
 
-Hard standard (owner, from the native-first exposure plan): a Cowboy feature
-must not affect the agent by default, must not waste tokens, and must not
-cause avoidable prompt-cache misses.
+Hard standard (owner): a Cowboy feature must not affect the agent by default,
+must not waste tokens, and must not cause avoidable prompt-cache misses.
 
 ### Non-goals
 
-- Changing reviews. Review routing (`calls.capabilities.review_selection`)
-  stays as it is.
-- Delegation from Codex, Sonnet, Fable, Hydrogen, DeepSeek or other sessions.
-- Automatic delegation decided by the Controller. The parent agent decides;
-  the Controller only supplies the rules, enforces the gates and reports
-  state.
+- Changing reviews or managed calls.
+- Delegation policy for Codex, Sonnet, Fable, Hydrogen, DeepSeek or any other
+  session.
+- The Controller deciding to delegate. The parent agent decides; the
+  Controller supplies the rules, enforces the gates and reports state.
 - Spending Codex reset credits or extra usage.
 
 ## 2. Evidence
 
-- Executor default is already Codex in the `prepare-delegation` skill
-  (`sol-6-2-medium` default, `sol-6-2-max` for large or subtle work, never
-  Astra or Fable unless asked; visual UI/UX design never goes to GPT models).
-- `calls.capabilities().quota` already reports the Codex account: `status`,
-  `stale`, `observed_at_ms`, `limits.ordinaryUsageAllowed`,
-  `rateLimitsByLimitId.codex.primary.usedPercent` (weekly window),
-  `rateLimitReachedType`, `spendControlReached`, `needs_read`.
-- Sol cyber safety: OpenAI's filter ends turns with a fixed "flagged for
-  possible cybersecurity risk" text. 31 managed calls were refused this way
-  (`docs/design/native-first-capability-exposure-plan.md` E1, D14); managed
-  calls record it as `refusal` / `cyber_flag`. Delegated executor sessions have
-  no equivalent classification today.
-- Per-session capability overrides exist: settings key
-  `session_capabilities:<id>` (CAS `revision`, `deny_unknown_fields`, copied
-  with `revision: 0` to continuations), computed by
-  `components/server-runtime/src/server/capability_exposure.rs`.
-- Model-visible context can be attached to the next real prompt without
-  touching the system prompt or MCP instructions: the linked-context carrier
-  (`session_context::claim_carrier`) and the context-renewal preamble
-  (`docs/context-rollover.md`).
+- `prepare-delegation` already defaults executors to Codex
+  (`sol-6-2-medium`; `sol-6-2-max` for large or subtle work; no Astra or Fable
+  unless asked; visual UI/UX design never goes to GPT models).
+- Codex usage is collected per account (`provider_accounts::usage::read_one`,
+  `refresh_one`). Windows are identified by `windowDurationMins` (observed:
+  `codex` bucket, 10080-minute window); model-specific buckets carry a
+  `limitName`. Raw fields such as `ordinaryUsageAllowed`,
+  `rateLimitReachedType` and `spendControlReached` appear in observed payloads
+  but are not normalized by the collector.
+- OpenAI's cyber safety filter ends turns with a fixed "flagged for possible
+  cybersecurity risk" text; managed calls classify it through
+  `managed_calls/runner/outcome.rs::provider_refusal` as `refusal` /
+  `cyber_flag` (31 historical calls). Peer completion notices
+  (`peer_notices.rs`) only report `finished` with a 1,200-character tail.
+- Per-session preference keys with their own endpoint exist for context
+  renewal (`session_context_rollover:<id>`) and delivery policy
+  (`session_delivery_policy:<id>`).
+- `selection::family(model)` maps `opus[1m]` / `claude-opus-*` to `opus` and
+  `gemini-*-neon` to `gemini-neon`.
 
 ## 3. Decisions
 
-### D1. Names and storage
+### D1. Storage
 
-- Session field: `sol_delegation: bool` in the existing
-  `session_capabilities:<id>` document (optional; absent = `false`). It is a
-  capability override like the others, written through
-  `tools.capabilities_set` / `PUT /api/sessions/{id}/capabilities`.
-- Owner default: preferences scope `delegation`, field
-  `prefer_sol_for_new_sessions: bool`, default `false`.
-- Effective value: `sol_delegation && eligible(session)` (D2).
+- Session key `session_sol_delegation:<id>`:
+  `{"schema":1,"revision":N,"enabled":bool}` with compare-and-set on
+  `revision`, added to the session-state prefixes so it follows session
+  persistence, Trash and deletion. Absent = off.
+- Owner default: preferences scope `delegation`,
+  `{"prefer_sol_for_new_sessions": bool}`, default `false`.
+- Effective value = `enabled && eligible(session)` (D2) and not paused (D6).
+- Writes: the owner through `GET|PUT /api/sessions/{id}/sol-delegation` and
+  Settings. Through the Agent API an agent may turn its own session off but
+  never on (`tools_widening_denied`), and it may not write the `delegation`
+  preference scope or the Service keys in D7/D8.
 
-Reason: reuses the rollback-safe per-session document and its CAS writes; the
-owner default is a user preference, not a Service selector, because Service
-selectors are live and would change existing sessions.
+Reason: an independent key is rollback-safe (older Controllers ignore it) and
+does not interact with `session_capabilities` decoding or inheritance.
 
-### D2. Eligibility (hard invariant)
+### D2. Eligibility
 
-A session is eligible only when all hold:
+A session is eligible when all hold:
 
-- Provider `claude-code` with model family Opus (preset model `opus`), or
-  Provider `antigravity` with model family Gemini Neon (`gemini-neon-*`).
+- Its resolved model is: `observed_configuration.model`, else
+  `config_preferences.model`, else the pinned package's
+  `default_preferences.model`.
+- Provider `claude-code` and `selection::family(model) == "opus"`, or
+  Provider `antigravity` and `family == "gemini-neon"` and the model is not
+  the orchestrator variant (`is_orchestrator_model`). Opus served through
+  Antigravity is not eligible.
 - Ordinary session: not system, closing, trashed, a managed child, an
-  orchestrated child or an executor created by `sessions.delegate`. Executors
-  therefore never delegate further.
+  orchestrated child, a `sessions.delegate` executor, or created by an agent
+  through `sessions.create`.
 
-The UI shows the toggle only for eligible sessions. If the session's model
-changes away from Opus or Neon, the effective value becomes `false` and the
-stored field is kept, so switching back restores it.
+The toggle is shown only for eligible sessions. A model change away from an
+eligible model makes the effective value false and keeps the stored field.
 
-### D3. The global default applies to new sessions only
+### D3. The owner default applies to new owner-created sessions only
 
-When a session is created (Web, CLI, `sessions.create`), the Controller reads
-`prefer_sol_for_new_sessions` once. If it is true and the new session is
-eligible, the Controller writes `sol_delegation: true` into the new session's
-document before its first prompt. Later changes to the owner default never
-touch existing sessions. Continuations and duplicates copy the source
-document, as they already do. Sessions that existed before this feature have
-no field and stay off.
-
-The create form shows the toggle preselected with the owner default, so the
-owner can change it for this session.
+- Creation requests (`NewSessionRequest`, `execution::sessions::CreateRequest`)
+  gain `sol_delegation: Option<bool>`: `None` uses the owner default,
+  `Some(x)` sets it for this session.
+- The Controller writes `session_sol_delegation:<id>` before the first
+  prompt only for owner (non-agent) root creations whose resolved model is
+  eligible. Agent-created sessions and executors get nothing.
+- Changing the owner default never touches existing sessions.
+- Continuations, duplicates and native forks (`sessions.fork`) copy the
+  source document (revision 0) and its delivery state (D4).
+- The create form shows the toggle preselected from the owner default.
 
 ### D4. Delivery to the model without cache misses
 
-- Off: nothing is added anywhere. No status field, no help text, no tool or
-  instruction change. This satisfies the hard standard.
-- On: a compact guidance block (target ≤ 300 tokens; the rules in D5 in short
-  form plus a pointer to `cowboy_read({help:'delegation'})` for details) is
-  attached as a Cowboy context carrier to the next real prompt. It becomes
-  part of the conversation, never of the system prompt or MCP instructions.
-- Toggling mid-session attaches a one-line delta carrier to the next prompt
-  ("Sol delegation is now on/off"; when on, the full block). The new text sits
-  after the cached prefix, so the toggle costs only the new tokens. The worker
-  is not restarted and MCP instructions are not changed.
-- Clear and context renewal re-attach the block while the setting is on (the
-  renewal preamble includes it).
-- `cowboy_status` gains `sol_delegation: {available, reason}` only while the
-  effective value is true; silent otherwise.
+Key `session_sol_delegation_delivery:<id>`:
+`{"delivered": null|true|false, "epoch": N, "claimed": null|{cmid, target, text}}`.
 
-Delivery is idempotent: a carrier is claimed durably like linked context, so
-a requeue or retry never delivers it twice and never drops it.
+- After `record_dispatch_provenance` fixes the prompt's `cmid`, the
+  dispatcher compares `effective` with `delivered`:
+  - `delivered == null` and effective off: nothing (zero tokens).
+  - effective on and `delivered != true`: attach the guidance block (≤ 300
+    tokens, self-contained, pointing only to
+    `control.describe('sessions.delegate')`).
+  - effective off and `delivered == true`: attach a one-line off notice.
+  - otherwise nothing.
+- The text is claimed with CAS as `claimed {cmid, target, text}` before
+  sending, appended after the prompt text (after any linked-context or
+  renewal preamble). When the turn's echo confirms delivery, `delivered`
+  becomes `target` and `claimed` is cleared.
+- A requeue or a Controller restart strips exactly `claimed.text` (persisted,
+  not in-memory) and re-attaches it on the next dispatch, so the block is
+  never doubled or lost.
+- Skipped for slash commands, compaction prompts and steering (`Steer`
+  bypasses prompt content); the next ordinary prompt carries it.
+- Clear and context renewal bump `epoch` and reset `delivered` to `null`; the
+  renewal text itself stays static. The next prompt re-attaches the block if
+  the setting is on.
+- Model switches need no special case: eligibility changes `effective`, and
+  the comparison emits the on or off text.
+- The text is never in the system prompt or MCP instructions, and toggling
+  never restarts the worker. New text sits after the cached prefix, so a
+  toggle costs only its own tokens.
+- `cowboy_status` adds `sol_delegation:{available, reason}` only while
+  effective; it reads only in-memory state (quota cache, pause record).
 
-### D5. Routing rules (guidance plus Controller checks)
+### D5. Routing rules (guidance only)
 
-Delegate to Sol when the task:
+The guidance block tells the parent:
 
-- is implementation, bug fixing with a reproduction, tests, refactors,
-  migrations, build or gate fixes, mechanical bulk edits, or documentation
-  with a complete spec;
-- or is codebase research that returns findings;
-- and is large enough to pay for the hand-off: roughly 15 minutes or more of
-  agent work, or reading many files. Smaller work stays in the parent.
+Delegate to Sol when the task is implementation, bug fixing with a
+reproduction, tests, refactors, migrations, build or gate fixes, mechanical
+bulk edits, documentation with a complete spec, or codebase research that
+returns findings, and it is large enough to pay for the hand-off (about 15
+minutes or more of agent work, or many files to read).
 
-Keep in the parent:
+Keep in the parent: visual UI/UX design decisions; anything that needs the
+owner (questions, approvals, logins, secrets, payments, devices); work whose
+context cannot fit in a brief; integrating results and deciding completion;
+security-testing work of the kind Sol's provider screens (state it briefly in
+neutral terms; no keyword lists).
 
-- visual UI/UX design decisions (look, layout, interaction, mockups); owner
-  rule: no GPT models for this;
-- anything that needs the owner: questions, approvals, logins, secrets,
-  payments, physical devices;
-- work whose context cannot fit in a brief (it depends on a long
-  conversation with the owner);
-- integration of the executors' results and the decision whether the work is
-  done;
-- tasks likely to trip Sol's cyber safety filter (D6).
+Effort: `codex/sol-6-2-medium` by default; `codex/sol-6-2-max` for large
+multi-file work or subtle concurrency, data or protocol work, with the reason
+in the brief. Briefs follow `prepare-delegation`: decision-complete, one owner
+per path, exact verification commands, neutral wording. Deploys and remote
+mutations follow the target project's AGENTS.md.
 
-Sol reasoning effort, chosen by the parent per task:
-
-- `codex/sol-6-2-medium` by default;
-- `codex/sol-6-2-max` for large multi-file work or subtle concurrency, data
-  or protocol work where medium is likely to fail; the parent states why in
-  the brief;
-- never Astra, Luna or Fable through this policy.
-
-Briefs follow `prepare-delegation`: decision-complete, orthogonal ownership,
-exact verification commands, neutral engineering wording. Deploy and remote
-mutations follow the target project's AGENTS.md; the parent verifies the
-receipts.
+Preset choice is guidance, not a Controller rule: the owner can still ask for
+any preset.
 
 ### D6. Sol cyber safety
 
-- Do not delegate tasks whose substance is offensive security: exploits or
-  proofs of concept, malware or payload analysis, credential extraction,
-  bypassing authentication, authorization or sandboxing, penetration testing
-  or vulnerability hunting. Defensive work described in neutral engineering
-  terms (access settings, validation, durability) may go to Sol.
-- The Controller classifies a delegated executor's turn whose final text is
-  the cyber-flag message as `refused` with detail `cyber_flag` in the
-  completion notice. The parent takes the task back and does not resend the
-  same task to Sol.
-- Two `cyber_flag` refusals in one parent within 24 h set
-  `sol_delegation.available=false, reason:"cyber_flag"` for that parent for
-  the rest of the day. The guidance tells it to do the work itself.
+- Completion notices run `provider_refusal` on the untruncated final text
+  before taking the tail, in every path: async notices (`peer_notices.rs`),
+  inline receipts (`peer_notices/inline.rs`) and restart recovery
+  (`peer_notices/recovery.rs`). A match reports `outcome:"refused",
+  detail:"cyber_flag"` and tells the parent to take the task back and not
+  resend it to Sol.
+- Durable per-parent record `session_sol_delegation_refusals:<id>` (timestamps
+  of the last refusals). Two `cyber_flag` refusals within a rolling 24 hours
+  pause policy delegation for that parent for 24 hours from the second one.
+  The second notice says so, and admission (D7) refuses with
+  `sol_delegation_paused` until the pause ends.
 
-### D7. Codex quota gate (Controller-enforced)
+### D7. Codex quota gate (Controller-enforced cost guard)
 
-For a parent with effective `sol_delegation`, `sessions.delegate` and
-`sessions.create` with a Codex target check the Codex quota account first:
+Applies to `sessions.delegate` whose target Provider is `codex` (not
+`codex-deepseek`) while the parent's setting is effective. It runs inside
+`control/apply.rs` after `admit_agent_operation`, so replaying an operation
+returns its persisted receipt instead of re-checking live quota.
 
-- Refresh the observation when it is stale or `needs_read` (bounded by the
-  existing usage-request rate limits; never a burst).
-- Admit only if `status == "available"`, `ordinaryUsageAllowed`, no
-  `rateLimitReachedType`, no `spendControlReached`, and the primary (and the
-  secondary, if present) `usedPercent` is below the Service key
-  `delegation.codex_max_used_percent` (default 85).
-- Otherwise refuse with `codex_quota_unavailable` and the reason. The parent
-  does the work itself. When the quota is unknown, the gate refuses (fail
-  closed: unknown quota must not start a large executor run).
-- Reset credits and extra usage are never used by this path.
+1. Resolve the target account (the one `delegate.rs` would bind) and read
+   `provider_accounts::usage::read_one`.
+2. If the observation is missing or stale, run one bounded `refresh_one`
+   (5 s timeout, within the existing per-account usage rate limits).
+3. Refuse with `codex_quota_unavailable` and a reason when: there is still no
+   observation; any account-level window (bucket without `limitName`,
+   identified by `windowDurationMins`) has `usedPercent` at or above
+   `delegation.codex_max_used_percent` (Service key, default 85); or a raw
+   guard is present and negative (`ordinaryUsageAllowed == false`,
+   `rateLimitReachedType` non-null, `spendControlReached == true`). Absent
+   raw fields are ignored.
+4. Also refuse with `sol_delegation_paused` during a D6 pause.
 
-The same check feeds `cowboy_status.sol_delegation.available`, so the agent
-usually sees the state before it tries to delegate.
+`sessions.delegate` gains `owner_requested: bool` (default false). When the
+owner explicitly asked for this delegation in the current turn, the agent sets
+it and the gate is skipped and logged. This is a cost guard, not an access
+boundary, so a trusted flag is sufficient. Delegations from sessions with the
+setting off are never gated (unchanged behavior).
 
 ### D8. Concurrency
 
-At most `delegation.sol_max_active_per_parent` (Service key, default 3) Sol
-executors run per parent at once; a further delegation is refused with
-`sol_executors_busy`. The parent can wait for a notice or do the work itself.
+Active executors of a parent = its delegated `codex` executors with an open
+completion watch, plus creations in flight. A slot is reserved atomically
+before creation (like `peer_notices::Slot`) and released on failure or when
+the watch settles. At most `delegation.sol_max_active_per_parent` (Service
+key, default 3) per parent; beyond that `sol_executors_busy`. Applies to the
+same gated path as D7, including owner-requested delegations.
 
 ### D9. UX
 
 - Session Settings → Delegation: "Prefer Sol for delegated work" (eligible
-  sessions only), showing whether it is on and the current gate state
-  (available, quota low, cyber flag pause).
+  sessions only), with the gate state: available, Codex quota low (with
+  percentage), paused after safety refusals (until when), executors busy.
 - Settings → Delegation: "New Opus and Neon sessions prefer Sol", with the
   note "Existing sessions keep their own setting."
 - Create form: the toggle, preselected from the owner default.
 
 ### D10. Observability
 
-Record counts only (no prompts or paths): delegations made under the policy
-(by preset), refusals by reason (`codex_quota_unavailable`,
-`sol_executors_busy`, `cyber_flag`), executor outcomes, and parent and
-executor tokens per delegated task. These numbers decide later default
-changes.
+Counts only (no prompts or paths): policy delegations by preset; refusals by
+reason (`codex_quota_unavailable`, `sol_executors_busy`,
+`sol_delegation_paused`, `cyber_flag`); owner-requested bypasses; executor
+outcomes and executor tokens per task; parent tokens of the turn that issued
+the delegation and of the turn that consumed its notice.
 
 ## 4. Compatibility and rollback
 
-- `session_capabilities` documents with `sol_delegation` are only read by new
-  Controllers. An older Controller does not read the key and treats the
-  session as off.
-- Rolling back leaves stored fields inert. The carrier text already delivered
-  stays in history; no new carriers are produced.
+- New keys are ignored by older Controllers; rolling back leaves them inert.
+  Text already delivered stays in history; no new text is produced.
+- `session_capabilities` is unchanged.
+- Older Web clients do not send `sol_delegation` on create; `None` uses the
+  owner default.
 
 ## 5. Open questions for the owner
 
-1. Opus only, or also Fable sessions? This design follows "only Opus and
-   Neon" and excludes Fable and Sonnet.
-2. Quota threshold: 85% of the weekly Codex window by default?
-3. Should the parent also apply the quota gate to Codex delegations the owner
-   asks for explicitly? Current answer: no; the gate only applies to
-   policy-driven delegation, and explicit owner requests keep today's
-   behavior.
+1. Only Claude Code Opus and Antigravity Neon? (Fable, Sonnet, Hydrogen and
+   Opus served by Antigravity are excluded.)
+2. Quota threshold 85% for every account-level Codex window?
+3. Owner-requested delegations bypass the quota gate (D7) but not the
+   concurrency cap (D8). Acceptable?
