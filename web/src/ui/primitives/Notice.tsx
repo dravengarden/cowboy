@@ -1,6 +1,7 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
+import { FirstLineGlyph } from "./FirstLineGlyph";
 import { StatusDot } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
 
@@ -43,9 +44,9 @@ export function Notice({
         {
           display: "flex",
           alignItems: compact ? "center" : "flex-start",
-          gap: "8px",
-          px: compact ? "10px" : "12px",
-          py: compact ? "6px" : "9px",
+          gap: uiSize(8),
+          px: compact ? uiSize(10) : uiSize(12),
+          py: compact ? uiSize(6) : uiSize(9),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tintBg,
           border: `1px solid ${urgent ? palette.border : `color-mix(in srgb, ${tokens.border.subtle} 60%, ${palette.solid})`}`,
@@ -55,31 +56,26 @@ export function Notice({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box
-        component="span"
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          color: palette.fg,
-          pt: compact ? 0 : "2px",
-          flexShrink: 0,
-        }}
-      >
+      <FirstLineGlyph linePx={11.5} lineHeight={1.45} sx={{ color: palette.fg }}>
         {icon ?? <StatusDot tone={tone} size={6} />}
-      </Box>
+      </FirstLineGlyph>
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
         {title ? (
           <Box
             component="span"
-            sx={{ fontSize: "0.78rem", fontWeight: 620, color: tokens.text.primary }}
+            sx={{
+              fontSize: uiSize(11.5),
+              lineHeight: 1.45,
+              fontWeight: 620,
+              color: tokens.text.primary,
+            }}
           >
             {title}
           </Box>
         ) : null}
         <Box
           component="span"
-          sx={{ fontSize: "0.76rem", color: tokens.text.secondary, lineHeight: 1.45 }}
+          sx={{ fontSize: uiSize(11.5), color: tokens.text.secondary, lineHeight: 1.45 }}
         >
           {children}
         </Box>

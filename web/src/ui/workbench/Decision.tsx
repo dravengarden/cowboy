@@ -1,6 +1,12 @@
 import { Box, keyframes, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useState } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiDensity } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type UiDensity,
+  uiSize,
+} from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { StatusBadge } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -73,9 +79,9 @@ export function Decision({
           flexDirection: isTouch ? "column" : "row",
           alignItems: isTouch ? "stretch" : "center",
           justifyContent: "space-between",
-          gap: isTouch ? "8px" : "12px",
-          px: "12px",
-          py: isTouch ? "10px" : "8px",
+          gap: isTouch ? uiSize(8) : uiSize(12),
+          px: uiSize(12),
+          py: isTouch ? uiSize(10) : uiSize(8),
           borderRadius: `${String(UI_RADIUS.panel)}px`,
           bgcolor: `color-mix(in srgb, ${warn.solid} ${tokens.mode === "dark" ? "5%" : "4%"}, ${tokens.surface.elevated})`,
           border: `1px solid ${warn.border}`,
@@ -84,28 +90,31 @@ export function Decision({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "3px" }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+      <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: uiSize(3) }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexWrap: "wrap" }}>
           <StatusBadge label="Approval" tone="warning" dot={armed} loading={!armed} size="xs" />
           <Box
             component="span"
-            sx={{ fontSize: "0.75rem", fontWeight: 600, color: tokens.text.secondary }}
+            sx={{ fontSize: uiSize(10.5), fontWeight: 600, color: tokens.text.secondary }}
           >
             {sourceLabel}
           </Box>
           {!armed ? (
-            <Box key={requestId} sx={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <Box
+              key={requestId}
+              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}
+            >
               <Box
                 component="span"
-                sx={{ fontSize: "0.68rem", color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}
+                sx={{ fontSize: uiSize(9.5), color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}
               >
                 arming…
               </Box>
               <Box
                 aria-hidden="true"
                 sx={{
-                  width: "40px",
-                  height: "4px",
+                  width: uiSize(40),
+                  height: uiSize(4),
                   borderRadius: `${String(UI_RADIUS.pill)}px`,
                   bgcolor: warn.bg,
                   overflow: "hidden",
@@ -133,7 +142,7 @@ export function Decision({
           component="code"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.78rem",
+            fontSize: uiSize(11.5),
             color: tokens.text.primary,
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -143,7 +152,7 @@ export function Decision({
           {summary}
         </Box>
         {detail ? (
-          <Box component="span" sx={{ fontSize: "0.72rem", color: tokens.text.muted }}>
+          <Box component="span" sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}>
             {detail}
           </Box>
         ) : null}
@@ -153,7 +162,7 @@ export function Decision({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "6px",
+          gap: uiSize(6),
           flexShrink: 0,
           justifyContent: "flex-end",
         }}

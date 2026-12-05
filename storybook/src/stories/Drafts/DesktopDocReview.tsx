@@ -17,6 +17,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   type DocAnnotation,
+  uiSize,
 } from "@cowboy/web/ui";
 import type { PlanParagraph } from "./cockpitFixtures";
 
@@ -221,7 +222,10 @@ export function DesktopDocReview({
             <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
               {/* Live legend: the reader's keys, lit while it owns focus. */}
               {LEGEND.map(([keys, label]) => (
-                <Box key={keys} sx={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                <Box
+                  key={keys}
+                  sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+                >
                   <Keycap keys={keys} size="xs" state={owns ? "available" : "inactive"} />
                   <Text role="micro" tone="muted">
                     {label}
@@ -245,7 +249,7 @@ export function DesktopDocReview({
             {composing ? (
               <Box
                 sx={{
-                  p: "8px",
+                  p: uiSize(8),
                   borderRadius: `${String(UI_RADIUS.control)}px`,
                   bgcolor: tokens.surface.elevated,
                   border: `1px solid ${tokens.accent.softBorder}`,
@@ -262,9 +266,9 @@ export function DesktopDocReview({
                   multiline
                   minRows={2}
                   fullWidth
-                  sx={{ mt: "4px", fontSize: "0.8rem", color: tokens.text.primary }}
+                  sx={{ mt: uiSize(4), fontSize: uiSize(11.5), color: tokens.text.primary }}
                 />
-                <Stack direction="row" justify="flex-end" gap="xs" sx={{ mt: "6px" }}>
+                <Stack direction="row" justify="flex-end" gap="xs" sx={{ mt: uiSize(6) }}>
                   <Keycap keys="Esc" size="xs" />
                   <Text role="micro" tone="muted">
                     cancel
@@ -290,7 +294,7 @@ export function DesktopDocReview({
                     display: "block",
                     width: "100%",
                     textAlign: "left",
-                    p: "8px",
+                    p: uiSize(8),
                     borderRadius: `${String(UI_RADIUS.control)}px`,
                     bgcolor: focused ? tokens.surface.selected : tokens.surface.panel,
                     border: `1px solid ${tokens.border.subtle}`,
@@ -315,18 +319,18 @@ export function DesktopDocReview({
                     tone="muted"
                     sx={{
                       display: "block",
-                      mt: "4px",
+                      mt: uiSize(4),
                       fontFamily: UI_FONT_FAMILY.reading,
                       fontStyle: "italic",
                     }}
                   >
                     {`“${a.quote}”`}
                   </Text>
-                  <Text role="caption" sx={{ display: "block", mt: "4px" }}>
+                  <Text role="caption" sx={{ display: "block", mt: uiSize(4) }}>
                     {a.comment}
                   </Text>
                   {focused ? (
-                    <Stack direction="row" gap="xs" align="center" sx={{ mt: "6px" }}>
+                    <Stack direction="row" gap="xs" align="center" sx={{ mt: uiSize(6) }}>
                       <Keycap keys="r" size="xs" />
                       <Text role="micro" tone="muted">
                         resolve
@@ -347,9 +351,9 @@ export function DesktopDocReview({
             sx={{
               display: "flex",
               alignItems: "center",
-              gap: "6px",
-              px: "12px",
-              py: "6px",
+              gap: uiSize(6),
+              px: uiSize(12),
+              py: uiSize(6),
               bgcolor: tokens.surface.subtle,
               borderTop: `1px solid ${tokens.border.subtle}`,
             }}
@@ -385,7 +389,7 @@ export function DesktopDocReview({
       >
         <Stack gap="md">
           <Stack gap="xs">
-            <Text role="title" sx={{ fontSize: "1.3rem", fontFamily: UI_FONT_FAMILY.reading }}>
+            <Text role="title" sx={{ fontSize: uiSize(18), fontFamily: UI_FONT_FAMILY.reading }}>
               {title}
             </Text>
             <Text role="caption" tone="muted">
@@ -407,8 +411,8 @@ export function DesktopDocReview({
                   display: "block",
                   textAlign: "left",
                   width: "100%",
-                  px: "12px",
-                  py: "8px",
+                  px: uiSize(12),
+                  py: uiSize(8),
                   borderRadius: `${String(UI_RADIUS.control)}px`,
                   // Fill-only states (FOCUS.md): cursor = neutral raised fill,
                   // noted = accent tint; diffs are badges, never edge stripes.
@@ -434,7 +438,7 @@ export function DesktopDocReview({
                   ) : null}
                   {isCursor ? <Keycap keys="c" size="xs" state="active" /> : null}
                 </Stack>
-                <Text role="reading" sx={{ display: "block", mt: "4px" }}>
+                <Text role="reading" sx={{ display: "block", mt: uiSize(4) }}>
                   {p.text}
                 </Text>
               </ButtonBase>

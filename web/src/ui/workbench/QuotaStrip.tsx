@@ -1,6 +1,12 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type CowboyUiTokens } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type CowboyUiTokens,
+  uiSize,
+} from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -110,11 +116,17 @@ function FullAccountCell({
   if (account.groups && account.groups.length > 0) {
     return (
       <Box
-        sx={{ display: "inline-flex", alignItems: "center", gap: "8px", px: "8px", flexShrink: 0 }}
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(8),
+          px: uiSize(8),
+          flexShrink: 0,
+        }}
       >
         <Box
           component="span"
-          sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}
+          sx={{ fontSize: uiSize(10.5), fontWeight: 700, color: tokens.text.primary }}
         >
           {account.accountName}
         </Box>
@@ -126,9 +138,9 @@ function FullAccountCell({
                 display: "grid",
                 gridTemplateColumns: "66px repeat(2, auto)",
                 alignItems: "baseline",
-                columnGap: "8px",
+                columnGap: uiSize(8),
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: "0.66rem",
+                fontSize: uiSize(9.5),
                 fontVariantNumeric: "tabular-nums",
               }}
             >
@@ -149,7 +161,7 @@ function FullAccountCell({
                   sx={{
                     display: "inline-flex",
                     alignItems: "baseline",
-                    gap: "3px",
+                    gap: uiSize(3),
                     whiteSpace: "nowrap",
                   }}
                 >
@@ -171,7 +183,7 @@ function FullAccountCell({
                             ? quotaToneColor(w.remaining, tokens)
                             : tokens.text.muted,
                         opacity: 0.85,
-                        fontSize: "0.62rem",
+                        fontSize: uiSize(9.5),
                       }}
                     >
                       {w.resetIn}
@@ -195,17 +207,22 @@ function FullAccountCell({
         flexDirection: "column",
         justifyContent: "center",
         gap: "1px",
-        px: "8px",
+        px: uiSize(8),
         lineHeight: 1.18,
         flexShrink: 0,
       }}
     >
       <Box
-        sx={{ display: "inline-flex", alignItems: "baseline", gap: "5px", whiteSpace: "nowrap" }}
+        sx={{
+          display: "inline-flex",
+          alignItems: "baseline",
+          gap: uiSize(5),
+          whiteSpace: "nowrap",
+        }}
       >
         <Box
           component="span"
-          sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}
+          sx={{ fontSize: uiSize(10.5), fontWeight: 700, color: tokens.text.primary }}
         >
           {account.accountName}
         </Box>
@@ -213,7 +230,7 @@ function FullAccountCell({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.72rem",
+            fontSize: uiSize(10.5),
             fontWeight: 740,
             fontVariantNumeric: "tabular-nums",
             color: quotaToneColor(s.remaining, tokens),
@@ -226,7 +243,7 @@ function FullAccountCell({
         component="span"
         sx={{
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: "0.62rem",
+          fontSize: uiSize(9.5),
           color: tokens.text.muted,
           whiteSpace: "nowrap",
         }}
@@ -275,16 +292,16 @@ function QuotaPillButton({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "6px",
-          height: adaptive ? "26px" : "34px",
-          px: "9px",
+          gap: uiSize(6),
+          height: adaptive ? uiSize(26) : uiSize(34),
+          px: uiSize(9),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tokens.surface.panel,
           border: `1px solid ${minPct <= 30 ? tokens.tones.warning.border : tokens.border.strong}`,
           boxShadow: tokens.shadow.control,
           color: tokens.text.primary,
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: "0.7rem",
+          fontSize: uiSize(10.5),
           fontWeight: 640,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
@@ -352,9 +369,9 @@ function CompactQuotaButton({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "10px",
-          height: frameless ? "22px" : "24px",
-          px: frameless ? "6px" : "8px",
+          gap: uiSize(10),
+          height: frameless ? uiSize(22) : uiSize(24),
+          px: frameless ? uiSize(6) : uiSize(8),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: frameless ? "transparent" : tokens.surface.panel,
           border: frameless ? "1px solid transparent" : `1px solid ${tokens.border.subtle}`,
@@ -383,16 +400,16 @@ function CompactQuotaButton({
             sx={{
               display: "inline-flex",
               alignItems: "baseline",
-              gap: "6px",
+              gap: uiSize(6),
               // Accounts are separated by a hairline rule with air on both sides.
               ...(accIdx > 0
-                ? { pl: "10px", borderLeft: `1px solid ${tokens.border.subtle}` }
+                ? { pl: uiSize(10), borderLeft: `1px solid ${tokens.border.subtle}` }
                 : {}),
             }}
           >
             <Box
               component="span"
-              sx={{ fontSize: "0.68rem", fontWeight: 650, color: tokens.text.primary }}
+              sx={{ fontSize: uiSize(9.5), fontWeight: 650, color: tokens.text.primary }}
             >
               {acc.accountName}
             </Box>
@@ -400,12 +417,12 @@ function CompactQuotaButton({
               <Box
                 key={g.label || "only"}
                 component="span"
-                sx={{ display: "inline-flex", alignItems: "baseline", gap: "4px" }}
+                sx={{ display: "inline-flex", alignItems: "baseline", gap: uiSize(4) }}
               >
                 {multi ? (
                   <Box
                     component="span"
-                    sx={{ fontSize: "0.62rem", fontWeight: 560, color: tokens.text.muted }}
+                    sx={{ fontSize: uiSize(9.5), fontWeight: 560, color: tokens.text.muted }}
                   >
                     {g.label.split(/[ /]/)[0]}
                   </Box>
@@ -418,7 +435,7 @@ function CompactQuotaButton({
                   >
                     <Box
                       component="span"
-                      sx={{ fontSize: "0.58rem", fontWeight: 600, color: tokens.text.muted }}
+                      sx={{ fontSize: uiSize(9.5), fontWeight: 600, color: tokens.text.muted }}
                     >
                       {w.windowLabel}
                     </Box>
@@ -426,7 +443,7 @@ function CompactQuotaButton({
                       component="span"
                       sx={{
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: "0.66rem",
+                        fontSize: uiSize(9.5),
                         fontWeight: 700,
                         fontVariantNumeric: "tabular-nums",
                         color: quotaToneColor(w.remaining, tokens),
@@ -508,8 +525,8 @@ export function QuotaStrip({
         {
           display: "inline-flex",
           alignItems: "center",
-          height: frameless ? "30px" : "32px",
-          pr: "6px",
+          height: frameless ? uiSize(30) : uiSize(32),
+          pr: uiSize(6),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: frameless ? "transparent" : tokens.surface.panel,
           border: frameless ? "1px solid transparent" : `1px solid ${tokens.border.subtle}`,
@@ -542,7 +559,7 @@ export function QuotaStrip({
       {shortcut ? (
         <Box
           sx={{
-            pl: "4px",
+            pl: uiSize(4),
             borderLeft: `1px solid ${tokens.border.subtle}`,
             display: "inline-flex",
             alignItems: "center",

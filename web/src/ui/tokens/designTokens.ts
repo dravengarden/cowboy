@@ -76,6 +76,45 @@ export const UI_MOTION = {
   asyncSpinnerMinMs: 280,
 } as const;
 
+/**
+ * Desktop root font size at the default font scale (16px × 0.65). Chrome is
+ * authored in pixels *at this default*; `uiSize` turns them into root-relative
+ * lengths so every height, gap, icon, keycap and glyph scales with the user's
+ * global font size together — text can never outgrow its control, nor float in
+ * an oversized one (FOCUS.md "One sizing unit").
+ */
+export const UI_DEFAULT_ROOT_PX = 10.4;
+
+/** A chrome length: `px` at the default font scale, root-relative everywhere. */
+export function uiSize(px: number): string {
+  return `${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))}rem`;
+}
+
+/**
+ * The type scale, in px at the default font scale. Every Desktop chrome text and
+ * keycap uses one of these steps; nothing smaller than `xs`.
+ */
+export const UI_TYPE_STEPS = [9.5, 10.5, 11.5, 12.5, 13.5, 15, 18, 22, 28] as const;
+
+export const UI_TYPE = {
+  /** Keycaps, counts inside chips. */
+  xs: uiSize(9.5),
+  /** Meta, micro labels, chip labels. */
+  sm: uiSize(10.5),
+  /** Captions, secondary UI text. */
+  md: uiSize(11.5),
+  /** Body UI text, controls. */
+  base: uiSize(12.5),
+  /** Row titles, emphasised controls, transcript body. */
+  lg: uiSize(13.5),
+  /** Pane / document sub-titles. */
+  xl: uiSize(15),
+  /** Document titles. */
+  "2xl": uiSize(18),
+  "3xl": uiSize(22),
+  display: uiSize(28),
+} as const;
+
 export const UI_FONT_FAMILY = {
   ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
   reading: 'var(--cowboy-reading-font, "Source Serif 4", "Noto Serif SC", Georgia, serif)',

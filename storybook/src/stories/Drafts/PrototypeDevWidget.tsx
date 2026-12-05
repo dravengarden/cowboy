@@ -16,6 +16,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
 } from "@cowboy/web/ui";
 import {
   TRANSCRIPT_PROVIDER_PRESETS,
@@ -81,11 +82,11 @@ function ChipRow({
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-      <Text role="overline" tone="muted" sx={{ fontSize: "0.6rem", letterSpacing: "0.08em" }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(5) }}>
+      <Text role="overline" tone="muted" sx={{ fontSize: uiSize(9.5), letterSpacing: "0.08em" }}>
         {label}
       </Text>
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>{children}</Box>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(4) }}>{children}</Box>
     </Box>
   );
 }
@@ -108,13 +109,13 @@ function LabPill({
       aria-pressed={active}
       onClick={onClick}
       sx={{
-        height: "22px",
-        px: "7px",
+        height: uiSize(22),
+        px: uiSize(7),
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? tokens.accent.softBg : tokens.surface.subtle,
         border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
         color: active ? tokens.accent.main : tokens.text.secondary,
-        fontSize: "0.68rem",
+        fontSize: uiSize(9.5),
         fontWeight: active ? 660 : 520,
         whiteSpace: "nowrap",
         transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
@@ -283,15 +284,15 @@ export function PrototypeDevWidget({
         sx={{
           position: "fixed",
           right: "2px",
-          bottom: "48px",
+          bottom: uiSize(48),
           zIndex: 1350,
-          width: "6px",
-          height: "36px",
+          width: uiSize(6),
+          height: uiSize(36),
           borderRadius: "999px",
           bgcolor: tokens.accent.softBorder,
           opacity: 0.45,
           transition: `opacity ${UI_MOTION.fast}, width ${UI_MOTION.fast}`,
-          "&:hover": { opacity: 0.95, width: "10px", bgcolor: tokens.accent.main },
+          "&:hover": { opacity: 0.95, width: uiSize(10), bgcolor: tokens.accent.main },
         }}
       />
     );
@@ -340,11 +341,11 @@ export function PrototypeDevWidget({
         sx={{
           width: `${String(PILL_W)}px`,
           height: `${String(PILL_H)}px`,
-          px: "7px",
+          px: uiSize(7),
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "4px",
+          gap: uiSize(4),
           borderRadius: "999px",
           cursor: dragging ? "grabbing" : "grab",
           bgcolor: `color-mix(in srgb, ${tokens.surface.elevated} 82%, transparent)`,
@@ -357,13 +358,15 @@ export function PrototypeDevWidget({
           "&:hover": { borderColor: tokens.accent.softBorder },
         }}
       >
-        <DragIndicatorOutlined sx={{ fontSize: "0.78rem", color: tokens.text.muted, ml: "-2px" }} />
-        <ScienceOutlined sx={{ fontSize: "0.82rem", color: tokens.accent.main }} />
+        <DragIndicatorOutlined
+          sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, ml: "-2px" }}
+        />
+        <ScienceOutlined sx={{ fontSize: uiSize(11.5), color: tokens.accent.main }} />
         <Box
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.62rem",
+            fontSize: uiSize(9.5),
             fontWeight: 680,
             letterSpacing: "0.02em",
           }}
@@ -391,10 +394,10 @@ export function PrototypeDevWidget({
             WebkitBackdropFilter: "blur(20px) saturate(160%)",
             border: `1px solid ${tokens.border.strong}`,
             boxShadow: tokens.shadow.overlay,
-            p: "10px 12px",
+            p: `${uiSize(10)} ${uiSize(12)}`,
             display: "flex",
             flexDirection: "column",
-            gap: "10px",
+            gap: uiSize(10),
           }}
         >
           <Stack direction="row" justify="space-between" align="center">
@@ -416,27 +419,27 @@ export function PrototypeDevWidget({
                   setExpanded(false);
                 }}
                 sx={{
-                  width: "22px",
-                  height: "22px",
+                  width: uiSize(22),
+                  height: uiSize(22),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   color: tokens.text.muted,
                   "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                 }}
               >
-                <VisibilityOffOutlined sx={{ fontSize: "0.86rem" }} />
+                <VisibilityOffOutlined sx={{ fontSize: uiSize(12.5) }} />
               </ButtonBase>
               <ButtonBase
                 aria-label="Collapse Prototype Lab"
                 onClick={() => setExpanded(false)}
                 sx={{
-                  width: "22px",
-                  height: "22px",
+                  width: uiSize(22),
+                  height: uiSize(22),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   color: tokens.text.muted,
                   "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                 }}
               >
-                <CloseOutlined sx={{ fontSize: "0.88rem" }} />
+                <CloseOutlined sx={{ fontSize: uiSize(12.5) }} />
               </ButtonBase>
             </Stack>
           </Stack>
@@ -561,12 +564,12 @@ export function PrototypeDevWidget({
 
           <Box
             sx={{
-              pt: "6px",
+              pt: uiSize(6),
               borderTop: `1px solid ${tokens.border.subtle}`,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: "6px",
+              gap: uiSize(6),
             }}
           >
             <Stack direction="row" gap="xxs" align="center">

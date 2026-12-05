@@ -197,8 +197,8 @@ export function createCowboyTheme(
           // a zero-specificity element default: nested under ButtonBase's
           // class (`.css-x:where(button)`) it kept class specificity and,
           // emitted after the base rule, beat every Button, IconButton and
-          // `sx` font size (e.g. the Mobile sync pill stayed 13.33px).
-          ":where(button)": { fontSize: `${(40 / 3) / 16}rem` },
+          // `sx` font size (e.g. the Mobile sync pill stayed 13.33px); also reset the UA font (Arial).
+          ":where(button)": { fontSize: `${(40 / 3) / 16}rem`, fontFamily: "inherit" },
         },
       },
       // Session-sheet dismiss is a ButtonBase, not an IconButton. Clear a

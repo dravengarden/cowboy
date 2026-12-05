@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiDensity } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiDensity, uiSize } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { StatusBadge } from "../primitives/StatusBadge";
@@ -40,18 +40,23 @@ export function AnnotationCard({
       variant={active ? "elevated" : "panel"}
       radius="control"
       sx={{
-        p: "10px",
+        p: uiSize(10),
         borderColor: active ? tokens.accent.softBorder : tokens.border.subtle,
         boxShadow: active ? `0 0 0 1px ${tokens.accent.focusHalo}` : tokens.shadow.control,
         display: "flex",
         flexDirection: "column",
-        gap: "6px",
+        gap: uiSize(6),
       }}
     >
       <Box
-        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: uiSize(6),
+        }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), minWidth: 0 }}>
           <StatusBadge
             size="xs"
             label={
@@ -79,8 +84,8 @@ export function AnnotationCard({
             onClick={onRemove}
             sx={{
               color: tokens.text.muted,
-              fontSize: "0.78rem",
-              px: "4px",
+              fontSize: uiSize(11.5),
+              px: uiSize(4),
               borderRadius: "4px",
               "&:hover": { color: tokens.text.primary },
             }}
@@ -95,13 +100,13 @@ export function AnnotationCard({
         sx={{
           display: "block",
           textAlign: "left",
-          px: "8px",
-          py: "4px",
+          px: uiSize(8),
+          py: uiSize(4),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: tokens.accent.focusFill,
           color: tokens.text.secondary,
           fontFamily: UI_FONT_FAMILY.reading,
-          fontSize: "0.78rem",
+          fontSize: uiSize(11.5),
           fontStyle: "italic",
           lineHeight: 1.35,
         }}
@@ -109,7 +114,7 @@ export function AnnotationCard({
         {`“${annotation.quote}”`}
       </ButtonBase>
 
-      <Text role="body" sx={{ fontSize: "0.82rem" }}>
+      <Text role="body" sx={{ fontSize: uiSize(11.5) }}>
         {annotation.comment}
       </Text>
 
@@ -160,10 +165,10 @@ export function ReviewTray({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
           flexWrap: "wrap",
-          px: "12px",
-          py: "8px",
+          px: uiSize(12),
+          py: uiSize(8),
           bgcolor: tokens.surface.subtle,
           borderTop: `1px solid ${tokens.border.subtle}`,
           flexShrink: 0,
@@ -171,7 +176,7 @@ export function ReviewTray({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), minWidth: 0 }}>
         <StatusBadge
           label={`${String(pendingCount)} pending`}
           tone={pendingCount > 0 ? "accent" : "neutral"}
@@ -183,7 +188,7 @@ export function ReviewTray({
         {revisionTag ? <StatusBadge label={revisionTag} tone="neutral" mono size="xs" /> : null}
       </Box>
 
-      <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
         {onSaveDraft ? (
           <Action variant="ghost" density={density} onClick={onSaveDraft}>
             Save to Drafts
@@ -246,7 +251,9 @@ export function ReaderViewport({
     >
       {header ? (
         <>
-          <Box sx={{ px: "16px", py: "10px", bgcolor: tokens.surface.subtle }}>{header}</Box>
+          <Box sx={{ px: uiSize(16), py: uiSize(10), bgcolor: tokens.surface.subtle }}>
+            {header}
+          </Box>
           <Divider />
         </>
       ) : null}
@@ -256,16 +263,16 @@ export function ReaderViewport({
           minHeight: 0,
           overflowY: "auto",
           display: "flex",
-          gap: "18px",
-          px: "16px",
-          py: "14px",
+          gap: uiSize(18),
+          px: uiSize(16),
+          py: uiSize(14),
         }}
       >
         <Box
           sx={{
             flex: 1,
             minWidth: 0,
-            maxWidth: marginRail ? "none" : "1120px",
+            maxWidth: marginRail ? "none" : uiSize(1120),
             mx: marginRail ? 0 : "auto",
             fontFamily: UI_FONT_FAMILY.reading,
             lineHeight: "var(--cowboy-reading-line-height, 1.6)",
@@ -276,11 +283,11 @@ export function ReaderViewport({
         {marginRail ? (
           <Box
             sx={{
-              width: "272px",
+              width: uiSize(272),
               flexShrink: 0,
               display: "flex",
               flexDirection: "column",
-              gap: "8px",
+              gap: uiSize(8),
               borderRadius: `${String(UI_RADIUS.control)}px`,
             }}
           >

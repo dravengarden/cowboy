@@ -1,5 +1,5 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface ProgressProps {
@@ -53,15 +53,14 @@ export function Progress({
           {
             display: "inline-flex",
             alignItems: "center",
-            gap: "6px",
+            gap: uiSize(6),
             flexShrink: 0,
           },
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         ]}
       >
         <svg
-          width={size}
-          height={size}
+          style={{ width: uiSize(size), height: uiSize(size), display: "block" }}
           viewBox={`0 0 ${String(size)} ${String(size)}`}
           aria-hidden="true"
         >
@@ -91,7 +90,7 @@ export function Progress({
             component="span"
             sx={{
               fontFamily: UI_FONT_FAMILY.mono,
-              fontSize: "0.72rem",
+              fontSize: uiSize(10.5),
               fontWeight: 620,
               fontVariantNumeric: "tabular-nums",
               color:
@@ -113,7 +112,7 @@ export function Progress({
       aria-valuemax={100}
       aria-label={label ?? `${String(clamped)}%`}
       sx={[
-        { display: "flex", flexDirection: "column", gap: "4px", width: "100%", minWidth: 0 },
+        { display: "flex", flexDirection: "column", gap: uiSize(4), width: "100%", minWidth: 0 },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
@@ -123,12 +122,12 @@ export function Progress({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: "8px",
+            gap: uiSize(8),
           }}
         >
           <Box
             component="span"
-            sx={{ fontSize: "0.74rem", color: tokens.text.secondary, fontWeight: 520 }}
+            sx={{ fontSize: uiSize(10.5), color: tokens.text.secondary, fontWeight: 520 }}
           >
             {label}
           </Box>
@@ -137,7 +136,7 @@ export function Progress({
               component="span"
               sx={{
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: "0.72rem",
+                fontSize: uiSize(10.5),
                 fontWeight: 620,
                 fontVariantNumeric: "tabular-nums",
                 color: tokens.text.primary,
@@ -150,7 +149,7 @@ export function Progress({
       ) : null}
       <Box
         sx={{
-          height: "5px",
+          height: uiSize(5),
           width: "100%",
           borderRadius: `${String(UI_RADIUS.pill)}px`,
           bgcolor: tokens.border.subtle,

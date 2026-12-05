@@ -1,6 +1,6 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_MOTION, UI_RADIUS } from "../tokens/designTokens";
+import { UI_MOTION, UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -75,15 +75,15 @@ export function ChromeAction({
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        gap: "4px",
-        height: "24px",
-        pl: "6px",
-        pr: "3px",
+        gap: uiSize(4),
+        height: uiSize(24),
+        pl: uiSize(6),
+        pr: uiSize(3),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
         color: palette.fg,
-        fontSize: "0.7rem",
+        fontSize: uiSize(10.5),
         fontWeight: 620,
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
@@ -98,7 +98,7 @@ export function ChromeAction({
     >
       <Box
         component="span"
-        sx={{ position: "relative", display: "inline-flex", fontSize: "0.9rem", lineHeight: 0 }}
+        sx={{ position: "relative", display: "inline-flex", fontSize: uiSize(13.5), lineHeight: 0 }}
       >
         {icon}
         {dot ? (
@@ -107,9 +107,9 @@ export function ChromeAction({
             sx={{
               position: "absolute",
               top: "-2px",
-              right: "-3px",
-              width: "6px",
-              height: "6px",
+              right: uiSize(-3),
+              width: uiSize(6),
+              height: uiSize(6),
               borderRadius: "50%",
               bgcolor: dot === "warning" ? tokens.tones.warning.solid : tokens.accent.main,
               boxShadow: `0 0 0 1.5px ${tokens.surface.panel}`,

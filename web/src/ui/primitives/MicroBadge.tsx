@@ -1,6 +1,6 @@
 import { Box, Tooltip } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface MicroBadgeSpec {
@@ -42,20 +42,20 @@ export function MicroBadge({
         alignItems: "center",
         justifyContent: "center",
         gap: "2px",
-        height: "16px",
-        minWidth: "16px",
-        px: count !== undefined ? "3px" : 0,
+        height: uiSize(16),
+        minWidth: uiSize(16),
+        px: count !== undefined ? uiSize(3) : 0,
         borderRadius: `${String(UI_RADIUS.tail)}px`,
         bgcolor: tone === "neutral" ? tokens.surface.hover : palette.bg,
         color: tone === "neutral" ? tokens.text.secondary : palette.fg,
         fontFamily: UI_FONT_FAMILY.ui,
-        fontSize: "0.625rem",
+        fontSize: uiSize(9.5),
         fontWeight: 620,
         lineHeight: 1,
         fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
         flexShrink: 0,
-        "& svg": { fontSize: "0.75rem" },
+        "& svg": { fontSize: uiSize(10.5) },
       }}
     >
       {icon}
@@ -100,7 +100,13 @@ export function MicroBadgeLine({
   return (
     <Box
       component="span"
-      sx={{ display: "flex", alignItems: "center", gap: "3px", minWidth: 0, overflow: "hidden" }}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(3),
+        minWidth: 0,
+        overflow: "hidden",
+      }}
     >
       {shown.map((b) => (
         <MicroBadge key={b.id} {...b} />

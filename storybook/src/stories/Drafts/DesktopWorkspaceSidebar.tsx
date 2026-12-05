@@ -50,6 +50,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
 } from "@cowboy/web/ui";
 import type {
   AttachedChildSession,
@@ -82,28 +83,28 @@ const CREATE_OPTIONS = [
     title: "Session",
     key: "S",
     detail: "New agent session",
-    icon: <AutoAwesomeOutlined sx={{ fontSize: "1rem" }} />,
+    icon: <AutoAwesomeOutlined sx={{ fontSize: uiSize(15) }} />,
   },
   {
     id: "draft",
     title: "Draft",
     key: "D",
     detail: "Document, no agent",
-    icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />,
+    icon: <DescriptionOutlined sx={{ fontSize: uiSize(15) }} />,
   },
   {
     id: "folder",
     title: "Folder",
     key: "F",
     detail: "Group sessions and drafts",
-    icon: <CreateNewFolderOutlined sx={{ fontSize: "1rem" }} />,
+    icon: <CreateNewFolderOutlined sx={{ fontSize: uiSize(15) }} />,
   },
   {
     id: "browser",
     title: "Remote browser",
     key: "B",
     detail: "Isolated browser on a machine",
-    icon: <LanguageOutlined sx={{ fontSize: "1rem" }} />,
+    icon: <LanguageOutlined sx={{ fontSize: uiSize(15) }} />,
   },
 ] as const satisfies readonly {
   id: CreateKind;
@@ -142,10 +143,10 @@ function itemKindGlyph(
       <StatusDot tone={tone ?? "neutral"} size={7} />
     );
   }
-  if (kind === "draft") return <EditNoteOutlined sx={{ fontSize: "0.9rem" }} />;
-  if (kind === "doc") return <ArticleOutlined sx={{ fontSize: "0.9rem" }} />;
-  if (kind === "remote") return <LanguageOutlined sx={{ fontSize: "0.9rem" }} />;
-  return <StorageOutlined sx={{ fontSize: "0.9rem" }} />;
+  if (kind === "draft") return <EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />;
+  if (kind === "doc") return <ArticleOutlined sx={{ fontSize: uiSize(13.5) }} />;
+  if (kind === "remote") return <LanguageOutlined sx={{ fontSize: uiSize(13.5) }} />;
+  return <StorageOutlined sx={{ fontSize: uiSize(13.5) }} />;
 }
 
 export type SidebarView = "workspaces" | "automations" | "trash";
@@ -468,20 +469,20 @@ export function DesktopWorkspaceSidebar({
         {
           id: "workspaces",
           label: "Workspace",
-          icon: <FolderOutlined sx={{ fontSize: "1rem" }} />,
+          icon: <FolderOutlined sx={{ fontSize: uiSize(15) }} />,
           shortcut: "␣S1",
         },
         {
           id: "automations",
           label: "Automations",
-          icon: <ScheduleOutlined sx={{ fontSize: "1rem" }} />,
+          icon: <ScheduleOutlined sx={{ fontSize: uiSize(15) }} />,
           shortcut: "␣S2",
           count: automations.length,
         },
         {
           id: "trash",
           label: "Trash",
-          icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />,
+          icon: <DeleteOutlineOutlined sx={{ fontSize: uiSize(15) }} />,
           shortcut: "␣S3",
           count: trashItems.length,
         },
@@ -500,7 +501,7 @@ export function DesktopWorkspaceSidebar({
       filterOpen={utilityMode === "workspaces" ? filterOpen : false}
       filterQuery={filterQuery}
       filterPlaceholder="Filter workspaces & items…"
-      filterIcon={<SearchOutlined sx={{ fontSize: "0.86rem" }} />}
+      filterIcon={<SearchOutlined sx={{ fontSize: uiSize(12.5) }} />}
       onFilterOpenChange={
         utilityMode === "workspaces"
           ? (open) => {
@@ -517,7 +518,7 @@ export function DesktopWorkspaceSidebar({
           <ChoiceMenu
             label={`New in ${createTarget?.name ?? "workspace"}`}
             chord="␣N"
-            triggerIcon={<AddRounded sx={{ fontSize: "1rem" }} />}
+            triggerIcon={<AddRounded sx={{ fontSize: uiSize(15) }} />}
             options={CREATE_OPTIONS}
             onChange={(kind) => createIn(kind, createTarget?.id)}
             open={createMenuOpen ?? false}
@@ -527,8 +528,8 @@ export function DesktopWorkspaceSidebar({
       }
     >
       {utilityMode === "automations" ? (
-        <Stack gap="xs" sx={{ pt: "4px" }} data-ui-sidebar-view="automations">
-          <Text role="micro" tone="muted" sx={{ px: "6px" }}>
+        <Stack gap="xs" sx={{ pt: uiSize(4) }} data-ui-sidebar-view="automations">
+          <Text role="micro" tone="muted" sx={{ px: uiSize(6) }}>
             Cross-workspace scheduler — runs associate back to their target Workspace.
           </Text>
           {automations.map((rule) => (
@@ -540,9 +541,9 @@ export function DesktopWorkspaceSidebar({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: "8px",
-                px: "8px",
-                py: "7px",
+                gap: uiSize(8),
+                px: uiSize(8),
+                py: uiSize(7),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: tokens.surface.panel,
                 border: `1px solid ${tokens.border.subtle}`,
@@ -565,12 +566,12 @@ export function DesktopWorkspaceSidebar({
           ))}
         </Stack>
       ) : utilityMode === "trash" ? (
-        <Stack gap="xs" sx={{ pt: "4px" }} data-ui-sidebar-view="trash">
-          <Text role="micro" tone="muted" sx={{ px: "6px" }}>
+        <Stack gap="xs" sx={{ pt: uiSize(4) }} data-ui-sidebar-view="trash">
+          <Text role="micro" tone="muted" sx={{ px: uiSize(6) }}>
             Collapsed by default · Restore places each item back into its original Workspace.
           </Text>
           {trashItems.length === 0 ? (
-            <Text role="caption" tone="muted" sx={{ px: "6px", py: "10px" }}>
+            <Text role="caption" tone="muted" sx={{ px: uiSize(6), py: uiSize(10) }}>
               Trash is empty.
             </Text>
           ) : (
@@ -582,9 +583,9 @@ export function DesktopWorkspaceSidebar({
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  gap: "6px",
-                  px: "8px",
-                  py: "7px",
+                  gap: uiSize(6),
+                  px: uiSize(8),
+                  py: uiSize(7),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: tokens.surface.panel,
                   border: `1px solid ${tokens.border.subtle}`,
@@ -602,9 +603,9 @@ export function DesktopWorkspaceSidebar({
                 </Box>
                 <Action
                   variant="subtle"
-                  icon={<RestoreFromTrashOutlined sx={{ fontSize: "0.85rem" }} />}
+                  icon={<RestoreFromTrashOutlined sx={{ fontSize: uiSize(12.5) }} />}
                   onClick={() => onRestoreTrashItem(item)}
-                  sx={{ minHeight: "24px", px: "6px", fontSize: "0.68rem" }}
+                  sx={{ minHeight: uiSize(24), px: uiSize(6), fontSize: uiSize(9.5) }}
                 >
                   Restore
                 </Action>
@@ -616,11 +617,11 @@ export function DesktopWorkspaceSidebar({
         <Box
           data-ui-navigator-empty="true"
           sx={{
-            px: "10px",
-            py: "14px",
+            px: uiSize(10),
+            py: uiSize(14),
             display: "flex",
             flexDirection: "column",
-            gap: "8px",
+            gap: uiSize(8),
             alignItems: "flex-start",
           }}
         >
@@ -630,7 +631,7 @@ export function DesktopWorkspaceSidebar({
           <Action
             variant="subtle"
             shortcut="␣␣"
-            icon={<SearchOutlined sx={{ fontSize: "0.88rem" }} />}
+            icon={<SearchOutlined sx={{ fontSize: uiSize(12.5) }} />}
             onClick={() => {
               onFilterOpenChange(false);
               onFilterQueryChange("");
@@ -650,7 +651,7 @@ export function DesktopWorkspaceSidebar({
               clearExpandTimer();
             }
           }}
-          sx={{ display: "flex", flexDirection: "column", gap: "6px" }}
+          sx={{ display: "flex", flexDirection: "column", gap: uiSize(6) }}
         >
           {visibleWorkspaces.map((ws) => {
             const collapsed = Boolean(collapsedIds[ws.id]) && !query;
@@ -709,7 +710,7 @@ export function DesktopWorkspaceSidebar({
                     alignItems: "center",
                     justifyContent: "space-between",
                     gap: "2px",
-                    height: "32px",
+                    height: uiSize(32),
                     "&:hover [data-folder-add]": { opacity: 1 },
                   }}
                 >
@@ -723,8 +724,8 @@ export function DesktopWorkspaceSidebar({
                       height: "100%",
                       display: "flex",
                       alignItems: "center",
-                      gap: "4px",
-                      px: "6px",
+                      gap: uiSize(4),
+                      px: uiSize(6),
                       justifyContent: "flex-start",
                       textAlign: "left",
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
@@ -733,17 +734,17 @@ export function DesktopWorkspaceSidebar({
                     }}
                   >
                     {collapsed ? (
-                      <ChevronRightOutlined sx={{ fontSize: "0.9rem", flexShrink: 0 }} />
+                      <ChevronRightOutlined sx={{ fontSize: uiSize(13.5), flexShrink: 0 }} />
                     ) : (
-                      <ExpandMoreOutlined sx={{ fontSize: "0.9rem", flexShrink: 0 }} />
+                      <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5), flexShrink: 0 }} />
                     )}
                     <FolderOutlined
-                      sx={{ fontSize: "0.85rem", color: tokens.accent.main, flexShrink: 0 }}
+                      sx={{ fontSize: uiSize(12.5), color: tokens.accent.main, flexShrink: 0 }}
                     />
                     <Box
                       component="span"
                       sx={{
-                        fontSize: "0.73rem",
+                        fontSize: uiSize(10.5),
                         fontWeight: 680,
                         color: tokens.text.primary,
                         overflow: "hidden",
@@ -757,7 +758,7 @@ export function DesktopWorkspaceSidebar({
                       component="span"
                       sx={{
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: "0.62rem",
+                        fontSize: uiSize(9.5),
                         color: tokens.text.muted,
                         flexShrink: 0,
                       }}
@@ -777,8 +778,8 @@ export function DesktopWorkspaceSidebar({
                       aria-label={`New session in ${ws.name}`}
                       onClick={() => createIn("session", ws.id)}
                       sx={{
-                        width: "24px",
-                        height: "24px",
+                        width: uiSize(24),
+                        height: uiSize(24),
                         flexShrink: 0,
                         borderRadius: `${String(UI_RADIUS.inset)}px`,
                         color: tokens.text.muted,
@@ -788,7 +789,7 @@ export function DesktopWorkspaceSidebar({
                         "&:focus-visible": { opacity: 1 },
                       }}
                     >
-                      <AddRounded sx={{ fontSize: "0.95rem" }} />
+                      <AddRounded sx={{ fontSize: uiSize(13.5) }} />
                     </ButtonBase>
                   </Tooltip>
                   {isWsDropTarget && dropCue?.kind === "workspace" ? (
@@ -822,8 +823,8 @@ export function DesktopWorkspaceSidebar({
                         }
                         data-folder-add=""
                         sx={{
-                          width: "24px",
-                          height: "24px",
+                          width: uiSize(24),
+                          height: uiSize(24),
                           flexShrink: 0,
                           borderRadius: `${String(UI_RADIUS.inset)}px`,
                           // Row actions are hidden until hover/cursor and drawn ghost; the
@@ -839,9 +840,9 @@ export function DesktopWorkspaceSidebar({
                         }}
                       >
                         {focusWorkspaceId === ws.id ? (
-                          <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                          <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
                         ) : (
-                          <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                          <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
                         )}
                       </ButtonBase>
                     </Tooltip>
@@ -917,8 +918,8 @@ export function DesktopWorkspaceSidebar({
                                   content: '""',
                                   position: "absolute",
                                   top: 0,
-                                  left: "6px",
-                                  right: "6px",
+                                  left: uiSize(6),
+                                  right: uiSize(6),
                                   height: "2px",
                                   bgcolor: tokens.accent.main,
                                   borderRadius: "2px",
@@ -929,8 +930,8 @@ export function DesktopWorkspaceSidebar({
                                   content: '""',
                                   position: "absolute",
                                   bottom: 0,
-                                  left: "6px",
-                                  right: "6px",
+                                  left: uiSize(6),
+                                  right: uiSize(6),
                                   height: "2px",
                                   bgcolor: tokens.accent.main,
                                   borderRadius: "2px",
@@ -951,9 +952,9 @@ export function DesktopWorkspaceSidebar({
                               width: "100%",
                               display: "flex",
                               alignItems: "center",
-                              gap: "6px",
-                              px: "6px",
-                              py: "5px",
+                              gap: uiSize(6),
+                              px: uiSize(6),
+                              py: uiSize(5),
                               textAlign: "left",
                               borderRadius: "inherit",
                               cursor: "default",
@@ -966,7 +967,7 @@ export function DesktopWorkspaceSidebar({
                                 display: "inline-flex",
                                 alignItems: "center",
                                 justifyContent: "center",
-                                width: "15px",
+                                width: uiSize(15),
                                 flexShrink: 0,
                                 color: attention
                                   ? tokens.tones.warning.fg
@@ -996,7 +997,7 @@ export function DesktopWorkspaceSidebar({
                                 sx={{
                                   display: "flex",
                                   alignItems: "center",
-                                  gap: "6px",
+                                  gap: uiSize(6),
                                   minWidth: 0,
                                   mt: "2px",
                                 }}
@@ -1053,13 +1054,13 @@ export function DesktopWorkspaceSidebar({
                                 sx={{
                                   display: "inline-flex",
                                   alignItems: "center",
-                                  gap: "3px",
-                                  px: "3px",
-                                  height: "18px",
+                                  gap: uiSize(3),
+                                  px: uiSize(3),
+                                  height: uiSize(18),
                                   borderRadius: `${String(UI_RADIUS.tail)}px`,
                                   color: tokens.text.muted,
                                   flexShrink: 0,
-                                  "& svg": { fontSize: "0.9rem" },
+                                  "& svg": { fontSize: uiSize(13.5) },
                                   "&:hover": {
                                     color: tokens.text.primary,
                                     bgcolor: tokens.surface.hover,
@@ -1082,9 +1083,9 @@ export function DesktopWorkspaceSidebar({
                             <Box
                               data-ui-attached-children={item.id}
                               sx={{
-                                pl: "18px",
-                                pr: "4px",
-                                pb: "4px",
+                                pl: uiSize(18),
+                                pr: uiSize(4),
+                                pb: uiSize(4),
                                 display: "flex",
                                 flexDirection: "column",
                                 gap: "2px",
@@ -1097,10 +1098,10 @@ export function DesktopWorkspaceSidebar({
                                   sx={{
                                     display: "flex",
                                     alignItems: "center",
-                                    gap: "4px",
-                                    pl: "6px",
-                                    pr: "4px",
-                                    py: "3px",
+                                    gap: uiSize(4),
+                                    pl: uiSize(6),
+                                    pr: uiSize(4),
+                                    py: uiSize(3),
                                     borderRadius: `${String(UI_RADIUS.tail)}px`,
                                     "&:hover": { bgcolor: tokens.surface.hover },
                                   }}
@@ -1112,7 +1113,7 @@ export function DesktopWorkspaceSidebar({
                                       minWidth: 0,
                                       display: "flex",
                                       alignItems: "center",
-                                      gap: "5px",
+                                      gap: uiSize(5),
                                       justifyContent: "flex-start",
                                       textAlign: "left",
                                     }}
@@ -1120,7 +1121,7 @@ export function DesktopWorkspaceSidebar({
                                     {child.relation === "forked" ? (
                                       <CallSplitOutlined
                                         sx={{
-                                          fontSize: "0.76rem",
+                                          fontSize: uiSize(11.5),
                                           color: tokens.tones.warning.fg,
                                           flexShrink: 0,
                                         }}
@@ -1130,7 +1131,7 @@ export function DesktopWorkspaceSidebar({
                                     ) : (
                                       <SubdirectoryArrowRightOutlined
                                         sx={{
-                                          fontSize: "0.76rem",
+                                          fontSize: uiSize(11.5),
                                           color: tokens.text.muted,
                                           flexShrink: 0,
                                         }}
@@ -1164,8 +1165,8 @@ export function DesktopWorkspaceSidebar({
                                         onDetachChildToWorkspace(child.id, ws.id);
                                       }}
                                       sx={{
-                                        width: "18px",
-                                        height: "18px",
+                                        width: uiSize(18),
+                                        height: uiSize(18),
                                         borderRadius: `${String(UI_RADIUS.tail)}px`,
                                         color: tokens.text.muted,
                                         flexShrink: 0,
@@ -1175,7 +1176,7 @@ export function DesktopWorkspaceSidebar({
                                         },
                                       }}
                                     >
-                                      <OpenInNewOutlined sx={{ fontSize: "0.72rem" }} />
+                                      <OpenInNewOutlined sx={{ fontSize: uiSize(10.5) }} />
                                     </ButtonBase>
                                   ) : null}
                                 </Box>

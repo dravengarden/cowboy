@@ -6,11 +6,14 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   type UiTone,
+  uiSize,
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
+import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { LoadingMark, StatusBadge, StatusDot } from "../primitives/StatusBadge";
+import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
 import { useUiTokens } from "../primitives/useUiTokens";
 import {
   formatRecentAge,
@@ -100,7 +103,7 @@ function FuzzyPickerPreview({
 }): React.JSX.Element {
   if (!result) {
     return (
-      <Box sx={{ flex: 1, display: "grid", placeItems: "center", p: "20px" }}>
+      <Box sx={{ flex: 1, display: "grid", placeItems: "center", p: uiSize(20) }}>
         <Text role="caption" tone="muted">
           No matching items to preview
         </Text>
@@ -116,28 +119,27 @@ function FuzzyPickerPreview({
         minWidth: 0,
         display: "flex",
         flexDirection: "column",
-        gap: "12px",
-        p: "14px 16px",
+        gap: uiSize(12),
+        p: `${uiSize(14)} ${uiSize(16)}`,
         bgcolor: tokens.surface.canvas,
         overflowY: "auto",
       }}
     >
       <Box
-        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: uiSize(8),
+        }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-          {item.running ? (
-            <LoadingMark tone="accent" size={14} />
-          ) : item.statusTone ? (
-            <StatusDot tone={item.statusTone} size={7} />
-          ) : null}
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(7), minWidth: 0 }}>
+          <PickerLeadingGlyph item={item} />
           <Text role="section" truncate>
             {item.title}
           </Text>
         </Box>
-        {item.badge ? (
-          <StatusBadge label={item.badge} tone={item.badgeTone ?? "neutral"} size="xs" />
-        ) : null}
+        <PickerTrailingBadge item={item} />
       </Box>
 
       <Surface variant="subtle" radius="control" padding="sm">
@@ -145,20 +147,20 @@ function FuzzyPickerPreview({
           sx={{
             display: "grid",
             gridTemplateColumns: "auto 1fr",
-            rowGap: "5px",
-            columnGap: "12px",
+            rowGap: uiSize(5),
+            columnGap: uiSize(12),
           }}
         >
           <Text role="micro" tone="muted">
             Scope
           </Text>
-          <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+          <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
             {item.category ?? item.scope}
           </Text>
           <Text role="micro" tone="muted">
             Last used
           </Text>
-          <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+          <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
             {formatRecentAge(item.lastUsedAt, now)}
           </Text>
           {item.previewMeta?.map((meta) => (
@@ -166,7 +168,7 @@ function FuzzyPickerPreview({
               <Text role="micro" tone="muted">
                 {meta.label}
               </Text>
-              <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+              <Text role="mono" sx={{ fontSize: uiSize(10.5) }}>
                 {meta.value}
               </Text>
             </Box>
@@ -175,21 +177,28 @@ function FuzzyPickerPreview({
       </Surface>
 
       {item.previewBody ? (
-        <Surface variant="panel" radius="control" padding="sm" sx={{ flex: 1, minHeight: "100px" }}>
-          <Text role="overline" tone="muted" as="div" sx={{ mb: "6px" }}>
+        <Surface
+          variant="panel"
+          radius="control"
+          padding="sm"
+          sx={{ flex: 1, minHeight: uiSize(100) }}
+        >
+          <Text role="overline" tone="muted" as="div" sx={{ mb: uiSize(6) }}>
             Live Context Preview
           </Text>
           <Text
             role="reading"
             tone="secondary"
-            sx={{ fontSize: "0.88rem", whiteSpace: "pre-wrap" }}
+            sx={{ fontSize: uiSize(12.5), whiteSpace: "pre-wrap" }}
           >
             {item.previewBody}
           </Text>
         </Surface>
       ) : null}
 
-      <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", mt: "auto" }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexWrap: "wrap", mt: "auto" }}
+      >
         <Action variant="primary" shortcut="↵" onClick={() => onSelect(item)}>
           Open
         </Action>
@@ -242,16 +251,16 @@ function FuzzyPickerFooter({
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        gap: "10px",
+        gap: uiSize(10),
         flexWrap: "wrap",
-        px: "14px",
-        py: "8px",
+        px: uiSize(14),
+        py: uiSize(8),
         bgcolor: tokens.surface.subtle,
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10), flexWrap: "wrap" }}>
         {hints.map((h) => (
-          <Box key={h.keys} sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <Box key={h.keys} sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
             <Keycap keys={h.keys} size="xs" />
             <Text role="micro" tone="muted">
               {h.label}
@@ -259,7 +268,7 @@ function FuzzyPickerFooter({
           </Box>
         ))}
       </Box>
-      <Text role="mono" tone="muted" sx={{ fontSize: "0.7rem" }}>
+      <Text role="mono" tone="muted" sx={{ fontSize: uiSize(10.5) }}>
         {`${String(count)}/${String(total)} · ${sortMode === "recent" ? "MRU order" : "Similarity order"}`}
       </Text>
     </Box>
@@ -292,14 +301,14 @@ function FuzzyPickerResultsList({
         flexShrink: 0,
         borderRight: `1px solid ${tokens.border.subtle}`,
         overflowY: "auto",
-        p: "6px",
+        p: uiSize(6),
         display: "flex",
         flexDirection: "column",
         gap: "2px",
       }}
     >
       {ranked.length === 0 ? (
-        <Box sx={{ py: "32px", textAlign: "center" }}>
+        <Box sx={{ py: uiSize(32), textAlign: "center" }}>
           <Text role="caption" tone="muted">{`No results for “${query}”`}</Text>
         </Box>
       ) : (
@@ -318,9 +327,9 @@ function FuzzyPickerResultsList({
                 width: "100%",
                 display: "flex",
                 alignItems: "center",
-                gap: "8px",
-                px: "8px",
-                py: "6px",
+                gap: uiSize(8),
+                px: uiSize(8),
+                py: uiSize(6),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: selected ? tokens.surface.selected : "transparent",
                 boxShadow: selected ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
@@ -328,30 +337,22 @@ function FuzzyPickerResultsList({
                 transition: `background-color ${UI_MOTION.instant}`,
               }}
             >
-              <Box
+              <FirstLineGlyph
                 sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: "16px",
-                  flexShrink: 0,
+                  width: uiSize(16),
                   color: selected ? tokens.accent.main : tokens.text.muted,
                 }}
               >
-                {item.running ? (
-                  <LoadingMark tone="accent" size={12} />
-                ) : (
-                  (item.icon ??
-                  (item.statusTone ? <StatusDot tone={item.statusTone} size={6} /> : null))
-                )}
-              </Box>
+                <PickerLeadingGlyph item={item} />
+              </FirstLineGlyph>
               <Box
                 sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" }}
               >
                 <Box
                   component="span"
                   sx={{
-                    fontSize: "0.82rem",
+                    fontSize: uiSize(11.5),
+                    lineHeight: 1.38,
                     fontWeight: selected ? 640 : 520,
                     color: tokens.text.primary,
                     overflow: "hidden",
@@ -371,14 +372,14 @@ function FuzzyPickerResultsList({
                   </Text>
                 ) : null}
               </Box>
-              <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-                {item.badge ? (
-                  <StatusBadge label={item.badge} tone={item.badgeTone ?? "neutral"} size="xs" />
-                ) : null}
+              <Box
+                sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}
+              >
+                <PickerTrailingBadge item={item} />
                 <Text
                   role="mono"
                   tone={entry.mode === "fuzzy" ? "accent" : "muted"}
-                  sx={{ fontSize: "0.68rem", minWidth: "28px", textAlign: "right" }}
+                  sx={{ fontSize: uiSize(9.5), minWidth: uiSize(28), textAlign: "right" }}
                 >
                   {entry.mode === "recent"
                     ? formatRecentAge(item.lastUsedAt, now)
@@ -430,9 +431,9 @@ function FuzzyPickerHeader({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "8px",
-          px: "14px",
-          height: "46px",
+          gap: uiSize(8),
+          px: uiSize(14),
+          height: uiSize(46),
           bgcolor: tokens.surface.panel,
           flexShrink: 0,
         }}
@@ -449,7 +450,7 @@ function FuzzyPickerHeader({
             color: tokens.accent.main,
             fontFamily: UI_FONT_FAMILY.mono,
             fontWeight: 700,
-            fontSize: "0.95rem",
+            fontSize: uiSize(13.5),
           }}
         >
           ❯
@@ -470,7 +471,7 @@ function FuzzyPickerHeader({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: "0.92rem",
+            fontSize: uiSize(13.5),
           }}
         />
         <StatusBadge
@@ -486,14 +487,14 @@ function FuzzyPickerHeader({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
-          px: "12px",
-          py: "6px",
+          gap: uiSize(8),
+          px: uiSize(12),
+          py: uiSize(6),
           bgcolor: tokens.surface.subtle,
           flexShrink: 0,
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(4), flexWrap: "wrap" }}>
           {scopes.map((s) => {
             const active = s.id === scope;
             return (
@@ -501,13 +502,13 @@ function FuzzyPickerHeader({
                 key={s.id}
                 onClick={() => onScopeChange(s.id)}
                 sx={{
-                  height: "24px",
-                  px: "8px",
+                  height: uiSize(24),
+                  px: uiSize(8),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: active ? tokens.accent.softBg : "transparent",
                   border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                   color: active ? tokens.accent.main : tokens.text.secondary,
-                  fontSize: "0.74rem",
+                  fontSize: uiSize(10.5),
                   fontWeight: active ? 650 : 520,
                   transition: `background-color ${UI_MOTION.instant}`,
                 }}
@@ -517,7 +518,7 @@ function FuzzyPickerHeader({
             );
           })}
         </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5) }}>
           <Keycap keys="Tab" size="xs" />
           <Text role="micro" tone="muted">
             Cycle scope
@@ -754,4 +755,34 @@ export function FuzzyPicker({
       />
     </Box>
   );
+}
+
+/**
+ * Leading glyph: the item's kind icon; a session without one shows its status
+ * glyph instead (as in the Sidebar), so every row starts with exactly one glyph.
+ */
+function PickerLeadingGlyph({ item }: { item: FuzzyPickerItem }): React.JSX.Element | null {
+  if (item.icon) return <>{item.icon}</>;
+  if (item.running) return <LoadingMark tone="accent" size={12} />;
+  const status = glyphStatusFromWord(item.badge);
+  if (status) return <StatusGlyph status={status} label={item.badge} size={13} />;
+  if (item.statusTone) return <StatusDot tone={item.statusTone} size={6} />;
+  return null;
+}
+
+/**
+ * Trailing badge, by the design language: a status is a glyph (never a word
+ * pill), a shortcut is a keycap, and only data (versions, counts) keeps a
+ * compact pill. A status already drawn as the leading glyph is not repeated.
+ */
+function PickerTrailingBadge({ item }: { item: FuzzyPickerItem }): React.JSX.Element | null {
+  const badge = item.badge;
+  if (!badge) return null;
+  const status = glyphStatusFromWord(badge);
+  if (status) {
+    if (!item.icon) return null;
+    return <StatusGlyph status={status} label={badge} size={12} />;
+  }
+  if (badge.startsWith("\u2423")) return <Keycap keys={badge} size="xs" />;
+  return <StatusBadge label={badge} tone={item.badgeTone ?? "neutral"} size="xs" />;
 }

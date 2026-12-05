@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface ChromeBarProps {
@@ -34,10 +34,10 @@ export function ChromeBar({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
-          height: `${String(height)}px`,
-          minHeight: `${String(height)}px`,
-          px: "10px",
+          gap: uiSize(8),
+          height: uiSize(height),
+          minHeight: uiSize(height),
+          px: uiSize(10),
           bgcolor: tokens.surface.subtle,
           color: tokens.text.secondary,
           borderBottom: edge === "top" ? `1px solid ${tokens.border.subtle}` : "none",
@@ -55,7 +55,7 @@ export function ChromeBar({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "6px",
+          gap: uiSize(6),
           minWidth: 0,
           flex: 1,
           overflow: "hidden",
@@ -68,7 +68,7 @@ export function ChromeBar({
           sx={{
             display: "flex",
             alignItems: "center",
-            gap: "6px",
+            gap: uiSize(6),
             minWidth: 0,
             flex: 1,
             justifyContent: "center",
@@ -78,7 +78,9 @@ export function ChromeBar({
           {center}
         </Box>
       ) : null}
-      <Box sx={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexShrink: 0 }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: uiSize(8), minWidth: 0, flexShrink: 0 }}
+      >
         {trailing}
       </Box>
     </Box>
@@ -109,15 +111,15 @@ export function StatusSegment({
       sx={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "5px",
+        gap: uiSize(5),
         height: "1.25rem",
-        px: solid ? "7px" : "4px",
+        px: solid ? uiSize(7) : uiSize(4),
         borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
         bgcolor: solid ? palette.bg : "transparent",
         border: solid ? `1px solid ${palette.border}` : "none",
         color: solid || tone !== "neutral" ? palette.fg : tokens.text.secondary,
         fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-        fontSize: "0.7rem",
+        fontSize: uiSize(10.5),
         fontWeight: solid ? 700 : 560,
         letterSpacing: solid ? "0.05em" : "0.01em",
         lineHeight: 1,

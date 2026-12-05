@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS } from "../tokens/designTokens";
+import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
@@ -51,9 +51,9 @@ function OverlayHeader({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "12px",
-          px: "14px",
-          py: "10px",
+          gap: uiSize(12),
+          px: uiSize(14),
+          py: uiSize(10),
           flexShrink: 0,
         }}
       >
@@ -67,7 +67,7 @@ function OverlayHeader({
             </Text>
           ) : null}
         </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
           {headerActions}
           {onClose && !isMobile ? (
             <Action variant="ghost" shortcut="Esc" ariaLabel="Close dialog" onClick={onClose}>
@@ -99,20 +99,20 @@ function OverlayFooter({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "10px",
+          gap: uiSize(10),
           flexWrap: "wrap",
-          px: "14px",
-          py: "8px",
+          px: uiSize(14),
+          py: uiSize(8),
           bgcolor: tokens.surface.subtle,
           flexShrink: 0,
         }}
       >
         {!isMobile && shortcutItems.length > 0 ? (
-          <Box sx={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10), flexWrap: "wrap" }}>
             {shortcutItems.map((hint) => (
               <Box
                 key={`${hint.keys}-${hint.label}`}
-                sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}
               >
                 <Keycap keys={hint.keys} size="xs" />
                 <Text role="micro" tone="muted">
@@ -127,7 +127,7 @@ function OverlayFooter({
             sx={{
               display: "flex",
               alignItems: "center",
-              gap: "6px",
+              gap: uiSize(6),
               ml: isMobile ? 0 : "auto",
               width: isMobile ? "100%" : undefined,
             }}
@@ -176,8 +176,8 @@ export function Overlay({
           {
             display: "inline-flex",
             alignItems: "center",
-            gap: "4px",
-            p: "4px",
+            gap: uiSize(4),
+            p: uiSize(4),
             boxShadow: tokens.shadow.panel,
           },
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
@@ -195,19 +195,19 @@ export function Overlay({
     resolvedSize === "workspace"
       ? {
           width: "min(1240px, calc(100vw - 48px))",
-          maxWidth: "1240px",
+          maxWidth: uiSize(1240),
           height: "min(820px, calc(100vh - 56px))",
           maxHeight: "calc(100vh - 56px)",
         }
       : resolvedSize === "wide"
         ? {
             width: "min(760px, calc(100vw - 48px))",
-            maxWidth: "760px",
+            maxWidth: uiSize(760),
             maxHeight: "calc(100vh - 72px)",
           }
         : {
             width: "100%",
-            maxWidth: "460px",
+            maxWidth: uiSize(460),
           };
 
   const radiusStyle = isMobile
@@ -241,11 +241,11 @@ export function Overlay({
       ]}
     >
       {isMobile && intent !== "confirm" ? (
-        <Box sx={{ display: "flex", justifyContent: "center", pt: "8px", pb: "4px" }}>
+        <Box sx={{ display: "flex", justifyContent: "center", pt: uiSize(8), pb: uiSize(4) }}>
           <Box
             sx={{
-              width: "34px",
-              height: "4px",
+              width: uiSize(34),
+              height: uiSize(4),
               borderRadius: "99px",
               bgcolor: tokens.border.strong,
             }}
@@ -265,7 +265,7 @@ export function Overlay({
 
       <Box
         sx={{
-          p: bodyPadding ? "14px" : 0,
+          p: bodyPadding ? uiSize(14) : 0,
           flex: 1,
           minHeight: 0,
           overflowY: bodyPadding ? "auto" : "hidden",
@@ -317,7 +317,7 @@ export function ModalLayer({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        p: "24px",
+        p: uiSize(24),
         bgcolor: tokens.surface.scrim,
         overflow: "hidden",
       }}

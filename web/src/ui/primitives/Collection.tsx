@@ -1,3 +1,4 @@
+import { uiSize } from "../tokens/designTokens";
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { type ReactNode, useCallback, useRef } from "react";
 import { useUiTokens } from "./useUiTokens";
@@ -85,11 +86,11 @@ export function Collection<T extends CollectionItem>({
     return (
       <Box
         sx={{
-          py: "20px",
-          px: "12px",
+          py: uiSize(20),
+          px: uiSize(12),
           textAlign: "center",
           color: tokens.text.muted,
-          fontSize: "0.82rem",
+          fontSize: uiSize(11.5),
         }}
       >
         {empty ?? "Nothing here yet."}
@@ -107,7 +108,7 @@ export function Collection<T extends CollectionItem>({
         {
           display: "flex",
           flexDirection: "column",
-          gap: `${String(gap)}px`,
+          gap: uiSize(gap),
           outline: "none",
           minWidth: 0,
         },

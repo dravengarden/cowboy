@@ -51,6 +51,7 @@ import {
   type DocAnnotation,
   type FuzzyPickerItem,
   type TabStripItem,
+  uiSize,
 } from "@cowboy/web/ui";
 import {
   INITIAL_DELIVERY_BY_TARGET,
@@ -187,12 +188,10 @@ function LayoutWireframeIcon({
   const fillOpacity = active ? 0.24 : 0.09;
   return (
     <svg
-      width="15"
-      height="15"
       viewBox="0 0 16 16"
       fill="none"
       aria-hidden="true"
-      style={{ display: "block" }}
+      style={{ display: "block", width: uiSize(15), height: uiSize(15) }}
     >
       {kind === "1" ? (
         <rect
@@ -1815,20 +1814,20 @@ function DesktopCockpitInner({
           {
             id: "draft",
             label: activeWorkspaceItem.title,
-            icon: <EditNoteOutlined sx={{ fontSize: "0.9rem" }} />,
+            icon: <EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />,
           },
         ]
       : []),
     {
       id: "conv",
       label: metas.conv.shortLabel,
-      icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <AutoAwesomeOutlined sx={{ fontSize: uiSize(13.5) }} />,
       shortcut: "␣C",
     },
     {
       id: "worker-m1",
       label: "Cardea M1",
-      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />,
       running: runningByTarget["worker-m1"],
       badge: metas["worker-m1"].status,
       badgeTone: metas["worker-m1"].tone,
@@ -1837,7 +1836,7 @@ function DesktopCockpitInner({
     {
       id: "worker-m2a",
       label: "Cardea M2a",
-      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />,
       running: runningByTarget["worker-m2a"],
       badge: metas["worker-m2a"].status,
       badgeTone: metas["worker-m2a"].tone,
@@ -1846,7 +1845,7 @@ function DesktopCockpitInner({
     {
       id: "fork1",
       label: "Fork #1",
-      icon: <CallSplitOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "Fork",
       badgeTone: "warning",
       closable: true,
@@ -1854,7 +1853,7 @@ function DesktopCockpitInner({
     {
       id: "call-astra",
       label: activeCall?.preset === "opus-high" ? "Call · Opus" : "Call · Astra",
-      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge:
         activeCall?.state === "completed"
           ? "Done"
@@ -1870,7 +1869,7 @@ function DesktopCockpitInner({
         standaloneSurface === "plan" && activeWorkspaceItem
           ? activeWorkspaceItem.title
           : "Plan · Lasso",
-      icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <DescriptionOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: String(pendingCount),
       badgeTone: "accent",
       closable: true,
@@ -1878,7 +1877,7 @@ function DesktopCockpitInner({
     {
       id: "review",
       label: "Code Review",
-      icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />,
       shortcut: "␣V",
       badge: String(snapshot.codeFiles.size),
       badgeTone: "info",
@@ -1886,21 +1885,21 @@ function DesktopCockpitInner({
     {
       id: "db-prod",
       label: "D1 · prod",
-      icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <StorageOutlined sx={{ fontSize: uiSize(13.5) }} />,
       statusTone: "error",
       closable: true,
     },
     {
       id: "db-stg",
       label: "D1 · stg",
-      icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <StorageOutlined sx={{ fontSize: uiSize(13.5) }} />,
       statusTone: "success",
       closable: true,
     },
     {
       id: "browser",
       label: "Browser",
-      icon: <LanguageOutlined sx={{ fontSize: "0.9rem" }} />,
+      icon: <LanguageOutlined sx={{ fontSize: uiSize(13.5) }} />,
       statusTone: browserCaptured ? "warning" : "success",
       closable: true,
     },
@@ -1909,7 +1908,7 @@ function DesktopCockpitInner({
           {
             id: "reply-doc",
             label: `Doc · Reply #${latestAssistantReply(snapshot, rootId)?.key ?? "—"}`,
-            icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />,
+            icon: <DescriptionOutlined sx={{ fontSize: uiSize(13.5) }} />,
             preview: true,
             closable: true,
           },
@@ -2007,13 +2006,13 @@ function DesktopCockpitInner({
       statusTone: !item.running && item.tone && item.tone !== "accent" ? item.tone : undefined,
       icon:
         item.kind === "draft" ? (
-          <EditNoteOutlined sx={{ fontSize: "0.85rem" }} />
+          <EditNoteOutlined sx={{ fontSize: uiSize(12.5) }} />
         ) : item.kind === "doc" ? (
-          <ArticleOutlined sx={{ fontSize: "0.85rem" }} />
+          <ArticleOutlined sx={{ fontSize: uiSize(12.5) }} />
         ) : item.kind === "remote" ? (
-          <LanguageOutlined sx={{ fontSize: "0.85rem" }} />
+          <LanguageOutlined sx={{ fontSize: uiSize(12.5) }} />
         ) : item.kind === "db" ? (
-          <StorageOutlined sx={{ fontSize: "0.85rem" }} />
+          <StorageOutlined sx={{ fontSize: uiSize(12.5) }} />
         ) : undefined,
       // ␣1…␣9 then ␣0 for the tenth tab (FOCUS.md "Tabs").
       shortcut: idx < 9 ? `␣${String(idx + 1)}` : idx === 9 ? "␣0" : undefined,
@@ -2046,7 +2045,7 @@ function DesktopCockpitInner({
       <Box
         sx={{
           height: "100vh",
-          minHeight: "760px",
+          minHeight: uiSize(760),
           display: "flex",
           flexDirection: "column",
           bgcolor: tokens.surface.canvas,
@@ -2060,7 +2059,9 @@ function DesktopCockpitInner({
             edge="top"
             height={quotaPlacement === "top" ? 40 : 34}
             leading={
-              <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flex: 1, minWidth: 0 }}>
+              <Box
+                sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flex: 1, minWidth: 0 }}
+              >
                 <ShortcutTooltip label="Toggle Sidebar" shortcut="␣B" placement="bottom">
                   <ButtonBase
                     data-ui-sidebar-toggle="true"
@@ -2068,8 +2069,8 @@ function DesktopCockpitInner({
                     aria-pressed={showSidebar}
                     onClick={() => setShowSidebar((v) => !v)}
                     sx={{
-                      width: "24px",
-                      height: "24px",
+                      width: uiSize(24),
+                      height: uiSize(24),
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       flexShrink: 0,
                       bgcolor: showSidebar ? tokens.accent.softBg : "transparent",
@@ -2081,13 +2082,13 @@ function DesktopCockpitInner({
                       },
                     }}
                   >
-                    <ViewSidebarOutlined sx={{ fontSize: "0.95rem" }} />
+                    <ViewSidebarOutlined sx={{ fontSize: uiSize(13.5) }} />
                   </ButtonBase>
                 </ShortcutTooltip>
                 <Box
                   sx={{
                     width: "1px",
-                    height: "14px",
+                    height: uiSize(14),
                     bgcolor: tokens.border.subtle,
                     flexShrink: 0,
                   }}
@@ -2135,7 +2136,7 @@ function DesktopCockpitInner({
                       title: "Zen fullscreen",
                       key: "z",
                       chord: "␣UZ",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <FullscreenOutlined sx={{ fontSize: uiSize(15) }} />,
                       active: zenMode,
                     },
                   ]}
@@ -2151,7 +2152,7 @@ function DesktopCockpitInner({
                       ? `Settings · ${String(mainSession?.provider)} ${String(mainSession?.provider_update_available?.version)} ready on ${String(mainSession?.machine_id)} (␣TN)`
                       : "Settings & Control Center"
                   }
-                  icon={<SettingsOutlined sx={{ fontSize: "0.95rem" }} />}
+                  icon={<SettingsOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   shortcut="␣,"
                   dot={providerUpdateAvailable ? "warning" : undefined}
                   active={activeModal === "workspace" || activeModal === "providers"}
@@ -2166,18 +2167,18 @@ function DesktopCockpitInner({
           <Box
             sx={{
               position: "absolute",
-              top: "8px",
-              right: "10px",
+              top: uiSize(8),
+              right: uiSize(10),
               zIndex: 20,
               display: "flex",
-              gap: "6px",
+              gap: uiSize(6),
             }}
           >
             {zenMode ? (
               <Action
                 variant="secondary"
                 shortcut="␣UZ"
-                icon={<FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />}
+                icon={<FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 onClick={() => setZenMode(false)}
               >
                 Exit Stage Zen
@@ -2460,7 +2461,7 @@ function DesktopCockpitInner({
                   <RunConfigStrip
                     items={toRunConfigSummary(runConfigs[promptTarget])}
                     density="compact"
-                    icon={<TuneOutlined sx={{ fontSize: "0.85rem" }} />}
+                    icon={<TuneOutlined sx={{ fontSize: uiSize(12.5) }} />}
                     shortcut="␣TR"
                     onOpen={() => setActiveModal("runconfig")}
                   />
@@ -2493,7 +2494,7 @@ function DesktopCockpitInner({
                 />
                 <ChromeAction
                   label="Leader — every command, which-key style"
-                  icon={<KeyboardOutlined sx={{ fontSize: "0.9rem" }} />}
+                  icon={<KeyboardOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   shortcut="␣"
                   active={leaderOpen}
                   onClick={() => setLeaderOpen((v) => !v)}
@@ -2502,7 +2503,7 @@ function DesktopCockpitInner({
             }
           />
         ) : !zenMode ? (
-          <Box sx={{ position: "absolute", bottom: "8px", right: "10px", zIndex: 20 }}>
+          <Box sx={{ position: "absolute", bottom: uiSize(8), right: uiSize(10), zIndex: 20 }}>
             <Action variant="secondary" shortcut="␣S" onClick={() => setShowBottomBar(true)}>
               Show Status Bar
             </Action>
@@ -2605,7 +2606,7 @@ function DesktopCockpitInner({
                       group: "Side Questions",
                       title: "Toggle Ephemeral BTW Quick-Ask Overlay",
                       subtitle: "Read-only snapshot · no tools · Promote → Fork anytime",
-                      icon: <QuickreplyOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <QuickreplyOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣?",
                     },
                     {
@@ -2643,7 +2644,7 @@ function DesktopCockpitInner({
                       group: "Session",
                       title: "Session Run Configuration (Access · Model · Tools · Fork)",
                       subtitle: "Global 3-pane Vim modal · staged Apply + instant Tools",
-                      icon: <TuneOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <TuneOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣TR",
                     },
                     {
@@ -2651,7 +2652,7 @@ function DesktopCockpitInner({
                       group: "Navigation",
                       title: "Open Global Fuzzy Picker (Recent → Similarity)",
                       subtitle: "Neovim Telescope 2-pane jump modal",
-                      icon: <SearchOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <SearchOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣␣",
                     },
                     {
@@ -2659,7 +2660,7 @@ function DesktopCockpitInner({
                       group: "Telemetry",
                       title: "Inspect Account Quotas & Usage",
                       subtitle: "Husky · Lark · Pika · Finch 5h & Weekly windows",
-                      icon: <DataUsageOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <DataUsageOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣TU",
                     },
                     {
@@ -2667,41 +2668,41 @@ function DesktopCockpitInner({
                       group: "Modals",
                       title: "Open Settings & Workspace Inspector",
                       subtitle: "Instant-apply Themes · Usage · Keys · Machines",
-                      icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <SettingsOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣,",
                     },
                     {
                       id: "plan",
                       group: "Surfaces",
                       title: "Open Plan Review · Lasso decision.md",
-                      icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <DescriptionOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣WP",
                     },
                     {
                       id: "fork1",
                       group: "Side Sessions",
                       title: "Open Attached Fork #1 (Writable)",
-                      icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <CallSplitOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣WB",
                     },
                     {
                       id: "browser",
                       group: "Remote Runtimes",
                       title: "Open OVH Remote Browser (Husky)",
-                      icon: <LanguageOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <LanguageOutlined sx={{ fontSize: uiSize(15) }} />,
                     },
                     {
                       id: "zen",
                       group: "Window",
                       title: "Toggle Stage Zen Fullscreen",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <FullscreenOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "␣UZ",
                     },
                     {
                       id: "confirm",
                       group: "Modals",
                       title: "Open Keyboard Confirm Dialog (Trash)",
-                      icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <DeleteOutlineOutlined sx={{ fontSize: uiSize(15) }} />,
                       shortcut: "X",
                     },
                   ]}

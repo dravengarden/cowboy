@@ -9,7 +9,7 @@ import {
   ToolCard,
   TurnFailureRecovery,
 } from "@cowboy/web/components";
-import { Action, Divider, Stack, Surface, Text, useUiTokens } from "@cowboy/web/ui";
+import { Action, Divider, Stack, Surface, Text, useUiTokens, uiSize } from "@cowboy/web/ui";
 import { derive, type RenderItem } from "@cowboy/web/derive";
 import type { Envelope, SessionMeta } from "@cowboy/web/protocol";
 import type { WidgetDocument } from "../../../../contracts/widget-v1";
@@ -169,7 +169,7 @@ export function DesktopTranscriptRows({
           <Action
             key={item.key}
             variant="subtle"
-            icon={<TerminalOutlined sx={{ fontSize: "0.9rem" }} />}
+            icon={<TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={() => onOpenSideCall(call.call_id)}
           >
             Inspect Call · {call.preset === "astra-max" ? "Astra" : "Opus"} (
@@ -181,11 +181,11 @@ export function DesktopTranscriptRows({
         return (
           <Box
             key={item.key}
-            sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px", minWidth: 0 }}
+            sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px", minWidth: 0 }}
           >
             <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
             <Stack direction="row" gap="xs" align="center">
-              <CallSplitOutlined sx={{ fontSize: "0.85rem", color: tokens.text.muted }} />
+              <CallSplitOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
               <Text role="micro" tone="muted">
                 Forked from {item.sourceTitle}
               </Text>
@@ -278,7 +278,7 @@ export function DesktopTranscriptRows({
         <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
           <Action
             variant="ghost"
-            icon={<DescriptionOutlined sx={{ fontSize: "0.88rem" }} />}
+            icon={<DescriptionOutlined sx={{ fontSize: uiSize(12.5) }} />}
             onClick={onOpenReplyDoc}
           >
             Open reply as Document
@@ -286,10 +286,10 @@ export function DesktopTranscriptRows({
         </Box>
       ) : null}
       {onOpenSideFork && calls?.length ? (
-        <Box sx={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), flexWrap: "wrap" }}>
           <Action
             variant="subtle"
-            icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+            icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={onOpenSideFork}
           >
             Open Fork #1 (Writable)
@@ -318,7 +318,7 @@ export function DesktopTranscriptRows({
     </>
   );
   return activeCase === "full" || activeCase === "short" ? (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(12), minWidth: 0 }}>
       {children}
     </Box>
   ) : (

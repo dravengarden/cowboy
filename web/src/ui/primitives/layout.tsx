@@ -1,6 +1,12 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, UI_SPACE, type UiRadiusTokens } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_RADIUS,
+  UI_SPACE,
+  type UiRadiusTokens,
+  uiSize,
+} from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export type StackGap = keyof typeof UI_SPACE | 0;
@@ -31,7 +37,7 @@ export function Stack({
         {
           display: "flex",
           flexDirection: direction,
-          gap: `${String(gapPx)}px`,
+          gap: uiSize(gapPx),
           alignItems: align,
           justifyContent: justify,
           flexWrap: wrap ? "wrap" : "nowrap",
@@ -67,20 +73,25 @@ export interface TextProps {
 }
 
 const TEXT_ROLE_SX: Record<TextRole, Record<string, unknown>> = {
-  title: { fontSize: "1.05rem", fontWeight: 680, lineHeight: 1.3, letterSpacing: "-0.015em" },
-  section: { fontSize: "0.92rem", fontWeight: 650, lineHeight: 1.35, letterSpacing: "-0.01em" },
-  body: { fontSize: "0.875rem", fontWeight: 450, lineHeight: 1.48 },
+  title: { fontSize: uiSize(15), fontWeight: 680, lineHeight: 1.3, letterSpacing: "-0.015em" },
+  section: { fontSize: uiSize(13.5), fontWeight: 650, lineHeight: 1.35, letterSpacing: "-0.01em" },
+  body: { fontSize: uiSize(12.5), fontWeight: 450, lineHeight: 1.48 },
   reading: {
     fontFamily: UI_FONT_FAMILY.reading,
-    fontSize: "1rem",
+    fontSize: uiSize(15),
     fontWeight: 420,
     lineHeight: "var(--cowboy-reading-line-height, 1.6)",
   },
-  caption: { fontSize: "0.78rem", fontWeight: 460, lineHeight: 1.38 },
-  micro: { fontSize: "0.7rem", fontWeight: 540, lineHeight: 1.25 },
-  mono: { fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.78rem", fontWeight: 500, lineHeight: 1.4 },
+  caption: { fontSize: uiSize(11.5), fontWeight: 460, lineHeight: 1.38 },
+  micro: { fontSize: uiSize(10.5), fontWeight: 540, lineHeight: 1.25 },
+  mono: {
+    fontFamily: UI_FONT_FAMILY.mono,
+    fontSize: uiSize(11.5),
+    fontWeight: 500,
+    lineHeight: 1.4,
+  },
   overline: {
-    fontSize: "0.68rem",
+    fontSize: uiSize(9.5),
     fontWeight: 700,
     lineHeight: 1.2,
     letterSpacing: "0.08em",
@@ -183,7 +194,7 @@ export function Surface({
             ? `1px solid ${variant === "elevated" ? tokens.border.strong : tokens.border.subtle}`
             : "none",
           boxShadow,
-          p: padding === 0 ? 0 : `${String(UI_SPACE[padding])}px`,
+          p: padding === 0 ? 0 : uiSize(UI_SPACE[padding]),
           boxSizing: "border-box",
           minWidth: 0,
         },

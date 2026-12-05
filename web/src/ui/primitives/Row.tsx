@@ -6,6 +6,7 @@ import {
   UI_TOUCH_TARGET,
   type CowboyUiTokens,
   type UiDensity,
+  uiSize,
 } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
@@ -78,7 +79,7 @@ function RowSlots({
         <Box
           component="span"
           sx={{
-            fontSize: isTouch ? "0.9rem" : "0.82rem",
+            fontSize: isTouch ? uiSize(13.5) : uiSize(11.5),
             fontWeight: selected ? 640 : 520,
             color: selected
               ? tokens.text.primary
@@ -97,7 +98,7 @@ function RowSlots({
           <Box
             component="span"
             sx={{
-              fontSize: isTouch ? "0.76rem" : "0.72rem",
+              fontSize: isTouch ? uiSize(11.5) : uiSize(10.5),
               fontWeight: 450,
               color: tokens.text.muted,
               lineHeight: 1.25,
@@ -115,10 +116,10 @@ function RowSlots({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "6px",
+            gap: uiSize(6),
             flexShrink: 0,
             color: kind === "kv" ? tokens.text.primary : tokens.text.secondary,
-            fontSize: isTouch ? "0.82rem" : "0.76rem",
+            fontSize: isTouch ? uiSize(11.5) : uiSize(11.5),
             fontVariantNumeric: "tabular-nums",
           }}
         >
@@ -167,7 +168,7 @@ export function Row({
     position: "relative",
     display: "flex",
     alignItems: "center",
-    gap: "8px",
+    gap: uiSize(8),
     width: "100%",
     minWidth: 0,
     minHeight,
@@ -199,13 +200,13 @@ export function Row({
         data-ui-row={kind}
         sx={[
           containerSx,
-          { pl: `${String(padLeft)}px`, pr: "10px", py: isTouch ? "8px" : "5px" },
+          { pl: uiSize(padLeft), pr: uiSize(10), py: isTouch ? uiSize(8) : uiSize(5) },
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         ]}
       >
         {slots}
         {actions ? (
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), flexShrink: 0 }}>
             {actions}
           </Box>
         ) : null}
@@ -242,10 +243,10 @@ export function Row({
           display: "flex",
           alignItems: "center",
           justifyContent: "flex-start",
-          gap: "8px",
-          pl: `${String(padLeft)}px`,
-          pr: actions ? "4px" : "10px",
-          py: isTouch ? "8px" : "5px",
+          gap: uiSize(8),
+          pl: uiSize(padLeft),
+          pr: actions ? uiSize(4) : uiSize(10),
+          py: isTouch ? uiSize(8) : uiSize(5),
           borderRadius: "inherit",
         }}
       >
@@ -256,8 +257,8 @@ export function Row({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "4px",
-            pr: "6px",
+            gap: uiSize(4),
+            pr: uiSize(6),
             flexShrink: 0,
           }}
         >

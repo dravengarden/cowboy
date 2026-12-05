@@ -11,11 +11,12 @@ import {
 } from "@mui/icons-material";
 import { markdown } from "@codemirror/lang-markdown";
 import CodeMirror from "@uiw/react-codemirror";
+import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { cmTheme } from "../../cmTheme";
 import { livePreviewExtensions } from "../../composerExtensions";
-import { UI_FONT_FAMILY } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, uiSize } from "../tokens/designTokens";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { ChoiceMenu } from "./ChoiceMenu";
@@ -79,16 +80,22 @@ export function DraftEditor({
       ...(source ? [markdown()] : livePreviewExtensions()),
       cmTheme(theme, source),
       EditorView.lineWrapping,
-      EditorView.theme({
-        "&": { backgroundColor: "transparent", fontSize: source ? "0.85rem" : "0.95rem" },
-        ".cm-content": { padding: "0", lineHeight: "1.72", caretColor: tokens.accent.main },
-        ".cm-line": { padding: "0" },
-        "&.cm-focused": { outline: "none" },
-        ".cm-scroller": {
-          overflow: "visible",
-          fontFamily: source ? UI_FONT_FAMILY.mono : "inherit",
-        },
-      }),
+      // Earlier CM extensions win; this theme must beat `cmTheme`.
+      Prec.highest(
+        EditorView.theme({
+          "&": { backgroundColor: "transparent", fontSize: source ? uiSize(12.5) : uiSize(13.5) },
+          // cmTheme pins `.cm-content`/`.cm-scroller` to 1rem; the draft body
+          // follows the type scale instead.
+          "& .cm-scroller, & .cm-content": { fontSize: "inherit" },
+          ".cm-content": { padding: "0", lineHeight: "1.72", caretColor: tokens.accent.main },
+          ".cm-line": { padding: "0" },
+          "&.cm-focused": { outline: "none" },
+          ".cm-scroller": {
+            overflow: "visible",
+            fontFamily: source ? UI_FONT_FAMILY.mono : "inherit",
+          },
+        }),
+      ),
     ],
     [source, theme, tokens.accent.main],
   );
@@ -118,9 +125,9 @@ export function DraftEditor({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "6px",
-          height: "36px",
-          px: "12px",
+          gap: uiSize(6),
+          height: uiSize(36),
+          px: uiSize(12),
           flexShrink: 0,
         }}
       >
@@ -130,7 +137,7 @@ export function DraftEditor({
             minWidth: 0,
             display: "flex",
             alignItems: "center",
-            gap: "6px",
+            gap: uiSize(6),
             overflow: "hidden",
           }}
         >
@@ -164,39 +171,39 @@ export function DraftEditor({
         <ChoiceMenu<DocAction>
           label="Document"
           chord="␣M"
-          triggerIcon={<MoreHorizRounded sx={{ fontSize: "1rem" }} />}
+          triggerIcon={<MoreHorizRounded sx={{ fontSize: uiSize(15) }} />}
           options={[
             {
               id: "title",
               title: "Edit title",
               key: "R",
-              icon: <TitleOutlined sx={{ fontSize: "1rem" }} />,
+              icon: <TitleOutlined sx={{ fontSize: uiSize(15) }} />,
             },
             {
               id: "copy",
               title: "Copy to a session's Drafts",
               key: "Y",
               detail: "Source kept",
-              icon: <ContentCopyOutlined sx={{ fontSize: "1rem" }} />,
+              icon: <ContentCopyOutlined sx={{ fontSize: uiSize(15) }} />,
             },
             {
               id: "history",
               title: "Recovery history",
               key: "H",
-              icon: <HistoryOutlined sx={{ fontSize: "1rem" }} />,
+              icon: <HistoryOutlined sx={{ fontSize: uiSize(15) }} />,
             },
             {
               id: "export",
               title: "Export Markdown",
               key: "E",
-              icon: <FileDownloadOutlined sx={{ fontSize: "1rem" }} />,
+              icon: <FileDownloadOutlined sx={{ fontSize: uiSize(15) }} />,
             },
             {
               id: "width",
               title: wide ? "Readable width" : "Full width",
               key: "W",
 
-              icon: <WidthWideOutlined sx={{ fontSize: "1rem" }} />,
+              icon: <WidthWideOutlined sx={{ fontSize: uiSize(15) }} />,
             },
           ]}
           onChange={run}
@@ -208,11 +215,11 @@ export function DraftEditor({
       <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <Box
           sx={{
-            maxWidth: wide ? "1040px" : "700px",
+            maxWidth: wide ? uiSize(1040) : uiSize(700),
             mx: "auto",
-            px: "40px",
-            pt: "20px",
-            pb: "96px",
+            px: uiSize(40),
+            pt: uiSize(20),
+            pb: uiSize(96),
           }}
         >
           <InputBase
@@ -223,7 +230,7 @@ export function DraftEditor({
             fullWidth
             inputProps={{ "aria-label": "Draft title" }}
             sx={{
-              fontSize: "2rem",
+              fontSize: uiSize(28),
               fontWeight: 760,
               letterSpacing: "-0.015em",
               lineHeight: 1.2,
@@ -238,9 +245,9 @@ export function DraftEditor({
               role="table"
               aria-label="Properties"
               sx={{
-                mt: "12px",
-                mb: "22px",
-                pb: "14px",
+                mt: uiSize(12),
+                mb: uiSize(22),
+                pb: uiSize(14),
                 borderBottom: `1px solid ${tokens.border.subtle}`,
               }}
             >
@@ -252,9 +259,9 @@ export function DraftEditor({
                     display: "grid",
                     gridTemplateColumns: "20px 104px 1fr",
                     alignItems: "center",
-                    minHeight: "26px",
+                    minHeight: uiSize(26),
                     color: tokens.text.muted,
-                    "& svg": { fontSize: "0.85rem" },
+                    "& svg": { fontSize: uiSize(12.5) },
                   }}
                 >
                   <Box sx={{ display: "inline-flex" }}>{p.icon}</Box>
@@ -268,7 +275,7 @@ export function DraftEditor({
               ))}
             </Box>
           ) : (
-            <Box sx={{ height: "18px" }} />
+            <Box sx={{ height: uiSize(18) }} />
           )}
 
           <CodeMirror
@@ -293,8 +300,8 @@ export function DraftEditor({
         tone="muted"
         sx={{
           position: "absolute",
-          right: "14px",
-          bottom: "8px",
+          right: uiSize(14),
+          bottom: uiSize(8),
           fontVariantNumeric: "tabular-nums",
           pointerEvents: "none",
         }}

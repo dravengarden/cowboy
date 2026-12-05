@@ -7,6 +7,7 @@ import {
   UI_TOUCH_TARGET,
   type CowboyUiTokens,
   type UiTone,
+  uiSize,
 } from "../tokens/designTokens";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -67,15 +68,15 @@ function SlotRailTile({
       sx={{
         position: "relative",
         flex: "1 1 0",
-        minWidth: `${String(UI_TOUCH_TARGET.primary)}px`,
-        height: `${String(UI_TOUCH_TARGET.primary)}px`,
+        minWidth: uiSize(UI_TOUCH_TARGET.primary),
+        height: uiSize(UI_TOUCH_TARGET.primary),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        gap: "3px",
-        px: "4px",
+        gap: uiSize(3),
+        px: uiSize(4),
         bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
         border: isLive
           ? `1px dashed ${active ? tokens.accent.main : tokens.border.strong}`
@@ -90,10 +91,10 @@ function SlotRailTile({
           aria-hidden="true"
           sx={{
             position: "absolute",
-            top: "6px",
-            left: "6px",
-            width: "4px",
-            height: "4px",
+            top: uiSize(6),
+            left: uiSize(6),
+            width: uiSize(4),
+            height: uiSize(4),
             borderRadius: "50%",
             bgcolor: tokens.text.muted,
           }}
@@ -104,22 +105,22 @@ function SlotRailTile({
           aria-hidden="true"
           sx={{
             position: "absolute",
-            top: "6px",
-            right: "6px",
+            top: uiSize(6),
+            right: uiSize(6),
             display: "inline-flex",
           }}
         >
           <StatusDot tone={slot.statusTone} size={5} />
         </Box>
       ) : null}
-      <Box component="span" sx={{ display: "inline-flex", fontSize: "1.05rem", lineHeight: 1 }}>
+      <Box component="span" sx={{ display: "inline-flex", fontSize: uiSize(15), lineHeight: 1 }}>
         {slot.running ? <LoadingMark tone="accent" size={14} /> : slot.icon}
       </Box>
       <Box
         component="span"
         sx={{
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: "0.66rem",
+          fontSize: uiSize(9.5),
           fontWeight: active ? 700 : 580,
           fontStyle: isLive ? "italic" : "normal",
           lineHeight: 1,
@@ -172,8 +173,8 @@ function TacticalRow({
       sx={{
         display: "flex",
         alignItems: "center",
-        gap: "6px",
-        minHeight: `${String(UI_TOUCH_TARGET.primary)}px`,
+        gap: uiSize(6),
+        minHeight: uiSize(UI_TOUCH_TARGET.primary),
       }}
     >
       {!docked ? (
@@ -182,8 +183,8 @@ function TacticalRow({
           onClick={onBackToAgent}
           sx={{
             position: "relative",
-            width: `${String(UI_TOUCH_TARGET.primary)}px`,
-            height: `${String(UI_TOUCH_TARGET.primary)}px`,
+            width: uiSize(UI_TOUCH_TARGET.primary),
+            height: uiSize(UI_TOUCH_TARGET.primary),
             flexShrink: 0,
             borderRadius: `${String(UI_RADIUS.control)}px`,
             bgcolor: tokens.surface.panel,
@@ -195,7 +196,7 @@ function TacticalRow({
           }}
         >
           {agentIcon}
-          <Box sx={{ position: "absolute", top: "5px", right: "5px" }}>
+          <Box sx={{ position: "absolute", top: uiSize(5), right: uiSize(5) }}>
             <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={6} />
           </Box>
         </ButtonBase>
@@ -207,8 +208,8 @@ function TacticalRow({
         sx={{
           flex: 1,
           minWidth: 0,
-          height: `${String(UI_TOUCH_TARGET.primary)}px`,
-          px: "10px",
+          height: uiSize(UI_TOUCH_TARGET.primary),
+          px: uiSize(10),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tokens.surface.panel,
           border: `1px solid ${armedWrite ? tokens.tones.error.border : tokens.border.subtle}`,
@@ -220,11 +221,13 @@ function TacticalRow({
           textAlign: "left",
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: "4px", width: "100%", minWidth: 0 }}>
+        <Box
+          sx={{ display: "flex", alignItems: "center", gap: uiSize(4), width: "100%", minWidth: 0 }}
+        >
           <Box
             component="span"
             sx={{
-              fontSize: "0.8rem",
+              fontSize: uiSize(11.5),
               fontWeight: 650,
               color: tokens.text.primary,
               overflow: "hidden",
@@ -236,7 +239,7 @@ function TacticalRow({
           </Box>
           <Box
             component="span"
-            sx={{ fontSize: "0.72rem", color: tokens.text.muted, flexShrink: 0 }}
+            sx={{ fontSize: uiSize(10.5), color: tokens.text.muted, flexShrink: 0 }}
           >
             ▴
           </Box>
@@ -245,7 +248,7 @@ function TacticalRow({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.66rem",
+            fontSize: uiSize(9.5),
             color: armedWrite
               ? tokens.tones.error.fg
               : externalContext
@@ -265,9 +268,9 @@ function TacticalRow({
         aria-label={triggerLabel}
         onClick={onTrigger}
         sx={{
-          minWidth: "66px",
-          height: `${String(UI_TOUCH_TARGET.primary)}px`,
-          px: "10px",
+          minWidth: uiSize(66),
+          height: uiSize(UI_TOUCH_TARGET.primary),
+          px: uiSize(10),
           flexShrink: 0,
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: triggerPalette.solid,
@@ -278,11 +281,11 @@ function TacticalRow({
           justifyContent: "center",
           gap: "2px",
           boxShadow: tokens.shadow.control,
-          fontSize: "0.68rem",
+          fontSize: uiSize(9.5),
           fontWeight: 700,
         }}
       >
-        <Box component="span" sx={{ display: "inline-flex", fontSize: "1rem", lineHeight: 1 }}>
+        <Box component="span" sx={{ display: "inline-flex", fontSize: uiSize(15), lineHeight: 1 }}>
           {triggerIcon}
         </Box>
         <span>{triggerLabel}</span>
@@ -332,7 +335,7 @@ function SlotRailStrip({
     <Box
       role="tablist"
       aria-label="Workbench tabs"
-      sx={{ display: "flex", alignItems: "center", gap: "4px", minHeight: btnHeight }}
+      sx={{ display: "flex", alignItems: "center", gap: uiSize(4), minHeight: btnHeight }}
     >
       {compact && !docked ? (
         <ButtonBase
@@ -350,7 +353,7 @@ function SlotRailStrip({
           }}
         >
           {agentIcon}
-          <Box sx={{ position: "absolute", top: "4px", right: "4px" }}>
+          <Box sx={{ position: "absolute", top: uiSize(4), right: uiSize(4) }}>
             <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={5} />
           </Box>
         </ButtonBase>
@@ -377,7 +380,7 @@ function SlotRailStrip({
             border: `1px solid ${tokens.border.subtle}`,
             color: tokens.text.secondary,
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.68rem",
+            fontSize: uiSize(9.5),
             fontWeight: 680,
           }}
         >
@@ -389,14 +392,14 @@ function SlotRailStrip({
           aria-label="Open new workbench tab"
           onClick={onAddSlot}
           sx={{
-            width: `${String(UI_TOUCH_TARGET.frequent)}px`,
+            width: uiSize(UI_TOUCH_TARGET.frequent),
             height: btnHeight,
             flexShrink: 0,
             borderRadius: `${String(UI_RADIUS.control)}px`,
             bgcolor: tokens.surface.subtle,
             border: `1px solid ${tokens.border.subtle}`,
             color: tokens.text.primary,
-            fontSize: "1.15rem",
+            fontSize: uiSize(18),
             fontWeight: 600,
           }}
         >
@@ -408,9 +411,9 @@ function SlotRailStrip({
           aria-label={triggerLabel}
           onClick={onTrigger}
           sx={{
-            minWidth: "68px",
+            minWidth: uiSize(68),
             height: btnHeight,
-            px: "10px",
+            px: uiSize(10),
             flexShrink: 0,
             borderRadius: `${String(UI_RADIUS.control)}px`,
             bgcolor: triggerPalette.solid,
@@ -418,9 +421,9 @@ function SlotRailStrip({
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "center",
-            gap: "4px",
+            gap: uiSize(4),
             boxShadow: tokens.shadow.control,
-            fontSize: "0.72rem",
+            fontSize: uiSize(10.5),
             fontWeight: 700,
           }}
         >
@@ -470,10 +473,10 @@ export function MobileWorkbenchDock({
           position: "relative",
           display: "flex",
           flexDirection: "column",
-          gap: "4px",
-          pl: docked ? "8px" : "max(8px, var(--apple-safe-area-left, 0px))",
-          pr: docked ? "8px" : "max(8px, var(--apple-safe-area-right, 0px))",
-          pt: "6px",
+          gap: uiSize(4),
+          pl: docked ? uiSize(8) : "max(8px, var(--apple-safe-area-left, 0px))",
+          pr: docked ? uiSize(8) : "max(8px, var(--apple-safe-area-right, 0px))",
+          pt: uiSize(6),
           pb: "calc(var(--apple-safe-area-bottom, 10px) + 6px)",
           bgcolor: tokens.surface.canvas,
           borderTop: `1px solid ${armedWrite ? tokens.tones.error.solid : tokens.border.strong}`,
@@ -565,9 +568,9 @@ export function MobileAgentCapsuleRail({
         sx={{
           display: "inline-flex",
           alignItems: "center",
-          gap: "5px",
-          height: "32px",
-          px: "9px",
+          gap: uiSize(5),
+          height: uiSize(32),
+          px: uiSize(9),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: item.active ? tokens.accent.softBg : tokens.surface.panel,
           border: `1px solid ${item.active ? tokens.accent.softBorder : tone !== "neutral" ? palette.border : tokens.border.subtle}`,
@@ -576,7 +579,7 @@ export function MobileAgentCapsuleRail({
             : tone !== "neutral"
               ? palette.fg
               : tokens.text.secondary,
-          fontSize: "0.74rem",
+          fontSize: uiSize(10.5),
           fontWeight: 620,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
@@ -585,7 +588,7 @@ export function MobileAgentCapsuleRail({
       >
         {item.running ? <LoadingMark tone={tone} size={11} /> : null}
         <span>{item.label}</span>
-        <Box component="span" sx={{ fontSize: "0.72rem", opacity: 0.72 }}>
+        <Box component="span" sx={{ fontSize: uiSize(10.5), opacity: 0.72 }}>
           {item.kind === "workbench" ? "›" : "▴"}
         </Box>
       </ButtonBase>
@@ -600,20 +603,26 @@ export function MobileAgentCapsuleRail({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "6px",
-          minHeight: "36px",
-          px: "10px",
+          gap: uiSize(6),
+          minHeight: uiSize(36),
+          px: uiSize(10),
           py: "2px",
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
       <Box
-        sx={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, overflow: "hidden" }}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(5),
+          minWidth: 0,
+          overflow: "hidden",
+        }}
       >
         {inPlace.map(renderCapsule)}
       </Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flexShrink: 0 }}>
         {workbench.map(renderCapsule)}
       </Box>
     </Box>

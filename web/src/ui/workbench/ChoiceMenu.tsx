@@ -1,7 +1,8 @@
 import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
 import { CheckRounded, KeyboardArrowDownRounded } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -175,10 +176,10 @@ export function ChoiceMenu<T extends string>({
   const rowSx = (focused: boolean) => ({
     display: "flex",
     alignItems: "center",
-    gap: "10px",
+    gap: uiSize(10),
     width: "100%",
-    minHeight: "34px",
-    px: "8px",
+    minHeight: uiSize(34),
+    px: uiSize(8),
     borderRadius: `${String(UI_RADIUS.inset)}px`,
     textAlign: "left" as const,
     bgcolor: focused ? tokens.accent.softBg : "transparent",
@@ -195,10 +196,11 @@ export function ChoiceMenu<T extends string>({
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
         sx={{
-          height: "24px",
-          pl: "6px",
-          pr: "3px",
-          gap: "5px",
+          height: uiSize(24),
+          fontFamily: UI_FONT_FAMILY.ui,
+          pl: uiSize(6),
+          pr: uiSize(3),
+          gap: uiSize(5),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           maxWidth: "100%",
           border: `1px solid ${triggerBorder}`,
@@ -218,8 +220,8 @@ export function ChoiceMenu<T extends string>({
               fontFamily:
                 tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
                   ? UI_FONT_FAMILY.mono
-                  : undefined,
-              fontSize: tone === "neutral" ? "0.68rem" : "0.71rem",
+                  : UI_FONT_FAMILY.ui,
+              fontSize: tone === "neutral" ? uiSize(9.5) : uiSize(10.5),
               fontWeight: tone === "neutral" ? 640 : 660,
               color: tone === "neutral" ? tokens.text.primary : "inherit",
               overflow: "hidden",
@@ -234,7 +236,7 @@ export function ChoiceMenu<T extends string>({
         {/* A command menu (no current value) is just glyph + key: no caret. */}
         {current ? (
           <KeyboardArrowDownRounded
-            sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }}
+            sx={{ fontSize: uiSize(13.5), color: tokens.text.muted, ml: "-2px" }}
           />
         ) : null}
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
@@ -251,20 +253,20 @@ export function ChoiceMenu<T extends string>({
             onOpenChange(false);
           }}
         >
-          <Box role="menu" aria-label={label} sx={{ mt: "6px" }}>
+          <Box role="menu" aria-label={label} sx={{ mt: uiSize(6) }}>
             <Surface
               variant="elevated"
               radius="panel"
-              sx={{ width: "300px", p: "6px", boxShadow: tokens.shadow.overlay }}
+              sx={{ width: uiSize(300), p: uiSize(6), boxShadow: tokens.shadow.overlay }}
             >
               <Box
                 sx={{
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  px: "8px",
+                  px: uiSize(8),
                   pt: "2px",
-                  pb: "6px",
+                  pb: uiSize(6),
                 }}
               >
                 <Text role="overline" tone="muted">
@@ -293,14 +295,13 @@ export function ChoiceMenu<T extends string>({
                     }}
                     sx={rowSx(focused)}
                   >
-                    <Box
-                      sx={{
-                        display: "inline-flex",
-                        color: selected ? tokens.accent.main : tokens.text.secondary,
-                      }}
+                    <FirstLineGlyph
+                      linePx={12.5}
+                      lineHeight={1.48}
+                      sx={{ color: selected ? tokens.accent.main : tokens.text.secondary }}
                     >
                       {option.icon}
-                    </Box>
+                    </FirstLineGlyph>
                     <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
                       <Text role="body" weight={selected ? 640 : 520}>
                         {option.title}
@@ -313,7 +314,7 @@ export function ChoiceMenu<T extends string>({
                     </Box>
                     {option.trailing}
                     {selected ? (
-                      <CheckRounded sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
+                      <CheckRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }} />
                     ) : null}
                     <Keycap
                       keys={keyOf(index)}
@@ -323,7 +324,7 @@ export function ChoiceMenu<T extends string>({
                   </ButtonBase>
                 );
               })}
-              {actions.length > 0 ? <Divider sx={{ my: "4px" }} /> : null}
+              {actions.length > 0 ? <Divider sx={{ my: uiSize(4) }} /> : null}
               {actions.map((action, actionIndex) => {
                 const index = options.length + actionIndex;
                 const focused = cursor === index;

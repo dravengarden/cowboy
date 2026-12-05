@@ -1,6 +1,12 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type CowboyUiTokens } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  type CowboyUiTokens,
+  uiSize,
+} from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -37,9 +43,9 @@ function SplitterReadoutPill({
         transform: "translate(-50%, -50%)",
         display: "inline-flex",
         alignItems: "center",
-        gap: "5px",
-        px: "7px",
-        py: "4px",
+        gap: uiSize(5),
+        px: uiSize(7),
+        py: uiSize(4),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: `color-mix(in srgb, ${tokens.surface.elevated} 95%, transparent)`,
         backdropFilter: "blur(12px)",
@@ -47,7 +53,7 @@ function SplitterReadoutPill({
         boxShadow: tokens.shadow.overlay,
         color: tokens.text.primary,
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: "0.66rem",
+        fontSize: uiSize(9.5),
         fontWeight: 680,
         whiteSpace: "nowrap",
         pointerEvents: "none",
@@ -63,7 +69,7 @@ function SplitterReadoutPill({
           <Keycap keys={isVertical ? "L" : "J"} size="xs" state="active" />
           <Box
             component="span"
-            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: "0.62rem" }}
+            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: uiSize(9.5) }}
           >
             · ⇧Fast · 0 Reset · Tab · Esc
           </Box>
@@ -179,8 +185,8 @@ export function PaneSplitter({
             content: '""',
             position: "absolute",
             ...(isVertical
-              ? { top: 0, bottom: 0, left: "-6px", right: "-6px" }
-              : { left: 0, right: 0, top: "-6px", bottom: "-6px" }),
+              ? { top: 0, bottom: 0, left: uiSize(-6), right: uiSize(-6) }
+              : { left: 0, right: 0, top: uiSize(-6), bottom: uiSize(-6) }),
           },
           // No grip bump: the line itself lights up (after a short delay, so a
           // pointer passing over it does not flash) and widens to 3px.

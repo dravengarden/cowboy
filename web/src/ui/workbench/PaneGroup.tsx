@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS } from "../tokens/designTokens";
+import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -35,16 +35,22 @@ export function PaneHeader({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
-          height: `${String(height)}px`,
-          minHeight: `${String(height)}px`,
-          px: "10px",
+          gap: uiSize(8),
+          height: uiSize(height),
+          minHeight: uiSize(height),
+          px: uiSize(10),
           bgcolor: tokens.surface.subtle,
           borderBottom: `1px solid ${tokens.border.subtle}`,
           boxSizing: "border-box",
           flexShrink: 0,
           minWidth: 0,
           overflow: "hidden",
+          // Tight headers shed keycaps (kept in tooltips) before the title
+          // loses its space (FOCUS.md "Tight headers shed keycaps").
+          containerType: "inline-size",
+          [`@container (max-width: ${uiSize(420)})`]: {
+            "& [data-ui-chrome-action] [data-ui-keycap]": { display: "none" },
+          },
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
@@ -53,8 +59,8 @@ export function PaneHeader({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "7px",
-          minWidth: 0,
+          gap: uiSize(7),
+          minWidth: uiSize(72),
           flex: 1,
           overflow: "hidden",
         }}
@@ -63,8 +69,8 @@ export function PaneHeader({
           component="span"
           aria-hidden="true"
           sx={{
-            width: "6px",
-            height: "6px",
+            width: uiSize(6),
+            height: uiSize(6),
             borderRadius: "50%",
             bgcolor: focused ? tokens.accent.main : tokens.border.strong,
             flexShrink: 0,
@@ -81,7 +87,7 @@ export function PaneHeader({
         )}
       </Box>
       {actions ? (
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), flexShrink: 0 }}>
           {actions}
         </Box>
       ) : null}

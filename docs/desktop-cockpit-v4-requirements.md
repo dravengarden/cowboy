@@ -92,6 +92,14 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L44 | Draft editor chrome follows Obsidian in Cowboy's language: view header (breadcrumb · `␣UE` Source/Live toggle · `⋯ ␣M` document menu), Properties block under the inline title, faint bottom-right status; the bottom action bar was rejected as crude. | Decided | 2026-12-05 |
 
+| L45 | Whole-Desktop sizing audit: every chrome length and glyph is authored in px at the default font scale and emitted with `uiSize(px)` (root-relative), so heights, gaps, icons, keycaps and text scale together at every font size; type snaps to one 9-step scale (`UI_TYPE_STEPS` 9.5–28px), nothing below 9.5px. Verified at root 10.4/13/15.6px × 1280/1512/1920 with no clipping or overflow. | Decided | 2026-12-05 |
+
+| L46 | Leading glyphs in multi-line rows centre on the first text line (`FirstLineGlyph`), never the whole block; trailing actions stay centred. Avatar-sized tiles (≥ two lines) may centre. | Decided | 2026-12-05 |
+
+| L47 | Pane headers are container queries: below ~420px design width their action chips shed keycaps (kept in tooltips) and the title keeps a minimum width — the title never disappears behind actions. | Decided | 2026-12-05 |
+
+| L48 | Pickers, menus and settings follow the badge rule: status is a coloured glyph (one leading glyph per row; not repeated trailing), shortcuts are keycaps, only data (versions, counts) keeps a pill. Duplicate Close buttons and pill-vs-keycap lookalikes removed. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |
@@ -118,6 +126,7 @@ decided, when, and where it shows up in the prototype. Architecture target:
 |---|---|---|
 | Q2 | Converge the prototype's leader map on FOCUS.md. | The prototype invented chords that diverge from the normative map (`:` palette vs `␣K`, bare `s`/`d` globals, `␣UZ` Zen). To be audited against FOCUS.md before the production refactor. |
 | Q3 | Production cleanup list for "no edge stripes". | Existing production uses: `web/src/explore` surface (`inset 3px`), `mdlive/styles/inline-preview.css`, `pending/OptimisticDraftRowView.tsx` failed row, transcript pending row. Handle in the refactor. |
+| Q4 | Production transcript and theme sizes. | Transcript rows (`@cowboy/web/components`) follow theme typography (root rem × theme base), rendering body text at ~9.7px and off-scale sizes (8.3/8.7/7.2) at the default scale; ThoughtCard's leading glyph sits 3.5px above the first line. Map onto `UI_TYPE` (`lg` body) and `FirstLineGlyph` in the refactor. Native `<button>` font family fixed in the theme (`fontFamily: inherit`). |
 
 ## 6. Decision log
 

@@ -6,6 +6,7 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   type UiTone,
+  uiSize,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
@@ -95,7 +96,7 @@ function TabCount({ count, tokens }: { count: string; tokens: CowboyUiTokens }):
       component="span"
       sx={{
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: "0.64rem",
+        fontSize: uiSize(9.5),
         fontWeight: 650,
         fontVariantNumeric: "tabular-nums",
         color: tokens.text.muted,
@@ -162,9 +163,10 @@ function TabStripTab({
         display: "inline-flex",
         alignItems: "center",
         flexShrink: 0,
-        height: isT1 ? "26px" : "27px",
+        height: isT1 ? uiSize(26) : uiSize(27),
         width: allocatedWidth > 0 ? `${String(allocatedWidth)}px` : undefined,
-        maxWidth: allocatedWidth > 0 ? `${String(allocatedWidth)}px` : isT1 ? "268px" : "244px",
+        maxWidth:
+          allocatedWidth > 0 ? `${String(allocatedWidth)}px` : isT1 ? uiSize(268) : uiSize(244),
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? activeBg : "transparent",
@@ -188,10 +190,10 @@ function TabStripTab({
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "flex-start",
-          gap: compact ? "5px" : "6px",
+          gap: compact ? uiSize(5) : uiSize(6),
           height: "100%",
-          pl: compact ? "7px" : "8px",
-          pr: showInlineClose ? "3px" : compact ? "7px" : "8px",
+          pl: compact ? uiSize(7) : uiSize(8),
+          pr: showInlineClose ? uiSize(3) : compact ? uiSize(7) : uiSize(8),
           minWidth: 0,
           overflow: "hidden",
           borderRadius: "inherit",
@@ -232,7 +234,7 @@ function TabStripTab({
           sx={{
             flex: "1 1 auto",
             textAlign: "left",
-            fontSize: "0.78rem",
+            fontSize: uiSize(11.5),
             fontWeight: active ? 640 : 500,
             fontStyle: item.preview ? "italic" : "normal",
             overflow: "hidden",
@@ -246,7 +248,12 @@ function TabStripTab({
         {item.dirty ? (
           <Box
             component="span"
-            sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: "0.75rem", flexShrink: 0 }}
+            sx={{
+              color: tokens.accent.main,
+              fontWeight: 700,
+              fontSize: uiSize(10.5),
+              flexShrink: 0,
+            }}
           >
             •
           </Box>
@@ -266,12 +273,12 @@ function TabStripTab({
           aria-label={`Close ${item.label}`}
           onClick={() => onClose(item.id)}
           sx={{
-            width: "18px",
-            height: "18px",
-            mr: "3px",
+            width: uiSize(18),
+            height: uiSize(18),
+            mr: uiSize(3),
             borderRadius: "4px",
             color: tokens.text.muted,
-            fontSize: "0.75rem",
+            fontSize: uiSize(10.5),
             flexShrink: 0,
             "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
           }}
@@ -311,11 +318,11 @@ function TabOverflowMenu({
         paper: {
           "data-ui-tab-overflow-menu": "true",
           sx: {
-            mt: "4px",
-            minWidth: "220px",
-            maxWidth: "300px",
-            maxHeight: "340px",
-            p: "4px",
+            mt: uiSize(4),
+            minWidth: uiSize(220),
+            maxWidth: uiSize(300),
+            maxHeight: uiSize(340),
+            p: uiSize(4),
             borderRadius: `${String(UI_RADIUS.panel)}px`,
             bgcolor: tokens.surface.elevated,
             border: `1px solid ${tokens.border.strong}`,
@@ -334,7 +341,7 @@ function TabOverflowMenu({
               sx={{
                 display: "flex",
                 alignItems: "center",
-                gap: "4px",
+                gap: uiSize(4),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: active ? tokens.accent.softBg : "transparent",
                 "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
@@ -350,9 +357,9 @@ function TabOverflowMenu({
                   minWidth: 0,
                   display: "flex",
                   alignItems: "center",
-                  gap: "7px",
-                  px: "8px",
-                  py: "6px",
+                  gap: uiSize(7),
+                  px: uiSize(8),
+                  py: uiSize(6),
                   justifyContent: "flex-start",
                   textAlign: "left",
                   color: active ? tokens.accent.main : tokens.text.primary,
@@ -365,7 +372,7 @@ function TabOverflowMenu({
                 ) : item.icon ? (
                   <Box
                     component="span"
-                    sx={{ display: "inline-flex", fontSize: "0.9rem", flexShrink: 0 }}
+                    sx={{ display: "inline-flex", fontSize: uiSize(13.5), flexShrink: 0 }}
                   >
                     {item.icon}
                   </Box>
@@ -375,7 +382,7 @@ function TabOverflowMenu({
                   sx={{
                     flex: 1,
                     minWidth: 0,
-                    fontSize: "0.78rem",
+                    fontSize: uiSize(11.5),
                     fontWeight: active ? 650 : 500,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
@@ -394,12 +401,12 @@ function TabOverflowMenu({
                   aria-label={`Close ${item.label}`}
                   onClick={() => onCloseTab(item.id)}
                   sx={{
-                    width: "22px",
-                    height: "22px",
-                    mr: "4px",
+                    width: uiSize(22),
+                    height: uiSize(22),
+                    mr: uiSize(4),
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     color: tokens.text.muted,
-                    fontSize: "0.78rem",
+                    fontSize: uiSize(11.5),
                     flexShrink: 0,
                     "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.panel },
                   }}
@@ -440,15 +447,15 @@ function TabOverflowButton({
       sx={{
         display: "inline-flex",
         alignItems: "center",
-        gap: "4px",
-        height: "24px",
-        px: "7px",
+        gap: uiSize(4),
+        height: uiSize(24),
+        px: uiSize(7),
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: tokens.surface.panel,
         border: `1px solid ${tokens.border.subtle}`,
         color: tokens.text.secondary,
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: "0.7rem",
+        fontSize: uiSize(10.5),
         fontWeight: 600,
         flexShrink: 0,
         "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
@@ -538,7 +545,7 @@ export function TabStrip({
         {
           display: "flex",
           alignItems: "center",
-          gap: "4px",
+          gap: uiSize(4),
           minWidth: 0,
           flex: 1,
           overflow: "hidden",
@@ -551,7 +558,7 @@ export function TabStrip({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "3px",
+          gap: uiSize(3),
           flex: "0 1 auto",
           minWidth: 0,
           overflow: "hidden",
@@ -595,7 +602,7 @@ export function TabStrip({
       {onAdd ? (
         <ChromeAction
           label={addLabel}
-          icon={<AddRounded sx={{ fontSize: "0.95rem" }} />}
+          icon={<AddRounded sx={{ fontSize: uiSize(13.5) }} />}
           shortcut={addShortcut}
           onClick={onAdd}
         />
@@ -608,7 +615,7 @@ export function TabStrip({
             ml: "auto",
             display: "inline-flex",
             alignItems: "center",
-            gap: "4px",
+            gap: uiSize(4),
             flexShrink: 0,
           }}
         >

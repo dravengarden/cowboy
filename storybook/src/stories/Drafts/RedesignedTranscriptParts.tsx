@@ -37,6 +37,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
 } from "@cowboy/web/ui";
 import { toolResult } from "@cowboy/web/tools/result";
 import { DEFAULT_HOST_CONTEXT } from "../../fixtures/providers";
@@ -115,12 +116,12 @@ function MicroSegmentedControl<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
             sx={{
-              height: "19px",
-              px: "7px",
+              height: uiSize(19),
+              px: uiSize(7),
               borderRadius: `${String(UI_RADIUS.tail)}px`,
               bgcolor: active ? tokens.surface.elevated : "transparent",
               color: active ? tokens.text.primary : tokens.text.muted,
-              fontSize: "0.65rem",
+              fontSize: uiSize(9.5),
               fontWeight: active ? 660 : 500,
               lineHeight: 1,
               whiteSpace: "nowrap",
@@ -152,8 +153,8 @@ function MicroCopyButton({ text, label }: { text: string; label: string }): Reac
         globalThis.setTimeout(() => setCopied(false), 1200);
       }}
       sx={{
-        width: "21px",
-        height: "21px",
+        width: uiSize(21),
+        height: uiSize(21),
         borderRadius: `${String(UI_RADIUS.tail)}px`,
         border: `1px solid ${copied ? tokens.tones.success.border : tokens.border.subtle}`,
         bgcolor: copied ? tokens.tones.success.bg : "transparent",
@@ -168,9 +169,9 @@ function MicroCopyButton({ text, label }: { text: string; label: string }): Reac
       }}
     >
       {copied ? (
-        <CheckOutlined sx={{ fontSize: "0.78rem" }} />
+        <CheckOutlined sx={{ fontSize: uiSize(11.5) }} />
       ) : (
-        <ContentCopyOutlined sx={{ fontSize: "0.74rem" }} />
+        <ContentCopyOutlined sx={{ fontSize: uiSize(10.5) }} />
       )}
     </ButtonBase>
   );
@@ -258,12 +259,12 @@ function CodeSectionFrame({
       {/* Unified 26px single-row code block header — zero stacked fat pill towers */}
       <Box
         sx={{
-          height: "26px",
-          px: "8px",
+          height: uiSize(26),
+          px: uiSize(8),
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
           bgcolor: isError ? tokens.tones.error.bg : tokens.surface.subtle,
           borderBottom: `1px solid ${isError ? tokens.tones.error.border : tokens.border.subtle}`,
         }}
@@ -272,7 +273,7 @@ function CodeSectionFrame({
           component="span"
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: "0.62rem",
+            fontSize: uiSize(9.5),
             fontWeight: 700,
             letterSpacing: "0.06em",
             textTransform: "uppercase",
@@ -281,7 +282,7 @@ function CodeSectionFrame({
         >
           {label}
         </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), flexShrink: 0 }}>
           {isShell ? (
             <MicroSegmentedControl
               ariaLabel={`${label} presentation`}
@@ -310,15 +311,15 @@ function CodeSectionFrame({
         component="pre"
         sx={{
           m: 0,
-          px: "10px",
-          py: "8px",
-          maxHeight: "220px",
+          px: uiSize(10),
+          py: uiSize(8),
+          maxHeight: uiSize(220),
           overflowX: wrapped ? "hidden" : "auto",
           overflowY: "auto",
           whiteSpace: wrapped ? "pre-wrap" : "pre",
           overflowWrap: wrapped ? "anywhere" : "normal",
           fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: "0.73rem",
+          fontSize: uiSize(10.5),
           lineHeight: 1.55,
           color: isError ? tokens.tones.error.fg : tokens.text.primary,
         }}
@@ -433,19 +434,21 @@ export function RedesignedToolDetailPanel({
       {/* Single crisp 28px Tool Detail Header */}
       <Box
         sx={{
-          height: "28px",
-          px: "10px",
+          height: uiSize(28),
+          px: uiSize(10),
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
           bgcolor: tokens.surface.subtle,
           borderBottom: `1px solid ${tokens.border.subtle}`,
         }}
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-          <TerminalOutlined sx={{ fontSize: "0.82rem", color: tokens.text.muted, flexShrink: 0 }} />
-          <Text role="mono" tone="secondary" truncate sx={{ fontSize: "0.68rem" }}>
+          <TerminalOutlined
+            sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, flexShrink: 0 }}
+          />
+          <Text role="mono" tone="secondary" truncate sx={{ fontSize: uiSize(9.5) }}>
             {`${provider} · ${item.toolName}`}
           </Text>
           <StatusGlyph status={glyphStatusFromWord(statusLabel) ?? "waiting"} label={statusLabel} />
@@ -470,7 +473,13 @@ export function RedesignedToolDetailPanel({
 
       {/* Compact Content Area */}
       <Box
-        sx={{ p: "8px 10px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }}
+        sx={{
+          p: `${uiSize(8)} ${uiSize(10)}`,
+          display: "flex",
+          flexDirection: "column",
+          gap: uiSize(8),
+          minWidth: 0,
+        }}
       >
         {viewMode === "raw" ? (
           <CodeSectionFrame label="Raw JSON" code={rawJson} />
@@ -528,7 +537,7 @@ export function RedesignedEmptyState({
       : kind === "blocked"
         ? {
             icon: (
-              <ErrorOutlineOutlined sx={{ fontSize: "1.1rem", color: tokens.tones.error.fg }} />
+              <ErrorOutlineOutlined sx={{ fontSize: uiSize(15), color: tokens.tones.error.fg }} />
             ),
             title: "Session blocked before bootstrap",
             subtitle: crashDetail ?? "Provider credentials expired on the target machine.",
@@ -539,7 +548,7 @@ export function RedesignedEmptyState({
           ? {
               icon: (
                 <CleaningServicesOutlined
-                  sx={{ fontSize: "1.05rem", color: tokens.tones.info.fg }}
+                  sx={{ fontSize: uiSize(15), color: tokens.tones.info.fg }}
                 />
               ),
               title: "Conversation cleared",
@@ -549,7 +558,9 @@ export function RedesignedEmptyState({
               badge: "Clean context",
             }
           : {
-              icon: <AutoAwesomeOutlined sx={{ fontSize: "1.05rem", color: tokens.accent.main }} />,
+              icon: (
+                <AutoAwesomeOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
+              ),
               title: "Start a conversation",
               subtitle: "Write in the Prompt pane or stage a doc/citation from any surface tab.",
               tone: "accent" as const,
@@ -560,17 +571,17 @@ export function RedesignedEmptyState({
     {
       label: "Cowboy MCP",
       detail: "16 tools · active",
-      icon: <ExtensionOutlined sx={{ fontSize: "0.82rem" }} />,
+      icon: <ExtensionOutlined sx={{ fontSize: uiSize(11.5) }} />,
     },
     {
       label: "Matrix Memory",
       detail: "Auto-recall enabled",
-      icon: <MemoryOutlined sx={{ fontSize: "0.82rem" }} />,
+      icon: <MemoryOutlined sx={{ fontSize: uiSize(11.5) }} />,
     },
     {
       label: "Target Shell",
       detail: `${context.machine ?? "hawk"} · isolated worktree`,
-      icon: <TerminalOutlined sx={{ fontSize: "0.82rem" }} />,
+      icon: <TerminalOutlined sx={{ fontSize: uiSize(11.5) }} />,
     },
   ];
 
@@ -578,23 +589,23 @@ export function RedesignedEmptyState({
     <Box
       data-ui-empty-canvas={kind}
       sx={{
-        minHeight: "340px",
-        py: "44px",
-        px: "20px",
+        minHeight: uiSize(340),
+        py: uiSize(44),
+        px: uiSize(20),
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
         textAlign: "center",
-        gap: "14px",
+        gap: uiSize(14),
         position: "relative",
       }}
     >
       {/* Subtle radial ambient glow behind emblem — zero heavy outer box */}
       <Box
         sx={{
-          width: "42px",
-          height: "42px",
+          width: uiSize(42),
+          height: uiSize(42),
           borderRadius: `${String(UI_RADIUS.panel)}px`,
           display: "grid",
           placeItems: "center",
@@ -617,9 +628,9 @@ export function RedesignedEmptyState({
         {meta.icon}
       </Box>
 
-      <Stack gap="xxs" align="center" sx={{ maxWidth: "460px" }}>
+      <Stack gap="xxs" align="center" sx={{ maxWidth: uiSize(460) }}>
         <Stack direction="row" gap="xs" align="center">
-          <Text role="section" weight={660} sx={{ fontSize: "1.02rem" }}>
+          <Text role="section" weight={660} sx={{ fontSize: uiSize(15) }}>
             {meta.title}
           </Text>
           <StatusBadge label={meta.badge} tone={meta.tone} size="xs" />
@@ -636,19 +647,19 @@ export function RedesignedEmptyState({
           alignItems: "center",
           flexWrap: "wrap",
           justifyContent: "center",
-          gap: "6px",
-          px: "10px",
-          py: "5px",
+          gap: uiSize(6),
+          px: uiSize(10),
+          py: uiSize(5),
           borderRadius: "999px",
           bgcolor: tokens.surface.subtle,
           border: `1px solid ${tokens.border.subtle}`,
         }}
       >
         <StatusDot tone={meta.tone === "error" ? "error" : "success"} size={6} />
-        <Text role="mono" tone="secondary" sx={{ fontSize: "0.7rem" }}>
+        <Text role="mono" tone="secondary" sx={{ fontSize: uiSize(10.5) }}>
           {[context.provider, context.project, context.machine].filter(Boolean).join(" · ")}
         </Text>
-        <Box sx={{ width: "1px", height: "12px", bgcolor: tokens.border.subtle, mx: "2px" }} />
+        <Box sx={{ width: "1px", height: uiSize(12), bgcolor: tokens.border.subtle, mx: "2px" }} />
         <ButtonBase
           onClick={() =>
             onOpenRunConfig ? onOpenRunConfig() : onNotify?.("Opened Run Configuration (␣TR)")
@@ -656,17 +667,17 @@ export function RedesignedEmptyState({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "4px",
-            px: "6px",
-            height: "20px",
+            gap: uiSize(4),
+            px: uiSize(6),
+            height: uiSize(20),
             borderRadius: "999px",
             color: tokens.accent.main,
-            fontSize: "0.68rem",
+            fontSize: uiSize(9.5),
             fontWeight: 620,
             "&:hover": { bgcolor: tokens.accent.softBg },
           }}
         >
-          <TuneOutlined sx={{ fontSize: "0.82rem" }} />
+          <TuneOutlined sx={{ fontSize: uiSize(11.5) }} />
           <span>Run Config</span>
           <Keycap keys="␣TR" size="xs" />
         </ButtonBase>
@@ -678,7 +689,7 @@ export function RedesignedEmptyState({
           <Action
             variant="primary"
             shortcut="r"
-            icon={<RefreshOutlined sx={{ fontSize: "0.9rem" }} />}
+            icon={<RefreshOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={() => onNotify?.("Re-authenticating provider account on hawk…")}
           >
             Re-authenticate
@@ -694,17 +705,17 @@ export function RedesignedEmptyState({
       ) : null}
 
       {/* Sleek collapsible Tools & Memory disclosure — no floating giant divider line */}
-      <Box sx={{ width: "100%", maxWidth: "460px", mt: "4px" }}>
+      <Box sx={{ width: "100%", maxWidth: uiSize(460), mt: uiSize(4) }}>
         <ButtonBase
           aria-expanded={toolsExpanded}
           onClick={() => setToolsExpanded((v) => !v)}
           sx={{
-            height: "26px",
-            px: "10px",
-            gap: "5px",
+            height: uiSize(26),
+            px: uiSize(10),
+            gap: uiSize(5),
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             color: tokens.text.muted,
-            fontSize: "0.72rem",
+            fontSize: uiSize(10.5),
             fontWeight: 560,
             "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
           }}
@@ -712,24 +723,24 @@ export function RedesignedEmptyState({
           <span>Tools &amp; memory</span>
           <Box
             component="span"
-            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.64rem", opacity: 0.75 }}
+            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: uiSize(9.5), opacity: 0.75 }}
           >
             3 active
           </Box>
           {toolsExpanded ? (
-            <ExpandLessOutlined sx={{ fontSize: "0.92rem" }} />
+            <ExpandLessOutlined sx={{ fontSize: uiSize(13.5) }} />
           ) : (
-            <ExpandMoreOutlined sx={{ fontSize: "0.92rem" }} />
+            <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5) }} />
           )}
         </ButtonBase>
 
         {toolsExpanded ? (
           <Box
             sx={{
-              mt: "8px",
+              mt: uiSize(8),
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(136px, 1fr))",
-              gap: "6px",
+              gap: uiSize(6),
               textAlign: "left",
             }}
           >
@@ -737,8 +748,8 @@ export function RedesignedEmptyState({
               <Box
                 key={cap.label}
                 sx={{
-                  px: "9px",
-                  py: "7px",
+                  px: uiSize(9),
+                  py: uiSize(7),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: tokens.surface.panel,
                   border: `1px solid ${tokens.border.subtle}`,
@@ -810,13 +821,13 @@ export function RedesignedWidgetCard({
       {/* Crisp 36px elevated widget header strip */}
       <Box
         sx={{
-          minHeight: "36px",
-          px: "10px",
-          py: "6px",
+          minHeight: uiSize(36),
+          px: uiSize(10),
+          py: uiSize(6),
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
           bgcolor: tokens.surface.subtle,
           borderBottom: `1px solid ${tokens.border.subtle}`,
           flexWrap: "wrap",
@@ -825,8 +836,8 @@ export function RedesignedWidgetCard({
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
           <Box
             sx={{
-              width: "22px",
-              height: "22px",
+              width: uiSize(22),
+              height: uiSize(22),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: tokens.accent.softBg,
               border: `1px solid ${tokens.accent.softBorder}`,
@@ -836,7 +847,7 @@ export function RedesignedWidgetCard({
               flexShrink: 0,
             }}
           >
-            <WidgetsOutlined sx={{ fontSize: "0.86rem" }} />
+            <WidgetsOutlined sx={{ fontSize: uiSize(12.5) }} />
           </Box>
           <Box sx={{ minWidth: 0 }}>
             <Stack direction="row" gap="xs" align="center">
@@ -849,7 +860,7 @@ export function RedesignedWidgetCard({
         </Stack>
 
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
-          <Text role="mono" tone="muted" sx={{ fontSize: "0.66rem" }}>
+          <Text role="mono" tone="muted" sx={{ fontSize: uiSize(9.5) }}>
             {`#${handle}`}
           </Text>
           <Text role="micro" tone="muted">
@@ -859,19 +870,19 @@ export function RedesignedWidgetCard({
             aria-expanded={open}
             onClick={onToggleOpen}
             sx={{
-              height: "22px",
-              px: "7px",
-              gap: "4px",
+              height: uiSize(22),
+              px: uiSize(7),
+              gap: uiSize(4),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
               border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
               color: open ? tokens.accent.main : tokens.text.secondary,
-              fontSize: "0.68rem",
+              fontSize: uiSize(9.5),
               fontWeight: 620,
               "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
             }}
           >
-            <OpenInFullRounded sx={{ fontSize: "0.76rem" }} />
+            <OpenInFullRounded sx={{ fontSize: uiSize(11.5) }} />
             <span>{open ? "Fold" : "Inspect"}</span>
             <Keycap keys="o" size="xs" />
           </ButtonBase>
@@ -879,27 +890,34 @@ export function RedesignedWidgetCard({
       </Box>
 
       {/* Dense structured check grid — zero dead vertical void */}
-      <Box sx={{ p: "8px 10px", display: "flex", flexDirection: "column", gap: "6px" }}>
+      <Box
+        sx={{
+          p: `${uiSize(8)} ${uiSize(10)}`,
+          display: "flex",
+          flexDirection: "column",
+          gap: uiSize(6),
+        }}
+      >
         <Box
           sx={{
             display: "grid",
             gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-            gap: "6px",
+            gap: uiSize(6),
           }}
         >
           {checks.map((c) => (
             <Box
               key={c.label}
               sx={{
-                px: "8px",
-                py: "6px",
+                px: uiSize(8),
+                py: uiSize(6),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: tokens.surface.canvas,
                 border: `1px solid ${tokens.border.subtle}`,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: "8px",
+                gap: uiSize(8),
               }}
             >
               <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
@@ -916,7 +934,7 @@ export function RedesignedWidgetCard({
               <Text
                 role="mono"
                 tone={c.tone === "success" ? "secondary" : "muted"}
-                sx={{ fontSize: "0.68rem", fontWeight: 650, flexShrink: 0 }}
+                sx={{ fontSize: uiSize(9.5), fontWeight: 650, flexShrink: 0 }}
               >
                 {c.value}
               </Text>
@@ -927,15 +945,15 @@ export function RedesignedWidgetCard({
         {open ? (
           <Box
             sx={{
-              px: "9px",
-              py: "7px",
+              px: uiSize(9),
+              py: uiSize(7),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: tokens.surface.subtle,
               border: `1px solid ${tokens.border.subtle}`,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: "8px",
+              gap: uiSize(8),
               flexWrap: "wrap",
             }}
           >

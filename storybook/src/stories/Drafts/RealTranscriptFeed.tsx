@@ -12,7 +12,16 @@ import {
   TurnFailureRecovery,
   type ConversationEmptyKind,
 } from "@cowboy/web/components";
-import { Action, Divider, Stack, Surface, Text, UI_RADIUS, useUiTokens } from "@cowboy/web/ui";
+import {
+  Action,
+  Divider,
+  Stack,
+  Surface,
+  Text,
+  UI_RADIUS,
+  useUiTokens,
+  uiSize,
+} from "@cowboy/web/ui";
 import {
   EMPTY_STATE_CONTEXT,
   PENDING_PERMISSION_EXEC,
@@ -176,11 +185,11 @@ export function RealTranscriptFeed({
       sx={{
         display: "flex",
         flexDirection: "column",
-        gap: desktop ? "12px" : "10px",
+        gap: desktop ? uiSize(12) : uiSize(10),
         width: "100%",
         maxWidth: "100%",
-        px: desktop ? "14px" : 0,
-        py: desktop ? "10px" : "2px",
+        px: desktop ? uiSize(14) : 0,
+        py: desktop ? uiSize(10) : "2px",
         minWidth: 0,
         boxSizing: "border-box",
         ...(desktop
@@ -204,20 +213,20 @@ export function RealTranscriptFeed({
           onContinue={onContinue}
         />
       ) : activeCase === "full" || activeCase === "short" ? (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(12), minWidth: 0 }}>
           {/* Calm borderless Continuity / Lineage seam */}
           <Box
             sx={{
               display: "flex",
               alignItems: "center",
-              gap: "10px",
+              gap: uiSize(10),
               py: "2px",
               minWidth: 0,
             }}
           >
             <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
             <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
-              <CallSplitOutlined sx={{ fontSize: "0.85rem", color: tokens.text.muted }} />
+              <CallSplitOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
               <Text role="micro" tone="muted">
                 {`Continued from cardea-v3-design · ${activeProvider.fullLabel} (${activeProvider.host})`}
               </Text>
@@ -225,10 +234,10 @@ export function RealTranscriptFeed({
                 <ButtonBase
                   onClick={onOpenSideFork}
                   sx={{
-                    fontSize: "0.68rem",
+                    fontSize: uiSize(9.5),
                     fontWeight: 620,
                     color: tokens.accent.main,
-                    px: "4px",
+                    px: uiSize(4),
                   }}
                 >
                   Open source
@@ -272,7 +281,7 @@ export function RealTranscriptFeed({
           <PermissionCard item={RESOLVED_PERMISSION_ALLOW} />
 
           {/* Turn 1: Rich Markdown Assistant MessageBubble */}
-          <Box sx={{ display: "flex", flexDirection: "column", gap: "6px", minWidth: 0 }}>
+          <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), minWidth: 0 }}>
             <MessageBubble
               role="assistant"
               provider={activeProvider.id}
@@ -288,7 +297,7 @@ export function RealTranscriptFeed({
               <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
                 <Action
                   variant="ghost"
-                  icon={<DescriptionOutlined sx={{ fontSize: "0.88rem" }} />}
+                  icon={<DescriptionOutlined sx={{ fontSize: uiSize(12.5) }} />}
                   onClick={onOpenReplyDoc}
                 >
                   Open reply as Document
@@ -332,10 +341,10 @@ export function RealTranscriptFeed({
           />
 
           {onOpenSideCall ? (
-            <Box sx={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), flexWrap: "wrap" }}>
               <Action
                 variant="subtle"
-                icon={<TerminalOutlined sx={{ fontSize: "0.9rem" }} />}
+                icon={<TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 onClick={onOpenSideCall}
               >
                 Inspect Call · Astra (Done)
@@ -343,7 +352,7 @@ export function RealTranscriptFeed({
               {onOpenSideFork ? (
                 <Action
                   variant="subtle"
-                  icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+                  icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   onClick={onOpenSideFork}
                 >
                   Open Fork #1 (Writable)
@@ -360,7 +369,7 @@ export function RealTranscriptFeed({
           ) : (
             <Box
               data-ui-turn-stopped="true"
-              sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px" }}
+              sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px" }}
             >
               <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
               <Text role="micro" tone="muted">
@@ -552,7 +561,7 @@ export function RealTranscriptFeed({
             bgcolor: tokens.surface.scrim,
             display: "grid",
             placeItems: "center",
-            p: "14px",
+            p: uiSize(14),
             zIndex: 60,
           }}
         >

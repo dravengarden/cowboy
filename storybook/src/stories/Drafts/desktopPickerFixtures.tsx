@@ -1,3 +1,4 @@
+import { uiSize } from "@cowboy/web/ui";
 import React from "react";
 import {
   CallSplitOutlined,
@@ -64,7 +65,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
             : running
               ? "info"
               : "success",
-        ...(target ? { icon: <CallSplitOutlined sx={{ fontSize: "0.95rem" }} /> } : {}),
+        ...(target ? { icon: <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} /> } : {}),
         previewMeta: [
           { label: "Session", value: s.id },
           { label: "Account", value: sessionAccount(s) },
@@ -89,7 +90,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
       subtitle: "work-items/active/cardea-v3/decision.md · 2 pending comments",
       keywords: ["plan", "lasso", "cardea"],
       lastUsedAt: DEMO_NOW - 3 * 60_000,
-      icon: <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <DescriptionOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "v2",
       badgeTone: "info",
       previewBody:
@@ -103,7 +104,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
       subtitle: "14 tables · local snapshot · write-guarded",
       keywords: ["database", "sqlite", "outbox"],
       lastUsedAt: DEMO_NOW - 7 * 60_000,
-      icon: <StorageOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <StorageOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "ARMED",
       badgeTone: "error",
       previewBody: "SELECT state, count(*) FROM cardea_apns_badge_sync_outbox GROUP BY state;",
@@ -112,11 +113,11 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
       id: "cmd-runconfig",
       scope: "commands",
       category: "Commands",
-      title: "Session Run Configuration (␣TR)",
+      title: "Session Run Configuration",
       subtitle: "Access · Model · Effort · Fast · Tools · Linked Sessions · Replace/Fork",
       keywords: ["run", "config", "model", "access", "effort", "fast"],
       lastUsedAt: DEMO_NOW - 9 * 60_000,
-      icon: <TuneOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <TuneOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "␣TR",
       badgeTone: "accent",
       previewMeta: [{ label: "Active", value: `${metas.conv.model} · ${metas.conv.host}` }],
@@ -126,11 +127,11 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
       id: "cmd-usage",
       scope: "commands",
       category: "Commands",
-      title: "Inspect Account Quotas & Usage (␣TU)",
+      title: "Inspect Account Quotas & Usage",
       subtitle: "Husky · Lark · Pika · Finch — real collector window shapes",
       keywords: ["quota", "usage", "limits"],
       lastUsedAt: DEMO_NOW - 12 * 60_000,
-      icon: <SettingsOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <SettingsOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "␣TU",
       badgeTone: "warning",
       previewBody:
@@ -145,7 +146,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
             title: "Call · Astra · Cardea v3 regression review",
             subtitle: `${call.call_id} · ${call.state}`,
             lastUsedAt: call.updated_at_ms,
-            icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+            icon: <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />,
             badge: "Done",
             badgeTone: "success" as const,
             previewMeta: [
@@ -166,7 +167,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
             subtitle: `${snapshot.codeFiles.size} changed files · quote any line directly to Prompt`,
             keywords: ["diff", "git", "review"],
             lastUsedAt: DEMO_NOW - 42 * 60_000,
-            icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+            icon: <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />,
             badge: String(snapshot.codeFiles.size),
             badgeTone: "info" as const,
             previewBody: snapshot.codeFiles.get(CODEC_FILE)?.diff ?? "",
@@ -181,7 +182,7 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
       subtitle: "Account-isolated Chromium",
       keywords: ["chrome", "remote", "browser"],
       lastUsedAt: DEMO_NOW - 95 * 60_000,
-      icon: <LanguageOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <LanguageOutlined sx={{ fontSize: uiSize(13.5) }} />,
       badge: "Live",
       badgeTone: "success",
       previewBody: "Isolated browser stream with host release controls.",

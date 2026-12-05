@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { UI_RADIUS } from "../tokens/designTokens";
+import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { Field } from "../primitives/Field";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
@@ -33,27 +33,27 @@ function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        px: "12px",
-        py: "7px",
+        px: uiSize(12),
+        py: uiSize(7),
         bgcolor: tokens.surface.subtle,
         borderRadius: `0 0 ${String(UI_RADIUS.panel)}px ${String(UI_RADIUS.panel)}px`,
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10) }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
           <Keycap keys="j/k" size="xs" />
           <Keycap keys="↑↓" size="xs" />
           <Text role="micro" tone="muted">
             Move
           </Text>
         </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
           <Keycap keys="l / ↵" size="xs" />
           <Text role="micro" tone="muted">
             Run
           </Text>
         </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
           <Keycap keys="Esc" size="xs" />
           <Text role="micro" tone="muted">
             Close
@@ -146,14 +146,14 @@ export function CommandMenu({
           display: "flex",
           flexDirection: "column",
           width: "100%",
-          maxWidth: "740px",
+          maxWidth: uiSize(740),
           overflow: "hidden",
           boxShadow: tokens.shadow.overlay,
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ p: "10px" }}>
+      <Box sx={{ p: uiSize(10) }}>
         <Field
           value={query}
           onChange={setQuery}
@@ -163,9 +163,9 @@ export function CommandMenu({
         />
       </Box>
       <Divider />
-      <Box sx={{ maxHeight: "min(460px, 60vh)", overflowY: "auto", p: "6px" }}>
+      <Box sx={{ maxHeight: "min(460px, 60vh)", overflowY: "auto", p: uiSize(6) }}>
         {filtered.length === 0 ? (
-          <Box sx={{ py: "20px", textAlign: "center" }}>
+          <Box sx={{ py: uiSize(20), textAlign: "center" }}>
             <Text role="caption" tone="muted">
               No matching commands
             </Text>
@@ -178,7 +178,7 @@ export function CommandMenu({
             return (
               <Box key={item.id}>
                 {showGroup ? (
-                  <Box sx={{ px: "10px", pt: idx === 0 ? "2px" : "8px", pb: "3px" }}>
+                  <Box sx={{ px: uiSize(10), pt: idx === 0 ? "2px" : uiSize(8), pb: uiSize(3) }}>
                     <Text role="overline" tone="muted">
                       {item.group}
                     </Text>

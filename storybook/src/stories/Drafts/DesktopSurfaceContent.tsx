@@ -34,6 +34,7 @@ import {
   UI_RADIUS,
   useUiTokens,
   type DocAnnotation,
+  uiSize,
 } from "@cowboy/web/ui";
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
@@ -184,7 +185,7 @@ export function DesktopSurfaceContent({
         }
       >
         <Stack gap="md">
-          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: "1.22rem" }}>
+          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: uiSize(18) }}>
             {`Reply #${seq} · ${metas.conv.label}`}
           </Text>
           <Text role="reading">{text}</Text>
@@ -239,7 +240,7 @@ export function DesktopSurfaceContent({
   ) => (
     <Box
       data-ui-provenance-seam="true"
-      sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px", minWidth: 0 }}
+      sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px", minWidth: 0 }}
     >
       <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
       <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
@@ -250,7 +251,12 @@ export function DesktopSurfaceContent({
         {actionLabel && onAction ? (
           <ButtonBase
             onClick={onAction}
-            sx={{ fontSize: "0.68rem", fontWeight: 620, color: tokens.accent.main, px: "4px" }}
+            sx={{
+              fontSize: uiSize(9.5),
+              fontWeight: 620,
+              color: tokens.accent.main,
+              px: uiSize(4),
+            }}
           >
             {actionLabel}
           </ButtonBase>
@@ -288,17 +294,17 @@ export function DesktopSurfaceContent({
       <Box
         data-ui-worker-session={activeT2}
         sx={{
-          p: "14px",
+          p: uiSize(14),
           display: "flex",
           flexDirection: "column",
-          gap: "12px",
+          gap: uiSize(12),
           width: "100%",
           boxSizing: "border-box",
           ...desktopBubbleRadiusSx,
         }}
       >
         {renderProvenanceSeam(
-          <TerminalOutlined sx={{ fontSize: "0.84rem", color: tokens.text.muted }} />,
+          <TerminalOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />,
           `${meta.provenance} · ${meta.provider} · ${meta.model} (${meta.host})`,
           "Open parent",
           () => onSelectT2("conv"),
@@ -354,7 +360,7 @@ export function DesktopSurfaceContent({
         ) : (
           <Box
             data-ui-turn-stopped="true"
-            sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px" }}
+            sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px" }}
           >
             <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
             <Text
@@ -403,17 +409,17 @@ export function DesktopSurfaceContent({
       <Box
         data-ui-fork-session="fork1"
         sx={{
-          p: "14px",
+          p: uiSize(14),
           display: "flex",
           flexDirection: "column",
-          gap: "12px",
+          gap: uiSize(12),
           width: "100%",
           boxSizing: "border-box",
           ...desktopBubbleRadiusSx,
         }}
       >
         {renderProvenanceSeam(
-          <CallSplitOutlined sx={{ fontSize: "0.84rem", color: tokens.text.muted }} />,
+          <CallSplitOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />,
           `${forkMeta.provenance} · ${forkMeta.provider} · ${forkMeta.model} (${forkMeta.host})`,
           "Open source",
           () => onSelectT2("conv"),
@@ -483,16 +489,16 @@ export function DesktopSurfaceContent({
     return (
       <Box
         sx={{
-          p: "14px",
+          p: uiSize(14),
           display: "flex",
           flexDirection: "column",
-          gap: "12px",
+          gap: uiSize(12),
           width: "100%",
           boxSizing: "border-box",
         }}
       >
         {renderProvenanceSeam(
-          <TerminalOutlined sx={{ fontSize: "0.84rem", color: tokens.text.muted }} />,
+          <TerminalOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />,
           call
             ? `Managed Call (Read-Only) · ${call.provider} · ${call.preset} · ${call.state}`
             : "No managed call in this scenario",
@@ -546,7 +552,7 @@ export function DesktopSurfaceContent({
           }))
       : [];
     return (
-      <Box sx={{ p: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>
+      <Box sx={{ p: uiSize(16), display: "flex", flexDirection: "column", gap: uiSize(10) }}>
         <Stack direction="row" justify="space-between" align="center">
           <Stack direction="row" gap="sm" align="center">
             <Text role="mono" weight={650}>
@@ -566,7 +572,7 @@ export function DesktopSurfaceContent({
         <Surface
           variant="subtle"
           radius="control"
-          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.78rem" }}
+          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: uiSize(11.5) }}
         >
           {diffLines.map((line) => (
             <ButtonBase
@@ -581,9 +587,9 @@ export function DesktopSurfaceContent({
                 display: "flex",
                 width: "100%",
                 justifyContent: "flex-start",
-                gap: "12px",
-                px: "12px",
-                py: "5px",
+                gap: uiSize(12),
+                px: uiSize(12),
+                py: uiSize(5),
                 bgcolor:
                   line.kind === "add"
                     ? tokens.tones.success.bg
@@ -599,7 +605,7 @@ export function DesktopSurfaceContent({
                 "&:hover": { filter: "brightness(1.1)" },
               }}
             >
-              <Box component="span" sx={{ width: "28px", opacity: 0.6, textAlign: "right" }}>
+              <Box component="span" sx={{ width: uiSize(28), opacity: 0.6, textAlign: "right" }}>
                 {String(line.n)}
               </Box>
               <Box component="span">{line.text}</Box>
@@ -613,7 +619,7 @@ export function DesktopSurfaceContent({
   if (activeT2 === "db-prod" || activeT2 === "db-stg") {
     const isProd = activeT2 === "db-prod";
     return (
-      <Box sx={{ p: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+      <Box sx={{ p: uiSize(16), display: "flex", flexDirection: "column", gap: uiSize(12) }}>
         {isProd ? (
           <Notice tone="error" compact title="ARMED · cardea-prod D1 (Write Guard Active)">
             Reads are bounded to 250 rows; mutations require explicit ARM → FIRE confirmation.
@@ -650,7 +656,7 @@ export function DesktopSurfaceContent({
   }
 
   return (
-    <Box sx={{ p: "14px", display: "flex", flexDirection: "column", gap: "10px", flex: 1 }}>
+    <Box sx={{ p: uiSize(14), display: "flex", flexDirection: "column", gap: uiSize(10), flex: 1 }}>
       <Surface
         variant="elevated"
         radius="control"
@@ -660,7 +666,7 @@ export function DesktopSurfaceContent({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
         }}
       >
         <Stack direction="row" gap="sm" align="center">
@@ -679,7 +685,7 @@ export function DesktopSurfaceContent({
           <Action
             variant={browserCaptured ? "danger" : "primary"}
             shortcut={browserCaptured ? "⌘⇧Esc" : undefined}
-            icon={<KeyboardOutlined sx={{ fontSize: "0.95rem" }} />}
+            icon={<KeyboardOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={onToggleCapture}
           >
             {browserCaptured ? "Release input" : "Capture input"}
@@ -689,9 +695,9 @@ export function DesktopSurfaceContent({
             shortcut="␣UZ"
             icon={
               zenMode ? (
-                <FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />
+                <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
               ) : (
-                <FullscreenOutlined sx={{ fontSize: "0.95rem" }} />
+                <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
               )
             }
             onClick={onToggleZen}
@@ -705,7 +711,7 @@ export function DesktopSurfaceContent({
         radius="control"
         sx={{
           flex: 1,
-          minHeight: "260px",
+          minHeight: uiSize(260),
           display: "grid",
           placeItems: "center",
           borderStyle: browserCaptured ? "solid" : "dashed",
@@ -713,7 +719,7 @@ export function DesktopSurfaceContent({
         }}
       >
         <Stack align="center" gap="sm">
-          <LanguageOutlined sx={{ fontSize: "2.2rem", color: tokens.accent.main }} />
+          <LanguageOutlined sx={{ fontSize: uiSize(28), color: tokens.accent.main }} />
           <Text role="section">Isolated Remote Chromium Stream (OVH · Husky)</Text>
           <Text role="caption" tone="muted">
             Trusted host release bar always remains outside remote pixels — even in Stage Zen.

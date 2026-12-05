@@ -24,6 +24,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
 } from "@cowboy/web/ui";
 import { RedesignedToolDetailPanel } from "./RedesignedTranscriptParts";
 
@@ -194,7 +195,7 @@ export function DesktopToolInspectorModal({
               alignItems: "center",
               justifyContent: "space-between",
               width: "100%",
-              gap: "8px",
+              gap: uiSize(8),
             }}
           >
             <Stack direction="row" gap="xs" align="center">
@@ -203,7 +204,7 @@ export function DesktopToolInspectorModal({
                   <Action
                     variant="secondary"
                     shortcut="k"
-                    icon={<KeyboardArrowUpOutlined sx={{ fontSize: "0.9rem" }} />}
+                    icon={<KeyboardArrowUpOutlined sx={{ fontSize: uiSize(13.5) }} />}
                     onClick={() =>
                       setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length)
                     }
@@ -213,12 +214,12 @@ export function DesktopToolInspectorModal({
                   <Action
                     variant="secondary"
                     shortcut="j"
-                    icon={<KeyboardArrowDownOutlined sx={{ fontSize: "0.9rem" }} />}
+                    icon={<KeyboardArrowDownOutlined sx={{ fontSize: uiSize(13.5) }} />}
                     onClick={() => setToolIdx((prev) => (prev + 1) % payload.tools.length)}
                   >
                     Next
                   </Action>
-                  <Text role="mono" tone="muted" sx={{ fontSize: "0.7rem", ml: "4px" }}>
+                  <Text role="mono" tone="muted" sx={{ fontSize: uiSize(10.5), ml: uiSize(4) }}>
                     {`${String(toolIdx + 1)} / ${String(payload.tools.length)}`}
                   </Text>
                 </>
@@ -229,7 +230,7 @@ export function DesktopToolInspectorModal({
                 <Action
                   variant="secondary"
                   shortcut="q"
-                  icon={<FormatQuoteOutlined sx={{ fontSize: "0.9rem" }} />}
+                  icon={<FormatQuoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   onClick={quoteActive}
                 >
                   Quote to Prompt
@@ -248,7 +249,7 @@ export function DesktopToolInspectorModal({
               display: "grid",
               gridTemplateColumns:
                 payload.tools.length > 1 ? "236px minmax(0, 1fr)" : "minmax(0, 1fr)",
-              gap: "12px",
+              gap: uiSize(12),
               minHeight: "min(52vh, 440px)",
               maxHeight: "min(56vh, 480px)",
               overflow: "hidden",
@@ -260,14 +261,14 @@ export function DesktopToolInspectorModal({
                 sx={{
                   display: "flex",
                   flexDirection: "column",
-                  gap: "3px",
-                  pr: "8px",
+                  gap: uiSize(3),
+                  pr: uiSize(8),
                   borderRight: `1px solid ${tokens.border.subtle}`,
                   overflowY: "auto",
                   minHeight: 0,
                 }}
               >
-                <Text role="overline" tone="muted" sx={{ px: "6px", pb: "4px" }}>
+                <Text role="overline" tone="muted" sx={{ px: uiSize(6), pb: uiSize(4) }}>
                   {`Turn Tools (${String(payload.tools.length)})`}
                 </Text>
                 {payload.tools.map((item, idx) => {
@@ -288,9 +289,9 @@ export function DesktopToolInspectorModal({
                         width: "100%",
                         display: "flex",
                         alignItems: "flex-start",
-                        gap: "7px",
-                        px: "8px",
-                        py: "6px",
+                        gap: uiSize(7),
+                        px: uiSize(8),
+                        py: uiSize(6),
                         textAlign: "left",
                         borderRadius: `${String(UI_RADIUS.inset)}px`,
                         bgcolor: selected ? tokens.accent.softBg : "transparent",
@@ -304,15 +305,15 @@ export function DesktopToolInspectorModal({
                       <Box sx={{ mt: "2px", flexShrink: 0, display: "inline-flex" }}>
                         {item.status === "failed" ? (
                           <ErrorOutlineOutlined
-                            sx={{ fontSize: "0.86rem", color: tokens.tones.error.fg }}
+                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.error.fg }}
                           />
                         ) : item.status === "in_progress" ? (
                           <HourglassEmptyOutlined
-                            sx={{ fontSize: "0.86rem", color: tokens.tones.info.fg }}
+                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.info.fg }}
                           />
                         ) : (
                           <CheckCircleOutlineOutlined
-                            sx={{ fontSize: "0.86rem", color: tokens.tones.success.fg }}
+                            sx={{ fontSize: uiSize(12.5), color: tokens.tones.success.fg }}
                           />
                         )}
                       </Box>
@@ -335,7 +336,7 @@ export function DesktopToolInspectorModal({
                           sx={{
                             display: "block",
                             fontFamily: UI_FONT_FAMILY.mono,
-                            fontSize: "0.66rem",
+                            fontSize: uiSize(9.5),
                           }}
                         >
                           {item.title}
@@ -356,8 +357,8 @@ export function DesktopToolInspectorModal({
             sx={{
               display: "flex",
               flexDirection: "column",
-              gap: "12px",
-              minHeight: "280px",
+              gap: uiSize(12),
+              minHeight: uiSize(280),
               maxHeight: "min(56vh, 480px)",
               overflowY: "auto",
             }}
@@ -367,17 +368,17 @@ export function DesktopToolInspectorModal({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: "8px",
+                gap: uiSize(8),
                 flexWrap: "wrap",
               }}
             >
               <Stack direction="row" gap="xs" align="center">
-                <WidgetsOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />
+                <WidgetsOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
                 <StatusBadge label={payload.summary} tone="success" size="xs" />
                 <Text
                   role="mono"
                   tone="muted"
-                  sx={{ fontSize: "0.72rem" }}
+                  sx={{ fontSize: uiSize(10.5) }}
                 >{`#${payload.handle}`}</Text>
               </Stack>
               <Box
@@ -394,12 +395,12 @@ export function DesktopToolInspectorModal({
                     key={m}
                     onClick={() => setWidgetView(m)}
                     sx={{
-                      height: "22px",
-                      px: "8px",
+                      height: uiSize(22),
+                      px: uiSize(8),
                       borderRadius: `${String(UI_RADIUS.tail)}px`,
                       bgcolor: widgetView === m ? tokens.surface.elevated : "transparent",
                       color: widgetView === m ? tokens.text.primary : tokens.text.muted,
-                      fontSize: "0.7rem",
+                      fontSize: uiSize(10.5),
                       fontWeight: widgetView === m ? 660 : 500,
                     }}
                   >
@@ -414,21 +415,21 @@ export function DesktopToolInspectorModal({
                 sx={{
                   display: "grid",
                   gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-                  gap: "8px",
+                  gap: uiSize(8),
                 }}
               >
                 {payload.checks.map((c) => (
                   <Box
                     key={c.label}
                     sx={{
-                      p: "10px 12px",
+                      p: `${uiSize(10)} ${uiSize(12)}`,
                       borderRadius: `${String(UI_RADIUS.control)}px`,
                       bgcolor: tokens.surface.subtle,
                       border: `1px solid ${tokens.border.subtle}`,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: "10px",
+                      gap: uiSize(10),
                     }}
                   >
                     <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
@@ -451,12 +452,12 @@ export function DesktopToolInspectorModal({
                 component="pre"
                 sx={{
                   m: 0,
-                  p: "12px",
+                  p: uiSize(12),
                   borderRadius: `${String(UI_RADIUS.control)}px`,
                   bgcolor: tokens.surface.canvas,
                   border: `1px solid ${tokens.border.subtle}`,
                   fontFamily: UI_FONT_FAMILY.mono,
-                  fontSize: "0.74rem",
+                  fontSize: uiSize(10.5),
                   lineHeight: 1.55,
                   color: tokens.text.secondary,
                   overflow: "auto",
@@ -478,19 +479,19 @@ export function DesktopToolInspectorModal({
             {payload.detailNote ? (
               <Box
                 sx={{
-                  px: "10px",
-                  py: "8px",
+                  px: uiSize(10),
+                  py: uiSize(8),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: tokens.surface.subtle,
                   border: `1px solid ${tokens.border.subtle}`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  gap: "8px",
+                  gap: uiSize(8),
                 }}
               >
                 <Stack direction="row" gap="xs" align="center">
-                  <TerminalOutlined sx={{ fontSize: "0.86rem", color: tokens.text.muted }} />
+                  <TerminalOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
                   <Text role="micro" tone="secondary">
                     {payload.detailNote}
                   </Text>

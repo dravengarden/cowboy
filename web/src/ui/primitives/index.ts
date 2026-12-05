@@ -37,3 +37,4 @@ export {
   type StatusGlyphProps,
 } from "./StatusGlyph";
 export { MicroBadge, MicroBadgeLine, type MicroBadgeSpec } from "./MicroBadge";
+export { FirstLineGlyph, type FirstLineGlyphProps } from "./FirstLineGlyph";

@@ -15,6 +15,7 @@ import {
   UI_FONT_FAMILY,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
 } from "@cowboy/web/ui";
 
 export interface BtwExchange {
@@ -86,8 +87,8 @@ export function DesktopBtwOverlay({
       data-ui-btw-overlay="open"
       sx={{
         position: "absolute",
-        right: "16px",
-        bottom: "44px",
+        right: uiSize(16),
+        bottom: uiSize(44),
         width: "min(480px, calc(100vw - 32px))",
         maxHeight: "min(58vh, 420px)",
         zIndex: 38,
@@ -105,19 +106,19 @@ export function DesktopBtwOverlay({
       {/* Header */}
       <Box
         sx={{
-          px: "12px",
-          py: "8px",
+          px: uiSize(12),
+          py: uiSize(8),
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
+          gap: uiSize(8),
           bgcolor: tokens.surface.subtle,
           borderBottom: `1px solid ${tokens.border.subtle}`,
         }}
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
           <HelpOutlineOutlined
-            sx={{ fontSize: "0.95rem", color: tokens.accent.main, flexShrink: 0 }}
+            sx={{ fontSize: uiSize(13.5), color: tokens.accent.main, flexShrink: 0 }}
           />
           <Text role="caption" weight={700}>
             BTW · Side Question
@@ -129,33 +130,33 @@ export function DesktopBtwOverlay({
             data-ui-btw-promote="true"
             onClick={() => onPromoteToFork(latestQuestion)}
             sx={{
-              height: "22px",
-              px: "7px",
-              gap: "4px",
+              height: uiSize(22),
+              px: uiSize(7),
+              gap: uiSize(4),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: tokens.accent.softBg,
               border: `1px solid ${tokens.accent.softBorder}`,
               color: tokens.accent.main,
-              fontSize: "0.68rem",
+              fontSize: uiSize(9.5),
               fontWeight: 640,
               "&:hover": { filter: "brightness(1.08)" },
             }}
           >
-            <CallSplitOutlined sx={{ fontSize: "0.82rem" }} />
+            <CallSplitOutlined sx={{ fontSize: uiSize(11.5) }} />
             <span>Promote → Fork</span>
           </ButtonBase>
           <ButtonBase
             aria-label="Discard BTW (Esc)"
             onClick={onClose}
             sx={{
-              width: "22px",
-              height: "22px",
+              width: uiSize(22),
+              height: uiSize(22),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               color: tokens.text.muted,
               "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
             }}
           >
-            <CloseOutlined sx={{ fontSize: "0.88rem" }} />
+            <CloseOutlined sx={{ fontSize: uiSize(12.5) }} />
           </ButtonBase>
         </Stack>
       </Box>
@@ -163,8 +164,8 @@ export function DesktopBtwOverlay({
       {/* Context provenance line */}
       <Box
         sx={{
-          px: "12px",
-          py: "4px",
+          px: uiSize(12),
+          py: uiSize(4),
           borderBottom: `1px solid ${tokens.border.subtle}`,
           bgcolor: tokens.surface.canvas,
         }}
@@ -180,20 +181,20 @@ export function DesktopBtwOverlay({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
-          p: "10px 12px",
+          p: `${uiSize(10)} ${uiSize(12)}`,
           display: "flex",
           flexDirection: "column",
-          gap: "10px",
+          gap: uiSize(10),
         }}
       >
         {exchanges.map((ex, idx) => (
-          <Box key={idx} sx={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          <Box key={idx} sx={{ display: "flex", flexDirection: "column", gap: uiSize(6) }}>
             <Box
               sx={{
                 alignSelf: "flex-end",
                 maxWidth: "88%",
-                px: "10px",
-                py: "6px",
+                px: uiSize(10),
+                py: uiSize(6),
                 borderRadius: `${String(UI_RADIUS.control)}px`,
                 bgcolor: tokens.accent.softBg,
                 border: `1px solid ${tokens.accent.softBorder}`,
@@ -205,8 +206,8 @@ export function DesktopBtwOverlay({
             </Box>
             <Box
               sx={{
-                px: "10px",
-                py: "7px",
+                px: uiSize(10),
+                py: uiSize(7),
                 borderRadius: `${String(UI_RADIUS.control)}px`,
                 bgcolor: tokens.surface.panel,
                 border: `1px solid ${tokens.border.subtle}`,
@@ -223,12 +224,12 @@ export function DesktopBtwOverlay({
       {/* Single-line self-contained input */}
       <Box
         sx={{
-          p: "8px 10px",
+          p: `${uiSize(8)} ${uiSize(10)}`,
           borderTop: `1px solid ${tokens.border.subtle}`,
           bgcolor: tokens.surface.subtle,
           display: "flex",
           alignItems: "center",
-          gap: "6px",
+          gap: uiSize(6),
         }}
       >
         <input
@@ -247,22 +248,22 @@ export function DesktopBtwOverlay({
           style={{
             flex: 1,
             minWidth: 0,
-            height: "28px",
+            height: uiSize(28),
             padding: "0 9px",
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             border: `1px solid ${tokens.border.subtle}`,
             background: tokens.surface.canvas,
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: "0.76rem",
+            fontSize: uiSize(11.5),
             outline: "none",
           }}
         />
         <Action
           variant="primary"
-          icon={<SendRounded sx={{ fontSize: "0.86rem" }} />}
+          icon={<SendRounded sx={{ fontSize: uiSize(12.5) }} />}
           onClick={submitQuestion}
-          sx={{ minHeight: "28px", px: "9px" }}
+          sx={{ minHeight: uiSize(28), px: uiSize(9) }}
         >
           Ask
         </Action>

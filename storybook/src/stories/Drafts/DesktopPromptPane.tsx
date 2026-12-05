@@ -59,6 +59,8 @@ import {
   UI_RADIUS,
   useUiTokens,
   type RunConfigSummaryItem,
+  uiSize,
+  FirstLineGlyph,
 } from "@cowboy/web/ui";
 import {
   INITIAL_PLAN_STEPS,
@@ -385,14 +387,14 @@ export function DesktopPromptPane({
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    height: `${String(height)}px`,
-    px: height === 28 ? "8px" : "7px",
-    gap: "5px",
+    height: uiSize(height),
+    px: height === 28 ? uiSize(8) : uiSize(7),
+    gap: uiSize(5),
     borderRadius: `${String(height === 28 ? UI_RADIUS.control : UI_RADIUS.inset)}px`,
     bgcolor: tokens.surface.panel,
     border: `1px solid ${tokens.border.subtle}`,
     color: tokens.text.secondary,
-    fontSize: "0.71rem",
+    fontSize: uiSize(10.5),
     fontWeight: 580,
     lineHeight: 1,
     whiteSpace: "nowrap",
@@ -410,56 +412,56 @@ export function DesktopPromptPane({
       id: "bold",
       label: "Bold",
       shortcut: "⌘B",
-      icon: <FormatBoldOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <FormatBoldOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("**", "**", "bold"),
     },
     {
       id: "italic",
       label: "Italic",
       shortcut: "⌘I",
-      icon: <FormatItalicOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <FormatItalicOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("*", "*", "italic"),
     },
     {
       id: "code",
       label: "Inline code",
       shortcut: "⌘⇧E",
-      icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("`", "`", "code"),
     },
     {
       id: "codeblock",
       label: "Code block",
       shortcut: "⌘⇧C",
-      icon: <DataObjectOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <DataObjectOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("\n```rust\n", "\n```\n", "// snippet"),
     },
     {
       id: "link",
       label: "Link",
       shortcut: "⌘⇧K",
-      icon: <LinkOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <LinkOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("[", "](https://)", "label"),
     },
     {
       id: "list",
       label: "Bullet list",
       shortcut: "⌘⇧8",
-      icon: <FormatListBulletedOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <FormatListBulletedOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("\n- ", "", "item"),
     },
     {
       id: "quote",
       label: "Blockquote",
       shortcut: "⌘⇧9",
-      icon: <FormatQuoteOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <FormatQuoteOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("\n> ", "", "quote"),
     },
     {
       id: "heading",
       label: "Heading",
       shortcut: "⌘⌥1",
-      icon: <TitleOutlined sx={{ fontSize: "0.95rem" }} />,
+      icon: <TitleOutlined sx={{ fontSize: uiSize(13.5) }} />,
       run: () => applyFormat("\n## ", "", "Section"),
     },
   ];
@@ -483,7 +485,7 @@ export function DesktopPromptPane({
                   tone={promptPinned ? "warning" : "accent"}
                   status={
                     promptPinned ? (
-                      <LockOutlined data-ui-prompt-pin="pinned" sx={{ fontSize: "0.8rem" }} />
+                      <LockOutlined data-ui-prompt-pin="pinned" sx={{ fontSize: uiSize(11.5) }} />
                     ) : null
                   }
                   options={targetOptions.map((opt) => {
@@ -513,9 +515,9 @@ export function DesktopPromptPane({
                       title: promptPinned ? "Unpin target (auto target)" : "Pin target",
                       key: "p",
                       icon: promptPinned ? (
-                        <LockOpenOutlined sx={{ fontSize: "1rem" }} />
+                        <LockOpenOutlined sx={{ fontSize: uiSize(15) }} />
                       ) : (
-                        <LockOutlined sx={{ fontSize: "1rem" }} />
+                        <LockOutlined sx={{ fontSize: uiSize(15) }} />
                       ),
                       active: promptPinned,
                     },
@@ -531,7 +533,7 @@ export function DesktopPromptPane({
             <Stack direction="row" gap="xxs" align="center">
               <ChromeAction
                 label="Reload session runtime"
-                icon={<RefreshOutlined sx={{ fontSize: "0.9rem" }} />}
+                icon={<RefreshOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="␣TL"
                 onClick={() =>
                   onReloadSession
@@ -543,9 +545,9 @@ export function DesktopPromptPane({
                 label={zoomed ? "Unzoom Prompt" : "Zoom Prompt"}
                 icon={
                   zoomed ? (
-                    <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                    <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
                   ) : (
-                    <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                    <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
                   )
                 }
                 shortcut="␣WZ"
@@ -568,9 +570,9 @@ export function DesktopPromptPane({
               display: "flex",
               alignItems: "center",
               flexWrap: "nowrap",
-              height: "32px",
-              gap: "4px",
-              px: "6px",
+              height: uiSize(32),
+              gap: uiSize(4),
+              px: uiSize(6),
               borderBottom: `1px solid ${tokens.border.subtle}`,
               overflow: "hidden",
             }}
@@ -595,8 +597,8 @@ export function DesktopPromptPane({
                     aria-label={`${btn.label} (${btn.shortcut})`}
                     onClick={btn.run}
                     sx={{
-                      width: "22px",
-                      height: "24px",
+                      width: uiSize(22),
+                      height: uiSize(24),
                       flexShrink: 0,
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       color: tokens.text.secondary,
@@ -612,9 +614,9 @@ export function DesktopPromptPane({
               <Box
                 sx={{
                   width: "1px",
-                  height: "13px",
+                  height: uiSize(13),
                   bgcolor: tokens.border.subtle,
-                  mx: "3px",
+                  mx: uiSize(3),
                   flexShrink: 0,
                 }}
               />
@@ -625,15 +627,15 @@ export function DesktopPromptPane({
                   aria-label="Mention file or symbol (@)"
                   onClick={() => applyFormat("@", " ", "crates/cardea-proto/src/v3.rs")}
                   sx={{
-                    width: "22px",
-                    height: "24px",
+                    width: uiSize(22),
+                    height: uiSize(24),
                     flexShrink: 0,
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     color: tokens.text.secondary,
                     "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                   }}
                 >
-                  <AlternateEmailOutlined sx={{ fontSize: "0.88rem" }} />
+                  <AlternateEmailOutlined sx={{ fontSize: uiSize(12.5) }} />
                 </ButtonBase>
               </ShortcutTooltip>
               <ShortcutTooltip label="Attach file or image" shortcut="⌘U">
@@ -642,21 +644,26 @@ export function DesktopPromptPane({
                   aria-label="Attach file or image (⌘U)"
                   onClick={() => onNotify("Opened attachment picker")}
                   sx={{
-                    width: "22px",
-                    height: "24px",
+                    width: uiSize(22),
+                    height: uiSize(24),
                     flexShrink: 0,
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     color: tokens.text.secondary,
                     "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                   }}
                 >
-                  <AttachFileOutlined sx={{ fontSize: "0.88rem" }} />
+                  <AttachFileOutlined sx={{ fontSize: uiSize(12.5) }} />
                 </ButtonBase>
               </ShortcutTooltip>
             </Box>
 
             <Box
-              sx={{ width: "1px", height: "13px", bgcolor: tokens.border.subtle, flexShrink: 0 }}
+              sx={{
+                width: "1px",
+                height: uiSize(13),
+                bgcolor: tokens.border.subtle,
+                flexShrink: 0,
+              }}
             />
 
             <ChromeAction
@@ -667,9 +674,9 @@ export function DesktopPromptPane({
               }
               icon={
                 sourceMode ? (
-                  <CodeOutlined sx={{ fontSize: "0.9rem" }} />
+                  <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />
                 ) : (
-                  <NotesOutlined sx={{ fontSize: "0.9rem" }} />
+                  <NotesOutlined sx={{ fontSize: uiSize(13.5) }} />
                 )
               }
               shortcut="␣M"
@@ -682,17 +689,17 @@ export function DesktopPromptPane({
           <Box
             data-ui-prompt-utility-row="true"
             sx={{
-              px: "10px",
-              height: "34px",
+              px: uiSize(10),
+              height: uiSize(34),
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: "6px",
+              gap: uiSize(6),
               flexWrap: "nowrap",
               borderBottom: `1px solid ${tokens.border.subtle}`,
             }}
           >
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), minWidth: 0 }}>
               <ShortcutTooltip
                 label="Compact conversation"
                 shortcut="⌘⇧."
@@ -713,7 +720,7 @@ export function DesktopPromptPane({
 
               <ChromeAction
                 label="Clear conversation (reversible with Undo)"
-                icon={<CleaningServicesOutlined sx={{ fontSize: "0.9rem" }} />}
+                icon={<CleaningServicesOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="⌘⇧L"
                 onClick={() =>
                   onClearConversation
@@ -724,7 +731,7 @@ export function DesktopPromptPane({
 
               <ChromeAction
                 label={`Fork ${targetMeta.shortLabel} into a side session`}
-                icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+                icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="␣TF"
                 onClick={() =>
                   onFork ? onFork() : onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)
@@ -740,9 +747,9 @@ export function DesktopPromptPane({
               }
               icon={
                 deliveryMode === "Steer" ? (
-                  <MergeTypeOutlined sx={{ fontSize: "0.9rem" }} />
+                  <MergeTypeOutlined sx={{ fontSize: uiSize(13.5) }} />
                 ) : (
-                  <PlaylistPlayRounded sx={{ fontSize: "0.9rem" }} />
+                  <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
                 )
               }
               shortcut="⌥↵"
@@ -759,22 +766,22 @@ export function DesktopPromptPane({
           <Box
             data-ui-prompt-action-row="true"
             sx={{
-              px: "10px",
-              height: "40px",
+              px: uiSize(10),
+              height: uiSize(40),
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              gap: "6px",
+              gap: uiSize(6),
               flexWrap: "nowrap",
             }}
           >
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), minWidth: 0 }}>
               {activeBuffer.kind === "prompt" ? (
                 <>
                   {/* Tight toolbar: stacked controls keep every key visible in ~34px each. */}
                   <ChromeAction
                     label="Save as Draft"
-                    icon={<EditNoteOutlined sx={{ fontSize: "0.95rem" }} />}
+                    icon={<EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
                     shortcut="⌘S"
                     onClick={() => {
                       if (!draftText.trim()) return;
@@ -794,7 +801,7 @@ export function DesktopPromptPane({
                   />
                   <ChromeAction
                     label="Schedule send"
-                    icon={<ScheduleOutlined sx={{ fontSize: "0.95rem" }} />}
+                    icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
                     shortcut="␣H"
                     onClick={() =>
                       onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC")
@@ -803,7 +810,7 @@ export function DesktopPromptPane({
                   {onToggleBtw ? (
                     <ChromeAction
                       label={`Side question about ${targetMeta.shortLabel} (never enters the transcript)`}
-                      icon={<QuickreplyOutlined sx={{ fontSize: "0.95rem" }} />}
+                      icon={<QuickreplyOutlined sx={{ fontSize: uiSize(13.5) }} />}
                       shortcut="␣?"
                       active={btwOpen}
                       onClick={onToggleBtw}
@@ -816,14 +823,16 @@ export function DesktopPromptPane({
                   onClick={() => setActiveBuffer({ kind: "prompt" })}
                   sx={secondaryFooterBtnSx(28)}
                 >
-                  <ArrowBackOutlined sx={{ fontSize: "0.86rem" }} />
+                  <ArrowBackOutlined sx={{ fontSize: uiSize(12.5) }} />
                   <span>Back</span>
                   <Keycap keys="Esc" size="xs" />
                 </ButtonBase>
               )}
             </Box>
 
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+            <Box
+              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}
+            >
               {/* Same chip as every chrome control: only tone differs (FOCUS.md). */}
               <ChromeAction
                 label={
@@ -831,7 +840,7 @@ export function DesktopPromptPane({
                     ? `Stop the running turn on ${targetMeta.shortLabel}`
                     : `${targetMeta.shortLabel} is idle`
                 }
-                icon={<StopRounded sx={{ fontSize: "0.95rem" }} />}
+                icon={<StopRounded sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="⌘."
                 tone={isRunning ? "danger" : "neutral"}
                 disabled={!isRunning}
@@ -840,7 +849,7 @@ export function DesktopPromptPane({
               {activeBuffer.kind === "prompt" ? (
                 <ChromeAction
                   label={`Send to ${targetMeta.shortLabel}`}
-                  icon={<SendRounded sx={{ fontSize: "0.95rem" }} />}
+                  icon={<SendRounded sx={{ fontSize: uiSize(13.5) }} />}
                   shortcut="⌘↵"
                   tone="primary"
                   onClick={onSend}
@@ -848,7 +857,7 @@ export function DesktopPromptPane({
               ) : (
                 <ChromeAction
                   label="Save this buffer"
-                  icon={<SaveOutlined sx={{ fontSize: "0.95rem" }} />}
+                  icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   shortcut="⌘S"
                   tone="primary"
                   onClick={saveAndCloseBuffer}
@@ -862,8 +871,8 @@ export function DesktopPromptPane({
       {/* Session-Scoped Run Configuration Strip (tracks active Prompt target: Main vs Fork #1) */}
       <Box
         sx={{
-          px: "8px",
-          py: "5px",
+          px: uiSize(8),
+          py: uiSize(5),
           borderBottom: `1px solid ${tokens.border.subtle}`,
           bgcolor: tokens.surface.subtle,
           flexShrink: 0,
@@ -872,7 +881,7 @@ export function DesktopPromptPane({
         <RunConfigStrip
           items={runConfigSummary}
           density="bar"
-          icon={<TuneOutlined sx={{ fontSize: "0.95rem" }} />}
+          icon={<TuneOutlined sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣TR"
           onOpen={onOpenRunConfig}
         />
@@ -892,9 +901,9 @@ export function DesktopPromptPane({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: "4px",
-            px: "8px",
-            py: "5px",
+            gap: uiSize(4),
+            px: uiSize(8),
+            py: uiSize(5),
           }}
         >
           <Stack direction="row" gap="xs" align="center" sx={{ flexWrap: "nowrap", minWidth: 0 }}>
@@ -903,17 +912,17 @@ export function DesktopPromptPane({
                 [
                   "plan",
                   `Plan ${String(doneCount)}/${String(planSteps.length)}`,
-                  <ChecklistOutlined key="p" sx={{ fontSize: "0.85rem" }} />,
+                  <ChecklistOutlined key="p" sx={{ fontSize: uiSize(12.5) }} />,
                 ],
                 [
                   "queue",
                   `Queue ${String(queueItems.length)}`,
-                  <PlaylistPlayRounded key="q" sx={{ fontSize: "0.85rem" }} />,
+                  <PlaylistPlayRounded key="q" sx={{ fontSize: uiSize(12.5) }} />,
                 ],
                 [
                   "drafts",
                   `Drafts ${String(draftItems.length)}`,
-                  <EditNoteOutlined key="d" sx={{ fontSize: "0.85rem" }} />,
+                  <EditNoteOutlined key="d" sx={{ fontSize: uiSize(12.5) }} />,
                 ],
               ] as const
             ).map(([id, label, icon]) => {
@@ -944,11 +953,11 @@ export function DesktopPromptPane({
                   sx={{
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "4px",
+                    gap: uiSize(4),
                     whiteSpace: "nowrap",
                     flexShrink: 0,
-                    height: "22px",
-                    px: "7px",
+                    height: uiSize(22),
+                    px: uiSize(7),
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     bgcolor: isDropTarget
                       ? tokens.tones.warning.bg
@@ -967,7 +976,7 @@ export function DesktopPromptPane({
                       : active
                         ? tokens.accent.main
                         : tokens.text.secondary,
-                    fontSize: "0.7rem",
+                    fontSize: uiSize(10.5),
                     fontWeight: active || isDropTarget ? 650 : 540,
                   }}
                 >
@@ -991,7 +1000,7 @@ export function DesktopPromptPane({
 
           <ChromeAction
             label="Open Plan as a work-pane tab"
-            icon={<VerticalSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+            icon={<VerticalSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
             shortcut="␣WP"
             inScope={focused}
             onClick={onOpenPlanSurface}
@@ -999,11 +1008,19 @@ export function DesktopPromptPane({
         </Box>
 
         {companionTab === "plan" ? (
-          <Box sx={{ px: "10px", pb: "8px", display: "flex", flexDirection: "column", gap: "3px" }}>
+          <Box
+            sx={{
+              px: uiSize(10),
+              pb: uiSize(8),
+              display: "flex",
+              flexDirection: "column",
+              gap: uiSize(3),
+            }}
+          >
             {planSteps.map((step) => (
               <Box
                 key={step.id}
-                sx={{ display: "flex", alignItems: "center", gap: "7px", py: "1px" }}
+                sx={{ display: "flex", alignItems: "center", gap: uiSize(7), py: "1px" }}
               >
                 <StatusDot
                   tone={step.done ? "success" : step.active ? "accent" : "neutral"}
@@ -1013,7 +1030,10 @@ export function DesktopPromptPane({
                   role="caption"
                   tone={step.done ? "muted" : "primary"}
                   truncate
-                  sx={{ textDecoration: step.done ? "line-through" : "none", fontSize: "0.74rem" }}
+                  sx={{
+                    textDecoration: step.done ? "line-through" : "none",
+                    fontSize: uiSize(10.5),
+                  }}
                 >
                   {step.label}
                 </Text>
@@ -1039,16 +1059,16 @@ export function DesktopPromptPane({
               if (p) movePendingBetweenLists(p, "queue");
             }}
             sx={{
-              px: "8px",
-              pb: "8px",
+              px: uiSize(8),
+              pb: uiSize(8),
               display: "flex",
               flexDirection: "column",
-              gap: "3px",
+              gap: uiSize(3),
               outline: "none",
             }}
           >
             {queueItems.length === 0 ? (
-              <Box sx={{ px: "6px", py: "5px" }}>
+              <Box sx={{ px: uiSize(6), py: uiSize(5) }}>
                 <Text
                   role="micro"
                   tone="muted"
@@ -1085,9 +1105,9 @@ export function DesktopPromptPane({
                   position: "relative",
                   display: "flex",
                   alignItems: "center",
-                  gap: "6px",
-                  px: "7px",
-                  py: "5px",
+                  gap: uiSize(6),
+                  px: uiSize(7),
+                  py: uiSize(5),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor:
                     activeBuffer.kind === "queued" && activeBuffer.item.id === q.id
@@ -1104,22 +1124,19 @@ export function DesktopPromptPane({
                           content: '""',
                           position: "absolute",
                           top: "-2px",
-                          left: "4px",
-                          right: "4px",
+                          left: uiSize(4),
+                          right: uiSize(4),
                           height: "2px",
                           bgcolor: tokens.accent.main,
                         }
                       : undefined,
                 }}
               >
-                <DragIndicatorOutlined
-                  sx={{
-                    fontSize: "0.8rem",
-                    color: tokens.text.muted,
-                    cursor: "grab",
-                    flexShrink: 0,
-                  }}
-                />
+                <FirstLineGlyph>
+                  <DragIndicatorOutlined
+                    sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, cursor: "grab" }}
+                  />
+                </FirstLineGlyph>
                 <ButtonBase
                   onClick={() => openPendingBuffer(q)}
                   sx={{
@@ -1148,16 +1165,16 @@ export function DesktopPromptPane({
                   sx={{
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "4px",
-                    px: "5px",
-                    height: "20px",
+                    gap: uiSize(4),
+                    px: uiSize(5),
+                    height: uiSize(20),
                     borderRadius: `${String(UI_RADIUS.tail)}px`,
                     color: tokens.text.muted,
-                    fontSize: "0.65rem",
+                    fontSize: uiSize(9.5),
                     "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
                   }}
                 >
-                  <EditNoteOutlined sx={{ fontSize: "0.85rem" }} />
+                  <EditNoteOutlined sx={{ fontSize: uiSize(12.5) }} />
                   {listFocused && cursorId === q.id ? <Keycap keys="R" size="xs" /> : null}
                 </ButtonBase>
                 {listFocused && cursorId === q.id ? (
@@ -1185,11 +1202,11 @@ export function DesktopPromptPane({
               if (p) movePendingBetweenLists(p, "drafts");
             }}
             sx={{
-              px: "8px",
-              pb: "8px",
+              px: uiSize(8),
+              pb: uiSize(8),
               display: "flex",
               flexDirection: "column",
-              gap: "3px",
+              gap: uiSize(3),
               outline: "none",
             }}
           >
@@ -1213,9 +1230,9 @@ export function DesktopPromptPane({
                 sx={{
                   display: "flex",
                   alignItems: "center",
-                  gap: "6px",
-                  px: "7px",
-                  py: "5px",
+                  gap: uiSize(6),
+                  px: uiSize(7),
+                  py: uiSize(5),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor:
                     activeBuffer.kind === "draft" && activeBuffer.item.id === d.id
@@ -1228,14 +1245,11 @@ export function DesktopPromptPane({
                   "&:hover [data-row-action]": { opacity: 1 },
                 }}
               >
-                <DragIndicatorOutlined
-                  sx={{
-                    fontSize: "0.8rem",
-                    color: tokens.text.muted,
-                    cursor: "grab",
-                    flexShrink: 0,
-                  }}
-                />
+                <FirstLineGlyph>
+                  <DragIndicatorOutlined
+                    sx={{ fontSize: uiSize(11.5), color: tokens.text.muted, cursor: "grab" }}
+                  />
+                </FirstLineGlyph>
                 <ButtonBase
                   onClick={() => openPendingBuffer(d)}
                   sx={{
@@ -1262,17 +1276,17 @@ export function DesktopPromptPane({
                   sx={{
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "4px",
-                    px: "5px",
-                    height: "20px",
+                    gap: uiSize(4),
+                    px: uiSize(5),
+                    height: uiSize(20),
                     borderRadius: `${String(UI_RADIUS.tail)}px`,
                     color: tokens.accent.main,
-                    fontSize: "0.65rem",
+                    fontSize: uiSize(9.5),
                     fontWeight: 620,
                     "&:hover": { bgcolor: tokens.accent.softBg },
                   }}
                 >
-                  <PlaylistAddRounded sx={{ fontSize: "0.85rem" }} />
+                  <PlaylistAddRounded sx={{ fontSize: uiSize(12.5) }} />
                   {listFocused && cursorId === d.id ? <Keycap keys="Q" size="xs" /> : null}
                 </ButtonBase>
                 {listFocused && cursorId === d.id ? (
@@ -1292,9 +1306,9 @@ export function DesktopPromptPane({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: "6px",
-            px: "10px",
-            py: "5px",
+            gap: uiSize(6),
+            px: uiSize(10),
+            py: uiSize(5),
             bgcolor: tokens.tones.warning.bg,
             borderBottom: `1px solid ${tokens.tones.warning.border}`,
             flexShrink: 0,
@@ -1329,19 +1343,19 @@ export function DesktopPromptPane({
                   setCompanionTab("drafts");
                 }}
                 sx={{
-                  height: "22px",
-                  px: "6px",
-                  gap: "4px",
+                  height: uiSize(22),
+                  px: uiSize(6),
+                  gap: uiSize(4),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   border: `1px solid ${tokens.border.subtle}`,
                   bgcolor: tokens.surface.panel,
                   color: tokens.text.secondary,
-                  fontSize: "0.66rem",
+                  fontSize: uiSize(9.5),
                   fontWeight: 600,
                   "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
                 }}
               >
-                <UndoOutlined sx={{ fontSize: "0.82rem" }} />
+                <UndoOutlined sx={{ fontSize: uiSize(11.5) }} />
                 <span>Drafts</span>
                 <Keycap keys="u" size="xs" />
               </ButtonBase>
@@ -1355,19 +1369,19 @@ export function DesktopPromptPane({
                   setActiveBuffer({ kind: "prompt" });
                 }}
                 sx={{
-                  height: "22px",
-                  px: "6px",
-                  gap: "4px",
+                  height: uiSize(22),
+                  px: uiSize(6),
+                  gap: uiSize(4),
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   border: `1px solid ${tokens.border.subtle}`,
                   bgcolor: tokens.surface.panel,
                   color: tokens.text.secondary,
-                  fontSize: "0.66rem",
+                  fontSize: uiSize(9.5),
                   fontWeight: 600,
                   "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
                 }}
               >
-                <DescriptionOutlined sx={{ fontSize: "0.82rem" }} />
+                <DescriptionOutlined sx={{ fontSize: uiSize(11.5) }} />
                 <span>Promote</span>
                 <Keycap keys="p" size="xs" />
               </ButtonBase>
@@ -1381,19 +1395,19 @@ export function DesktopPromptPane({
                 onNotify("Discarded unsaved buffer edits");
               }}
               sx={{
-                height: "22px",
-                px: "6px",
-                gap: "4px",
+                height: uiSize(22),
+                px: uiSize(6),
+                gap: uiSize(4),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 border: `1px solid ${tokens.tones.error.border}`,
                 bgcolor: tokens.tones.error.bg,
                 color: tokens.tones.error.fg,
-                fontSize: "0.66rem",
+                fontSize: uiSize(9.5),
                 fontWeight: 600,
                 "&:hover": { filter: "brightness(1.08)" },
               }}
             >
-              <DeleteOutlineOutlined sx={{ fontSize: "0.82rem" }} />
+              <DeleteOutlineOutlined sx={{ fontSize: uiSize(11.5) }} />
               <span>Discard</span>
               <Keycap keys="⌘⌫" size="xs" />
             </ButtonBase>
@@ -1403,19 +1417,19 @@ export function DesktopPromptPane({
               title="Back to prompt (Esc)"
               onClick={() => setActiveBuffer({ kind: "prompt" })}
               sx={{
-                height: "22px",
-                px: "6px",
-                gap: "4px",
+                height: uiSize(22),
+                px: uiSize(6),
+                gap: uiSize(4),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 border: `1px solid ${tokens.border.subtle}`,
                 bgcolor: tokens.surface.panel,
                 color: tokens.text.secondary,
-                fontSize: "0.66rem",
+                fontSize: uiSize(9.5),
                 fontWeight: 600,
                 "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
               }}
             >
-              <ArrowBackOutlined sx={{ fontSize: "0.82rem" }} />
+              <ArrowBackOutlined sx={{ fontSize: uiSize(11.5) }} />
               <span>Back</span>
               <Keycap keys="Esc" size="xs" />
             </ButtonBase>
@@ -1424,7 +1438,7 @@ export function DesktopPromptPane({
       ) : null}
 
       {stagedCitation ? (
-        <Box sx={{ px: "12px", pt: "6px", flexShrink: 0 }}>
+        <Box sx={{ px: uiSize(12), pt: uiSize(6), flexShrink: 0 }}>
           <Surface
             variant="subtle"
             radius="control"
@@ -1436,7 +1450,7 @@ export function DesktopPromptPane({
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
                 <ButtonBase
                   onClick={onClearCitation}
-                  sx={{ fontSize: "0.72rem", color: tokens.text.muted }}
+                  sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}
                 >
                   Clear
                 </ButtonBase>
@@ -1444,7 +1458,7 @@ export function DesktopPromptPane({
               <Text
                 role="mono"
                 tone="secondary"
-                sx={{ fontSize: "0.72rem", whiteSpace: "pre-wrap" }}
+                sx={{ fontSize: uiSize(10.5), whiteSpace: "pre-wrap" }}
               >
                 {stagedCitation}
               </Text>
@@ -1491,8 +1505,8 @@ export function DesktopPromptPane({
           <Box
             sx={{
               position: "absolute",
-              top: "8px",
-              right: "10px",
+              top: uiSize(8),
+              right: uiSize(10),
               pointerEvents: "none",
               zIndex: 2,
             }}
@@ -1626,9 +1640,9 @@ export function DesktopPromptPane({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: sourceMode ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-            fontSize: sourceMode ? "0.82rem" : "0.88rem",
+            fontSize: sourceMode ? uiSize(11.5) : uiSize(12.5),
             lineHeight: 1.55,
-            padding: "10px 14px",
+            padding: `${uiSize(10)} ${uiSize(14)}`,
           }}
         />
       </Box>

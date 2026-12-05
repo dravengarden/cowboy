@@ -25,6 +25,8 @@ import {
   UI_RADIUS,
   useUiTokens,
   type RunConfigSummaryItem,
+  uiSize,
+  FirstLineGlyph,
 } from "@cowboy/web/ui";
 
 import {
@@ -433,7 +435,7 @@ export function DesktopRunConfigModal({
       onClose={handleRequestClose}
       headerActions={
         <Stack direction="row" gap="xs" align="center">
-          <TuneOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />
+          <TuneOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
           {unsaved ? (
             <StatusBadge
               label={`${String(changedKeys.length)} staged`}
@@ -447,7 +449,7 @@ export function DesktopRunConfigModal({
           <Action
             variant={forkOpen ? "primary" : "subtle"}
             shortcut="f"
-            icon={<CallSplitOutlined sx={{ fontSize: "0.92rem" }} />}
+            icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={() => {
               setActivePane("context");
               setForkOpen((v) => !v);
@@ -478,8 +480,8 @@ export function DesktopRunConfigModal({
           flex: 1,
           minHeight: 0,
           display: "grid",
-          gap: "10px",
-          p: "12px",
+          gap: uiSize(10),
+          p: uiSize(12),
           bgcolor: tokens.surface.canvas,
           gridTemplateColumns: forkOpen
             ? "minmax(0, 0.85fr) minmax(0, 1.35fr)"
@@ -509,8 +511,8 @@ export function DesktopRunConfigModal({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              px: "12px",
-              py: "8px",
+              px: uiSize(12),
+              py: uiSize(8),
               bgcolor: tokens.surface.subtle,
               borderBottom: `1px solid ${tokens.border.subtle}`,
             }}
@@ -528,16 +530,20 @@ export function DesktopRunConfigModal({
 
           <Box
             sx={{
-              p: "10px 12px",
+              p: `${uiSize(10)} ${uiSize(12)}`,
               display: "flex",
               flexDirection: "column",
-              gap: "8px",
+              gap: uiSize(8),
               overflowY: "auto",
             }}
           >
             {/* One-key recommended presets */}
             <Box
-              sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "6px" }}
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gap: uiSize(6),
+              }}
             >
               {RECOMMENDED_PRESETS.map((preset) => {
                 const matched = Object.entries(preset.patch).every(
@@ -552,7 +558,7 @@ export function DesktopRunConfigModal({
                       setDiscardArmed(false);
                     }}
                     sx={{
-                      p: "6px 8px",
+                      p: `${uiSize(6)} ${uiSize(8)}`,
                       borderRadius: `${String(UI_RADIUS.control)}px`,
                       bgcolor: matched ? tokens.accent.softBg : tokens.surface.subtle,
                       border: `1px solid ${matched ? tokens.accent.softBorder : tokens.border.subtle}`,
@@ -589,7 +595,7 @@ export function DesktopRunConfigModal({
             <Divider />
 
             {/* Inline segmented option rows (H/L steps immediately, zero dropdown lag) */}
-            <Box sx={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}>
               {AGENT_OPTION_ROWS.map((row, idx) => {
                 const isCursor = activePane === "agent" && agentRowIdx === idx;
                 const val = draft[row.key];
@@ -608,9 +614,9 @@ export function DesktopRunConfigModal({
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: "8px",
-                      px: "8px",
-                      py: "5px",
+                      gap: uiSize(8),
+                      px: uiSize(8),
+                      py: uiSize(5),
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       bgcolor: isCursor
                         ? tokens.accent.focusFill
@@ -625,8 +631,8 @@ export function DesktopRunConfigModal({
                       sx={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "6px",
-                        minWidth: "110px",
+                        gap: uiSize(6),
+                        minWidth: uiSize(110),
                         flexShrink: 0,
                       }}
                     >
@@ -642,7 +648,7 @@ export function DesktopRunConfigModal({
                         <Text
                           role="mono"
                           tone="warning"
-                          sx={{ fontSize: "0.62rem" }}
+                          sx={{ fontSize: uiSize(9.5) }}
                         >{`was ${savedVal}`}</Text>
                       ) : null}
                     </Box>
@@ -651,7 +657,7 @@ export function DesktopRunConfigModal({
                       sx={{
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "3px",
+                        gap: uiSize(3),
                         flexWrap: "wrap",
                         justifyContent: "flex-end",
                       }}
@@ -670,15 +676,15 @@ export function DesktopRunConfigModal({
                               setDiscardArmed(false);
                             }}
                             sx={{
-                              height: "24px",
-                              px: "8px",
+                              height: uiSize(24),
+                              px: uiSize(8),
                               borderRadius: `${String(UI_RADIUS.inset)}px`,
                               bgcolor: selected ? tokens.accent.softBg : tokens.surface.subtle,
                               border: `1px solid ${selected ? tokens.accent.softBorder : tokens.border.subtle}`,
                               color: selected ? tokens.accent.main : tokens.text.secondary,
                               fontFamily:
                                 row.key === "model" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-                              fontSize: "0.72rem",
+                              fontSize: uiSize(10.5),
                               fontWeight: selected ? 680 : 520,
                             }}
                           >
@@ -701,9 +707,9 @@ export function DesktopRunConfigModal({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: "8px",
-                px: "12px",
-                py: "8px",
+                gap: uiSize(8),
+                px: uiSize(12),
+                py: uiSize(8),
                 borderTop: `1px solid ${tokens.tones.warning.border}`,
                 bgcolor: tokens.tones.warning.bg,
               }}
@@ -752,8 +758,8 @@ export function DesktopRunConfigModal({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              px: "12px",
-              py: "8px",
+              px: uiSize(12),
+              py: uiSize(8),
               bgcolor: tokens.surface.subtle,
               borderBottom: `1px solid ${tokens.border.subtle}`,
             }}
@@ -774,10 +780,10 @@ export function DesktopRunConfigModal({
           </Box>
           <Box
             sx={{
-              p: "8px 10px",
+              p: `${uiSize(8)} ${uiSize(10)}`,
               display: "flex",
               flexDirection: "column",
-              gap: "3px",
+              gap: uiSize(3),
               overflowY: "auto",
             }}
           >
@@ -798,9 +804,9 @@ export function DesktopRunConfigModal({
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: "8px",
-                    px: "8px",
-                    py: "5px",
+                    gap: uiSize(8),
+                    px: uiSize(8),
+                    py: uiSize(5),
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     bgcolor: isCursor ? tokens.accent.focusFill : "transparent",
                     boxShadow: isCursor ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
@@ -833,8 +839,8 @@ export function DesktopRunConfigModal({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                px: "8px",
-                py: "5px",
+                px: uiSize(8),
+                py: uiSize(5),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor:
                   activePane === "tools" && toolRowIdx === tools.length
@@ -859,14 +865,14 @@ export function DesktopRunConfigModal({
                       setTurnLimitIdx(idx);
                     }}
                     sx={{
-                      height: "22px",
-                      px: "7px",
+                      height: uiSize(22),
+                      px: uiSize(7),
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       bgcolor: idx === turnLimitIdx ? tokens.accent.softBg : tokens.surface.subtle,
                       border: `1px solid ${idx === turnLimitIdx ? tokens.accent.softBorder : tokens.border.subtle}`,
                       color: idx === turnLimitIdx ? tokens.accent.main : tokens.text.secondary,
                       fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: "0.7rem",
+                      fontSize: uiSize(10.5),
                       fontWeight: 650,
                     }}
                   >
@@ -898,8 +904,8 @@ export function DesktopRunConfigModal({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              px: "12px",
-              py: "8px",
+              px: uiSize(12),
+              py: uiSize(8),
               bgcolor: tokens.surface.subtle,
               borderBottom: `1px solid ${tokens.border.subtle}`,
             }}
@@ -920,15 +926,15 @@ export function DesktopRunConfigModal({
               display: "flex",
               flexDirection: "column",
               overflowY: "auto",
-              p: "10px 12px",
-              gap: "10px",
+              p: `${uiSize(10)} ${uiSize(12)}`,
+              gap: uiSize(10),
             }}
           >
             <Field
               value={treeSearch}
               onChange={setTreeSearch}
               placeholder="Filter linked sessions & artifacts…"
-              leading={<SearchOutlined sx={{ fontSize: "0.95rem" }} />}
+              leading={<SearchOutlined sx={{ fontSize: uiSize(13.5) }} />}
               shortcut="/"
             />
 
@@ -959,10 +965,10 @@ export function DesktopRunConfigModal({
                       width: "100%",
                       display: "flex",
                       alignItems: "center",
-                      gap: "6px",
-                      pl: `${String(8 + node.depth * 18)}px`,
-                      pr: "8px",
-                      py: "6px",
+                      gap: uiSize(6),
+                      pl: uiSize(8 + node.depth * 18),
+                      pr: uiSize(8),
+                      py: uiSize(6),
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       bgcolor: isCursor
                         ? tokens.accent.focusFill
@@ -973,31 +979,35 @@ export function DesktopRunConfigModal({
                       textAlign: "left",
                     }}
                   >
-                    {node.isBranch ? (
-                      <Box
-                        component="span"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setTreeFolded((v) => !v);
-                        }}
-                        sx={{ display: "inline-flex", color: tokens.text.muted }}
-                      >
-                        {treeFolded ? (
-                          <ChevronRightOutlined sx={{ fontSize: "0.95rem" }} />
-                        ) : (
-                          <ExpandMoreOutlined sx={{ fontSize: "0.95rem" }} />
-                        )}
-                      </Box>
-                    ) : (
-                      <Box sx={{ width: "16px" }} />
-                    )}
-                    {linked ? (
-                      <CheckBoxOutlined sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
-                    ) : (
-                      <CheckBoxOutlineBlankOutlined
-                        sx={{ fontSize: "0.95rem", color: tokens.text.muted }}
-                      />
-                    )}
+                    <FirstLineGlyph sx={{ gap: uiSize(6) }}>
+                      {node.isBranch ? (
+                        <Box
+                          component="span"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTreeFolded((v) => !v);
+                          }}
+                          sx={{ display: "inline-flex", color: tokens.text.muted }}
+                        >
+                          {treeFolded ? (
+                            <ChevronRightOutlined sx={{ fontSize: uiSize(13.5) }} />
+                          ) : (
+                            <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5) }} />
+                          )}
+                        </Box>
+                      ) : (
+                        <Box sx={{ width: uiSize(16) }} />
+                      )}
+                      {linked ? (
+                        <CheckBoxOutlined
+                          sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }}
+                        />
+                      ) : (
+                        <CheckBoxOutlineBlankOutlined
+                          sx={{ fontSize: uiSize(13.5), color: tokens.text.muted }}
+                        />
+                      )}
+                    </FirstLineGlyph>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Text role="caption" weight={linked ? 640 : 520} as="div" truncate>
                         {node.title}
@@ -1023,7 +1033,7 @@ export function DesktopRunConfigModal({
               <Stack gap="sm">
                 <Stack direction="row" justify="space-between" align="center">
                   <Stack direction="row" gap="xs" align="center">
-                    <CallSplitOutlined sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
+                    <CallSplitOutlined sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }} />
                     <Text role="caption" weight={660}>
                       Replace or Fork Session (All Parameters)
                     </Text>
@@ -1075,11 +1085,11 @@ export function DesktopRunConfigModal({
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "space-between",
-                          gap: "8px",
+                          gap: uiSize(8),
                           flexWrap: "wrap",
                         }}
                       >
-                        <Text role="micro" tone="muted" sx={{ minWidth: "72px" }}>
+                        <Text role="micro" tone="muted" sx={{ minWidth: uiSize(72) }}>
                           {label}
                         </Text>
                         <Stack direction="row" gap="xxs" wrap>
@@ -1090,13 +1100,13 @@ export function DesktopRunConfigModal({
                                 key={c}
                                 onClick={() => onPick(c)}
                                 sx={{
-                                  height: "23px",
-                                  px: "8px",
+                                  height: uiSize(23),
+                                  px: uiSize(8),
                                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                                   bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
                                   border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
                                   color: active ? tokens.accent.main : tokens.text.secondary,
-                                  fontSize: "0.7rem",
+                                  fontSize: uiSize(10.5),
                                   fontWeight: active ? 660 : 520,
                                 }}
                               >
@@ -1107,11 +1117,11 @@ export function DesktopRunConfigModal({
                         </Stack>
                       </Box>
                     ))}
-                    <Stack direction="row" justify="flex-end" gap="xs" sx={{ pt: "4px" }}>
+                    <Stack direction="row" justify="flex-end" gap="xs" sx={{ pt: uiSize(4) }}>
                       <Action
                         variant="primary"
                         shortcut="⌘⇧↵"
-                        icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
+                        icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
                         onClick={() => {
                           onFork(
                             `Forked onto ${forkMachine} (${forkAccount} · ${forkCarry} · ${forkWorktree})`,

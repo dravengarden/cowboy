@@ -1215,6 +1215,37 @@ established inline/fullscreen card flow.
 
 ## Visual hierarchy
 
+### One sizing unit
+
+Every Desktop chrome length — height, width, padding, gap, icon, keycap, dot —
+is authored in pixels **at the default font scale** (root 10.4px = 16 × 0.65)
+and emitted through `uiSize(px)`, which converts it to `rem`. Text, controls and
+glyphs therefore scale together with the user's global font size: a chip never
+outgrows its keycap, and text never floats in an oversized control. Borders,
+hairlines, radii and shadows stay in px. User-dragged pane widths stay in px.
+
+Type uses one scale, `UI_TYPE_STEPS` (9.5 · 10.5 · 11.5 · 12.5 · 13.5 · 15 · 18
+· 22 · 28 px at the default scale; `UI_TYPE.xs…display`). Nothing is smaller
+than 9.5px. Do not invent intermediate sizes; pick the nearest step.
+
+Every surface is checked at root sizes 10.4 / 13 / 15.6px and viewports 1280 /
+1512 / 1920: no clipping, no wrap inside fixed-height chrome, no horizontal
+overflow, one font family per role (native buttons inherit the app font).
+
+### Leading glyphs align to the first line
+
+In a multi-line row (title + meta, option + description, notice title + body)
+the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
+on the whole block. Trailing actions and keycaps stay vertically centred.
+Avatar-sized tiles that span both lines (provider logos) may centre.
+
+### Tight headers shed keycaps
+
+Pane headers are container queries. When a header is narrower than ~420px
+(design width), its `ChromeAction` chips drop their keycaps — the shortcut stays
+in the tooltip and accessible name — and the title keeps a minimum width. The
+title never disappears behind actions; keycaps never stack.
+
 The main Prompt editor is a flat pane surface with no nested card outline,
 focus halo or outer reading-width gutter. The pane header and status line own
 focus indication. Its bottom editing and delivery groups stay outside the

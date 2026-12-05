@@ -1,6 +1,6 @@
 import { Box, ButtonBase, keyframes, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 const spinKeyframes = keyframes`
@@ -36,8 +36,8 @@ export function StatusDot({
       aria-hidden={label ? undefined : true}
       sx={{
         display: "inline-block",
-        width: `${String(size)}px`,
-        height: `${String(size)}px`,
+        width: uiSize(size),
+        height: uiSize(size),
         borderRadius: `${String(UI_RADIUS.pill)}px`,
         bgcolor: color,
         flexShrink: 0,
@@ -77,8 +77,8 @@ export function LoadingMark({
       aria-label={label}
       sx={{
         display: "inline-block",
-        width: `${String(size)}px`,
-        height: `${String(size)}px`,
+        width: uiSize(size),
+        height: uiSize(size),
         borderRadius: "50%",
         border: `1.75px solid ${tokens.tones[tone].bg}`,
         borderTopColor: color,
@@ -128,15 +128,15 @@ export function StatusBadge({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "5px",
+          gap: uiSize(5),
           height: size === "xs" ? "1.18rem" : "1.35rem",
-          px: size === "xs" ? "6px" : "7px",
+          px: size === "xs" ? uiSize(6) : uiSize(7),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: palette.bg,
           border: `1px solid ${palette.border}`,
           color: palette.fg,
           fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-          fontSize: size === "xs" ? "0.66rem" : "0.72rem",
+          fontSize: size === "xs" ? uiSize(9.5) : uiSize(10.5),
           fontWeight: 620,
           lineHeight: 1,
           letterSpacing: mono ? "0.01em" : "0.005em",
@@ -194,14 +194,14 @@ export function Tag({
   const baseSx = {
     display: "inline-flex",
     alignItems: "center",
-    gap: "5px",
+    gap: uiSize(5),
     height: "1.55rem",
-    px: "8px",
+    px: uiSize(8),
     borderRadius: `${String(UI_RADIUS.inset)}px`,
     bgcolor: selected ? tokens.accent.softBg : palette.bg,
     border: `1px solid ${selected ? tokens.accent.softBorder : palette.border}`,
     color: selected ? tokens.accent.main : palette.fg,
-    fontSize: "0.75rem",
+    fontSize: uiSize(10.5),
     fontWeight: selected ? 640 : 540,
     lineHeight: 1,
     whiteSpace: "nowrap",
@@ -251,10 +251,10 @@ export function Tag({
           onClick={onRemove}
           sx={{
             ml: "2px",
-            width: "16px",
-            height: "16px",
+            width: uiSize(16),
+            height: uiSize(16),
             borderRadius: "4px",
-            fontSize: "0.75rem",
+            fontSize: uiSize(10.5),
             color: tokens.text.muted,
             "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
           }}

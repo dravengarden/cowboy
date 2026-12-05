@@ -1,6 +1,12 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_MOTION, UI_RADIUS, UI_TOUCH_TARGET, type UiDensity } from "../tokens/designTokens";
+import {
+  UI_MOTION,
+  UI_RADIUS,
+  UI_TOUCH_TARGET,
+  type UiDensity,
+  uiSize,
+} from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -116,17 +122,17 @@ export function Action({
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
-          gap: "6px",
+          gap: uiSize(6),
           minHeight,
           minWidth,
           width: fullWidth ? "100%" : undefined,
-          px: iconOnly ? 0 : isTouch ? "14px" : "10px",
+          px: iconOnly ? 0 : isTouch ? uiSize(14) : uiSize(10),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: palette.bg,
           color: palette.fg,
           border: `1px solid ${palette.border}`,
           boxShadow: palette.shadow,
-          fontSize: isTouch ? "0.875rem" : "0.8rem",
+          fontSize: isTouch ? uiSize(12.5) : uiSize(11.5),
           fontWeight: variant === "primary" ? 650 : 560,
           lineHeight: 1.15,
           whiteSpace: "nowrap",
@@ -146,8 +152,8 @@ export function Action({
             },
           },
           "@media (pointer: coarse)": {
-            minHeight: `${String(UI_TOUCH_TARGET.frequent)}px`,
-            minWidth: iconOnly ? `${String(UI_TOUCH_TARGET.frequent)}px` : undefined,
+            minHeight: uiSize(UI_TOUCH_TARGET.frequent),
+            minWidth: iconOnly ? uiSize(UI_TOUCH_TARGET.frequent) : undefined,
           },
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),

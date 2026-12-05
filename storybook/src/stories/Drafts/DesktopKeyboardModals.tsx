@@ -32,6 +32,9 @@ import {
   UI_FONT_FAMILY,
   UI_RADIUS,
   useUiTokens,
+  uiSize,
+  StatusGlyph,
+  glyphStatusFromWord,
 } from "@cowboy/web/ui";
 import { ALL_PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
@@ -61,49 +64,49 @@ const CONTROL_SECTIONS = [
     key: "1",
     title: "Appearance & Reading",
     shortTitle: "Appearance",
-    icon: <PaletteOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <PaletteOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "editor",
     key: "2",
     title: "Editor & Keys",
     shortTitle: "Editor",
-    icon: <KeyboardOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <KeyboardOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "notifications",
     key: "3",
     title: "Notifications",
     shortTitle: "Alerts",
-    icon: <NotificationsOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <NotificationsOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "providers",
     key: "4",
     title: "Providers & Updates",
     shortTitle: "Providers",
-    icon: <ExtensionOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <ExtensionOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "machines",
     key: "5",
     title: "Machines & Placement",
     shortTitle: "Machines",
-    icon: <ComputerOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <ComputerOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "usage",
     key: "6",
     title: "Usage & Quotas",
     shortTitle: "Usage",
-    icon: <DataUsageOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <DataUsageOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
   {
     id: "account",
     key: "7",
     title: "Account & Security",
     shortTitle: "Security",
-    icon: <SecurityOutlined sx={{ fontSize: "0.95rem" }} />,
+    icon: <SecurityOutlined sx={{ fontSize: uiSize(13.5) }} />,
   },
 ] as const;
 
@@ -150,13 +153,13 @@ function SegmentedChoice<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
             sx={{
-              height: "22px",
-              px: "8px",
+              height: uiSize(22),
+              px: uiSize(8),
               borderRadius: `${String(UI_RADIUS.tail)}px`,
               bgcolor: active ? tokens.accent.softBg : "transparent",
               color: active ? tokens.accent.main : tokens.text.secondary,
               border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
-              fontSize: "0.7rem",
+              fontSize: uiSize(10.5),
               fontWeight: active ? 660 : 520,
               whiteSpace: "nowrap",
               "&:hover": { color: tokens.text.primary },
@@ -397,9 +400,6 @@ export function DesktopWorkspaceModal({
               Cowboy Control Center · instant apply · synced across hawk &amp; OVH
             </Text>
           </Stack>
-          <Action variant="secondary" shortcut="Esc" onClick={onClose}>
-            Close
-          </Action>
         </Stack>
       }
     >
@@ -421,9 +421,9 @@ export function DesktopWorkspaceModal({
             sx={{
               display: "flex",
               alignItems: "center",
-              gap: "4px",
-              px: "14px",
-              height: "38px",
+              gap: uiSize(4),
+              px: uiSize(14),
+              height: uiSize(38),
               borderBottom: `1px solid ${tokens.border.subtle}`,
               bgcolor: tokens.surface.subtle,
               overflowX: "auto",
@@ -441,14 +441,14 @@ export function DesktopWorkspaceModal({
                   data-ui-settings-tab={sec.id}
                   onClick={() => setSectionIdx(idx)}
                   sx={{
-                    height: "28px",
-                    px: "9px",
-                    gap: "5px",
+                    height: uiSize(28),
+                    px: uiSize(9),
+                    gap: uiSize(5),
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     bgcolor: active ? tokens.accent.softBg : "transparent",
                     border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                     color: active ? tokens.accent.main : tokens.text.secondary,
-                    fontSize: "0.73rem",
+                    fontSize: uiSize(10.5),
                     fontWeight: active ? 660 : 530,
                     whiteSpace: "nowrap",
                     flexShrink: 0,
@@ -460,7 +460,7 @@ export function DesktopWorkspaceModal({
                 >
                   {sec.icon}
                   <span>{sec.shortTitle}</span>
-                  {showBadge ? <StatusBadge label="1" tone="warning" size="xs" /> : null}
+                  {showBadge ? <StatusDot tone="warning" size={6} /> : null}
                   <Keycap keys={sec.key} size="xs" state={active ? "active" : "available"} />
                 </ButtonBase>
               );
@@ -473,15 +473,15 @@ export function DesktopWorkspaceModal({
             tinted
             onClick={() => setFocusCol("rail")}
             sx={{
-              width: "168px",
+              width: uiSize(168),
               flexShrink: 0,
               borderRight: `1px solid ${tokens.border.subtle}`,
               bgcolor: tokens.surface.subtle,
-              p: "8px 6px",
+              p: `${uiSize(8)} ${uiSize(6)}`,
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
-              gap: "8px",
+              gap: uiSize(8),
               overflowY: "auto",
             }}
           >
@@ -497,15 +497,15 @@ export function DesktopWorkspaceModal({
                       setFocusCol("rail");
                     }}
                     sx={{
-                      height: "30px",
-                      px: "8px",
-                      gap: "7px",
+                      height: uiSize(30),
+                      px: uiSize(8),
+                      gap: uiSize(7),
                       justifyContent: "space-between",
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       bgcolor: active ? tokens.accent.softBg : "transparent",
                       border: `1px solid ${active && focusCol === "rail" ? tokens.accent.softBorder : "transparent"}`,
                       color: active ? tokens.accent.main : tokens.text.secondary,
-                      fontSize: "0.74rem",
+                      fontSize: uiSize(10.5),
                       fontWeight: active ? 650 : 520,
                       "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
                     }}
@@ -524,7 +524,9 @@ export function DesktopWorkspaceModal({
                 );
               })}
             </Box>
-            <Box sx={{ px: "6px", pt: "8px", borderTop: `1px solid ${tokens.border.subtle}` }}>
+            <Box
+              sx={{ px: uiSize(6), pt: uiSize(8), borderTop: `1px solid ${tokens.border.subtle}` }}
+            >
               <Text role="micro" tone="muted" as="div">
                 Host · {metas.conv.host}
               </Text>
@@ -544,10 +546,10 @@ export function DesktopWorkspaceModal({
             minWidth: 0,
             minHeight: 0,
             overflowY: "auto",
-            p: "16px 20px",
+            p: `${uiSize(16)} ${uiSize(20)}`,
             display: "flex",
             flexDirection: "column",
-            gap: "12px",
+            gap: uiSize(12),
             bgcolor: tokens.surface.canvas,
           }}
         >
@@ -683,7 +685,7 @@ export function DesktopWorkspaceModal({
                       <Action
                         variant="secondary"
                         shortcut="⌘R"
-                        icon={<RefreshOutlined sx={{ fontSize: "0.86rem" }} />}
+                        icon={<RefreshOutlined sx={{ fontSize: uiSize(12.5) }} />}
                         onClick={() => {
                           setClientReloaded(true);
                           onNotify("Reloaded Cowboy Web client → v0.48.3");
@@ -705,7 +707,7 @@ export function DesktopWorkspaceModal({
                   sx={{
                     display: "grid",
                     gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
-                    gap: "8px",
+                    gap: uiSize(8),
                   }}
                 >
                   {CURATED_ACCENT_THEMES.map((item) => {
@@ -721,7 +723,7 @@ export function DesktopWorkspaceModal({
                           setFocusCol("detail");
                         }}
                         sx={{
-                          p: "9px 11px",
+                          p: `${uiSize(9)} ${uiSize(11)}`,
                           borderRadius: `${String(UI_RADIUS.control)}px`,
                           bgcolor: selected ? tokens.surface.elevated : tokens.surface.panel,
                           border: `1px solid ${selected ? pal.primary.main : tokens.border.subtle}`,
@@ -729,7 +731,7 @@ export function DesktopWorkspaceModal({
                           display: "flex",
                           flexDirection: "column",
                           alignItems: "stretch",
-                          gap: "3px",
+                          gap: uiSize(3),
                           textAlign: "left",
                           transition: "border-color 120ms ease, background-color 120ms ease",
                           "&:hover": { borderColor: pal.primary.main },
@@ -748,8 +750,8 @@ export function DesktopWorkspaceModal({
                           </Stack>
                           <Box
                             sx={{
-                              width: "15px",
-                              height: "15px",
+                              width: uiSize(15),
+                              height: uiSize(15),
                               borderRadius: `${String(UI_RADIUS.inset)}px`,
                               bgcolor: pal.primary.main,
                             }}
@@ -828,11 +830,11 @@ export function DesktopWorkspaceModal({
                 />
                 <Box
                   sx={{
-                    px: "10px",
-                    py: "8px",
+                    px: uiSize(10),
+                    py: uiSize(8),
                     display: "flex",
                     flexDirection: "column",
-                    gap: "6px",
+                    gap: uiSize(6),
                   }}
                 >
                   <Stack direction="row" justify="space-between" align="center">
@@ -850,13 +852,13 @@ export function DesktopWorkspaceModal({
                     style={{
                       width: "100%",
                       boxSizing: "border-box",
-                      padding: "8px 10px",
+                      padding: `${uiSize(8)} ${uiSize(10)}`,
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
                       border: `1px solid ${tokens.border.subtle}`,
                       background: tokens.surface.canvas,
                       color: tokens.text.primary,
                       fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: "0.74rem",
+                      fontSize: uiSize(10.5),
                       lineHeight: 1.5,
                       resize: "vertical",
                       outline: "none",
@@ -869,7 +871,7 @@ export function DesktopWorkspaceModal({
                 sx={{
                   display: "grid",
                   gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                  gap: "12px",
+                  gap: uiSize(12),
                 }}
               >
                 {[
@@ -1002,7 +1004,7 @@ export function DesktopWorkspaceModal({
 
               <Surface variant="panel" radius="control" padding="sm">
                 <Stack gap="xs">
-                  <Text role="overline" tone="muted" sx={{ px: "8px", pt: "4px" }}>
+                  <Text role="overline" tone="muted" sx={{ px: uiSize(8), pt: uiSize(4) }}>
                     Registered Push Endpoints
                   </Text>
                   <Row
@@ -1025,7 +1027,7 @@ export function DesktopWorkspaceModal({
             <Stack gap="md">
               <Box
                 data-ui-providers-list="true"
-                sx={{ display: "flex", flexDirection: "column", gap: "8px" }}
+                sx={{ display: "flex", flexDirection: "column", gap: uiSize(8) }}
               >
                 {ALL_PROVIDER_MANIFESTS.map((manifest) => {
                   const binding = {
@@ -1056,7 +1058,7 @@ export function DesktopWorkspaceModal({
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "space-between",
-                          gap: "12px",
+                          gap: uiSize(12),
                           flexWrap: "wrap",
                         }}
                       >
@@ -1064,8 +1066,8 @@ export function DesktopWorkspaceModal({
                           <Box
                             data-ui-provider-logo={manifest.id}
                             sx={{
-                              width: "34px",
-                              height: "34px",
+                              width: uiSize(34),
+                              height: uiSize(34),
                               borderRadius: `${String(UI_RADIUS.inset)}px`,
                               bgcolor: tokens.surface.subtle,
                               border: `1px solid ${tokens.border.subtle}`,
@@ -1081,10 +1083,14 @@ export function DesktopWorkspaceModal({
                               <Text role="caption" weight={680}>
                                 {manifest.display.name}
                               </Text>
-                              <Text role="mono" tone="muted" sx={{ fontSize: "0.68rem" }}>
+                              <Text role="mono" tone="muted" sx={{ fontSize: uiSize(9.5) }}>
                                 {`v${effectiveVersion}`}
                               </Text>
-                              <StatusBadge label={binding.state} tone="success" dot size="xs" />
+                              <StatusGlyph
+                                status={glyphStatusFromWord(binding.state) ?? "done"}
+                                label={binding.state}
+                                size={12}
+                              />
                               {canUpdate ? (
                                 <StatusBadge
                                   label={`→ v${binding.latestVersion ?? "next"}`}
@@ -1108,7 +1114,7 @@ export function DesktopWorkspaceModal({
                             >
                               <Action
                                 variant="primary"
-                                icon={<SystemUpdateAltOutlined sx={{ fontSize: "0.86rem" }} />}
+                                icon={<SystemUpdateAltOutlined sx={{ fontSize: uiSize(12.5) }} />}
                                 onClick={() => {
                                   setLocalUpdateAvailable(false);
                                   onApplyProviderUpdate?.();
@@ -1157,7 +1163,7 @@ export function DesktopWorkspaceModal({
                       // same slots: how loaded (labelled RAM meter) and is it up.
                       <Stack direction="row" gap="sm" align="center">
                         {m.resources ? (
-                          <Box sx={{ width: "92px" }}>
+                          <Box sx={{ width: uiSize(92) }}>
                             <Progress value={memoryPct(m)} label="RAM" showPercent />
                           </Box>
                         ) : null}
@@ -1183,7 +1189,7 @@ export function DesktopWorkspaceModal({
                 <Action
                   variant="secondary"
                   shortcut="␣TL"
-                  icon={<RefreshOutlined sx={{ fontSize: "0.88rem" }} />}
+                  icon={<RefreshOutlined sx={{ fontSize: uiSize(12.5) }} />}
                   onClick={() =>
                     onReloadRuntime
                       ? onReloadRuntime()
@@ -1208,7 +1214,7 @@ export function DesktopWorkspaceModal({
                 sx={{
                   display: "grid",
                   gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-                  gap: "10px",
+                  gap: uiSize(10),
                 }}
               >
                 {quotaAccounts.map((acc) => (
@@ -1283,12 +1289,12 @@ export function DesktopWorkspaceModal({
                 />
               </Surface>
 
-              <Box sx={{ display: "grid", gridTemplateColumns: "300px 1fr", gap: "10px" }}>
+              <Box sx={{ display: "grid", gridTemplateColumns: "300px 1fr", gap: uiSize(10) }}>
                 <Surface
                   variant="subtle"
                   radius="control"
                   padding="xs"
-                  sx={{ display: "flex", flexDirection: "column", gap: "4px" }}
+                  sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}
                 >
                   {CALL_ITEMS.map((c, idx) => (
                     <Row
@@ -1296,15 +1302,13 @@ export function DesktopWorkspaceModal({
                       selected={idx === selectedCallIdx}
                       focused={focusCol === "detail" && idx === selectedCallIdx}
                       leading={
-                        c.status === "Running" ? (
-                          <LoadingMark tone="accent" size={13} />
-                        ) : (
-                          <StatusDot tone={c.tone} size={7} />
-                        )
+                        <StatusGlyph
+                          status={glyphStatusFromWord(c.status) ?? "waiting"}
+                          label={c.status}
+                        />
                       }
                       title={c.title}
                       subtitle={`${c.model} · ${c.duration}`}
-                      trailing={<StatusBadge label={c.status} tone={c.tone} size="xs" />}
                       onClick={() => {
                         setSelectedCallIdx(idx);
                         setFocusCol("detail");
@@ -1318,7 +1322,10 @@ export function DesktopWorkspaceModal({
                       <Text role="caption" weight={660}>
                         {activeCall.title}
                       </Text>
-                      <StatusBadge label={activeCall.status} tone={activeCall.tone} dot size="xs" />
+                      <StatusGlyph
+                        status={glyphStatusFromWord(activeCall.status) ?? "waiting"}
+                        label={activeCall.status}
+                      />
                     </Stack>
                     <Text
                       role="micro"
@@ -1466,25 +1473,25 @@ export function DesktopLeaderHud({
     { keys: "L", label: "Plan panel", action: "companion-plan" },
     { keys: "Q", label: "Queue list", action: "companion-queue" },
     { keys: "D", label: "Drafts list", action: "companion-drafts" },
-    { keys: "WL", label: "Layout menu (then 1–5, Z zen)", action: "layout-menu" },
-    { keys: "W=", label: "Cycle Grid (1/2/3/4)", action: "layout-cycle" },
-    { keys: "WV", label: "Split Left/Right (1×2)", action: "split-v" },
-    { keys: "WS", label: "Split Top/Bottom (2×1)", action: "split-h" },
+    { keys: "WL", label: "Layout menu", action: "layout-menu" },
+    { keys: "W=", label: "Cycle grid", action: "layout-cycle" },
+    { keys: "WV", label: "Split left / right", action: "split-v" },
+    { keys: "WS", label: "Split top / bottom", action: "split-h" },
     { keys: "WN", label: "New work-pane tab", action: "new-tab" },
     { keys: "WZ", label: "Zoom Focused Pane", action: "zoom" },
-    { keys: "WR", label: "Resize Panes (H/L/J/K)", action: "resize" },
+    { keys: "WR", label: "Resize panes", action: "resize" },
     { keys: "TR", label: "Run Configuration", action: "runconfig" },
     { keys: "TF", label: "Fork session", action: "fork" },
     { keys: "TU", label: "Usage & Quotas", action: "usage" },
     { keys: "TL", label: "Reload Runtime", action: "reload" },
     { keys: "TN", label: "Provider Updates", action: "updates" },
     { keys: "H", label: "Schedule Send", action: "schedule" },
-    { keys: "WT", label: "Prompt target (then 1–9, P pin)", action: "target-menu" },
-    { keys: "N", label: "New (then S session · D draft · F folder · B browser)", action: "create" },
+    { keys: "WT", label: "Prompt target", action: "target-menu" },
+    { keys: "N", label: "New…", action: "create" },
     { keys: "B", label: "Toggle Sidebar", action: "sidebar" },
-    { keys: "S1", label: "Sidebar · Workspace", action: "view-workspaces" },
-    { keys: "S2", label: "Sidebar · Automations", action: "view-automations" },
-    { keys: "S3", label: "Sidebar · Trash", action: "view-trash" },
+    { keys: "S1", label: "Workspace view", action: "view-workspaces" },
+    { keys: "S2", label: "Automations view", action: "view-automations" },
+    { keys: "S3", label: "Trash view", action: "view-trash" },
     { keys: "TT", label: "Toggle TopBar", action: "topbar" },
     { keys: "UZ", label: "Stage Zen", action: "zen" },
     { keys: ",", label: "Settings & Control", action: "workspace" },
@@ -1497,10 +1504,10 @@ export function DesktopLeaderHud({
       padding="sm"
       sx={{
         position: "absolute",
-        bottom: "36px",
-        left: "12px",
-        right: "12px",
-        maxWidth: "740px",
+        bottom: uiSize(36),
+        left: uiSize(12),
+        right: uiSize(12),
+        maxWidth: uiSize(740),
         zIndex: 35,
         borderColor: tokens.accent.softBorder,
         boxShadow: tokens.shadow.overlay,
@@ -1522,8 +1529,8 @@ export function DesktopLeaderHud({
         <Box
           sx={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(165px, 1fr))",
-            gap: "4px",
+            gridTemplateColumns: `repeat(auto-fill, minmax(${uiSize(168)}, 1fr))`,
+            gap: uiSize(4),
           }}
         >
           {entries.map((entry) => (
@@ -1531,11 +1538,15 @@ export function DesktopLeaderHud({
               key={entry.action}
               onClick={() => onSelect(entry.action)}
               sx={{
-                display: "flex",
+                // Fixed keycap column: every label starts on the same x.
+                display: "grid",
+                gridTemplateColumns: `${uiSize(26)} minmax(0, 1fr)`,
                 alignItems: "center",
-                gap: "8px",
-                px: "8px",
-                py: "5px",
+                justifyItems: "start",
+                gap: uiSize(8),
+                px: uiSize(8),
+                py: uiSize(5),
+                textAlign: "left",
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: tokens.surface.subtle,
                 border: `1px solid ${tokens.border.subtle}`,
@@ -1544,7 +1555,9 @@ export function DesktopLeaderHud({
               }}
             >
               <Keycap keys={entry.keys} size="xs" state="active" />
-              <Text role="caption">{entry.label}</Text>
+              <Text role="caption" truncate sx={{ width: "100%" }}>
+                {entry.label}
+              </Text>
             </ButtonBase>
           ))}
         </Box>

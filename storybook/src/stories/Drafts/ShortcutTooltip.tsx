@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Tooltip, type TooltipProps } from "@mui/material";
-import { Keycap, Text, UI_RADIUS, useUiTokens } from "@cowboy/web/ui";
+import { Keycap, Text, UI_RADIUS, useUiTokens, uiSize } from "@cowboy/web/ui";
 
 export interface ShortcutTooltipProps {
   label: string;
@@ -32,8 +32,8 @@ export function ShortcutTooltip({
       disableTouchListener
       arrow={false}
       title={
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", maxWidth: "240px" }}>
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: "7px" }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", maxWidth: uiSize(240) }}>
+          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(7) }}>
             <Text role="caption" weight={600} sx={{ color: tokens.text.primary, lineHeight: 1.25 }}>
               {label}
             </Text>
@@ -54,8 +54,8 @@ export function ShortcutTooltip({
             border: `1px solid ${tokens.border.strong}`,
             borderRadius: `${String(UI_RADIUS.control)}px`,
             boxShadow: tokens.shadow.overlay,
-            px: "8px",
-            py: "5px",
+            px: uiSize(8),
+            py: uiSize(5),
             backdropFilter: "blur(12px)",
           },
         },

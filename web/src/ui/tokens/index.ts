@@ -4,6 +4,10 @@ export {
   type CuratedAccentTheme,
 } from "./accentThemes";
 export {
+  UI_DEFAULT_ROOT_PX,
+  UI_TYPE,
+  UI_TYPE_STEPS,
+  uiSize,
   UI_FONT_FAMILY,
   UI_MOTION,
   UI_RADIUS,

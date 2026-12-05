@@ -6,6 +6,7 @@ import {
   UI_RADIUS,
   UI_TOUCH_TARGET,
   type UiDensity,
+  uiSize,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
 import { useUiTokens } from "./useUiTokens";
@@ -61,7 +62,7 @@ export function Field({
     background: "transparent",
     color: tokens.text.primary,
     fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-    fontSize: isTouch ? "1rem" : "0.84rem",
+    fontSize: isTouch ? uiSize(15) : uiSize(12.5),
     lineHeight: 1.45,
     padding: multiline ? "6px 0" : 0,
     resize: "none",
@@ -74,14 +75,14 @@ export function Field({
         {
           display: "flex",
           alignItems: multiline ? "flex-start" : "center",
-          gap: "8px",
+          gap: uiSize(8),
           minHeight: multiline
             ? undefined
             : isTouch
               ? `${String(UI_TOUCH_TARGET.frequent)}px`
               : "1.95rem",
-          px: "10px",
-          py: multiline ? "4px" : 0,
+          px: uiSize(10),
+          py: multiline ? uiSize(4) : 0,
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tokens.surface.subtle,
           border: `1px solid ${tokens.border.strong}`,
@@ -104,7 +105,7 @@ export function Field({
             display: "inline-flex",
             alignItems: "center",
             flexShrink: 0,
-            pt: multiline ? "7px" : 0,
+            pt: multiline ? uiSize(7) : 0,
           }}
         >
           {leading}

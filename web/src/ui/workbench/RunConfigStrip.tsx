@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone, uiSize } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -54,9 +54,9 @@ function RunConfigPill({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "6px",
-          height: "34px",
-          px: "10px",
+          gap: uiSize(6),
+          height: uiSize(34),
+          px: uiSize(10),
           maxWidth: "60%",
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tokens.surface.panel,
@@ -72,7 +72,7 @@ function RunConfigPill({
       <Box
         component="span"
         sx={{
-          fontSize: "0.74rem",
+          fontSize: uiSize(10.5),
           fontWeight: 620,
           overflow: "hidden",
           textOverflow: "ellipsis",
@@ -82,7 +82,10 @@ function RunConfigPill({
       >
         {brief.map((i) => i.value).join(" · ")}
       </Box>
-      <Box component="span" sx={{ fontSize: "0.7rem", color: tokens.text.muted, flexShrink: 0 }}>
+      <Box
+        component="span"
+        sx={{ fontSize: uiSize(10.5), color: tokens.text.muted, flexShrink: 0 }}
+      >
         ▾
       </Box>
     </ButtonBase>
@@ -115,14 +118,14 @@ function RunConfigCompact({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "6px",
-          height: "22px",
-          px: "7px",
+          gap: uiSize(6),
+          height: uiSize(22),
+          px: uiSize(7),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: tokens.surface.panel,
           border: `1px solid ${dirty ? tokens.accent.softBorder : tokens.border.subtle}`,
           color: tokens.text.secondary,
-          fontSize: "0.68rem",
+          fontSize: uiSize(9.5),
           fontWeight: 580,
           whiteSpace: "nowrap",
           "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
@@ -133,7 +136,7 @@ function RunConfigCompact({
       {icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", fontSize: "0.85rem", color: tokens.accent.main }}
+          sx={{ display: "inline-flex", fontSize: uiSize(12.5), color: tokens.accent.main }}
         >
           {icon}
         </Box>
@@ -186,10 +189,10 @@ export function RunConfigStrip({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "8px",
-          minHeight: "30px",
-          px: "10px",
-          py: "4px",
+          gap: uiSize(8),
+          minHeight: uiSize(30),
+          px: uiSize(10),
+          py: uiSize(4),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: dirty ? tokens.accent.focusFill : tokens.surface.panel,
           border: `1px solid ${dirty ? tokens.accent.softBorder : tokens.border.subtle}`,
@@ -210,7 +213,7 @@ export function RunConfigStrip({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "6px",
+          gap: uiSize(6),
           minWidth: 0,
           flex: 1,
           overflow: "hidden",
@@ -233,14 +236,17 @@ export function RunConfigStrip({
             overflow: "hidden",
             whiteSpace: "nowrap",
             textOverflow: "ellipsis",
-            fontSize: "0.73rem",
+            fontSize: uiSize(10.5),
             lineHeight: 1.35,
           }}
         >
           {items.map((item, idx) => (
             <Box key={item.id} component="span">
               {idx > 0 ? (
-                <Box component="span" sx={{ color: tokens.text.muted, opacity: 0.55, mx: "4px" }}>
+                <Box
+                  component="span"
+                  sx={{ color: tokens.text.muted, opacity: 0.55, mx: uiSize(4) }}
+                >
                   ·
                 </Box>
               ) : null}
@@ -265,11 +271,11 @@ export function RunConfigStrip({
         </Box>
       </Box>
 
-      <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
+      <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), flexShrink: 0 }}>
         {shortcut ? (
           <Keycap keys={shortcut} size="xs" state={dirty ? "active" : "available"} />
         ) : null}
-        <Box component="span" sx={{ fontSize: "0.72rem", color: tokens.text.muted }}>
+        <Box component="span" sx={{ fontSize: uiSize(10.5), color: tokens.text.muted }}>
           ▾
         </Box>
       </Box>

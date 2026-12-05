@@ -1,3 +1,4 @@
+import { uiSize } from "../tokens/designTokens";
 import { Box, Tooltip } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -87,7 +88,7 @@ export function StatusGlyph({ status, label, size = 13 }: StatusGlyphProps): Rea
   const meta = GLYPH[status];
   const text = label ?? meta.word;
   const color = meta.tone === "neutral" ? tokens.text.muted : tokens.tones[meta.tone].fg;
-  const iconSx = { fontSize: `${String(size)}px`, color };
+  const iconSx = { fontSize: uiSize(size), color };
   const glyph =
     status === "running" ? (
       <LoadingMark tone="accent" size={size - 2} label={text} />

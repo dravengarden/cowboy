@@ -28,6 +28,7 @@ import {
   useUiTokens,
   type DocAnnotation,
   type TabStripItem,
+  uiSize,
 } from "@cowboy/web/ui";
 import {
   isWritableSurface,
@@ -250,9 +251,9 @@ export function DesktopTilingWorkStage({
                       component="span"
                       data-ui-slot-badge={String(pane.slotNumber)}
                       sx={{
-                        height: "18px",
-                        minWidth: "18px",
-                        px: "4px",
+                        height: uiSize(18),
+                        minWidth: uiSize(18),
+                        px: uiSize(4),
                         borderRadius: `${String(UI_RADIUS.tail)}px`,
                         bgcolor: isPromptTarget ? tokens.accent.main : tokens.surface.elevated,
                         color: isPromptTarget ? tokens.accent.contrastText : tokens.text.secondary,
@@ -261,7 +262,7 @@ export function DesktopTilingWorkStage({
                         alignItems: "center",
                         justifyContent: "center",
                         fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: "0.62rem",
+                        fontSize: uiSize(9.5),
                         fontWeight: 740,
                         flexShrink: 0,
                       }}
@@ -283,12 +284,12 @@ export function DesktopTilingWorkStage({
                         setSurfaceMenu({ paneId: pane.id, anchor: e.currentTarget });
                       }}
                       sx={{
-                        height: "24px",
-                        px: "6px",
-                        gap: "5px",
+                        height: uiSize(24),
+                        px: uiSize(6),
+                        gap: uiSize(5),
                         borderRadius: `${String(UI_RADIUS.inset)}px`,
                         color: tokens.text.primary,
-                        fontSize: "0.75rem",
+                        fontSize: uiSize(10.5),
                         fontWeight: 640,
                         minWidth: 0,
                         maxWidth: "100%",
@@ -311,7 +312,7 @@ export function DesktopTilingWorkStage({
                         {currentTabMeta?.label ?? pane.surface}
                       </Box>
                       <KeyboardArrowDownOutlined
-                        sx={{ fontSize: "0.88rem", color: tokens.text.muted, flexShrink: 0 }}
+                        sx={{ fontSize: uiSize(12.5), color: tokens.text.muted, flexShrink: 0 }}
                       />
                     </ButtonBase>
 
@@ -353,7 +354,7 @@ export function DesktopTilingWorkStage({
                   {canDetach ? (
                     <ChromeAction
                       label={`Detach ${writableMeta.shortLabel} to a standalone Session`}
-                      icon={<OpenInNewOutlined sx={{ fontSize: "0.9rem" }} />}
+                      icon={<OpenInNewOutlined sx={{ fontSize: uiSize(13.5) }} />}
                       shortcut="␣WD"
                       inScope={isFocused}
                       onClick={() => onDetachSession(writableMeta.id)}
@@ -362,7 +363,7 @@ export function DesktopTilingWorkStage({
                   {isMultiPane && idx > 0 ? (
                     <ChromeAction
                       label={`Swap Pane ${String(pane.slotNumber)} with Pane 1`}
-                      icon={<SwapHorizOutlined sx={{ fontSize: "0.9rem" }} />}
+                      icon={<SwapHorizOutlined sx={{ fontSize: uiSize(13.5) }} />}
                       shortcut="␣WM"
                       inScope={isFocused}
                       onClick={() => onSwapWithMaster(pane.id)}
@@ -372,9 +373,9 @@ export function DesktopTilingWorkStage({
                     label={zoomedSlotId === pane.id ? "Unzoom pane" : "Zoom pane"}
                     icon={
                       zoomedSlotId === pane.id ? (
-                        <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                        <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
                       ) : (
-                        <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                        <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
                       )
                     }
                     shortcut="␣WZ"
@@ -385,7 +386,7 @@ export function DesktopTilingWorkStage({
                   {isMultiPane ? (
                     <ChromeAction
                       label={`Close Pane ${String(pane.slotNumber)} (session keeps running)`}
-                      icon={<CloseOutlined sx={{ fontSize: "0.9rem" }} />}
+                      icon={<CloseOutlined sx={{ fontSize: uiSize(13.5) }} />}
                       shortcut="␣WX"
                       inScope={isFocused}
                       onClick={() => onClosePane(pane.id)}
@@ -440,10 +441,10 @@ export function DesktopTilingWorkStage({
                 data-ui-split-dropzone={paneDrop}
                 sx={{
                   position: "absolute",
-                  top: paneDrop === "bottom" ? "54%" : "8px",
-                  bottom: "8px",
-                  left: paneDrop === "right" ? "58%" : "8px",
-                  right: "8px",
+                  top: paneDrop === "bottom" ? "54%" : uiSize(8),
+                  bottom: uiSize(8),
+                  left: paneDrop === "right" ? "58%" : uiSize(8),
+                  right: uiSize(8),
                   zIndex: 25,
                   borderRadius: `${String(UI_RADIUS.panel)}px`,
                   bgcolor: tokens.accent.focusFill,
@@ -468,7 +469,7 @@ export function DesktopTilingWorkStage({
 
             {/* Render global approval / toast inside Pane 1 (or focused pane) cleanly */}
             {idx === 0 && showApproval && approval ? (
-              <Box sx={{ p: "10px", pb: 0 }}>
+              <Box sx={{ p: uiSize(10), pb: 0 }}>
                 <Decision
                   requestId={approval.requestId}
                   sourceLabel={metas.conv.label + " · " + metas.conv.host}
@@ -480,7 +481,7 @@ export function DesktopTilingWorkStage({
             ) : null}
 
             {idx === 0 && toast ? (
-              <Box sx={{ px: "12px", pt: "8px" }}>
+              <Box sx={{ px: uiSize(12), pt: uiSize(8) }}>
                 <Notice
                   tone="info"
                   compact
@@ -642,7 +643,7 @@ export function DesktopTilingWorkStage({
         slotProps={{
           paper: {
             sx: {
-              minWidth: "210px",
+              minWidth: uiSize(210),
               bgcolor: tokens.surface.elevated,
               border: `1px solid ${tokens.border.strong}`,
               borderRadius: `${String(UI_RADIUS.control)}px`,
@@ -661,7 +662,7 @@ export function DesktopTilingWorkStage({
               }
               setSurfaceMenu(null);
             }}
-            sx={{ gap: "8px", fontSize: "0.78rem" }}
+            sx={{ gap: uiSize(8), fontSize: uiSize(11.5) }}
           >
             {item.icon ? (
               <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>

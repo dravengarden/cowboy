@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
@@ -106,9 +106,9 @@ function NavigatorHeaderRow({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "6px",
-          px: "8px",
-          height: "32px",
+          gap: uiSize(6),
+          px: uiSize(8),
+          height: uiSize(32),
           flexShrink: 0,
           borderBottom: `1px solid ${tokens.accent.softBorder}`,
           bgcolor: tokens.accent.focusFill,
@@ -142,7 +142,7 @@ function NavigatorHeaderRow({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: "0.75rem",
+            fontSize: uiSize(10.5),
           }}
         />
         <ButtonBase
@@ -168,9 +168,9 @@ function NavigatorHeaderRow({
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        gap: "8px",
-        px: "10px",
-        height: "30px",
+        gap: uiSize(8),
+        px: uiSize(10),
+        height: uiSize(30),
         flexShrink: 0,
       }}
     >
@@ -179,7 +179,7 @@ function NavigatorHeaderRow({
           {title}
         </Text>
       )}
-      <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+      <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
         {onFilterOpenChange ? (
           <ChromeAction
             label={`Filter ${title.toLowerCase()}`}
@@ -267,7 +267,7 @@ export function Navigator({
                   icon: (
                     <Box
                       component="span"
-                      sx={{ display: "inline-flex", fontSize: "0.9rem", lineHeight: 0 }}
+                      sx={{ display: "inline-flex", fontSize: uiSize(13.5), lineHeight: 0 }}
                     >
                       {view.icon}
                     </Box>
@@ -291,16 +291,16 @@ export function Navigator({
           onFilterQueryChange={onFilterQueryChange}
         />
 
-        {search ? <Box sx={{ px: "8px", pb: "8px", flexShrink: 0 }}>{search}</Box> : null}
+        {search ? <Box sx={{ px: uiSize(8), pb: uiSize(8), flexShrink: 0 }}>{search}</Box> : null}
 
-        <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: "6px", pb: "10px" }}>
+        <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: uiSize(6), pb: uiSize(10) }}>
           {children}
         </Box>
 
         {footer ? (
           <>
             <Divider />
-            <Box sx={{ px: "8px", py: "6px", flexShrink: 0 }}>{footer}</Box>
+            <Box sx={{ px: uiSize(8), py: uiSize(6), flexShrink: 0 }}>{footer}</Box>
           </>
         ) : null}
       </Box>
