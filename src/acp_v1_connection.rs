@@ -1,4 +1,5 @@
 //! ACP v1 connection callbacks.
+use super::direct_native::{DirectNativeActivity, handle};
 use super::{
     Agent, AgentCommand, Arc, ClaudeSdkMessageNotification, Client, ClientState,
     CompleteElicitationNotification, ConnectionTo, CreateElicitationRequest, Error, NativeStart,
@@ -19,6 +20,7 @@ pub(super) async fn connect(
 ) -> Result<(), Error> {
     let notif_state = state.clone();
     let activity_state = state.clone();
+    let direct_native_state = state.clone();
     let perm_state = state.clone();
     let elicit_state = state.clone();
     let complete_state = state.clone();
@@ -40,6 +42,13 @@ pub(super) async fn connect(
                         _cx: ConnectionTo<Agent>|
                         -> Result<(), Error> {
                 handle_native_activity(&activity_state, &notif);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |notif: DirectNativeActivity, _cx: ConnectionTo<Agent>| {
+                handle(&direct_native_state, &notif);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),

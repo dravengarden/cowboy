@@ -1,12 +1,14 @@
 //! Worker-local liveness, scoped to each ACP owner and source.
 
 use std::collections::HashMap;
+use std::sync::Once;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Source {
     NativeAcp,
     TierASubagent,
     RemoteClaudeKeeper,
+    DirectNativeObserved,
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +96,8 @@ enum PublishedPins {
 /// Keep terminal/startup states authoritative and never end a pending prompt
 /// merely because an earlier SDK turn's trailing idle arrived late.
 pub(super) struct SessionActivity {
+    pub(super) direct_native: bool,
+    pub(super) logged_unexpected_direct_native: Once,
     pub(super) native_session_id: Option<String>,
     pub(super) prompt_status: Status,
     pub(super) prompt_failed: bool,
@@ -113,6 +117,8 @@ pub(super) struct SessionActivity {
 impl Default for SessionActivity {
     fn default() -> Self {
         Self {
+            direct_native: false,
+            logged_unexpected_direct_native: Once::new(),
             native_session_id: None,
             prompt_status: Status::Starting,
             prompt_failed: false,
@@ -127,6 +133,13 @@ impl Default for SessionActivity {
 }
 
 impl SessionActivity {
+    pub(super) fn new(direct_native: bool) -> Self {
+        Self {
+            direct_native,
+            ..Self::default()
+        }
+    }
+
     /// The reported background level. The SDK may already count a
     /// subagent's task, so the two levels are not added.
     fn reported_background_tasks(&self) -> u32 {
@@ -176,6 +189,14 @@ pub(super) fn handle_native_background_tasks(
 
 /// Publish the combined background level when it changed.
 pub(super) fn report_background_tasks(state: &ClientState, activity: &mut SessionActivity) {
+    publish_background_tasks(state.sink.as_ref(), &state.session_id, activity);
+}
+
+pub(super) fn publish_background_tasks(
+    sink: &dyn crate::agent_sink::AgentSink,
+    session_id: &str,
+    activity: &mut SessionActivity,
+) {
     let count = activity.reported_background_tasks();
     let worker_pins = activity.pins.total();
     if activity.background_tasks != count
@@ -183,9 +204,7 @@ pub(super) fn report_background_tasks(state: &ClientState, activity: &mut Sessio
     {
         activity.background_tasks = count;
         activity.published_worker_pins = PublishedPins::Reported(worker_pins);
-        state
-            .sink
-            .set_worker_background_pins(&state.session_id, count, worker_pins);
+        sink.set_worker_background_pins(session_id, count, worker_pins);
     }
 }
 

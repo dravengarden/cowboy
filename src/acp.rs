@@ -30,6 +30,8 @@ use std::future::Future;
 #[path = "acp_background_pins.rs"]
 mod background_pins;
 use background_pins::{SessionActivity, handle_native_background_tasks, report_background_tasks};
+#[path = "acp_direct_native.rs"]
+mod direct_native;
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -3174,7 +3176,7 @@ async fn agent_main(
         undispatched_prompts,
         recycle_notify: tokio::sync::Notify::new(),
         steering_gate: tokio::sync::Mutex::new(()),
-        activity: Mutex::new(SessionActivity::default()),
+        activity: Mutex::new(direct_native::session_activity(spec)),
         native_cycle: Mutex::new(None),
         prompt_cancellation,
         codex_full_access: AtomicBool::new(false),
