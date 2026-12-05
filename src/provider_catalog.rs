@@ -753,6 +753,7 @@ mod service_catalog {
                 include_str!("../plugins/claude-code/provider.json"),
                 include_str!("../plugins/codex/provider.json"),
                 include_str!("../plugins/grok/provider.json"),
+                include_str!("../plugins/antigravity/provider.json"),
             ] {
                 assert!(!portable_account_contract(&contract(source)));
                 // Subscriptions keep named accounts in the vault too.

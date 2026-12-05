@@ -156,6 +156,7 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "accounts.update",
     "accounts.revoke",
     "accounts.login_start",
+    "accounts.promote_native_login",
     "accounts.login_cancel",
     "accounts.login_cancel_request",
     "accounts.reconcile",
@@ -218,6 +219,9 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // Receipt: cowboy_receipt({domain:"logins",operation}); same parent session only.
 // A durable dispatch reservation never permits redispatch on replay, even after restart.
 // unknown does not prove failure. Never switch operation/account to bypass uncertainty.
+// Owner-only: accounts.promote_native_login {account_id,machine_id} commits a bound
+// Antigravity native login to its account vault without signing in again.
+// Keep operation fixed; cowboy_receipt({domain:"promotions",operation}) observes it.
 // Cancel: cowboy_execute({action:"accounts.login_cancel",operation,arguments:{}}).
 // Use the ORIGINAL login operation in the SAME parent session. Replays cannot start a login.
 // cancellation_requested means enqueued, not process-exit confirmation or credential revocation.

@@ -854,28 +854,36 @@ These boundaries are mandatory and fail closed:
   from Google's versioned release URL with its published SHA-512, installed by
   each Machine. Cowboy does not redistribute the binary without an applicable
   licence and does not spoof client identity.
-- Login, refresh and logout are performed only by `agy`. Cowboy relays the
-  authorization URL and pasted code, and never reads, parses, exports, copies,
-  injects, refreshes or forwards Google OAuth credentials, nor calls Google
-  backends directly. Usage is shown only from a documented `agy`/ACP surface.
-  One owner-approved exception (2026-11-20): when `agy` print mode
-  refuses `/usage` at its eligibility check (an ineligible free tier listed
-  beside the paid tier that serves the account, observed over IPv4 too), the
-  named-native usage unit (`cowboy-usage-*.service`, running directly inside
-  the account's Machine-local `native/home` under `ipv4_only_v1` with durable
-  cgroup exit confirmation and excluded from Service/default usage routing)
-  reads the access token `agy` just refreshed and asks Cloud Code's quota
-  summary itself, with the `User-Agent: antigravity` the endpoint requires
-  (accepted by the owner, 2026-11-21, as the one qualification of the
-  client-identity rule). It never refreshes, writes, prints or forwards the
-  token, never enters Controller credential custody, and every other path
-  keeps the rule above. See
-  [Antigravity account quota](antigravity-real-accounts-design.md#account-quota-antigravity-0210).
-- Every Antigravity account uses Machine-local native-owned custody; its
-  credentials never enter the Controller candidate, vault or replica pipeline
-  (same fence as named Claude subscriptions). Antigravity therefore has no
-  `default` account: Controller and Machine refuse it, and every account is an
-  owner-named native login.
+- Login and token renewal are performed by the pinned `agy`. The owner's
+  2026-12-05 decision replaces the previous Machine-local-only custody
+  rule: Antigravity is named-only, like before (no `default` account), but
+  named credentials live in the Controller's encrypted account vault and
+  are sealed to each admitted Machine, as for Codex and Grok. Machines
+  propose refreshes through the account-scoped compare-and-swap. The
+  signed `owner_declared_v1` Google identity binds the Cowboy account ID,
+  not a vendor subject extracted from the credential; this exception is
+  specific to Antigravity. Owner, account, enrollment, runtime policy,
+  release and generation admission stay mandatory. Claude's native custody
+  and OVH-only placement are unchanged.
+- An owner may promote an already completed per-Machine Antigravity login
+  without another sign-in. The source Machine exports the signed portable
+  twin in that account's scope, validates a disposable copy with the signed
+  authentication probe (a well-formed document with a refresh credential;
+  one read-only Google tokeninfo request for an available unexpired access
+  credential, no renewal), and leaves the native home untouched. Vault
+  generations start above every native generation of that account. Existing
+  native-bound sessions retain their original login; new sessions bind the
+  vault. The operation is owner-scoped and idempotent.
+- Quota reads do not renew credentials. By the 2026-12-05 decision, the
+  signed portable quota path reuses the owner-approved Cloud Code quota
+  summary and model catalogue reads in a private projected credential home,
+  without starting `agy` or redeeming a refresh token. If a read requires
+  authentication, an admitted idle renewal may run the existing signed
+  `agy-proxy --cowboy-usage` in the writable runtime home, using the same
+  CAS path as sessions; it never affects another account. There is no banked
+  reset command. Legacy native usage retains the 2026-11-20/21 owner-approved
+  quota fallback and IPv4-only containment. Neither probe nor quota read
+  prints or persists credential values outside the credential home.
 - `agy` rewrites its own executable when its auto-updater runs, so every
   Cowboy launch, login and logout sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (the
   value `1` is ignored).

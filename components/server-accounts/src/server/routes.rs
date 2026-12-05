@@ -54,6 +54,11 @@ pub fn accounts_routes() -> Router<Arc<AccountsState>> {
                 .delete(provider_accounts::login::http_continue_cancel),
         )
         .route(
+            "/api/provider-accounts/{account_id}/promote-native-login",
+            post(provider_accounts::portable::promotion::http_promote)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/provider-accounts/{account_id}/credentials",
             post(provider_accounts::portable::http_commit).layer(DefaultBodyLimit::max(32 * 1024)),
         )

@@ -162,9 +162,13 @@ hooks that deny `schedule`, `swarm`, `run_workflow` and the subagent tools
 (only for an `acp` session; version probes never touch the HOME), and execs the sibling
 `provider_cli` component of the same generation. Login (`--cowboy-login`) and
 logout (`--cowboy-logout`, an ACP `logout` request to `agy`) run through the
-same launcher. Antigravity is native-only and named-only: every account is an
-owner-declared native login on one Machine, and the default account is refused
-(`named_only` in `components/wire/src/provider_account.rs`). Its manifest
+same launcher. Antigravity remains named-only (the default account is
+refused), but the owner's 2026-12-05 decision makes named credentials vault-backed. A signed
+native login or owner-only promotion of a retained Machine login commits
+its portable twin at account scope and above all historical native
+generations. Refreshes compare-and-swap that vault lineage. The signed
+owner-declared identity is the Cowboy account ID, and the source native
+home is never modified by promotion. Its manifest
 signs `provider.native-custody.v1` so older readers refuse it, legacy
 package-less `npx`/`PATH` launches and probes skip it, its scheduled drafts
 fire like any session's (owner-paced since 2026-11-22), and `accounts.antigravity_admitted` (account IDs, default empty)
@@ -176,12 +180,16 @@ switch that fences the account's daemon units on its Machines.
 
 Since Antigravity 0.2.44 (release 3.164.0), `account_sandbox_v1` and the
 `cowboy-account-sandbox` root daemon are retired. Each Antigravity session
-runs directly inside its Cowboy ACP worker's `systemd-run --user` unit under
-the account's persistent `<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`
-with `runtime.network: "ipv4_only_v1"` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`
+runs directly inside its Cowboy ACP worker's `systemd-run --user` unit.
+Historical native-bound sessions retain the account's persistent
+`<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`;
+vault-bound sessions run in their account's portable runtime projection, with
+`runtime.network: "ipv4_only_v1"` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`
 on Linux). Native login, logout (`credential_cleared`, `history_retained`),
-and direct quota collection (`agy-proxy --cowboy-usage`) run under the same
-`ipv4_only_v1` confinement without a root daemon; legacy packages declaring
+and direct quota collection run under the same
+`ipv4_only_v1` confinement. Portable reads do not start `agy`; explicit idle
+renewal runs `agy-proxy --cowboy-usage` in the writable portable home. All run
+without a root daemon; legacy packages declaring
 `account_sandbox_v1` are refused as retired. Account kill-switch fences
 persist a monotonic ordered disposition and effective fence state outside
 `native/` at `<state-dir>/provider-auth/account-controls/<account>/<provider>.json`

@@ -225,7 +225,7 @@ impl MachinePluginStore {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn collect_named_native_usage(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         command: &Path,
         args: &[String],
         home: &Path,
@@ -253,7 +253,7 @@ impl MachinePluginStore {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn run_named_native_usage_command(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         mut cmd: tokio::process::Command,
         mut unit_guard: UsageUnitGuard,
         observation: &tokio::sync::OwnedMutexGuard<()>,
@@ -263,7 +263,7 @@ impl MachinePluginStore {
         mut cancel_rx: tokio::sync::watch::Receiver<u64>,
     ) -> Result<Value> {
         let _cancel_tx = cancel_tx;
-        let account_id = &invocation.profile.account_id;
+        let account_id = invocation.account_id();
         // Reconcile any previously unconfirmed transient usage unit first.
         self.reconcile_direct_usage_unit_locked(account_id, observation)
             .await
@@ -825,13 +825,13 @@ impl crate::account_admission::ExitEvidence for MachinePluginStore {
 impl MachinePluginStore {
     fn spawn_named_native_usage(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         cmd: &mut tokio::process::Command,
         unit_guard: &mut UsageUnitGuard,
         launcher_containment: Option<&crate::cgroup::Containment>,
         cancel_rx: &tokio::sync::watch::Receiver<u64>,
     ) -> Result<tokio::process::Child> {
-        let account_id = &invocation.profile.account_id;
+        let account_id = invocation.account_id();
         // Serialize cancel check, fence check, durable usage-unit + launcher
         // recording, and synchronous spawn under `auth_candidates` (R2-H2/M2, R3-H4).
         let unit_binding = unit_guard
@@ -843,7 +843,7 @@ impl MachinePluginStore {
                 !cancel_rx.has_changed().unwrap_or(true),
                 "native_usage_busy"
             );
-            self.ensure_named_account_not_fenced(account_id, &invocation.profile.provider_id)
+            self.ensure_named_account_not_fenced(account_id, invocation.provider_id())
                 .context("native_usage_busy")?;
             if let Some((unit, cgroup)) = unit_guard.unit_binding() {
                 self.record_direct_usage_unit_locked(

@@ -77,7 +77,41 @@ pub const IDLE_RENEWAL_MODES: [&str; 1] = ["cli_startup"];
 /// The guards a refresh-free declaration may name.
 pub const REFRESH_FREE_GUARDS: [&str; 2] = ["refresh_endpoint_refused", "cli_not_started"];
 
+/// The exact signed host declaration for the Antigravity read-only Node probe
+/// and portable quota path. Older named-native collectors can refresh on a
+/// read and must never be selected for vault accounts.
+#[must_use]
+pub fn antigravity_portable_host(provider: &str, spec: &cowboy_plugin_sdk::PluginHostSpec) -> bool {
+    provider == "antigravity"
+        && spec.cli_auth.is_exit()
+        && spec.cli_auth_argv == ["--cowboy-auth-probe"]
+        && spec.usage.as_ref().is_some_and(|usage| {
+            usage.collector.is_named_native()
+                && usage.named_native_command.as_deref() == Some("agy-proxy")
+                && usage.named_native_args == ["--cowboy-usage"]
+        })
+}
+
 impl RefreshFree {
+    /// Antigravity uses its signed direct collector contract (no host JS
+    /// collector). The fixed read-only script never starts agy; explicit
+    /// renewal alone starts its existing native usage command.
+    #[must_use]
+    pub fn for_host(
+        provider: &str,
+        spec: &cowboy_plugin_sdk::PluginHostSpec,
+        text: Option<&str>,
+    ) -> Self {
+        if antigravity_portable_host(provider, spec) {
+            Self {
+                usage: true,
+                reset: false,
+                renewal: true,
+            }
+        } else {
+            Self::from_declaration(text)
+        }
+    }
     /// Read a signed host bundle's declaration file, if present.
     #[must_use]
     pub fn from_declaration(text: Option<&str>) -> Self {
@@ -405,6 +439,31 @@ pub fn classify_usage_failure(detail: &str) -> UsageFailureKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_portable_usage_requires_signed_probe_and_never_spends_resets() {
+        let mut spec = cowboy_plugin_sdk::PluginHostSpec::from_json(include_bytes!(
+            "../../../../plugins/antigravity/host.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            RefreshFree::for_host("antigravity", &spec, None),
+            RefreshFree {
+                usage: true,
+                reset: false,
+                renewal: true,
+            }
+        );
+        assert_eq!(
+            RefreshFree::for_host("grok", &spec, None),
+            RefreshFree::default()
+        );
+        spec.cli_auth_argv.clear();
+        assert_eq!(
+            RefreshFree::for_host("antigravity", &spec, None),
+            RefreshFree::default()
+        );
+    }
+
     use super::*;
 
     #[test]

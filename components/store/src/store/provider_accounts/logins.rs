@@ -12,6 +12,7 @@ mod dispatch;
 mod native_admission;
 mod native_selection;
 pub use dispatch::DispatchScope;
+pub(super) use native_selection::effective_generation;
 mod native_binding;
 pub mod native_logout;
 
@@ -86,6 +87,17 @@ impl Receipt {
             && self.native_completion.is_none()
             && self.native_logout.is_none()
             && self.native_binding_revision.is_none()
+    }
+
+    /// A reserved promotion receipt records the vault commit, never an
+    /// interactive login. Its prefix is Controller-issued, not caller input.
+    pub fn is_native_promotion(&self) -> bool {
+        self.request_id.starts_with("provider-native-promotion-")
+            && self.provider_id == "antigravity"
+            && self.input.method == "google-account"
+            && self.native_generation.is_none()
+            && self.native_completion.is_none()
+            && self.native_logout.is_none()
     }
 
     pub fn matches(&self, input: &Request) -> bool {
@@ -311,7 +323,19 @@ impl Store {
         operation: &str,
         input: &Request,
     ) -> Result<Claim> {
-        self.claim_login(owner, operation, input, false).await
+        self.claim_login(owner, operation, input, false, false)
+            .await
+    }
+
+    /// Reserve a durable receipt for a validated read-only native promotion.
+    /// It cannot grant interactive login dispatch or require candidate cleanup.
+    pub async fn claim_native_promotion(
+        &self,
+        owner: &str,
+        operation: &str,
+        input: &Request,
+    ) -> Result<Claim> {
+        self.claim_login(owner, operation, input, false, true).await
     }
 
     /// A login as reserved before the account vault: a native profile
@@ -324,7 +348,7 @@ impl Store {
         operation: &str,
         input: &Request,
     ) -> Result<Claim> {
-        self.claim_login(owner, operation, input, true).await
+        self.claim_login(owner, operation, input, true, false).await
     }
 
     async fn claim_login(
@@ -333,6 +357,7 @@ impl Store {
         operation: &str,
         input: &Request,
         native: bool,
+        promotion: bool,
     ) -> Result<Claim> {
         anyhow::ensure!(
             crate::managed_calls::valid_id(operation) && !input.account_id.is_default(),
@@ -359,7 +384,8 @@ impl Store {
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash,value)) = old {
                 anyhow::ensure!(old_hash == hash, "operation_reused");
-                let receipt = serde_json::from_str(&value)?;
+                let receipt: Receipt = serde_json::from_str(&value)?;
+                anyhow::ensure!(receipt.is_native_promotion() == promotion, "operation_reused");
                 tx.commit().await?;
                 return Ok(Claim { receipt, fresh:false });
             }
@@ -372,13 +398,16 @@ impl Store {
             // home; each login reserves its generation in the same transaction.
             // Every other sign-in is a Service candidate committed to the
             // account vault. Tests may reserve the historical native ones too.
+            anyhow::ensure!(!promotion || (account.provider_id == "antigravity" && input.method == "google-account"),
+                "native_promotion_unsupported");
             let native_generation = if crate::provider_account::native_only(&account.provider_id)
-                || (native && ["codex", "grok"].contains(&account.provider_id.as_str())) {
+                || (native && ["codex", "grok", "antigravity"].contains(&account.provider_id.as_str())) {
                 let generation: i64 = sqlx::query_scalar("INSERT INTO provider_native_generations (owner_user_id,account_id,machine_id,generation) VALUES ($1,$2,$3,1) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET generation=provider_native_generations.generation+1 WHERE provider_native_generations.generation < 9223372036854775807 RETURNING generation")
                     .bind(owner).bind(input.account_id.as_str()).bind(&input.machine_id).fetch_one(&mut *tx).await?;
                 Some(u64::try_from(generation)?)
             } else { None };
-            let receipt = Receipt { request_id:format!("provider-login-{}", uuid::Uuid::new_v4()), provider_id:account.provider_id.clone(), input:input.clone(), cancel_requested:false, dispatch_rejection:None, native_completion:None, native_logout:None, native_generation, native_binding_revision:None, dispatch_recipient_fingerprint:None, dispatch_registry_revision:None, vault_generation:None };
+            let prefix = if promotion { "provider-native-promotion" } else { "provider-login" };
+            let receipt = Receipt { request_id:format!("{prefix}-{}", uuid::Uuid::new_v4()), provider_id:account.provider_id.clone(), input:input.clone(), cancel_requested:false, dispatch_rejection:None, native_completion:None, native_logout:None, native_generation, native_binding_revision:None, dispatch_recipient_fingerprint:None, dispatch_registry_revision:None, vault_generation:None };
             sqlx::query("INSERT INTO provider_login_operations (owner_user_id,operation_id,request_hash,request_id,value) VALUES ($1,$2,$3,$4,$5)")
                 .bind(owner).bind(operation).bind(&hash).bind(&receipt.request_id).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             tx.commit().await?;

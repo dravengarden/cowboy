@@ -99,6 +99,12 @@ pub(super) fn handle(
                 detail: result.err().map(|error| format!("{error:#}")),
             });
         }
+        MachineCommand::ExportNativeLogin {
+            request_id,
+            request,
+        } => {
+            export_native_login(protocol, events, providers, request_id, *request);
+        }
         MachineCommand::QueryNativeProfile {
             request_id,
             provider,
@@ -627,12 +633,54 @@ fn named_auth_refusal(
         return None;
     }
     (protocol < crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
+        || (envelope.provider_id == "antigravity"
+            && protocol < crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION)
         || crate::provider_account::portable_credentials_allowed(
             &envelope.account_id,
             &envelope.provider_id,
         )
         .is_err())
     .then_some("Named Provider account runtime admission is not available")
+}
+
+/// The credential reply is private and correlated; all errors collapse to
+/// refusal without including the file path, probe output or bundle.
+fn export_native_login(
+    protocol: u16,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    providers: Arc<MachinePluginStore>,
+    request_id: String,
+    request: crate::machine_protocol::native_promotion::Request,
+) {
+    tokio::spawn(async move {
+        let bundle = if protocol >= crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION {
+            let lease = providers.admissions.reserve_for_protocol(
+                protocol,
+                &request.profile.provider_id,
+                &request.profile.account_id,
+                crate::machine_protocol::account_admission::HolderKind::Login,
+                &request_id,
+            );
+            match lease {
+                Ok(lease) => crate::account_admission::finite(
+                    lease,
+                    &providers,
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        providers.export_native_login(request),
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(Box::new),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let _ = events.send(MachineEvent::NativeLoginExported { request_id, bundle });
+    });
 }
 
 /// Answer `QueryNativeProfile`: a login interrupted by a Machine crash (for a

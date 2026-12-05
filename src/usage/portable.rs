@@ -28,6 +28,15 @@ pub struct PortableUsageHost {
     pub candidates: Vec<(String, PluginInventory, bool)>,
 }
 
+fn portable_collector(host: &crate::plugin_runtime::ActivatedHostPlugin) -> bool {
+    host.usage.as_ref().is_some_and(|usage| {
+        !usage.collector_argv.is_empty()
+            || (host.id == "antigravity"
+                && host.refresh_free_collector
+                && usage.collector.is_named_native())
+    })
+}
+
 impl UsageService {
     /// Whether exactly this installed release's collector declares that its
     /// banked reset never redeems a refresh token.
@@ -84,18 +93,12 @@ impl UsageService {
         members.iter().find_map(|member| {
             let presentation = runtime
                 .default_host(member)
-                .and_then(|host| host.usage.clone())
-                .filter(|usage| !usage.collector_argv.is_empty())?;
+                .filter(|host| portable_collector(host))
+                .and_then(|host| host.usage.clone())?;
             let hosts: Vec<_> = runtime
                 .exact_usage_hosts(&presentation.account)
                 .into_iter()
-                .filter(|host| {
-                    &host.id == member
-                        && host
-                            .usage
-                            .as_ref()
-                            .is_some_and(|usage| !usage.collector_argv.is_empty())
-                })
+                .filter(|host| &host.id == member && portable_collector(host))
                 .collect();
             let candidates = installed
                 .iter()

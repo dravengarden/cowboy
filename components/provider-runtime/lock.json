@@ -203,11 +203,12 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.53",
+      "version": "1.0.54",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
       "files": [
+        "auth-probe.mjs",
         "background-command-invocations.mjs",
         "compaction.mjs",
         "direct-native-mode-file.mjs",

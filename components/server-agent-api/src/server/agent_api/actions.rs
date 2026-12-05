@@ -1092,18 +1092,8 @@ async fn execute(
                 Ok(success(value))
             }
         }
-        "accounts.login_start" => {
-            let input = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-            let owner = account_owner(state, meta).await?;
-            Ok(success(
-                super::super::provider_accounts::login::start_operation(
-                    &state.accounts,
-                    &owner,
-                    &document_operation(&meta.id, operation),
-                    input,
-                )
-                .await?,
-            ))
+        "accounts.login_start" | "accounts.promote_native_login" => {
+            super::account_actions::login(state, meta, action, operation, args).await
         }
         "accounts.update" => {
             let input: crate::store::provider_accounts::Mutation =
@@ -1307,16 +1297,9 @@ async fn receipt(
             Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
         }
         "workflows" => super::workflow_actions::receipt(state, meta, &input.operation).await,
-        "logins" => {
-            let owner = account_owner(state, meta).await?;
-            Ok(success(
-                super::super::provider_accounts::login::operation_receipt(
-                    &state.accounts,
-                    &owner,
-                    &document_operation(&meta.id, &input.operation),
-                )
-                .await?,
-            ))
+        "logins" | "promotions" => {
+            super::account_actions::login_receipt(state, meta, &input.domain, &input.operation)
+                .await
         }
         "accounts" => {
             let owner = account_owner(state, meta).await?;

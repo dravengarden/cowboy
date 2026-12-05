@@ -102,6 +102,10 @@ impl super::MachineCommand {
                 account_id,
                 ..
             } => Some(SerializedAccount::new(provider, account_id)),
+            C::ExportNativeLogin { request, .. } => Some(SerializedAccount::new(
+                &request.profile.provider_id,
+                &request.profile.account_id,
+            )),
             C::CollectNativeUsage { profile, .. } | C::ConsumeNativeReset { profile, .. } => Some(
                 SerializedAccount::new(&profile.provider_id, &profile.account_id),
             ),

@@ -24,6 +24,7 @@ pub use operations::{cancel_operation, operation_receipt, start_operation};
 pub use options::{options, options_value};
 #[cfg(test)]
 mod tests;
+pub(super) use candidate::verified as verify_promotion_bundle;
 pub use candidate::{Candidate, accept, cancel, recover_pending, scope_packages};
 
 #[derive(Clone)]
@@ -446,6 +447,9 @@ async fn prepare(
     {
         return Err("installed_release_mismatch".into());
     }
+    if account.provider_id == "antigravity" && !state.usage.idle_renewal(&installed) {
+        return Err("release_update_required".into());
+    }
     let recipient_key = store
         .machine_encryption_public_key(&request.machine_id)
         .await
@@ -457,7 +461,11 @@ async fn prepare(
         &account.provider_id,
         state.machine_control.machine_supports(
             &request.machine_id,
-            crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION,
+            if account.provider_id == "antigravity" {
+                crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+            } else {
+                crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
+            },
         ),
         recipient_key,
         registry.revision,

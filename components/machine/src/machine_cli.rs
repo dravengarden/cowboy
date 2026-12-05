@@ -2613,6 +2613,7 @@ fn handle_machine_command(
         command @ (MachineCommand::ApplyProviderAuth { .. }
         | MachineCommand::FinalizeProviderAuthCandidate { .. }
         | MachineCommand::QueryNativeProfile { .. }
+        | MachineCommand::ExportNativeLogin { .. }
         | MachineCommand::CollectNativeUsage { .. }
         | MachineCommand::ConsumeNativeReset { .. }
         | MachineCommand::PrepareNativeBinding { .. }) => {

@@ -60,6 +60,7 @@ fn claimed_site(command: &MachineCommand) -> Option<ClaimedSite<'_>> {
         | MachineCommand::BeginLogin { .. }
         | MachineCommand::BeginNativeLogin { .. }
         | MachineCommand::QueryNativeProfile { .. }
+        | MachineCommand::ExportNativeLogin { .. }
         | MachineCommand::CollectNativeUsage { .. }
         | MachineCommand::ConsumeNativeReset { .. }
         | MachineCommand::CollectPortableUsage { .. }

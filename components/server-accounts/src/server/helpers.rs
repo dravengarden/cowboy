@@ -470,6 +470,10 @@ async fn distribute_account_auth(
     };
     let mut outcome = ProviderDistributionOutcome::default();
     for (machine_id, _) in enrolled {
+        if !provider_accounts::portable::delivery_allowed(state, &machine_id, provider_id, account)
+        {
+            continue;
+        }
         if !connected.contains(&machine_id) {
             outcome.pending += 1;
             continue;
@@ -577,6 +581,14 @@ pub async fn sealed_auth_envelope_for_machine(
     if let Some(scope) = provider_accounts::portable::scope(state, account_id, provider_id) {
         if !provider_accounts::portable::machine_ready(state, machine_id, provider_id) {
             return Err("machine_update_required".into());
+        }
+        if !provider_accounts::portable::delivery_allowed(
+            state,
+            machine_id,
+            provider_id,
+            account_id,
+        ) {
+            return Err("machine_not_permitted".into());
         }
         return scope
             .seal_for_machine(provider_id, &public_key)

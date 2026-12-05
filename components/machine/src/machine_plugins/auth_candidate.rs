@@ -130,12 +130,10 @@ impl MachinePluginStore {
         let _guard = self.auth_candidates.lock();
         super::validate_plugin_id(provider)?;
         super::validate_auth_candidate_id(request)?;
-        // Candidates export portable credentials; a native-only Provider's
-        // named login never uses one and a named-only Provider has no default.
-        ensure!(
-            !crate::provider_account::named_only(provider),
-            "named_account_required: this Provider signs in only to named accounts"
-        );
+        // The native-only named account never exports a portable candidate;
+        // a named-only Provider may do so only at named account scope.
+        crate::provider_account::portable_credentials_allowed(&self.account_id, provider)
+            .map_err(anyhow::Error::msg)?;
         let root = self.auth_candidate_root(provider);
         ensure!(
             self.auth_candidate_stop(provider, request)?.is_none(),
@@ -380,7 +378,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn named_only_provider_never_creates_a_portable_candidate() {
+    fn named_only_provider_creates_only_named_portable_candidates() {
         let dir = tempfile::tempdir().unwrap();
         let root = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
         let error = root
@@ -389,6 +387,18 @@ mod tests {
         assert!(error.to_string().contains("named_account_required"));
         assert!(!root.auth_candidate_root("antigravity").exists());
         assert!(root.create_auth_candidate_home("grok", "request").is_ok());
+        let id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = root.for_account(&id).unwrap();
+        assert!(
+            scoped
+                .create_auth_candidate_home("antigravity", "request")
+                .is_ok()
+        );
+        assert!(
+            scoped
+                .create_auth_candidate_home("claude-code", "request")
+                .is_err()
+        );
     }
 
     #[test]
@@ -530,7 +540,7 @@ mod tests {
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    store.create_auth_candidate_home("claude-code", &format!("request-{index}"))
+                    store.create_auth_candidate_home("codex", &format!("request-{index}"))
                 })
             })
             .collect();
@@ -552,20 +562,18 @@ mod tests {
             .unwrap();
         assert!(
             named
-                .create_auth_candidate_home("claude-code", "independent-account")
+                .create_auth_candidate_home("codex", "independent-account")
                 .is_ok()
         );
         assert!(
             store
-                .create_auth_candidate_home("codex", "independent-provider")
+                .create_auth_candidate_home("grok", "independent-provider")
                 .is_ok()
         );
-        store
-            .discard_auth_candidate("claude-code", request)
-            .unwrap();
+        store.discard_auth_candidate("codex", request).unwrap();
         assert!(
             store
-                .create_auth_candidate_home("claude-code", "after-cleanup")
+                .create_auth_candidate_home("codex", "after-cleanup")
                 .is_ok()
         );
     }

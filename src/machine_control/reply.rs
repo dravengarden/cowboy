@@ -22,6 +22,7 @@ pub enum ReplyKind {
     BackgroundCommand,
     Workflow,
     NativeProfile,
+    NativeLoginExport,
     Execution,
     Adapter,
     Command,
@@ -68,6 +69,7 @@ pub enum Reply {
     BackgroundCommand(Box<crate::machine_protocol::background_command::Response>),
     Workflow(Box<crate::machine_protocol::workflow::Response>),
     NativeProfile(Option<Box<crate::provider_account::NativeProfileReceipt>>),
+    NativeLoginExport(Option<Box<crate::machine_protocol::native_promotion::Bundle>>),
     Execution(Box<crate::machine_protocol::execution::Response>),
     InstallationTarget(Box<crate::machine_protocol::plugin_install::InstallTargetObservation>),
     InstallationStep(Box<crate::machine_protocol::plugin_install::InstallObservation>),
@@ -100,6 +102,7 @@ impl Reply {
         match self {
             Self::Mcp(_) => ReplyKind::Mcp,
             Self::NativeProfile(_) => ReplyKind::NativeProfile,
+            Self::NativeLoginExport(_) => ReplyKind::NativeLoginExport,
             Self::NativeLogout(..) => ReplyKind::NativeLogout,
             Self::AccountAdmission { .. } => ReplyKind::AccountAdmission,
             Self::LoginStop(_) => ReplyKind::LoginStop,
@@ -133,7 +136,7 @@ impl Reply {
 impl Reply {
     /// The typed reply a Machine observation event carries for its request,
     /// or the event itself when it is not one.
-    #[allow(clippy::result_large_err)] // The unmatched event returns to its caller unchanged.
+    #[allow(clippy::result_large_err, clippy::too_many_lines)] // Closed correlation table; unmatched events return unchanged.
     pub(super) fn from_observation(event: MachineEvent) -> Result<(String, Self), MachineEvent> {
         Ok(match event {
             MachineEvent::NativeBindingPrepared {
@@ -213,6 +216,9 @@ impl Reply {
                     detail,
                 },
             ),
+            MachineEvent::NativeLoginExported { request_id, bundle } => {
+                (request_id, Self::NativeLoginExport(bundle))
+            }
             MachineEvent::NativeProfileObserved {
                 request_id,
                 profile,
