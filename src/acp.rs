@@ -1369,6 +1369,12 @@ use subagent_routing::{
 #[path = "acp_model_usage.rs"]
 mod model_usage;
 
+#[path = "acp_background_tasks.rs"]
+mod background_tasks;
+use background_tasks::{
+    handle_native_background_tasks, report_background_tasks, take_codex_background_tasks,
+};
+
 #[path = "acp_prompt_finish.rs"]
 mod prompt_finish;
 
@@ -3835,40 +3841,6 @@ fn handle_native_cycle(state: &ClientState, notif: &ClaudeSdkMessageNotification
         .set_native_cycle(&state.session_id, cycle.as_deref());
 }
 
-/// The SDK replaces its whole live background-task set on every membership
-/// change. Ambient tasks (housekeeping, live-update watchers) are excluded by
-/// the SDK's own contract; a Monitor or backgrounded shell the agent waits on
-/// is activity.
-fn handle_native_background_tasks(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    let Some(tasks) = notif.message["tasks"].as_array() else {
-        return;
-    };
-    let count = tasks
-        .iter()
-        .filter(|task| task["ambient"].as_bool() != Some(true))
-        .count();
-    let count = u32::try_from(count).unwrap_or(u32::MAX);
-    set_native_background_tasks(state, &notif.session_id, count);
-}
-
-fn set_native_background_tasks(state: &ClientState, native_session: &str, count: u32) {
-    let mut activity = state.activity.lock();
-    if activity.native_session_id.as_deref() != Some(native_session) {
-        return;
-    }
-    activity.native_background_tasks = count;
-    report_background_tasks(state, &mut activity);
-}
-
-/// Publish the combined background level when it changed.
-fn report_background_tasks(state: &ClientState, activity: &mut SessionActivity) {
-    let count = activity.reported_background_tasks();
-    if activity.background_tasks != count {
-        activity.background_tasks = count;
-        state.sink.set_background_tasks(&state.session_id, count);
-    }
-}
-
 fn visible_config_options(
     state: &ClientState,
     mut options: serde_json::Value,
@@ -3887,40 +3859,6 @@ fn visible_config_options(
         }
     }
     options
-}
-
-/// Project a Codex adapter's live native background-process count
-/// (`session_info_update._meta.cowboyBackgroundTasks`) onto the session's
-/// background activity, and strip it from the stored update. Returns true
-/// when nothing else remains to record.
-fn take_codex_background_tasks(
-    state: &ClientState,
-    notif: &SessionNotification,
-    update: &mut serde_json::Value,
-) -> bool {
-    let Some(fields) = update.as_object_mut() else {
-        return false;
-    };
-    let Some(meta) = fields
-        .get_mut("_meta")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return false;
-    };
-    let Some(tasks) = meta.remove("cowboyBackgroundTasks") else {
-        return false;
-    };
-    if let Some(count) = tasks["count"].as_u64()
-        && (state.provider_id == "codex" || state.provider_id.starts_with("codex-"))
-    {
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        set_native_background_tasks(state, notif.session_id.0.as_ref(), count);
-    }
-    if meta.is_empty() {
-        fields.remove("_meta");
-        return fields.len() == 1;
-    }
-    false
 }
 
 fn handle_session_notification(state: &ClientState, notif: &SessionNotification) {
