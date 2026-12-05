@@ -532,23 +532,10 @@ impl Manager {
                 }
                 None => Response::CallGateway,
             },
-            Action::DeliverManagedArtifact { delivery } => {
-                if self.service_id.is_none() || self.machine_id == "local" {
-                    return Response::Refused {
-                        reason: Refusal::InvalidRequest,
-                    };
-                }
-                match crate::managed_calls::snapshot::deliver(
-                    &self.managed_root(),
-                    &self.machine_id,
-                    &delivery,
-                ) {
-                    Ok(path) => Response::ManagedArtifact { path },
-                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
-                }
-            }
-            Action::PrepareManagedRound { round } => {
-                self.handle_managed_round(&round, workspaces).await
+            action @ (Action::DeliverManagedArtifact { .. }
+            | Action::PrepareManagedRound { .. }
+            | Action::PreflightManagedRound { .. }) => {
+                self.handle_managed_input(action, workspaces).await
             }
             Action::PrepareManagedEnvironment {
                 child_session_id,
@@ -588,46 +575,6 @@ impl Manager {
             Err(_) => Response::Refused {
                 reason: Refusal::EnvironmentLost,
             },
-        }
-    }
-
-    async fn handle_managed_round(
-        &self,
-        round: &crate::managed_calls::protocol::ChildRound,
-        workspaces: &[MachineWorkspace],
-    ) -> Response {
-        if self.service_id.is_none() || self.machine_id == "local" || !round.validate() {
-            return Response::Refused {
-                reason: Refusal::InvalidRequest,
-            };
-        }
-        let roots = self.worktrees.clone();
-        let sources: Vec<PathBuf> = workspaces
-            .iter()
-            .map(|workspace| PathBuf::from(&workspace.canonical_path))
-            .collect();
-        if std::fs::create_dir_all(&self.root)
-            .and_then(|()| {
-                std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
-            })
-            .is_err()
-        {
-            return Response::ManagedRoundRefused {
-                code: "preparation_failed".into(),
-            };
-        }
-        let managed = self.managed_root();
-        match crate::managed_calls::snapshot::prepare(
-            &managed,
-            &self.machine_id,
-            round,
-            &roots,
-            &sources,
-        )
-        .await
-        {
-            Ok(prepared) => Response::ManagedRound { prepared },
-            Err(code) => Response::ManagedRoundRefused { code: code.into() },
         }
     }
 
@@ -1495,6 +1442,52 @@ fn control_socket(directory: &Path, binding: &BindingV1) -> Result<PathBuf> {
         Err(error) => return Err(error.into()),
     }
     Ok(alias.join("keeper.sock"))
+}
+
+#[cfg(test)]
+mod managed_preflight_tests {
+    use super::*;
+    use crate::machine_protocol::execution::ManagedRoundPreflight;
+
+    #[tokio::test]
+    async fn preflight_refusal_does_not_create_an_execution_namespace() {
+        let state = tempfile::tempdir().unwrap();
+        let manager = Manager::new(
+            Some("service-test".into()),
+            "hawk".into(),
+            state.path(),
+            None,
+            false,
+        )
+        .unwrap();
+        let mut request = Request {
+            service_id: "other-service".into(),
+            machine_id: "hawk".into(),
+            action: Action::PreflightManagedRound {
+                preflight: Box::new(ManagedRoundPreflight {
+                    cwd: state.path().join("missing").display().to_string(),
+                    root: None,
+                    base: None,
+                    files: Vec::new(),
+                    review: true,
+                }),
+            },
+        };
+        assert_eq!(
+            manager.request(request.clone(), &[]).await,
+            Response::Refused {
+                reason: Refusal::IdentityMismatch
+            }
+        );
+        request.service_id = "service-test".into();
+        assert_eq!(
+            manager.request(request, &[]).await,
+            Response::ManagedRoundPreflight {
+                refused: Some("source_unavailable".into())
+            }
+        );
+        assert!(!manager.root.exists());
+    }
 }
 
 #[cfg(test)]

@@ -12,9 +12,7 @@ import { BootSkeleton } from "./BootSkeleton";
 import { rememberBootSurface } from "./bootSnapshot";
 import { SurfaceProvider, useSurfaceProfile } from "./surface/SurfaceProfile";
 import { useThemeMode } from "./theme";
-import { useGlobalFontScale, useReadingFontFaces } from "./readingSettings";
-import { useKeyboardInset } from "./keyboardInset";
-import { useSheetFocusReveal } from "./sheetFocusReveal";
+import { useAppLayoutHooks } from "./appLayoutHooks";
 import { installHaptics } from "@cowboy/app-shell";
 import {
   installObservability,
@@ -79,15 +77,7 @@ const MobileApp = lazy(async () => {
 
 function Root(): React.JSX.Element {
   const { theme, mode, setMode } = useThemeMode();
-  // Lazy-load + apply the selected reading font (sets --cowboy-reading-font).
-  useReadingFontFaces();
-  // Apply the font-size scale as a global app text zoom (root <html> font-size).
-  useGlobalFontScale();
-  // Publish the keyboard overlap as `--kb-inset` so the composer lifts clear of
-  // the keyboard + its iOS-native accessory bar.
-  useKeyboardInset();
-  // Keep a focused sheet field above the keyboard and the sheet footer.
-  useSheetFocusReveal();
+  useAppLayoutHooks();
   const surface = useSurfaceProfile();
   // The static boot shell cannot run this rule, so it reuses the answer
   // (docs/offline-first-sync.md §Boot presentation).

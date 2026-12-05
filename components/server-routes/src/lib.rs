@@ -570,6 +570,10 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/sessions/{id}/tools",
             get(agent_tools::session).put(agent_tools::configure_session),
         )
+        .route(
+            "/api/sessions/{id}/capabilities",
+            get(capability_exposure::session).put(capability_exposure::configure_session),
+        )
         .merge(
             cowboy_server_accounts::server::routes::session_acknowledge_routes()
                 .with_state(Arc::clone(&state.accounts)),

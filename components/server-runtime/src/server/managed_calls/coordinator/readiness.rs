@@ -67,6 +67,26 @@ pub(in crate::server::managed_calls) async fn child_runtime(
     .await
 }
 
+/// Whether `provider`'s image profile can run for this caller's placement.
+pub(super) async fn images_run(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    machine_id: &str,
+    provider: &str,
+) -> bool {
+    child_runtime(
+        state,
+        meta.owner_user_id.as_deref(),
+        machine_id,
+        Some(meta.machine_id.as_str()),
+        provider,
+        cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
+    )
+    .await
+    .1
+    .available
+}
+
 /// `child_runtime`, preferring a runtime whose generation is `pinned` (the
 /// digest admission recorded), so a claim finds the admitted generation
 /// while it is still ready anywhere.

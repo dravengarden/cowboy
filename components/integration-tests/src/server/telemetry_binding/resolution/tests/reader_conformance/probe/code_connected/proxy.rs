@@ -1,5 +1,8 @@
 //! Byte-preserving relay: hold an actual correlated reply, never synthesize it.
 use super::*;
+use crate::machine_protocol::{
+    BACKGROUND_COMMANDS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION, background_command,
+};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, watch};
@@ -7,6 +10,7 @@ use tokio::sync::{Notify, watch};
 // Includes the bounded 256 KiB core file page and its JSON/frame envelope.
 // Fixture text is explicit ASCII plus one non-BMP scalar, not arbitrary input.
 const MAX_FRAME_BYTES: usize = 512 * 1024;
+const BACKGROUND_RECONCILE: &str = "backgroundReconcile";
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Counts {
@@ -20,6 +24,10 @@ pub(super) struct Counts {
     pub commands: BTreeMap<String, u32>,
     pub session_root_observations: u32,
     pub session_root_verifications: u32,
+    /// Connection maintenance must not satisfy any Code command-count assertion.
+    pub background_reconcile_requests: u32,
+    pub background_reconcile_replies: u32,
+    /// Correlated Code, installation and Session-root replies; excludes maintenance.
     pub replies: u32,
     pub held_replies: u32,
     pub discarded_replies: u32,
@@ -56,20 +64,39 @@ struct Record {
     failure: Option<Failure>,
     generation: Option<String>,
     configured: bool,
+    negotiated_protocol: Option<u16>,
 }
 
 impl Record {
+    fn supports(&self, minimum: u16) -> bool {
+        self.negotiated_protocol
+            .is_some_and(|protocol| protocol >= minimum)
+    }
+
+    fn reset_negotiation(&mut self) -> Result<(), Failure> {
+        self.negotiated_protocol = None;
+        // An outstanding sweep cannot be answered on a different connection.
+        check(self.counts.background_reconcile_requests == self.counts.background_reconcile_replies)
+    }
+
     fn command(&mut self, id: String, kind: &str) -> Result<(), Failure> {
         check(self.pending.len() < 32 && !self.pending.contains_key(&id))?;
         self.pending.insert(id, kind.into());
         match kind {
             "sessionRootObserve" => self.counts.session_root_observations += 1,
             "sessionRootVerify" => self.counts.session_root_verifications += 1,
+            BACKGROUND_RECONCILE => self.counts.background_reconcile_requests += 1,
             _ => *self.counts.commands.entry(kind.into()).or_default() += 1,
         }
         Ok(())
     }
     fn reply(&mut self, id: &str) -> Result<Option<Gate>, Failure> {
+        // A generic Code/installation receipt cannot complete maintenance.
+        check(
+            self.pending
+                .get(id)
+                .is_some_and(|kind| kind != BACKGROUND_RECONCILE),
+        )?;
         let kind = self.pending.remove(id).ok_or(Failure::WrongObservation)?;
         self.counts.replies += 1;
         if self
@@ -81,6 +108,28 @@ impl Record {
             return Ok(Some(self.hold.take().unwrap().1));
         }
         Ok(None)
+    }
+
+    fn background_reconcile_reply(
+        &mut self,
+        id: &str,
+        response: &background_command::Response,
+    ) -> Result<(), Failure> {
+        check(
+            self.supports(BACKGROUND_COMMANDS_PROTOCOL_VERSION)
+                && self
+                    .pending
+                    .get(id)
+                    .is_some_and(|kind| kind == BACKGROUND_RECONCILE)
+                && matches!(
+                    response,
+                    background_command::Response::Reconciled { entries, all_manifests }
+                    if entries.is_empty() && all_manifests.is_empty()
+                ),
+        )?;
+        self.pending.remove(id);
+        self.counts.background_reconcile_replies += 1;
+        Ok(())
     }
 }
 
@@ -126,6 +175,13 @@ impl Proxy {
                 let Ok(Some((mut machine, mut controller))) = result else {
                     continue;
                 };
+                {
+                    let mut record = observed.lock();
+                    if let Err(error) = record.reset_negotiation() {
+                        record.failure = Some(error);
+                        continue;
+                    }
+                }
                 signal.borrow_and_update();
                 loop {
                     let (from_machine, message) = tokio::select! {
@@ -275,6 +331,20 @@ fn inspect(
             MachineEvent::Inventory { .. }
             | MachineEvent::PluginInventory { .. }
             | MachineEvent::HostResources { .. } => {}
+            // These passive capability reports are emitted as soon as the
+            // Machine attaches to the negotiated connection, possibly before
+            // the separate runtime generation configuration. They do not
+            // authorize any workload command, reply, or terminal event.
+            MachineEvent::BackgroundCommandCapability { .. }
+                if record.supports(BACKGROUND_COMMANDS_PROTOCOL_VERSION) => {}
+            MachineEvent::WorkflowCapability { .. }
+                if record.supports(WORKFLOWS_PROTOCOL_VERSION) => {}
+            MachineEvent::BackgroundCommandResponse {
+                request_id,
+                response,
+            } => {
+                record.background_reconcile_reply(&request_id, &response)?;
+            }
             _ => return Err(Failure::WrongObservation),
         },
         other => handshake(other, from_machine, record)?,
@@ -284,6 +354,21 @@ fn inspect(
 
 fn command_frame(command: MachineCommand, record: &mut Record) -> Result<(), Failure> {
     match command {
+        // Protocol 57+ Controllers sweep manifests on every connection.
+        // Our private fixture has no background jobs: admit only the empty
+        // expected set (no tombstoning) and require an empty inventory reply.
+        MachineCommand::BackgroundCommand {
+            request_id,
+            request,
+        } if record.supports(BACKGROUND_COMMANDS_PROTOCOL_VERSION)
+            && matches!(
+                request.as_ref(),
+                background_command::Command::Reconcile { expected_ids, include_all_manifests: true }
+                if expected_ids.is_empty()
+            ) =>
+        {
+            record.command(request_id, BACKGROUND_RECONCILE)
+        }
         MachineCommand::CodeBufferNavigation {
             request_id,
             request,
@@ -500,7 +585,9 @@ fn handshake(frame: MachineFrame, from_machine: bool, record: &mut Record) -> Re
     match frame {
         MachineFrame::Challenge {
             proof_version: 3, ..
-        } if !from_machine => {}
+        } if !from_machine => {
+            record.reset_negotiation()?;
+        }
         MachineFrame::Hello { hello }
             if from_machine
                 && hello.machine_id == MACHINE
@@ -522,6 +609,7 @@ fn handshake(frame: MachineFrame, from_machine: bool, record: &mut Record) -> Re
                     .map_or(hello.host_build, |component| component.generation.clone()),
             );
             record.configured = false;
+            record.reset_negotiation()?;
         }
         MachineFrame::Welcome {
             protocol,
@@ -531,6 +619,7 @@ fn handshake(frame: MachineFrame, from_machine: bool, record: &mut Record) -> Re
             && desired_components.is_empty()
             && (21..=crate::machine_protocol::MACHINE_PROTOCOL_VERSION).contains(&protocol) =>
         {
+            record.negotiated_protocol = Some(protocol);
             record.counts.connections += 1;
             record.counts.protocols.push(protocol);
         }
@@ -562,6 +651,224 @@ fn handshake(frame: MachineFrame, from_machine: bool, record: &mut Record) -> Re
         _ => return Err(Failure::UnexpectedHandshake),
     }
     Ok(())
+}
+
+#[test]
+fn relay_capabilities_are_only_machine_observations_after_protocol_negotiation() {
+    for (event, minimum) in [
+        (
+            MachineEvent::BackgroundCommandCapability {
+                capability: Default::default(),
+                observed_at_ms: 1,
+            },
+            BACKGROUND_COMMANDS_PROTOCOL_VERSION,
+        ),
+        (
+            MachineEvent::WorkflowCapability {
+                capability: Default::default(),
+                observed_at_ms: 1,
+            },
+            WORKFLOWS_PROTOCOL_VERSION,
+        ),
+    ] {
+        let message = Message::text(serde_json::to_string(&MachineFrame::Event { event }).unwrap());
+        let welcome = |protocol| MachineFrame::Welcome {
+            protocol,
+            controller_epoch: 1,
+            heartbeat_interval_ms: 1000,
+            desired_components: vec![],
+        };
+        let mut record = Record::default();
+        assert!(inspect(&message, true, &mut record).is_err());
+        handshake(welcome(minimum - 1), false, &mut record).unwrap();
+        assert!(inspect(&message, true, &mut record).is_err());
+        handshake(welcome(minimum), false, &mut record).unwrap();
+        assert!(inspect(&message, false, &mut record).is_err());
+        assert!(inspect(&message, true, &mut record).unwrap().is_none());
+        // An early capability advertisement is not runtime configuration or
+        // evidence of a correlated Code command/reply.
+        assert!(!record.configured);
+        assert_eq!(record.counts.configurations, 0);
+        assert!(record.counts.commands.is_empty());
+        assert_eq!(record.counts.replies, 0);
+        assert!(record.pending.is_empty());
+        handshake(
+            MachineFrame::Challenge {
+                challenge_id: "next-connection".into(),
+                nonce: "fixture".into(),
+                expires_at_ms: 1,
+                proof_version: 3,
+            },
+            false,
+            &mut record,
+        )
+        .unwrap();
+        assert!(inspect(&message, true, &mut record).is_err());
+    }
+}
+
+#[test]
+fn relay_background_reconciliation_is_empty_correlated_and_separate_from_code() {
+    use background_command::{Command, ReconcileEntry, Response};
+    let request = |request| {
+        Message::text(
+            serde_json::to_string(&MachineFrame::Command {
+                command: MachineCommand::BackgroundCommand {
+                    request_id: "bg".into(),
+                    request: Box::new(request),
+                },
+            })
+            .unwrap(),
+        )
+    };
+    let reconcile = request(Command::Reconcile {
+        expected_ids: vec![],
+        include_all_manifests: true,
+    });
+    let reply = |id: &str, response| {
+        Message::text(
+            serde_json::to_string(&MachineFrame::Event {
+                event: MachineEvent::BackgroundCommandResponse {
+                    request_id: id.into(),
+                    response: Box::new(response),
+                },
+            })
+            .unwrap(),
+        )
+    };
+    let empty = || Response::Reconciled {
+        entries: vec![],
+        all_manifests: vec![],
+    };
+    let mut record = Record::default();
+    assert!(inspect(&reconcile, false, &mut record).is_err());
+    record.negotiated_protocol = Some(BACKGROUND_COMMANDS_PROTOCOL_VERSION - 1);
+    assert!(inspect(&reconcile, false, &mut record).is_err());
+    record.negotiated_protocol = Some(BACKGROUND_COMMANDS_PROTOCOL_VERSION);
+    assert!(inspect(&reconcile, true, &mut record).is_err());
+    assert!(
+        inspect(
+            &request(Command::Reconcile {
+                expected_ids: vec![],
+                include_all_manifests: false,
+            }),
+            false,
+            &mut record,
+        )
+        .is_err()
+    );
+    assert!(inspect(&reply("bg", empty()), true, &mut record).is_err());
+    assert!(inspect(&reconcile, false, &mut record).unwrap().is_none());
+    assert!(inspect(&reconcile, false, &mut record).is_err());
+    assert!(inspect(&reply("bg", empty()), false, &mut record).is_err());
+    assert!(inspect(&reply("other", empty()), true, &mut record).is_err());
+    assert!(record.reply("bg").is_err());
+    for (entries, all_manifests) in [(true, false), (false, true)] {
+        let entry = || ReconcileEntry::NotFoundTombstoned {
+            command_id: "bg-unexpected".into(),
+        };
+        let response = Response::Reconciled {
+            entries: entries.then(entry).into_iter().collect(),
+            all_manifests: all_manifests.then(entry).into_iter().collect(),
+        };
+        assert!(inspect(&reply("bg", response), true, &mut record).is_err());
+    }
+    assert!(
+        inspect(
+            &reply(
+                "bg",
+                Response::Refused {
+                    code: "unexpected".into(),
+                    message: "not an empty inventory".into(),
+                }
+            ),
+            true,
+            &mut record,
+        )
+        .is_err()
+    );
+    assert!(
+        inspect(&reply("bg", empty()), true, &mut record)
+            .unwrap()
+            .is_none()
+    );
+    assert!(inspect(&reply("bg", empty()), true, &mut record).is_err());
+    assert!(record.pending.is_empty());
+    assert_eq!(record.counts.background_reconcile_requests, 1);
+    assert_eq!(record.counts.background_reconcile_replies, 1);
+    assert!(!record.configured);
+    assert!(record.counts.commands.is_empty());
+    assert_eq!(record.counts.replies, 0);
+
+    record.command("code".into(), "coreFile").unwrap();
+    assert!(inspect(&reply("code", empty()), true, &mut record).is_err());
+    assert!(record.reply("code").unwrap().is_none());
+    assert_eq!(record.counts.commands.get("coreFile"), Some(&1));
+    assert_eq!(record.counts.replies, 1);
+    assert!(record.reset_negotiation().is_ok());
+
+    record.negotiated_protocol = Some(BACKGROUND_COMMANDS_PROTOCOL_VERSION);
+    inspect(&reconcile, false, &mut record).unwrap();
+    assert!(record.reset_negotiation().is_err());
+    assert!(inspect(&reply("bg", empty()), true, &mut record).is_err());
+}
+
+#[test]
+fn relay_capability_admission_never_admits_workload_rpcs() {
+    use crate::machine_protocol::workflow;
+    let mut record = Record {
+        negotiated_protocol: Some(crate::machine_protocol::MACHINE_PROTOCOL_VERSION),
+        ..Record::default()
+    };
+    for command in [
+        MachineCommand::BackgroundCommand {
+            request_id: "bg".into(),
+            request: Box::new(background_command::Command::Reconcile {
+                expected_ids: vec!["bg-unexpected".into()],
+                include_all_manifests: true,
+            }),
+        },
+        MachineCommand::BackgroundCommand {
+            request_id: "bg".into(),
+            request: Box::new(background_command::Command::Purge {
+                command_id: "bg-unexpected".into(),
+            }),
+        },
+        MachineCommand::Workflow {
+            request_id: "wf".into(),
+            request: Box::new(workflow::Command::Reconcile {
+                expected_ids: vec![],
+                include_all_manifests: true,
+            }),
+        },
+    ] {
+        let message =
+            Message::text(serde_json::to_string(&MachineFrame::Command { command }).unwrap());
+        assert!(inspect(&message, false, &mut record).is_err());
+    }
+    assert!(record.pending.is_empty());
+    for event in [
+        MachineEvent::BackgroundCommandResponse {
+            request_id: "bg".into(),
+            response: Box::new(background_command::Response::Reconciled {
+                entries: vec![],
+                all_manifests: vec![],
+            }),
+        },
+        MachineEvent::WorkflowResponse {
+            request_id: "wf".into(),
+            response: Box::new(workflow::Response::Reconciled {
+                entries: vec![],
+                all_manifests: vec![],
+            }),
+        },
+    ] {
+        let message = Message::text(serde_json::to_string(&MachineFrame::Event { event }).unwrap());
+        assert!(inspect(&message, true, &mut record).is_err());
+    }
+    assert!(record.pending.is_empty());
+    assert!(record.counts.commands.is_empty());
+    assert_eq!(record.counts.replies, 0);
 }
 
 #[test]

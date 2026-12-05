@@ -13,8 +13,8 @@ pub use cleared_workers::{ClearedWorkers, current_worker};
 pub(super) use coordinator::cancel_call;
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
-    dispatch_calls, dispatch_calls_from, handle, image_capabilities, mcp_parent, mcp_ready,
-    parent_deleted, touch_code_observation,
+    dispatch_calls, dispatch_calls_from, dispatch_calls_with_options, handle, image_capabilities,
+    mcp_parent, mcp_ready, parent_deleted, touch_code_observation,
 };
 pub use history::pin_bounds;
 pub use notice_delivery::{
@@ -248,7 +248,8 @@ pub async fn decide_approval(
     let approvals = &state.managed_calls.approvals;
     // Nothing the person saw is still waiting (it expired, or the agent
     // stopped asking): refresh every viewer instead of deciding later arrivals.
-    let Some(agents) = approvals.decide(&parent, body.decision, body.presented.as_deref()) else {
+    let Some(batch) = approvals.decide_batch(&parent, body.decision, body.presented.as_deref())
+    else {
         state
             .hub
             .broadcast_call_approval(&parent, approvals.view(&parent, &info.meta.provider));
@@ -259,13 +260,117 @@ pub async fn decide_approval(
         );
         return StatusCode::CONFLICT.into_response();
     };
-    if body.decision == approval::Decision::Session {
-        super::agent_tools::allow_session(&state, &info.meta, &agents);
+    if body.decision == approval::Decision::Session && !batch.policy_agents.is_empty() {
+        super::agent_tools::allow_session(&state, &info.meta, &batch.policy_agents);
     }
     state
         .hub
         .broadcast_call_approval(&parent, approvals.view(&parent, &info.meta.provider));
+    if !batch.deferred.is_empty() {
+        handle_deferred_approvals(Arc::clone(&state), parent, body.decision, batch.deferred);
+    }
     StatusCode::NO_CONTENT.into_response()
+}
+
+fn handle_deferred_approvals(
+    state: Arc<AppState>,
+    parent: String,
+    decision: approval::Decision,
+    deferred: Vec<approval::DeferredCall>,
+) {
+    if decision == approval::Decision::Decline {
+        for call in deferred {
+            let title = call
+                .request
+                .labels
+                .get("title")
+                .map(String::as_str)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("restricted preset call");
+            let preset = call.preset.as_deref().unwrap_or("astra-max");
+            let text = format!(
+                "[Cowboy] Owner declined {preset} approval for operation {} ({title}). Fall back to Sol Max (omit preset) instead of retrying {preset}.",
+                call.request.request_id
+            );
+            state.hub.submit_automatic(
+                &parent,
+                text,
+                format!("call-approval-declined:{}", call.approval_id),
+                "managed_call",
+            );
+        }
+        return;
+    }
+    tokio::spawn(async move {
+        for mut call in deferred {
+            let Some(info) = state.hub.session_info(&parent) else {
+                continue;
+            };
+            if info.meta.closing || info.meta.trashed_at_ms.is_some() {
+                continue;
+            }
+            let Some(store) = state.store.clone() else {
+                continue;
+            };
+            let Ok(ledger) = crate::managed_calls::service::Ledger::for_parent(
+                store,
+                &state.service_id,
+                &info.meta,
+            ) else {
+                continue;
+            };
+            let op_id = call.request.request_id.clone();
+            let preset_name = call.preset.clone().unwrap_or_else(|| "astra-max".into());
+            let notify_key = crate::managed_calls::review::NOTIFY;
+            if !call.request.labels.contains_key(notify_key) && call.request.labels.len() < 8 {
+                call.request
+                    .labels
+                    .insert(notify_key.to_owned(), "parent".to_owned());
+            }
+            let action_preset = match call.request.conversation {
+                crate::managed_calls::Conversation::Continue { .. } => None,
+                crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
+            };
+            let action = crate::managed_calls::protocol::Action::Start {
+                provider: call.requested,
+                request: Box::new(call.request),
+                wait_ms: 0,
+                preset: action_preset,
+            };
+            let outcome = coordinator::dispatch_calls_with_options(
+                &state,
+                &info.meta,
+                &ledger,
+                action,
+                &call.origin,
+                false,
+            )
+            .await;
+            if outcome.get("call_id").is_none() && outcome["state"] == "error" {
+                let code = outcome
+                    .pointer("/error/code")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                let hint = outcome
+                    .pointer("/error/hint")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let detail = if hint.is_empty() {
+                    code.to_owned()
+                } else {
+                    format!("{code}: {hint}")
+                };
+                state.hub.submit_automatic(
+                    &parent,
+                    format!(
+                        "[Cowboy] Owner approved {preset_name} for operation {op_id}, but the call could not start ({detail})."
+                    ),
+                    format!("call-approval-failed:{}", call.approval_id),
+                    "managed_call",
+                );
+            }
+        }
+    });
 }
 
 #[cfg(test)]

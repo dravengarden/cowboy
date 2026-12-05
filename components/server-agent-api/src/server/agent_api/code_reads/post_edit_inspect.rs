@@ -440,6 +440,17 @@ pub async fn api_machine_post_edit_inspect(
         Err(reason) => return reply_response(refused_reply(&request, reason)),
     };
 
+    if state
+        .hub
+        .session_info(&request.session_id)
+        .is_some_and(|info| {
+            super::capability_exposure::policy(&state, &info.meta).post_edit
+                == super::PostEditMode::Off
+        })
+    {
+        return reply_response(refused_reply(&request, "disabled"));
+    }
+
     // Acquire per-target concurrency slot bounded by remaining deadline.
     // R3-H5: Move the owned permit into the spawned target work task so an HTTP
     // timeout NEVER releases the slot before the underlying target I/O settles.
@@ -487,6 +498,7 @@ async fn run_inspect_fenced(
     deadline: Instant,
     _target_permit: tokio::sync::OwnedSemaphorePermit,
 ) -> PostEditInspectReply {
+    let start = Instant::now();
     let lock = super::baselines::file_lock(ctx.observed.session(), &request.path);
     // M7: Race file-lock wait against caller disconnect so queued disconnected
     // callers release target permits immediately before any target I/O starts.
@@ -513,6 +525,13 @@ async fn run_inspect_fenced(
         return refused_reply(&request, reason);
     }
 
+    let Some(info) = state.hub.session_info(&request.session_id) else {
+        return refused_reply(&request, "unavailable");
+    };
+    let policy = super::capability_exposure::policy(&state, &info.meta);
+    if policy.post_edit == super::PostEditMode::Off {
+        return refused_reply(&request, "disabled");
+    }
     let (reply, acquired) = match observe_target_file(
         &state,
         &target.connection,
@@ -563,12 +582,20 @@ async fn run_inspect_fenced(
             super::baselines::record(ctx.observed.session(), &request.path, pending, &diagnostics);
     }
 
-    let (payload, matches_expected) = super::post_edit::project_for_inspect(
+    let (mut payload, matches_expected) = super::post_edit::project_for_inspect(
         &observed_file.file,
         &request.path,
         &request.expected_lf_sha256,
     );
 
+    super::post_edit::apply_mode(&mut payload, policy.post_edit);
+    super::effectiveness::observe(
+        &info.meta,
+        policy,
+        &serde_json::json!({"files":[observed_file.file.clone()]}),
+        start.elapsed(),
+        payload["deliver"] == true,
+    );
     if let Some(canary_id) = &request.canary_inspect_id {
         tracing::info!(
             event_name = "cowboy.code.post_edit_inspect",

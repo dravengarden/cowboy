@@ -63,6 +63,10 @@ pub enum Action {
     PrepareManagedRound {
         round: Box<crate::managed_calls::protocol::ChildRound>,
     },
+    /// Check the prospective worktree input without preparing a child (Machine 64+).
+    PreflightManagedRound {
+        preflight: Box<ManagedRoundPreflight>,
+    },
     DeliverManagedArtifact {
         delivery: Box<crate::managed_calls::media::Delivery>,
     },
@@ -108,6 +112,18 @@ pub enum Action {
         base_cwd: String,
         relative_dir: String,
     },
+}
+
+/// The worktree input of a prospective managed round, before admission has
+/// assigned any call or child identity. An explicit root replaces the cwd.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedRoundPreflight {
+    pub cwd: String,
+    pub root: Option<String>,
+    pub base: Option<String>,
+    pub files: Vec<String>,
+    pub review: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +178,7 @@ impl Action {
             Self::InstallCallGateway { .. }
                 | Self::RevokeCallGateway { .. }
                 | Self::PrepareManagedRound { .. }
+                | Self::PreflightManagedRound { .. }
                 | Self::DeliverManagedArtifact { .. }
                 | Self::CloseManagedChild { .. }
                 | Self::PrepareManagedEnvironment { .. }
@@ -195,6 +212,7 @@ impl std::fmt::Debug for Request {
             Action::InstallCallGateway { .. } => "ManagedCallGatewayInstall",
             Action::RevokeCallGateway { .. } => "ManagedCallGatewayRevoke",
             Action::PrepareManagedRound { .. } => "ManagedRoundPrepare",
+            Action::PreflightManagedRound { .. } => "ManagedRoundPreflight",
             Action::DeliverManagedArtifact { .. } => "ManagedArtifactDeliver",
             Action::CloseManagedChild { .. } => "ManagedChildClose",
             Action::PrepareManagedEnvironment { .. } => "ManagedEnvironmentPrepare",
@@ -233,6 +251,10 @@ pub enum Response {
     /// A typed, content-free refusal for managed round preparation.
     ManagedRoundRefused {
         code: String,
+    },
+    /// Only a confirmed input refusal; failure to run the check is not a refusal.
+    ManagedRoundPreflight {
+        refused: Option<String>,
     },
     AutomationPrepared {
         prepared: AutomationPreparedV1,
@@ -275,6 +297,7 @@ impl std::fmt::Debug for Response {
             Self::ManagedRound { .. } => "ManagedRoundPrepared",
             Self::ManagedArtifact { .. } => "ManagedArtifactDelivered",
             Self::ManagedRoundRefused { .. } => "ManagedRoundRefused",
+            Self::ManagedRoundPreflight { .. } => "ManagedRoundPreflight",
             Self::AutomationPrepared { .. } => "AutomationRunPrepared",
             Self::AutomationRefused { .. } => "AutomationRunRefused",
             Self::AutomationStopped { .. } => "AutomationRunStopped",
@@ -304,4 +327,66 @@ pub enum Refusal {
     EnvironmentLost,
     PreparationFailed,
     Capacity,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::machine_protocol::{
+        MACHINE_PROTOCOL_VERSION, MANAGED_CALL_PROTOCOL_VERSION,
+        MANAGED_PREFLIGHT_PROTOCOL_VERSION, MachineCommand, MachineEvent, negotiate,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn managed_round_preflight_has_its_own_protocol_floor() {
+        let wire = json!({
+            "command":"execution",
+            "request_id":"preflight-1",
+            "request":{
+                "service_id":"service-test","machine_id":"hawk",
+                "action":{"kind":"preflight_managed_round","preflight":{
+                    "cwd":"/tasks/project","root":"/tasks/another","base":"a".repeat(40),
+                    "files":["design.md"],"review":true
+                }}
+            }
+        });
+        let command: MachineCommand = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&command).unwrap(), wire);
+        assert_eq!(
+            command.minimum_protocol(),
+            MANAGED_PREFLIGHT_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            command.minimum_receive_protocol(),
+            MANAGED_PREFLIGHT_PROTOCOL_VERSION
+        );
+        assert_eq!(MANAGED_PREFLIGHT_PROTOCOL_VERSION, 64);
+        assert_eq!(negotiate(1, MACHINE_PROTOCOL_VERSION, 1, 63), Some(63));
+        assert_eq!(negotiate(1, MACHINE_PROTOCOL_VERSION, 1, 64), Some(64));
+
+        // Ordinary snapshot preparation retains its original floor.
+        let prepare: MachineCommand = serde_json::from_value(json!({
+            "command":"execution","request_id":"prepare-1",
+            "request":{"service_id":"service-test","machine_id":"hawk","action":{
+                "kind":"prepare_managed_round",
+                "round":{"child_session_id":"child-1","parent_session_id":"parent-1",
+                    "call_id":"call-1","workspace_id":"project","source_cwd":"/tasks/project",
+                    "profile":"read_only_v1"}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(prepare.minimum_protocol(), MANAGED_CALL_PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn managed_round_preflight_response_is_typed_and_content_free() {
+        for refused in [None, Some("base_not_found")] {
+            let wire = json!({
+                "event":"execution_response","request_id":"preflight-1",
+                "response":{"kind":"managed_round_preflight","refused":refused}
+            });
+            let event: MachineEvent = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), wire);
+        }
+    }
 }

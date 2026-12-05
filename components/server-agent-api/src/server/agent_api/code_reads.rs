@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 
+use super::super::capability_exposure::{self, Capability, PostEditMode};
 use super::super::code_api::{
     CheckStarted, ContentSearchParams, check_runs, content_search, declared_checks, start_check,
     structure_outline, workspace_symbols,
@@ -23,6 +24,7 @@ mod baselines;
 mod codex_push;
 mod deliveries;
 mod diagnostics;
+mod effectiveness;
 mod hover;
 mod post_edit;
 pub(in crate::server) mod post_edit_inspect;
@@ -52,6 +54,11 @@ pub(super) async fn read(
     op: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    let policy = capability_exposure::policy(state, meta);
+    if let Some(capability) = disabled_read(policy, op) {
+        let (code, message) = capability_exposure::refusal(capability, meta);
+        return Err(format!("{code}: {message}"));
+    }
     let request = match op {
         "code.search" => Request::Search(params(args)?),
         "code.outline" => {
@@ -157,6 +164,19 @@ pub(super) async fn read(
     Ok(value)
 }
 
+fn disabled_read(policy: capability_exposure::CapabilityPolicy, op: &str) -> Option<Capability> {
+    match op {
+        "code.diagnostics" | "code.hover" | "code.summary" if !policy.code_reads => {
+            Some(Capability::CodeReads)
+        }
+        "code.search" | "code.outline" | "code.symbols" if !policy.code_extras => {
+            Some(Capability::CodeExtras)
+        }
+        "code.checks" | "code.check" if !policy.code_extras => Some(Capability::CodeChecks),
+        _ => None,
+    }
+}
+
 enum Request {
     Search(ContentSearchParams),
     Diagnostics(Vec<String>),
@@ -241,7 +261,9 @@ pub(super) async fn post_edit(
     meta: &SessionMeta,
     args: &Value,
 ) -> Result<Value, &'static str> {
-    let mut value = post_edit_value(state, meta, args).await?;
+    let policy = capability_exposure::policy(state, meta);
+    let (mut value, observation, start) =
+        post_edit_value(state, meta, args, policy.post_edit).await?;
     if value["deliver"] == true {
         let files = changed_files(&value);
         match deliveries::begin(
@@ -256,6 +278,15 @@ pub(super) async fn post_edit(
                 value["suppressed"] = Value::String("repeat".into());
             }
         }
+    }
+    if let Some(observation) = observation {
+        effectiveness::observe(
+            meta,
+            policy,
+            &observation,
+            start.elapsed(),
+            value["deliver"] == true,
+        );
     }
     Ok(value)
 }
@@ -290,7 +321,12 @@ async fn post_edit_value(
     state: &AppState,
     meta: &SessionMeta,
     args: &Value,
-) -> Result<Value, &'static str> {
+    mode: PostEditMode,
+) -> Result<(Value, Option<Value>, std::time::Instant), &'static str> {
+    let start = std::time::Instant::now();
+    if mode == PostEditMode::Off {
+        return Ok((post_edit::empty(), None, start));
+    }
     only_keys(args, &["paths", "changed"]).map_err(|_| "invalid_argument")?;
     let paths = if args.get("changed") == Some(&Value::Bool(true)) && args.get("paths").is_none() {
         // Files a shell command changed since the last read, from the
@@ -302,7 +338,7 @@ async fn post_edit_value(
             .filter_map(|path| path.strip_prefix(&root).map(str::to_owned))
             .collect();
         if changed.is_empty() {
-            return Ok(serde_json::json!({"deliver":false,"files":[],"truncated":false}));
+            return Ok((post_edit::empty(), Some(json!({"files":[]})), start));
         }
         changed
     } else {
@@ -334,7 +370,8 @@ async fn post_edit_value(
         let target = format!("{}/{path}", observed.session().cwd().trim_end_matches('/'));
         super::super::execution::writes::latest(&meta.id, &target).map(|write| write.sha256)
     });
-    Ok(projected)
+    post_edit::apply_mode(&mut projected, mode);
+    Ok((projected, Some(value), start))
 }
 
 /// Explicitly run one declared check (`cowboy_execute` action `code.check`).
@@ -345,6 +382,10 @@ pub(super) async fn check(
     args: &Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
+    if disabled_read(capability_exposure::policy(state, meta), "code.check").is_some() {
+        capability_exposure::refusal(Capability::CodeChecks, meta);
+        return Err("capability_disabled: Cowboy code checks are disabled for this session.");
+    }
     only_keys(args, &["check"]).map_err(|_| "invalid_argument")?;
     let check = args
         .get("check")
@@ -384,6 +425,133 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, &'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_reads_policy_gates_each_operation() {
+        use super::capability_exposure::{CapabilityPolicy, RunMode};
+        let mut policy = CapabilityPolicy {
+            run_mode: RunMode::Native,
+            commands: false,
+            subagents: false,
+            swarm: false,
+            workflows: false,
+            code_reads: false,
+            code_extras: false,
+            post_edit: PostEditMode::Shadow,
+        };
+        let ops = [
+            ("code.diagnostics", Capability::CodeReads),
+            ("code.hover", Capability::CodeReads),
+            ("code.summary", Capability::CodeReads),
+            ("code.search", Capability::CodeExtras),
+            ("code.outline", Capability::CodeExtras),
+            ("code.symbols", Capability::CodeExtras),
+            ("code.checks", Capability::CodeChecks),
+            ("code.check", Capability::CodeChecks),
+        ];
+        for (op, capability) in ops {
+            assert_eq!(disabled_read(policy, op), Some(capability), "{op}");
+        }
+        policy.code_reads = true;
+        for (op, capability) in ops {
+            assert_eq!(
+                disabled_read(policy, op),
+                (capability != Capability::CodeReads).then_some(capability),
+                "{op}"
+            );
+        }
+        policy.code_extras = true;
+        for (op, _) in ops {
+            assert_eq!(disabled_read(policy, op), None, "{op}");
+        }
+    }
+
+    #[tokio::test]
+    async fn code_reads_refuse_before_target_work_and_off_post_edit_is_empty() {
+        use crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX;
+        use crate::server::capability_exposure::test_support::Fixture;
+        let fixture = Fixture::new(std::sync::Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let meta = fixture.add("code-read-policy", "codex", false).await;
+        state.hub.set_setting(
+            format!("{SESSION_CAPABILITIES_PREFIX}{}", meta.id),
+            json!({"schema":1,"revision":1,"code_reads":false,"code_extras":false,"post_edit":"off"}),
+        );
+        for op in [
+            "code.diagnostics",
+            "code.hover",
+            "code.summary",
+            "code.checks",
+        ] {
+            assert!(
+                read(state, &meta, op, &json!({}))
+                    .await
+                    .unwrap_err()
+                    .starts_with("capability_disabled:")
+            );
+        }
+        for op in ["code.search", "code.outline", "code.symbols"] {
+            assert!(
+                read(state, &meta, op, &json!({}))
+                    .await
+                    .unwrap_err()
+                    .starts_with("native_search_preferred:")
+            );
+        }
+        assert_eq!(
+            check(state, &meta, &json!({}), "test").await.unwrap_err(),
+            "capability_disabled: Cowboy code checks are disabled for this session."
+        );
+        assert_eq!(
+            post_edit(state, &meta, &json!({})).await.unwrap(),
+            post_edit::empty()
+        );
+        assert_eq!(deliveries::list(&meta.id)["deliveries"], json!([]));
+        for mode in ["shadow", "inject"] {
+            state.hub.set_setting(
+                format!("{SESSION_CAPABILITIES_PREFIX}{}", meta.id),
+                json!({"schema":1,"revision":2,"code_reads":true,"code_extras":true,"post_edit":mode}),
+            );
+            assert_eq!(
+                post_edit(state, &meta, &json!({})).await.unwrap_err(),
+                "invalid_argument"
+            );
+            assert_eq!(
+                read(state, &meta, "code.search", &json!({}))
+                    .await
+                    .unwrap_err(),
+                "invalid_argument: query must be a string"
+            );
+            assert_eq!(
+                check(state, &meta, &json!({}), "test").await.unwrap_err(),
+                "invalid_argument"
+            );
+            assert_eq!(deliveries::list(&meta.id)["deliveries"], json!([]));
+        }
+    }
+
+    #[test]
+    fn post_edit_modes_preserve_projection_but_shadow_never_delivers() {
+        let original = json!({"deliver":true,"files":[{"path":"a.rs","diagnostics":[{"severity":"error","message":"broken"}]}],"truncated":false});
+        for mode in [
+            PostEditMode::Off,
+            PostEditMode::Shadow,
+            PostEditMode::Inject,
+        ] {
+            let mut value = original.clone();
+            post_edit::apply_mode(&mut value, mode);
+            assert_eq!(value["deliver"], mode == PostEditMode::Inject);
+            assert_eq!(value["files"], original["files"]);
+            assert_eq!(
+                codex_push::note(&value).is_some(),
+                mode == PostEditMode::Inject
+            );
+        }
+        assert_eq!(
+            post_edit::empty(),
+            json!({"deliver":false,"files":[],"truncated":false})
+        );
+    }
 
     #[test]
     fn free_text_queries_and_bounded_options_parse() {

@@ -1,0 +1,185 @@
+//! Local Controller fixture shared with the Agent API capability tests.
+
+use super::super::*;
+use crate::config::{Config, Handle, Scope};
+use crate::core::{SessionMeta, SessionRegistration};
+use crate::execution_environment::ExecutionBinding;
+use crate::machine_convergence::{
+    ConvergenceFreeze, ConvergenceState, DesiredComponentSource, PluginDesiredSource,
+};
+use serde_json::json;
+
+pub const OWNER_ID: &str = "0123456789abcdef0123456789abcdef";
+
+pub struct Fixture {
+    pub state: Arc<AppState>,
+    pub _root: tempfile::TempDir,
+}
+
+impl Fixture {
+    pub async fn new(agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let store = Store::connect(
+            &format!(
+                "sqlite://{}?mode=rwc",
+                path.join("capabilities.sqlite").display()
+            ),
+            path.join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        store
+            .insert_user(&crate::store::ProductUser {
+                id: OWNER_ID.into(),
+                username: "owner".into(),
+                password_algo: "fixture".into(),
+                password_hash: "unused".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            })
+            .await
+            .unwrap();
+        store
+            .execute_for_test(
+                "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, status) VALUES ('ovh', 'OVH', 'outbound_wss', 'linux', 'x86_64', 'offline')",
+            )
+            .await
+            .unwrap();
+        let hub = Hub::new();
+        let service_config = Handle::new(Config::defaults(Scope::Service));
+        let runtime_router = RuntimeRouter::new();
+        let machine_control = Arc::new(MachineControl::default());
+        let desired_components = Arc::new(DesiredComponentSource::load(None, 0).unwrap());
+        let component_convergence = Arc::new(ConvergenceState::default());
+        let convergence_freeze = Arc::new(ConvergenceFreeze::new(path));
+        let desired_plugins = Arc::new(PluginDesiredSource::new(path));
+        let machine_snapshots = MachineSnapshots {
+            store: Some(store.clone()),
+            hub: hub.clone(),
+            runtime_router: runtime_router.clone(),
+            machine_control: machine_control.clone(),
+            desired_components: desired_components.clone(),
+            component_convergence: component_convergence.clone(),
+            convergence_freeze: convergence_freeze.clone(),
+            desired_plugins: desired_plugins.clone(),
+            product_auth_enabled: true,
+            revision: Arc::default(),
+            service_config: service_config.clone(),
+        };
+        let plugin_storage =
+            store.plugin_storage(crate::plugin_dir::PluginDir::open(path).unwrap());
+        let plugin_catalog =
+            Arc::new(crate::plugin_catalog::PluginCatalog::open(path, None).unwrap());
+        let provider_catalog = Arc::new(
+            crate::provider_catalog::ProviderCatalog::open(path, plugin_catalog.clone()).unwrap(),
+        );
+        let supervisor = Arc::new(Supervisor::new(
+            hub.clone(),
+            path.to_owned(),
+            0,
+            runtime_router.clone(),
+        ));
+        let state = AppState::build(state::AppStateInputs {
+            service_id: "capability-test".into(),
+            service_config_path: path.join("service.toml"),
+            service_config,
+            hub,
+            supervisor,
+            store: Some(store),
+            persistence_health: None,
+            shutdown: watch::channel(false).1,
+            runtime_health: Arc::default(),
+            runtime_router,
+            machine_control,
+            machine_snapshots,
+            plugin_catalog,
+            plugin_storage,
+            provider_catalog,
+            provider_auth: provider_accounts::retirement::open_provider_auth(path).unwrap(),
+            telemetry_binding_fence: crate::telemetry_binding::LegacyFence::recover(
+                None,
+                "capability-test",
+            )
+            .await
+            .unwrap(),
+            telemetry_writer_admission: None,
+            plugin_lifecycle_fences: Arc::default(),
+            desired_machine_components: desired_components,
+            component_convergence,
+            convergence_freeze,
+            desired_machine_plugins: desired_plugins,
+            web_root: path.to_owned(),
+            usage: UsageService::new(None, None),
+            code_cache: crate::code_cache::CodeCache::open(path.join("code-cache"), 1024).unwrap(),
+            code_navigation_admission: false,
+            project_placement: crate::project_placement::Store::new(path, None).unwrap(),
+            colocated_machines: BTreeSet::from(["hawk".to_owned()]),
+            allow_colocated_trusted_unattended: false,
+            zed_adapter_socket: None,
+            observability: Observability::start(None, crate::logs::Fanout(vec![]), None),
+            ui_logs: crate::ui_logs::UiLogWriter::disabled(),
+            web_push: WebPushService::open(path).unwrap(),
+            product_auth_enabled: true,
+            product_authentication: Arc::new(
+                crate::auth_plugins::ProductAuthentication::test_default(None),
+            ),
+            agent_api,
+        });
+        Self { state, _root: root }
+    }
+
+    pub async fn add(&self, id: &str, provider: &str, remote: bool) -> SessionMeta {
+        let meta = register(&self.state.hub, id, provider, remote);
+        self.state
+            .store
+            .as_ref()
+            .unwrap()
+            .insert_session(&meta)
+            .await
+            .unwrap();
+        meta
+    }
+}
+
+pub fn register(hub: &Hub, id: &str, provider: &str, remote: bool) -> SessionMeta {
+    let execution_binding = remote.then(|| {
+        ExecutionBinding::from_record(json!({
+            "schema": 1, "id": "binding-one", "revision": 1,
+            "runtime": {"machine_id": "ovh", "cwd": "/runtime/session"},
+            "environment": {
+                "machine_id": "hawk", "id": "environment-one", "incarnation": "incarnation-one",
+                "executor_digest": format!("sha256:{}", "ab".repeat(32)), "protocol": 1,
+            },
+            "workspace": {
+                "id": "cowboy", "worktree_id": id, "source_path": "/sources/cowboy",
+                "cwd": "/tasks/cowboy",
+            },
+            "access": "project",
+        }))
+    });
+    hub.create_session(SessionRegistration {
+        id: id.into(),
+        provider: provider.into(),
+        provider_version: "0.2.59".into(),
+        provider_generation_digest: "sha256:test".into(),
+        provider_account_id: Default::default(),
+        provider_auth_generation: None,
+        provider_behavior: None,
+        machine_id: if remote { "ovh".into() } else { "hawk".into() },
+        workspace_id: Some("cowboy".into()),
+        workspace_name: None,
+        workspace_source_path: Some("/sources/cowboy".into()),
+        execution_binding,
+        cwd: "/tasks/cowboy".into(),
+        title: "Capability fixture".into(),
+        origin: SessionOrigin::Api,
+        system: false,
+        owner_user_id: Some(OWNER_ID.into()),
+        owner_username: None,
+    });
+    hub.session_info(id).unwrap().meta
+}

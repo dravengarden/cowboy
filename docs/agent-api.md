@@ -865,12 +865,17 @@ writer. It does not evaluate code or promise atomicity across domains.
 
 | Action               | Contract                                                                                                                                        |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `review.start`       | Focus, design/code choice, files/root and optional provider/preset; shared CLI review instruction, immutable worktree snapshot, read-only child |
-| `calls.start`        | Self-contained instruction and existing managed-call policy/approval/admission; `sessions` makes a cited context ask over recorded history      |
+| `calls.start`        | **Ask** (read-only, the result comes back): `purpose` `analysis`/`review`/`design_review` or an image `capability`; a review takes `focus`/`task`/`base`/`root`/`fresh` and builds the same request as `review.start`; `sessions` makes a cited context ask over recorded history |
+| `review.start`       | Compatibility alias of `calls.start` with `purpose:"review"` (`design:true` for `design_review`); not listed in model-facing help |
 | `calls.cancel`       | `call_id`; operation must equal that id; requesting cancellation does not prove termination                                                     |
 | `documents.mutate`   | Create, text write, attachment replacement, rename, move, trash or restore; existing owner-scoped store transaction and revision CAS            |
 | `preferences.update` | `{scope,expected_revision,changes}`; typed partial update of the current user's DB preferences, with atomic revision and receipt                |
 | `control.apply`      | `{name,input}` from the on-demand catalog; durable admission and compact original-operation receipts                                            |
+
+Model-facing help presents two delegation verbs: **ask** with `calls.start` and
+**delegate** editing work with `control.apply` `sessions.delegate` (an isolated
+worktree session with the executor contract and a completion watch).
+`review.start`, `sessions.create`, `queue.submit` and the CLI stay supported.
 
 ### Native image calls
 

@@ -53,6 +53,11 @@ struct CallInput {
     /// design_review (a continued round declares its own tier).
     #[serde(default)]
     risk: Option<String>,
+    /// Explicitly request one-time owner approval in Cowboy UI when a
+    /// restricted preset (such as Codex `astra-max`) was not already requested
+    /// by the user.
+    #[serde(default)]
+    ask: bool,
 }
 
 const SESSIONS_ALONE: &str = "sessions makes a fresh analysis call over recorded history only; omit purpose (or pass analysis), capability, child_session_id, files and root";
@@ -102,6 +107,7 @@ const CALL_INPUT_KEYS: &[&str] = &[
     "fresh",
     "notify",
     "risk",
+    "ask",
 ];
 
 impl CallRefusal {
@@ -303,13 +309,47 @@ fn call_action_with_policy(
     call_action_from_input(action, input, operation, policy)
 }
 
+/// calls.start with purpose review or design_review and any review scope
+/// (focus, task, base or fresh) builds exactly the request review.start does.
+fn scoped_review(action: &str, input: &CallInput) -> bool {
+    action == "calls.start"
+        && matches!(input.purpose.as_deref(), Some("review" | "design_review"))
+        && (input.focus.is_some() || input.task.is_some() || input.base.is_some() || input.fresh)
+}
+
+/// Rewrite a scoped calls.start review into review.start's input form.
+fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallRefusal> {
+    if !scoped_review(action, input) {
+        return Ok(false);
+    }
+    if input.design {
+        return Err(refuse(
+            "design belongs to review.start; calls.start reviews a design with purpose:\"design_review\"",
+        ));
+    }
+    if input.instruction.is_some() {
+        return Err(refuse("pass focus (review scope) or instruction, not both"));
+    }
+    if input.capability.is_some() {
+        return Err(refuse("pass capability or purpose, not both"));
+    }
+    if input.child_session_id.is_some() {
+        return Err(refuse(
+            "focus, task, base and fresh start a fresh review; continue a review child with instruction instead",
+        ));
+    }
+    input.design = input.purpose.as_deref() == Some("design_review");
+    input.purpose = None;
+    Ok(true)
+}
+
 fn call_action_from_input(
     action: &str,
-    input: CallInput,
+    mut input: CallInput,
     operation: &str,
     policy: &CallBuildPolicy,
 ) -> Result<Action, CallRefusal> {
-    let review = action == "review.start";
+    let review = adopt_review_scope(action, &mut input)? || action == "review.start";
     if review && input.child_session_id.is_some() {
         return Err(refuse(
             "review.start always starts a fresh review; routine reviews are 1 round per turn, and to continue a high-risk review child (up to 3 rounds while critical/high findings remain) or an explicit user follow-up, use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
@@ -330,7 +370,7 @@ fn call_action_from_input(
             || input.fresh)
     {
         return Err(refuse(
-            "focus, design, task, base and fresh belong to review.start",
+            "focus, task, base and fresh need purpose review or design_review (or review.start); design belongs to review.start",
         ));
     }
     check_risk(&input, review)?;
@@ -577,6 +617,12 @@ pub(in crate::server) async fn invoke(
             });
         }
     }
+    // Delegation is a control operation; bucket it apart from other writes.
+    let inner_op = if action == "control.apply" && args["name"] == "sessions.delegate" {
+        "sessions.delegate"
+    } else {
+        action
+    };
     let out = match execute(state, meta, ledger, action, args, operation, &invocation).await {
         Ok(value) => value,
         Err(code) => error(code),
@@ -623,7 +669,7 @@ pub(in crate::server) async fn invoke(
         } else {
             crate::store::experiments::McpCallMode::Execute
         },
-        inner_op: action.to_owned(),
+        inner_op: inner_op.to_owned(),
         inner_call_bucket: "1".to_owned(),
         help_topic: None,
         is_repeat_help: false,
@@ -720,7 +766,7 @@ async fn transition_plan(
 }
 
 fn is_unbound_auto_review(action: &str, input: &CallInput) -> bool {
-    action == "review.start"
+    (action == "review.start" || scoped_review(action, input))
         && input.task.is_none()
         && input.base.is_none()
         && input.provider == super::super::agent_tools::AUTO
@@ -799,6 +845,7 @@ async fn start_call(
         Ok(input) => input,
         Err(refusal) => return refusal.value(),
     };
+    let ask = input.ask;
     let build_policy = match call_build_policy(state, meta, ledger, action, &input, operation).await
     {
         Ok(policy) => policy,
@@ -814,8 +861,10 @@ async fn start_call(
         super::super::managed_calls::pin_bounds(state, &meta.id, ledger, request).await;
     }
     call_result(
-        super::super::managed_calls::dispatch_calls_from(state, meta, ledger, action, &origin)
-            .await,
+        super::super::managed_calls::dispatch_calls_with_options(
+            state, meta, ledger, action, &origin, ask,
+        )
+        .await,
     )
 }
 
@@ -1937,5 +1986,94 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn calls_start_with_review_scope_builds_the_review_start_request() {
+        let same = |review: Value, call: Value| {
+            let review = call_action("review.start", review, "op").unwrap();
+            let call = call_action("calls.start", call, "op").unwrap();
+            assert_eq!(
+                serde_json::to_value(&review).unwrap(),
+                serde_json::to_value(&call).unwrap()
+            );
+        };
+        for (purpose, design) in [("review", false), ("design_review", true)] {
+            let shared = json!({"focus":"check the parser","task":"t1","base":"b".repeat(40),
+                "root":"/tasks/project","files":["src/lib.rs"],"risk":"high",
+                "reason":"parser safety","notify":true,"title":"Parser","fresh":true});
+            let mut review = shared.clone();
+            review["design"] = json!(design);
+            let mut call = shared;
+            call["purpose"] = json!(purpose);
+            same(review, call);
+        }
+        same(
+            json!({"focus":"look"}),
+            json!({"purpose":"review","focus":"look"}),
+        );
+        for (args, needle) in [
+            (
+                json!({"purpose":"review","focus":"x","instruction":"y"}),
+                "not both",
+            ),
+            (
+                json!({"purpose":"review","focus":"x","design":true}),
+                "design belongs to review.start",
+            ),
+            (
+                json!({"purpose":"review","focus":"x","child_session_id":"sess-1"}),
+                "fresh review",
+            ),
+            (
+                json!({"purpose":"analysis","focus":"x"}),
+                "need purpose review",
+            ),
+        ] {
+            let err = call_action("calls.start", args, "op").unwrap_err();
+            assert!(err.message.contains(needle), "{}", err.message);
+        }
+        // A plain review continuation keeps its instruction form.
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"purpose":"review","instruction":"again","child_session_id":"sess-1"}),
+                "op"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn call_input_accepts_optional_ask_flag_and_defaults_false() {
+        let default_input = parse_call_input(json!({"focus": "check"})).unwrap();
+        assert!(!default_input.ask);
+        let asked_review = parse_call_input(json!({
+            "focus": "check",
+            "risk": "high",
+            "provider": "codex",
+            "preset": "astra-max",
+            "ask": true,
+            "notify": true,
+        }))
+        .unwrap();
+        assert!(asked_review.ask);
+        assert!(
+            call_action(
+                "review.start",
+                json!({"focus":"check","risk":"high","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-review"
+            )
+            .is_ok()
+        );
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"instruction":"analyze","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-call"
+            )
+            .is_ok()
+        );
+        assert!(parse_call_input(json!({"focus": "check", "ask": "yes"})).is_err());
     }
 }

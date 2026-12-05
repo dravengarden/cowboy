@@ -32,6 +32,11 @@ export function inferKeyboardOpen(geometry: KeyboardGeometry): boolean {
     (geometry.editableFocused && resizedOverlap > keyboardOpenMinOverlapPx);
 }
 
+/** Share of the layout height above which a visual-viewport overlap is
+ *  treated as an unreliable frame rather than a keyboard. Storybook Review
+ *  keeps its emulated keyboard below it (storybook/.storybook/main.ts). */
+export const UNRELIABLE_VIEWPORT_OVERLAP_RATIO = 0.55;
+
 /** iOS can report visualViewport.height ≈ 0 for one keyboard frame.
  *  Publishing that as --kb-inset pads the column off-screen and flashes. */
 export function isUnreliableVisualViewport(
@@ -40,7 +45,7 @@ export function isUnreliableVisualViewport(
 ): boolean {
   if (!(layoutHeight > 0) || !(visualHeight >= 0)) return true;
   if (visualHeight < 80) return true;
-  return layoutHeight - visualHeight > layoutHeight * 0.55;
+  return layoutHeight - visualHeight > layoutHeight * UNRELIABLE_VIEWPORT_OVERLAP_RATIO;
 }
 
 export function clampKeyboardOverlap(

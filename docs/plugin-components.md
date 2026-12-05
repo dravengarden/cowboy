@@ -111,6 +111,18 @@ adapter's lock moves `url` to 2.5.9 for RUSTSEC-2026-0592 (unbounded
 recursion in `Url::origin()` on nested `blob:` URLs). Native pins and its
 component release are unchanged.
 
+Component release 3.189.0 reconciles the two source histories forked from
+3.182.0: main's 3.183.0–3.184.0 records and the phase-2 task branch's
+3.186.0–3.188.0 candidate records. All historical entries remain unchanged.
+The fork is fingerprinted in the component history checker, which validates
+both lineages independently and requires the merged release to advance both
+tips. The two historical Codex 3.6.67 snapshots are not a new publication
+identity: the merged source uses Codex 3.6.70. Review retains main's 1.0.23
+identity and 3.184.0 pin. The merged runtime is
+`cowboy.provider-runtime` 1.3.62, with Antigravity ACP 1.0.53 and freshly
+versioned dependent Agent Plugins. This is source integration metadata, not a
+Plugin publication or Machine activation.
+
 Component release 3.186.0 records the Antigravity 1.5.22 archive pins and
 the private Darwin socket root in `cowboy-antigravity-acp` 1.0.50. The
 merged release carries forward the source-built Codex and Claude ACP v2

@@ -196,6 +196,7 @@ impl MachineCommand {
     }
 }
 
+/// Execution actions have their own floors inside the shared envelope.
 fn execution_protocol(action: &execution::Action) -> u16 {
     match action {
         execution::Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
@@ -215,6 +216,7 @@ fn execution_protocol(action: &execution::Action) -> u16 {
         {
             MCP_TRANSPORT_PROTOCOL_VERSION
         }
+        execution::Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
         _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
         _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
         _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,

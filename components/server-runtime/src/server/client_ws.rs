@@ -358,6 +358,45 @@ pub async fn principal_still_valid(
     .await
 }
 
+async fn send_bootstrap_messages(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    sink: &mut futures::stream::SplitSink<WebSocket, Message>,
+    bootstrap_messages: Vec<Outbound>,
+) -> Result<(), ()> {
+    for message in bootstrap_messages {
+        if send_json(sink, &message).await.is_err() {
+            return Err(());
+        }
+    }
+    // Replay any active pending call approvals (such as deferred MCP Astra Max
+    // approval cards) for visible sessions so newly connected/reconnected
+    // clients immediately show them without waiting for a poll refresh.
+    for session_id in state.managed_calls.approvals.active_parents() {
+        if !session_is_visible(&state.hub, principal, &session_id) {
+            continue;
+        }
+        let Some(info) = state.hub.session_info(&session_id) else {
+            continue;
+        };
+        let Some(approval) = state
+            .managed_calls
+            .approvals
+            .view(&session_id, &info.meta.provider)
+        else {
+            continue;
+        };
+        let message = Outbound::CallApproval {
+            session_id,
+            approval: Some(approval),
+        };
+        if send_json(sink, &message).await.is_err() {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
 pub async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -467,10 +506,11 @@ pub async fn handle_ws(
         connect_bootstrap_with_seq(&state.hub, lazy_bootstrap, &principal, machine_snapshot);
     let legacy_sessions =
         LegacySessionTracker::from_bootstrap(&bootstrap_messages, supports_session_deltas);
-    for message in bootstrap_messages {
-        if send_json(&mut sink, &message).await.is_err() {
-            return;
-        }
+    if send_bootstrap_messages(&state, &principal, &mut sink, bootstrap_messages)
+        .await
+        .is_err()
+    {
+        return;
     }
     // Fan-out task: broadcast events → this socket, plus a periodic app-level
     // heartbeat (Outbound::Ping) so a client can detect a HALF-OPEN socket that

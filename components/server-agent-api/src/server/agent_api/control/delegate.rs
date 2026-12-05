@@ -1,12 +1,14 @@
 use super::*;
 
-pub(super) const EXECUTOR_CONTRACT_V1: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+/// Version 2 (2026-12-05): executors wait for background commands they started
+/// with their own tools; version 1 pointed them at Cowboy's commands.read.
+pub(super) const EXECUTOR_CONTRACT_V2: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
 End EVERY turn with these lines:
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
 Stop with needs_context only for the cases the brief lists. Decide everything else yourself. Do not ask the human in chat.
-Finish within your turn: wait for any background command in this turn (commands.read) instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
+Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,7 +130,7 @@ impl Delegate {
         }
         prompt.push_str(&request.brief);
         prompt.push_str("\n\n");
-        prompt.push_str(EXECUTOR_CONTRACT_V1);
+        prompt.push_str(EXECUTOR_CONTRACT_V2);
         let mut create = json!({"body":{"provider":provider,"preset":preset,"title":request.title,
             "machine_id":machine,"runtime_machine_id":machine,"cwd":cwd,"initial_prompt":prompt},
             "notify":true});
@@ -428,10 +430,10 @@ mod tests {
     }
 
     #[test]
-    fn delegate_contract_v1_is_unchanged() {
+    fn delegate_contract_v2_is_pinned() {
         assert_eq!(
-            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V1.as_bytes()),
-            "6d84c7ec731e93e2e7ccefa0381a64847521c688f683f80235b116fa4d24cbe8"
+            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V2.as_bytes()),
+            "5fcff1347d0bacae1dda1656d2df024b80802c4c7de867a32938092898d79627"
         );
     }
 
@@ -484,7 +486,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief.\n\n{EXECUTOR_CONTRACT_V1}"
+                "[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief.\n\n{EXECUTOR_CONTRACT_V2}"
             )
         );
         input["base"] = json!({"branch":"main"});
@@ -493,7 +495,7 @@ mod tests {
         assert!(prompt.contains(
             "First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n"
         ));
-        assert!(prompt.ends_with(EXECUTOR_CONTRACT_V1));
+        assert!(prompt.ends_with(EXECUTOR_CONTRACT_V2));
         input["task_id"] = json!("a/b");
         assert_eq!(
             Delegate::prepare(&parent, input.clone()),

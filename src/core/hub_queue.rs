@@ -3,6 +3,7 @@
 use super::*;
 
 mod draft_transfers;
+mod drain_metrics;
 pub use draft_transfers::{DraftTransferReservation, PendingDraftTransferCommit};
 mod drafts;
 pub use drafts::{
@@ -394,6 +395,7 @@ impl Hub {
                 return;
             }
             let mut head = s.queue.remove(0);
+            drain_metrics::record(session_id, &head, &s.queue);
             let effective_trigger = trigger
                 .map(crate::prompt_origin::DeliveryOrigin::from_caller)
                 .or_else(|| head.initiator.clone());

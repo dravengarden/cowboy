@@ -694,7 +694,7 @@ readmission refuse both with `colocated_admission_unavailable`.
 
 A Controller that finds a pending intent on startup or Machine reconnect asks
 its owning Machine to attest an isolated session worktree. This requires Machine
-protocol 65. The Machine holds the normal per-session worktree lock and records
+protocol 66. The Machine holds the normal per-session worktree lock and records
 the preparation ID and worktree incarnation in `cowboy-colocated.json` in the
 worktree's private Git directory. A replay can reuse that attestation. Worktrees
 with conflicting preparation IDs are retained.

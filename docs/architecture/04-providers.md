@@ -194,7 +194,7 @@ and Plugin maintenance preserves the record.
 
 #### Opt-in serialized account admission
 
-Machine protocol 66 adds a broker-owned, per-`(provider, account_id)`
+Machine protocol 67 adds a broker-owned, per-`(provider, account_id)`
 reservation independent of the installed Provider generation or run mode.
 The normal policy remains Concurrent: no production caller creates a
 serialized policy. The proposed Serialized policy is discovered from the
@@ -228,7 +228,7 @@ ownership. `QueryAccountAdmission` reports the holder and fence.
 confirmed exit, including pinned workers, cancelled logins, collectors and
 logout cleanup.
 
-A protocol-66 Machine hello advertises `serialized_accounts`. The Controller
+A protocol-67 Machine hello advertises `serialized_accounts`. The Controller
 latches those accounts in `serialized_account_requirements` before making the
 connection available. It refuses credential-owning work with
 `broker_capability_missing` if that Machine later negotiates an older protocol

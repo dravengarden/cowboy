@@ -418,7 +418,11 @@ impl Host for FakeHost {
             }
             "api.help" => {
                 only_keys(&args, &["topic"])?;
-                crate::agent_api::help(arg_str(&args, "topic")?).ok_or("invalid_help".into())
+                crate::agent_api::help(
+                    arg_str(&args, "topic")?,
+                    &crate::agent_api::HelpExposure::ALL,
+                )
+                .ok_or("invalid_help".into())
             }
             "documents.read" => Ok(json!({"body": "x".repeat(MAX_REPLY_BYTES)})),
             "accounts.transition_status" => {
@@ -806,7 +810,7 @@ fn operation_errors_keep_codes_and_split_details() {
         value["message"]
             .as_str()
             .unwrap()
-            .contains("topics: session, sessions")
+            .contains(r#"see cowboy_read({help:"index"})"#)
     );
     let value = call_error("control.read", "{}", "selection_too_large".into());
     assert!(value["message"].as_str().unwrap().contains("describe:true"));

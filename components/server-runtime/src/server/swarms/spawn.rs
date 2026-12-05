@@ -575,6 +575,9 @@ pub async fn swarm_add(
     operation_id: &str,
     req: AddWorkerRequest,
 ) -> Result<(Vec<SwarmMemberRecord>, bool), SwarmError> {
+    if let Some(info) = state.hub.session_info(caller_session_id) {
+        SwarmError::check_creation(state, &info.meta)?;
+    }
     let brief = req.brief.trim();
     if brief.is_empty() || brief.len() > MAX_BRIEF_BYTES {
         return Err(SwarmError::new(

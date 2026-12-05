@@ -1386,6 +1386,10 @@ use subagent_routing::{
 #[path = "acp_model_usage.rs"]
 mod model_usage;
 
+#[path = "acp_background_tasks.rs"]
+mod background_tasks;
+use background_tasks::take_codex_background_tasks;
+
 #[path = "acp_prompt_finish.rs"]
 mod prompt_finish;
 
@@ -3741,6 +3745,11 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
             return;
         }
     };
+    if matches!(notif.update, SessionUpdate::SessionInfoUpdate(_))
+        && take_codex_background_tasks(state, notif, &mut update)
+    {
+        return;
+    }
     if synthetic_empty_stream && is_empty_stream_message_update(&update) {
         if let Some(prompt) = active_prompt {
             *prompt.pending_empty_stream_update.lock() = Some(update);
@@ -3982,8 +3991,7 @@ async fn run_session(
         SessionProtocol::V1(_) => None,
     };
     {
-        // The SDK sends no level at startup; a newly attached native session
-        // starts with no background work of its own.
+        // Reset the previous worker's level when attaching the native session.
         let mut activity = state.activity.lock();
         activity.native_session_id = Some(acp_id.0.to_string());
         if v2_session.is_none() {

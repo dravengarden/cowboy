@@ -971,3 +971,43 @@ async fn baseline_v1_current_with_weaker_shim_floor_remains_eligible_on_pre_62_r
     assert_eq!(rows[0].assignment_source, AssignmentSource::Randomized);
     assert_eq!(rows[0].exposure_state, ExposureState::AssignedPending);
 }
+
+#[test]
+fn telemetry_types_native_first_vocabulary() {
+    use super::telemetry_types::*;
+    for op in [
+        "code.search",
+        "code.outline",
+        "code.symbols",
+        "code.diagnostics",
+        "code.hover",
+        "code.summary",
+        "code.checks",
+        "code.check",
+        "code.post_edit",
+        "commands.start",
+        "commands.read",
+        "commands.list",
+        "commands.stop",
+        "subagents.start",
+        "subagents.read",
+        "subagents.list",
+        "sessions.delegate",
+        "calls.wait",
+        "calls.inspect",
+    ] {
+        assert_eq!(normalize_inner_op(op), op);
+    }
+    for topic in ["code", "commands", "subagents", "swarm", "workflows"] {
+        assert_eq!(normalize_help_topic(Some(topic)), Some(topic));
+    }
+    for code in [
+        "refusal",
+        "native_background_preferred",
+        "native_subagents_preferred",
+        "native_search_preferred",
+        "capability_disabled",
+    ] {
+        assert_eq!(normalize_error_code(Some(code)), Some(code));
+    }
+}

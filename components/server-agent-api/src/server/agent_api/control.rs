@@ -388,6 +388,13 @@ fn tools_widening(
     match name {
         // Clearing shared defaults can restore what this session's policy denies.
         "tools.defaults_set" => Err(DENIED),
+        "configuration.service_set"
+            if input["changes"].as_object().is_some_and(|changes| {
+                changes.keys().any(|key| key.starts_with("capabilities."))
+            }) =>
+        {
+            Err(DENIED)
+        }
         "tools.session_set" => {
             let target = input["session_id"].as_str().ok_or("invalid_argument")?;
             let target = hub.session_info(target).ok_or("not_found")?.meta;
@@ -446,7 +453,48 @@ fn write_gate(
 ) -> Result<(), &'static str> {
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
     experiments_control::check_ai_write_policy(state, parent, name, input)?;
+    // Capability overrides also need the live Service selectors; the
+    // existing SessionTools policy only depends on the Hub settings.
+    if name == "tools.capabilities_set" {
+        let target = input["session_id"].as_str().ok_or("invalid_argument")?;
+        let target = state.hub.session_info(target).ok_or("not_found")?.meta;
+        let update =
+            serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
+        return web::capability_exposure::ensure_narrowing(state, &target, update);
+    }
     tools_widening(&state.hub, parent, name, input)
+}
+
+fn tools_route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
+    Some(match name {
+        "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
+        "tools.session" => (
+            "GET",
+            "/api/sessions/{session_id}/tools",
+            get(web::agent_tools::session),
+        ),
+        "tools.defaults_set" => (
+            "PUT",
+            "/api/agent-tools/{provider}",
+            put(web::agent_tools::configure_agent),
+        ),
+        "tools.session_set" => (
+            "PUT",
+            "/api/sessions/{session_id}/tools",
+            put(web::agent_tools::configure_session),
+        ),
+        "tools.capabilities" => (
+            "GET",
+            "/api/sessions/{session_id}/capabilities",
+            get(web::capability_exposure::session),
+        ),
+        "tools.capabilities_set" => (
+            "PUT",
+            "/api/sessions/{session_id}/capabilities",
+            put(web::capability_exposure::configure_session),
+        ),
+        _ => return None,
+    })
 }
 
 fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
@@ -598,22 +646,6 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/folders/{folder}/defaults",
             patch(web::folder_defaults::update),
         ),
-        "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
-        "tools.session" => (
-            "GET",
-            "/api/sessions/{session_id}/tools",
-            get(web::agent_tools::session),
-        ),
-        "tools.defaults_set" => (
-            "PUT",
-            "/api/agent-tools/{provider}",
-            put(web::agent_tools::configure_agent),
-        ),
-        "tools.session_set" => (
-            "PUT",
-            "/api/sessions/{session_id}/tools",
-            put(web::agent_tools::configure_session),
-        ),
         "sessions.create" | "sessions.delegate" => {
             ("POST", "/api/sessions", post(web::api_new_session))
         }
@@ -686,7 +718,7 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::draft_documents::history_snapshot),
         ),
         _ => {
-            return context_routes::context_route(name);
+            return tools_route(name).or_else(|| context_routes::context_route(name));
         }
     })
 }
@@ -1370,6 +1402,234 @@ mod contract_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn capability_exposure_owner_writes_use_cas_and_agents_can_only_narrow_any_target() {
+        use crate::prompt_origin::RequestCaller;
+        use axum::http::StatusCode;
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("caller", "codex", false).await;
+        let target = fixture.add("unrelated", "codex", false).await;
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+        );
+        let owner = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        }
+        .observe_permissions(&state.hub)
+        .unwrap();
+        let mut agent = owner.clone();
+        agent.caller = RequestCaller::agent(&parent.id);
+        let send = |auth: web::AuthenticatedProductRequest, name: &str, id: &str, body: Value| {
+            let (method, pattern, router) = route(name).unwrap();
+            let app = Router::new()
+                .route(pattern, router)
+                .with_state(state.clone());
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api/sessions/{id}/capabilities"))
+                .header("content-type", "application/json")
+                .extension(auth)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                (status, body)
+            }
+        };
+        let read = "tools.capabilities";
+        let write = "tools.capabilities_set";
+        assert!(catalog::find(read).is_some_and(|op| !op.write));
+        assert!(catalog::find(write).is_some_and(|op| op.write));
+        let (status, initial) = send(owner.clone(), read, &target.id, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(initial["run_mode"], "native");
+        assert_eq!(initial["revision"], 0);
+        assert!(initial["override"].is_null());
+        assert_eq!(initial["effective"]["commands"], false);
+        assert_eq!(initial["defaults"]["post_edit"], "shadow");
+
+        // Both own and unrelated targets reject a wider policy through
+        // the normal Agent API write gate.
+        for id in [&parent.id, &target.id] {
+            let input = json!({"session_id":id,"body":{"revision":0,"values":{"commands":true}}});
+            assert_eq!(
+                write_gate(state, &parent, write, &input),
+                Err("tools_widening_denied")
+            );
+        }
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                "configuration.service_set",
+                &json!({
+                    "changes":{"capabilities.commands":["*:*"]},
+                })
+            ),
+            Err("tools_widening_denied")
+        );
+        let wide = json!({"revision":0,"values":{"commands":true,"post_edit":"inject","code_reads":false}});
+        let (status, denied) = send(agent.clone(), write, &target.id, wide.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "tools_widening_denied");
+
+        // The owner's HTTP route is allowed to widen, and the complete
+        // document becomes durable before the response is returned.
+        let (status, updated) = send(owner.clone(), write, &target.id, wide).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["revision"], 1);
+        assert_eq!(updated["effective"]["commands"], true);
+        assert_eq!(updated["effective"]["post_edit"], "inject");
+        assert_eq!(updated["effective"]["code_reads"], false);
+        let key = format!(
+            "{}{}",
+            crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX,
+            target.id
+        );
+        let store = state.store.as_ref().unwrap();
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(updated["override"].clone())
+        );
+
+        let null_widens = json!({"revision":1,"values":{"code_reads":null}});
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                write,
+                &json!({"session_id":target.id,"body":null_widens})
+            ),
+            Err("tools_widening_denied")
+        );
+        let narrow = json!({"revision":1,"values":{"commands":null,"post_edit":"off"}});
+        assert_eq!(
+            write_gate(
+                state,
+                &parent,
+                write,
+                &json!({"session_id":target.id,"body":narrow})
+            ),
+            Ok(())
+        );
+        let (status, narrowed) = send(agent.clone(), write, &target.id, narrow).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(narrowed["revision"], 2);
+        assert_eq!(
+            narrowed["override"],
+            json!({"schema":1,"revision":2,"post_edit":"off","code_reads":false})
+        );
+        assert_eq!(narrowed["effective"]["commands"], false);
+        let (status, denied) = send(
+            agent,
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"post_edit":null}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "tools_widening_denied");
+
+        let a = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"commands":true}}),
+        );
+        let b = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":2,"values":{"swarm":true}}),
+        );
+        let (a, b) = tokio::join!(a, b);
+        let (committed, conflict) = if a.0 == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(committed.0, StatusCode::OK);
+        assert_eq!(committed.1["revision"], 3);
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1["error"]["code"], "revision_conflict");
+        assert_eq!(conflict.1["current"], committed.1["override"]);
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(committed.1["override"].clone())
+        );
+
+        // Even if the projected revision is stale, the store CAS must not
+        // overwrite a committed document.
+        let durable = json!({"schema":1,"revision":4,"commands":true});
+        store.put_setting(&key, &durable).await.unwrap();
+        let (status, conflict) = send(
+            owner.clone(),
+            write,
+            &target.id,
+            json!({"revision":3,"values":{"commands":false}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(conflict["current"], durable);
+        assert_eq!(
+            send(owner.clone(), read, &target.id, Value::Null).await.1["revision"],
+            4
+        );
+
+        let mut outsider = owner.clone();
+        outsider.principal.user_id = "outsider".into();
+        outsider.principal.username = "outsider".into();
+        let outsider = outsider.observe_permissions(&state.hub).unwrap();
+        assert_eq!(
+            send(outsider.clone(), read, &target.id, Value::Null)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                outsider,
+                write,
+                &target.id,
+                json!({"revision":4,"values":{}})
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"viewer"}),
+        );
+        assert_eq!(
+            send(
+                owner,
+                write,
+                &target.id,
+                json!({"revision":4,"values":{"swarm":true}})
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
 
     #[tokio::test]
     async fn an_unknown_reset_outcome_is_never_a_rejected_receipt() {

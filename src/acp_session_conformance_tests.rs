@@ -1096,6 +1096,99 @@ fn observed_background_tasks(sink: &HubSink) -> u32 {
         .background_tasks
 }
 
+async fn session_info_background_counts(provider: &str, updates: &[(&str, Value)]) -> Vec<u32> {
+    let (state, sink) = activity_fixture(provider);
+    let (client_io, mut peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (observed_tx, mut observed_rx) = mpsc::unbounded_channel();
+    let (done_tx, done_rx) = oneshot::channel();
+    let client = Client
+        .v1()
+        .on_receive_notification(
+            async move |notification: SessionNotification,
+                        _: ConnectionTo<Agent>|
+                        -> Result<(), Error> {
+                handle_session_notification(&state, &notification);
+                assert_eq!(observed_status(&sink), Status::Running);
+                observed_tx.send(observed_background_tasks(&sink)).unwrap();
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(
+            ByteStreams::new(client_write.compat_write(), client_read.compat()),
+            async move |_: ConnectionTo<Agent>| {
+                done_rx.await.unwrap();
+                Ok(())
+            },
+        );
+    let peer = async {
+        let mut counts = Vec::new();
+        for (native_session, meta) in updates {
+            send_json(
+                &mut peer_io,
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": native_session,
+                    "update": {"sessionUpdate": "session_info_update", "_meta": meta},
+                }}),
+            )
+            .await;
+            counts.push(observed_rx.recv().await.unwrap());
+        }
+        done_tx.send(()).unwrap();
+        counts
+    };
+    let (result, counts) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, peer) })
+            .await
+            .expect("bounded ACP session info fixture");
+    result.unwrap();
+    counts
+}
+
+#[tokio::test]
+async fn session_info_ignores_unknown_metadata_over_acp() {
+    let counts =
+        session_info_background_counts("codex", &[(NATIVE, json!({"futureKey": [1, 2]}))]).await;
+    assert_eq!(counts, [0]);
+}
+
+#[tokio::test]
+async fn codex_session_info_reports_background_work_over_acp() {
+    for provider in ["codex", "codex-custom"] {
+        let counts = session_info_background_counts(
+            provider,
+            &[
+                (NATIVE, json!({"cowboyBackgroundTasks": {"count": 2}})),
+                (NATIVE, json!({"cowboyBackgroundTasks": {"count": 0}})),
+                (NATIVE, json!({"cowboyBackgroundTasks": {"count": 2}})),
+                (
+                    "other-thread",
+                    json!({"cowboyBackgroundTasks": {"count": 0}}),
+                ),
+                (NATIVE, json!({"cowboyBackgroundTasks": {"count": -1}})),
+                (
+                    NATIVE,
+                    json!({"cowboyBackgroundTasks": {"count": u64::MAX}}),
+                ),
+                (NATIVE, json!({"cowboyBackgroundTasks": {"count": 0}})),
+            ],
+        )
+        .await;
+        assert_eq!(counts, [2, 0, 2, 2, 2, u32::MAX, 0]);
+    }
+}
+
+#[tokio::test]
+async fn non_codex_session_info_cannot_report_codex_background_work() {
+    let counts = session_info_background_counts(
+        "claude-code",
+        &[(NATIVE, json!({"cowboyBackgroundTasks": {"count": 2}}))],
+    )
+    .await;
+    assert_eq!(counts, [0]);
+}
+
 #[test]
 fn native_background_tasks_project_activity_without_holding_the_prompt() {
     let (state, sink) = activity_fixture("claude-code");

@@ -171,25 +171,29 @@ today's family/effort order. For a fresh review:
     fresh turn budget automatically (without any spoofable bypass flag).
   - `cowboy.review.routed` records `rounds` on continuation decisions and fresh
     `review_rounds_exhausted` refusals.
-- On `risk: "high"` for Codex (since 2026-11-24), automatic priority switches
-  between `astra-max` when fresh quota headroom is ample relative to reset time
-  and `sol-max` when conserving (`quota_mode` in `providers[].review_routing`).
-  Routine reviews never use quota to escalate: they stay on Sol Max and refuse
-  `astra-max` (`preset_outside_tier`).
+- On Codex (since 2026-12-05), both `routine` and `risk: "high"` automatically
+  route to **`sol-6-2-max`** (Sol Max). **Astra Max (`gpt-*-astra` at `max`
+  effort, e.g. `astra-max`) is restricted to explicit human requests or
+  explicit human approval** (chat reply approval to an assistant Astra Max
+  question, one-time Cowboy UI approval via `ask: true` / CLI `--ask`, or
+  explicit `Astra only` Tools preference): the Controller checks authoritative
+  human prompts (`DeliveryOrigin::Owner`, stripping injected wrappers and
+  honoring prefix/postfix negations and conditional rules) and refuses
+  unapproved Astra Max calls with `astra_max_approval_required` across
+  `review`, `design_review`, and `analysis` (fresh and continuation). Cheaper
+  Astra presets (`astra-medium`) remain unrestricted.
 - On `risk: "high"` for Claude (since 2026-12-04), automatic routing selects
   **`opus-max`** (Opus 5.5 max effort, falling back to `opus-high` on older
   plugin generations); routine Claude reviews stay on `opus-high` and refuse
   `opus-max` (`preset_outside_tier`).
-- Agents may self-assess and explicitly name `astra-max` with `risk: "high"`
-  and a concrete `reason` when an important change warrants the strongest Codex
-  reviewer (for example areas listed in the review root's `AGENTS.md` Review
-  risk section). **Fable presets (`fable-max` / `fable-high`) are strictly
-  restricted to explicit human user requests** (or owner-configured Fable-first
-  Tools preferences): the Controller checks the parent session's authoritative
-  human prompts (`DeliveryOrigin::Owner`, stripping `<system-reminder>` and
-  `<cowboy_memory_context>` wrappers and honoring local negations) and refuses
-  unrequested Fable calls with `fable_explicit_user_request_required` across
-  `review`, `design_review`, and `analysis` (fresh and continuation).
+- **Fable presets (`fable-max` / `fable-high`) are strictly restricted to
+  explicit human user requests** (or owner-configured Fable-first Tools
+  preferences): the Controller checks the parent session's authoritative human
+  prompts (`DeliveryOrigin::Owner`, stripping `<system-reminder>` and
+  `<cowboy_memory_context>` wrappers and honoring prefix/postfix negations and
+  conditional rules) and refuses unrequested Fable calls with
+  `fable_explicit_user_request_required` across `review`, `design_review`, and
+  `analysis` (fresh and continuation).
 
 The chosen preset is already recorded on the call; generation binding, claim,
 recovery and reuse (`review-generation-binding.md`) are unchanged.
@@ -230,6 +234,14 @@ callers:
 ```
 
 Token counts are not billing or subscription quota; the guidance says so.
+
+Since the native-first capability plan (2026-12-05) this policy is on demand:
+sessions carry only a one-line pointer from the review Plugin, and
+`calls.capabilities()` returns the rules in `review_selection` (at most
+1,024 bytes) with `round_budgets`, `astra_max_requires_user_approval` and
+`fable_requires_user_request`. The Controller enforces every rule whether or
+not the agent read them.
+
 The guidance becomes: skip small/mechanical/UI-copy/docs/test-only work unless
 the user asks; review non-trivial plans before coding (`design: true`); declare
 the tier from the review root's risk guidance; omit `preset` unless warranted

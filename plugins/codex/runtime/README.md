@@ -44,6 +44,11 @@ The shared runtime component remains unchanged. This Provider owns the changes
 - (`managed-read-only-profile`, `native-image-profile`) The managed read-only
   and image profiles; see [native capabilities](../../../docs/managed-native-capabilities.md).
 - (`configured-mcp-startup-wait`) The MCP startup wait below.
+- (`cowboy-background-tasks`) ACP v1 publishes the native unified-exec count
+  as `session_info_update._meta.cowboyBackgroundTasks`. The adapter reads
+  `thread/backgroundTerminals/list` after a turn and every 15 seconds while
+  work remains, so Cowboy can guard hibernation and reclaim in both execution
+  modes. See [Codex background commands](../../../docs/claude-autonomous-activity.md#codex-background-commands).
 - (`cowboy-prompt-suggestions`) After a completed turn outside plan mode the
   adapter predicts the next prompt with `thread/sample` (one response on an
   ephemeral fork of the session's thread, so its context is a cache hit) and

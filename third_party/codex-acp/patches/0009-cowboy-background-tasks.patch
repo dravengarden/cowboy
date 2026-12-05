@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Sat, 5 Dec 2026 03:11:55 +0000
+Subject: [PATCH] Report live native background terminals to Cowboy
+
+App-server may publish an approval-shaped command start with no process ID and suppress the canonical native start. Use its authoritative paginated thread inventory at the turn boundary, then every 15 seconds while work remains. Aggregate child threads into the owning session and clear the count on close or app-server replacement.
+
+Cowboy-Delta: cowboy-background-tasks
+Upstream: cowboy-specific
+Drop-When: Cowboy consumes a standard ACP background terminal inventory in place of its v1 session metadata count
+Tests: src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts
+
+diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
+index a30bd4523db6edb33f493688e21f2e665fa9dd11..35b5f5ac8b6957fc7fc7346a16f404a95c8a9585 100644
+--- a/src/CodexAcpServer.ts
++++ b/src/CodexAcpServer.ts
+@@ -1761,7 +1761,7 @@ export class CodexAcpServer {
+ 
+     private createAsyncTasks(sessionId: string): CodexBackgroundTasks {
+         const existing = this.sessions.get(sessionId)?.asyncTasks;
+-        if (this.protocolVersion === 2 && existing) return existing;
++        if (existing && (this.protocolVersion === 2 || existing.cowboyCountEnabled)) return existing;
+         return new CodexBackgroundTasks(
+             this.protocolVersion === 1 && clientSupportsAirCapability(this.clientCapabilities, AIR_ASYNC_TASKS_KEY),
+             sessionId,
+@@ -1769,6 +1769,8 @@ export class CodexAcpServer {
+             new ACPSessionConnection(this.connection, sessionId),
+             this.protocolVersion === 2,
+             this.usesStandardSubagents(),
++            // The Cowboy Provider launcher always passes its native configuration, even when empty.
++            this.protocolVersion === 1 && process.env["COWBOY_PRIVATE_CODEX_ARGUMENTS"] !== undefined,
+         );
+     }
+ 
+@@ -1937,8 +1939,11 @@ export class CodexAcpServer {
+         event: ServerNotification,
+         eventHandler: CodexEventHandler,
+     ): Promise<void> {
+-        if (event.method !== "turn/completed" || event.params.threadId !== sessionState.sessionId) {
+-            return;
++        if (event.method !== "turn/completed" || event.params.threadId !== sessionState.sessionId) return;
++        if (sessionState.asyncTasks.cowboyCountEnabled && event.params.turn.status !== "inProgress") {
++            // App-server can send an approval item without a process ID in place of the native start.
++            // Check the terminal inventory before the ACP prompt response can make the worker idle.
++            await sessionState.asyncTasks.reconcile();
+         }
+         // A turn Codex started itself counts as history for the cursor of the next prompt.
+         sessionState.hasTurn = true;
+diff --git a/src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts b/src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcda650f3f3b8ab0310783cc85d8116b8f5d9d15
+--- /dev/null
++++ b/src/__tests__/CodexACPAgent/cowboy-background-tasks.test.ts
+@@ -0,0 +1,159 @@
++import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
++import type {ServerNotification} from "../../app-server";
++import type {ThreadBackgroundTerminal} from "../../async-tasks/BackgroundTerminalApi";
++import {
++    commandExecutionItem, connectSession, createThread, cwd, itemStarted, sessionId, turnCompleted, turnStarted,
++    type PromptSession,
++} from "./v2-prompt-harness";
++
++const terminal = {itemId: "one", processId: "42", command: "sleep 60", cwd};
++const secondTerminal = {...terminal, itemId: "two", processId: "43"};
++
++function countOf(update: unknown): unknown {
++    const info = update as {sessionUpdate: string; _meta?: {cowboyBackgroundTasks?: {count: number}}};
++    return info.sessionUpdate === "session_info_update" ? info._meta?.cowboyBackgroundTasks?.count : undefined;
++}
++
++function counts(client: PromptSession): unknown[] {
++    return client.scopedUpdates.filter(entry => entry.sessionId === sessionId)
++        .map(entry => countOf(entry.update)).filter(count => count !== undefined);
++}
++
++describe("Cowboy native background work over ACP v1", () => {
++    let client: PromptSession;
++    beforeEach(() => vi.stubEnv("COWBOY_PRIVATE_CODEX_ARGUMENTS", "[]"));
++    afterEach(() => {
++        client?.connection.close();
++        vi.useRealTimers();
++        vi.unstubAllEnvs();
++    });
++
++    async function flush() {
++        await client.waitForNotifications();
++        await client.request("session/list", {});
++    }
++
++    it("publishes the entire paginated live inventory before the prompt reply and polls until it is empty", async () => {
++        client = await connectSession(1);
++        let live: ThreadBackgroundTerminal[] = [terminal, secondTerminal];
++        const list = vi.fn(async ({cursor}: {cursor: string | null}) => ({
++            data: cursor === null ? live.slice(0, 1) : live.slice(1),
++            nextCursor: cursor === null && live.length > 1 ? "next" : null,
++        }));
++        client.setCodexResponse("thread/backgroundTerminals/list", params => list(params as {cursor: string | null}));
++
++        const reply = client.sendPrompt([{type: "text", text: "Start a command"}]);
++        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
++        vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
++        client.emit(turnStarted());
++        // App-server can publish an approval-shaped start with no process ID. The count still comes from the list.
++        client.emit(itemStarted(commandExecutionItem(terminal.itemId)));
++        client.emit({method: "mcpServer/startupStatus/updated", params: {
++            threadId: sessionId, name: "ambient-mcp", environmentId: null, status: "ready", error: null, failureReason: null,
++        }});
++        await flush();
++        expect(list).not.toHaveBeenCalled();
++        expect(counts(client)).toEqual([]);
++
++        client.emit(turnCompleted());
++        await reply;
++        expect(counts(client)).toEqual([2]);
++        expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([null, "next"]);
++        const countIndex = client.transcript.findIndex(entry => "sessionUpdate" in entry && countOf(entry.sessionUpdate) === 2);
++        const replyIndex = client.transcript.findIndex(entry => "promptResponse" in entry);
++        expect(countIndex).toBeLessThan(replyIndex);
++
++        client.emit(turnStarted("turn-2"));
++        client.emit(turnCompleted("turn-2"));
++        await flush();
++        expect(list).toHaveBeenCalledTimes(4);
++        expect(counts(client)).toEqual([2]);
++
++        live = [terminal];
++        await vi.advanceTimersByTimeAsync(14_999);
++        expect(list).toHaveBeenCalledTimes(4);
++        await vi.advanceTimersByTimeAsync(1);
++        await flush();
++        expect(counts(client)).toEqual([2, 1]);
++
++        // An unavailable inventory must not publish a false zero.
++        list.mockRejectedValueOnce(new Error("temporarily unavailable"));
++        await vi.advanceTimersByTimeAsync(15_000);
++        await flush();
++        expect(counts(client)).toEqual([2, 1]);
++
++        live = [];
++        await vi.advanceTimersByTimeAsync(15_000);
++        await flush();
++        expect(counts(client)).toEqual([2, 1, 0]);
++        const requests = list.mock.calls.length;
++        await vi.advanceTimersByTimeAsync(60_000);
++        expect(list).toHaveBeenCalledTimes(requests);
++    });
++
++    it("clears the level at close and discards an outstanding poll result", async () => {
++        client = await connectSession(1);
++        vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
++        const list = vi.fn(async () => ({data: [terminal], nextCursor: null}));
++        client.setCodexResponse("thread/backgroundTerminals/list", list);
++        client.emit(turnStarted());
++        client.emit(turnCompleted());
++        await flush();
++        expect(counts(client)).toEqual([1]);
++
++        let releasePoll!: () => void;
++        const pending = new Promise<void>(resolve => { releasePoll = resolve; });
++        list.mockImplementationOnce(async () => {
++            await pending;
++            return {data: [terminal], nextCursor: null};
++        });
++        try {
++            await vi.advanceTimersByTimeAsync(15_000);
++            expect(list).toHaveBeenCalledTimes(2);
++            client.setCodexResponse("thread/backgroundTerminals/terminate", async () => ({terminated: true}));
++            await client.request("session/close", {sessionId});
++            expect(counts(client)).toEqual([1, 0]);
++            releasePoll();
++            await vi.advanceTimersByTimeAsync(60_000);
++            expect(counts(client)).toEqual([1, 0]);
++            expect(list).toHaveBeenCalledTimes(3);
++        } finally {
++            releasePoll();
++        }
++    });
++
++    it("includes live terminals of a finished child without counting a foreign thread", async () => {
++        client = await connectSession(1, {v1ClientCapabilities: {subagents: {}}});
++        vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
++        const child = "worker";
++        let childLoaded = true;
++        const onThread = (threadId: string, event: ServerNotification) =>
++            client.emit({...event, params: {...event.params, threadId}} as ServerNotification);
++        const list = vi.fn(async ({threadId}: {threadId: string}) => {
++            if (threadId === child && !childLoaded) throw new Error(`thread not loaded: ${child}`);
++            return {data: [threadId === sessionId ? terminal : secondTerminal], nextCursor: null};
++        });
++        client.setCodexResponse("thread/backgroundTerminals/list", params => list(params as {threadId: string}));
++        client.setCodexResponse("thread/read", async params => {
++            const id = (params as {threadId: string}).threadId;
++            return {thread: {...createThread(), id, parentThreadId: id === child ? sessionId : null}};
++        });
++        client.emit(itemStarted({type: "subAgentActivity", id: "spawn", agentThreadId: child,
++            agentPath: "/root/worker", kind: "started", model: null, reasoningEffort: null}));
++        onThread(child, turnStarted("child-turn"));
++        onThread(child, turnCompleted("child-turn"));
++        onThread("unrelated", turnCompleted("other-turn"));
++        await flush();
++        expect(counts(client)).toEqual([1]);
++        expect(list.mock.calls.map(([params]) => params.threadId)).toEqual([child]);
++
++        client.emit(turnStarted());
++        client.emit(turnCompleted());
++        await flush();
++        expect(counts(client)).toEqual([1, 2]);
++        childLoaded = false;
++        await vi.advanceTimersByTimeAsync(15_000);
++        await flush();
++        expect(counts(client)).toEqual([1, 2, 1]);
++    });
++});
+diff --git a/src/async-tasks/CodexBackgroundTasks.ts b/src/async-tasks/CodexBackgroundTasks.ts
+index d1a4f836dea09dd8d32c77cb4085ad8e1fa498b7..dac41940c81489e75146526c798e37f075d5aa24 100644
+--- a/src/async-tasks/CodexBackgroundTasks.ts
++++ b/src/async-tasks/CodexBackgroundTasks.ts
+@@ -2,6 +2,7 @@ import type {ServerNotification} from "../app-server";
+ import type {ThreadItem} from "../app-server/v2";
+ import type {ACPSessionConnection} from "../ACPSessionConnection";
+ import type {CodexAppServerClient} from "../CodexAppServerClient";
++import {isThreadNotFoundError, isThreadNotLoadedError} from "../CodexThreadErrors";
+ import {stripShellPrefix} from "../CommandUtils";
+ import {isAbsoluteProtocolPath} from "../PathUtils";
+ import {
+@@ -47,8 +48,9 @@ type TerminalSnapshot = {
+ };
+ 
+ const LIVE_POLL_MS = 1_000;
++const COWBOY_POLL_MS = 15_000;
+ 
+-/** One runtime inventory for the AIR extension and the ACP v2 display terminals. */
++/** One runtime inventory for AIR, ACP v2 display terminals and Cowboy's ACP v1 count. */
+ export class CodexBackgroundTasks {
+     /** The live tasks. A task leaves the map when it ends, so the map holds only the running commands. */
+     private readonly tasks = new Map<string, Task>();
+@@ -58,6 +60,8 @@ export class CodexBackgroundTasks {
+      */
+     private readonly ended = new Map<string, string>();
+     private readonly syncs = new Map<string, PendingSync>();
++    private readonly cowboyCounts = new Map<string, number>();
++    private cowboyCount = 0;
+     private appServerGeneration = 0;
+     private appServerQueriesEnabled = true;
+     private disposed = false;
+@@ -70,6 +74,7 @@ export class CodexBackgroundTasks {
+         private readonly session: ACPSessionConnection,
+         private readonly standard = false,
+         private readonly standardChildren = false,
++        readonly cowboyCountEnabled = false,
+     ) {}
+ 
+     async handleNotification(
+@@ -136,7 +141,7 @@ export class CodexBackgroundTasks {
+         try {
+             await this.sync(threadId, sessionId, discover);
+         } catch (error) {
+-            if (this.isActive()) logger.error(`Failed to list background terminals for ${threadId}`, error);
++            if (this.canQueryAppServer()) logger.error(`Failed to list background terminals for ${threadId}`, error);
+         }
+     }
+ 
+@@ -177,6 +182,11 @@ export class CodexBackgroundTasks {
+     }
+ 
+     async finishAll(state: TerminalState): Promise<void> {
++        if (this.cowboyCountEnabled && !this.disposed) {
++            this.prepareForAppServerReplacement();
++            this.cowboyCounts.clear();
++            await this.publishCowboyCount();
++        }
+         if (!this.isActive()) return;
+         const errors: unknown[] = [];
+         for (const task of [...this.tasks.values()]) {
+@@ -279,6 +289,7 @@ export class CodexBackgroundTasks {
+         this.tasks.clear();
+         this.ended.clear();
+         this.syncs.clear();
++        this.cowboyCounts.clear();
+     }
+ 
+     private hasRunningTask(threadId: string): boolean {
+@@ -298,6 +309,18 @@ export class CodexBackgroundTasks {
+     private async syncThread(threadId: string, sessionId: string, discover: boolean): Promise<void> {
+         const snapshot = await this.listAll(threadId);
+         if (snapshot === null || !this.queryIsCurrent(snapshot.generation)) return;
++        if (this.cowboyCountEnabled) {
++            const count = snapshot.terminals.length;
++            if (count === 0) this.cowboyCounts.delete(threadId);
++            else this.cowboyCounts.set(threadId, count);
++            if (this.cowboyCounts.size > 0) this.schedulePoll();
++            else {
++                clearTimeout(this.poll);
++                this.poll = undefined;
++            }
++            await this.publishCowboyCount();
++            if (!this.queryIsCurrent(snapshot.generation) || !this.isActive()) return;
++        }
+ 
+         // A new foreground turn may start while the RPC is in flight. Its processes are
+         // visible to the list before their start events are delivered on our notification lane.
+@@ -428,15 +451,32 @@ export class CodexBackgroundTasks {
+         if (this.poll !== undefined || !this.canQueryAppServer()) return;
+         this.poll = setTimeout(() => {
+             this.poll = undefined;
+-            const scopes = new Map([...this.tasks.values()].filter(task => task.standardPublished
+-                && !isTerminalState(task.state)).map(task => [task.threadId, task.sessionId]));
++            const scopes = this.cowboyCountEnabled
++                ? new Map([...this.cowboyCounts.keys()].map(threadId => [threadId, this.rootSessionId]))
++                : new Map([...this.tasks.values()].filter(task => task.standardPublished
++                    && !isTerminalState(task.state)).map(task => [task.threadId, task.sessionId]));
+             if (scopes.size === 0) return;
+             void Promise.all([...scopes].map(([threadId, sessionId]) => this.reconcile(threadId, sessionId, false)))
+-                .then(() => { if ([...this.tasks.values()].some(task => task.standardPublished)) this.schedulePoll(); });
+-        }, LIVE_POLL_MS);
++                .then(() => {
++                    if (this.cowboyCounts.size > 0 || [...this.tasks.values()].some(task => task.standardPublished)) {
++                        this.schedulePoll();
++                    }
++                });
++        }, this.cowboyCountEnabled ? COWBOY_POLL_MS : LIVE_POLL_MS);
+         this.poll.unref();
+     }
+ 
++    private async publishCowboyCount(): Promise<void> {
++        let count = 0;
++        for (const threadCount of this.cowboyCounts.values()) count += threadCount;
++        if (count === this.cowboyCount) return;
++        this.cowboyCount = count;
++        await this.session.update({
++            sessionUpdate: "session_info_update",
++            _meta: {cowboyBackgroundTasks: {count}},
++        });
++    }
++
+     private remember(
+         threadId: string,
+         sessionId: string,
+@@ -520,9 +560,14 @@ export class CodexBackgroundTasks {
+         const appServer = this.appServer;
+         const generation = this.appServerGeneration;
+         const terminals: ThreadBackgroundTerminal[] = [];
+-        for await (const page of appServer.backgroundTerminalPages(threadId)) {
+-            if (!this.queryIsCurrent(generation)) return null;
+-            terminals.push(...page);
++        try {
++            for await (const page of appServer.backgroundTerminalPages(threadId)) {
++                if (!this.queryIsCurrent(generation)) return null;
++                terminals.push(...page);
++            }
++        } catch (error) {
++            if (!this.cowboyCountEnabled || !(isThreadNotLoadedError(error) || isThreadNotFoundError(error))) throw error;
++            return {generation, terminals: []};
+         }
+         return {generation, terminals};
+     }
+@@ -536,7 +581,7 @@ export class CodexBackgroundTasks {
+     }
+ 
+     private canQueryAppServer(): boolean {
+-        return this.isActive() && this.appServerQueriesEnabled;
++        return !this.disposed && this.appServerQueriesEnabled && (this.cowboyCountEnabled || this.isActive());
+     }
+ 
+     private queryIsCurrent(generation: number): boolean {

@@ -9,6 +9,8 @@ import { claimApprovalDock } from "../approvalDockStore";
 import {
   type CallApproval,
   type CallApprovalDecision,
+  callApprovalDecisions,
+  callApprovalPresetLabel,
   callApprovalReason,
   callApprovalTitle,
   useCallApproval,
@@ -164,8 +166,6 @@ export function DesktopPermissionDock({
   );
 }
 
-const CALL_DECISIONS: readonly CallApprovalDecision[] = ["once", "session", "decline"];
-
 function CallApprovalDock({
   approval,
   sessionId,
@@ -179,7 +179,7 @@ function CallApprovalDock({
     session: "Allow for this session",
     decline: "Decline",
   };
-  const choices: DesktopApprovalDockChoice[] = CALL_DECISIONS.map((decision) => ({
+  const choices: DesktopApprovalDockChoice[] = callApprovalDecisions(approval).map((decision) => ({
     id: decision,
     label: labels[decision],
     reject: decision === "decline",
@@ -225,6 +225,7 @@ function CallApprovalDock({
           <Box component="li" key={index} sx={{ display: "flex", gap: 1, minWidth: 0 }}>
             <Box component="span" sx={{ fontWeight: 650, flexShrink: 0 }}>
               {agentLabel(item.agent)}
+              {item.preset ? ` · ${callApprovalPresetLabel(item.preset)}` : ""}
             </Box>
             <Box
               component="span"

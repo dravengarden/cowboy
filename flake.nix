@@ -374,7 +374,10 @@
         ./components/store/src/lib.rs
         ./worker-generation.txt
         ./src/acp.rs
+        ./src/acp_background_pins.rs
+        ./src/acp_background_tasks.rs
         ./src/acp_client_requests.rs
+        ./src/acp_direct_native.rs
         ./src/acp_model_usage.rs
         ./src/acp_prompt_finish.rs
         ./src/acp_session_setup.rs
@@ -413,6 +416,8 @@
         ./components/wire/src/provider_account.rs
         ./components/wire/src/provider_account
         ./components/wire/src/runtime_wire.rs
+        ./components/wire/src/runtime_wire/account_admission.rs
+        ./components/wire/src/worker_task.rs
         ./components/wire/src/wrap_up.rs
         ./components/wire/src/execution_environment.rs
         ./components/wire/src/execution_environment
@@ -530,6 +535,8 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
+          ./storybook/.storybook/preview-head.html
+          ./storybook/.storybook/reviewOptions.ts
         ];
       };
       cowboy-web-bundle = buildBunViteApp {
