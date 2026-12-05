@@ -443,6 +443,7 @@ primary phone/desktop product path.
 - [`releases/native-acquisition-budgets-candidate-2026-09-18.md`](releases/native-acquisition-budgets-candidate-2026-09-18.md) — Native acquisition lifetime candidate — 2026-09-18
 - [`releases/native-close-confirmation-candidate-2026-09-18.md`](releases/native-close-confirmation-candidate-2026-09-18.md) — Original-peer native close candidate — 2026-09-18
 - [`releases/native-execution-rollout-2026-10-02.md`](releases/native-execution-rollout-2026-10-02.md) — Native execution rollout, 2026-10-02
+- [`releases/native-first-capability-exposure-2026-12-05.md`](releases/native-first-capability-exposure-2026-12-05.md) — Native-first capability exposure: Controller, eight Plugins, Hawk worker pin and both Machines — 2026-12-05
 - [`releases/native-input-bounds-candidate-2026-09-18.md`](releases/native-input-bounds-candidate-2026-09-18.md) — Native input-bounds candidate — 2026-09-18
 - [`releases/native-navigation-budgets-candidate-2026-09-18.md`](releases/native-navigation-budgets-candidate-2026-09-18.md) — Native whole-query navigation candidate — 2026-09-18
 - [`releases/native-open-once-candidate-2026-09-18.md`](releases/native-open-once-candidate-2026-09-18.md) — Single-use native Open candidate — 2026-09-18
