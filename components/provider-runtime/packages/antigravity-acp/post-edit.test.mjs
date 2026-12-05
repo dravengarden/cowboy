@@ -2048,7 +2048,10 @@ test("Post-stdin read hitting capacity retries within budget and escalates to Un
     const facade = new Facade(conn, {
       root: repo,
       shell: "/bin/sh",
-      publishTimeoutMs: 250,
+      // Case 1 ends as soon as its third read succeeds; its publish budget only
+      // has to outlast a loaded gate. 250 ms did not: starting the helper,
+      // delivering 64 KiB and two refused reads took 314 ms in a complete gate.
+      publishTimeoutMs: 10_000,
       onUncertain: (sid, method) => lostEvents.push([sid, method]),
       onLost: (sid, method) => lostEvents.push([sid, method]),
     });
@@ -2067,6 +2070,9 @@ test("Post-stdin read hitting capacity retries within budget and escalates to Un
     assert.equal(await readFile(join(repo, "ok.txt"), "utf8"), large);
 
     // Case 2: persistent capacity refusal after helper accepted stdin escalates to UncertainEffect.
+    // It runs until the publish deadline, so it gets a short budget that still
+    // leaves a loaded gate room to start the helper and retry its reads.
+    facade.publishTimeoutMs = 1_000;
     blockReads = true;
     readAttempts = 0;
     await assert.rejects(
