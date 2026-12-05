@@ -5,7 +5,6 @@ import {
   ChevronRightOutlined,
   DeleteOutlineOutlined,
   DescriptionOutlined,
-  DragIndicatorOutlined,
   ExpandMoreOutlined,
   FolderOutlined,
   LanguageOutlined,
@@ -697,7 +696,7 @@ export function DesktopWorkspaceSidebar({
 
                 {/* Mixed Workspace Items (Session · Draft · Remote · DB) */}
                 {!collapsed ? (
-                  <Box sx={{ display: "flex", flexDirection: "column", gap: "1px", pl: "6px" }}>
+                  <Box sx={{ display: "flex", flexDirection: "column", gap: "1px" }}>
                     {ws.items.map((item) => {
                       const isSelected = item.id === activeItemId;
                       const isCursor = focused && item.id === effectiveCursorId;
@@ -783,7 +782,6 @@ export function DesktopWorkspaceSidebar({
                                   borderRadius: "2px",
                                 }
                               : undefined,
-                            "&:hover [data-dnd-grip]": { opacity: 0.7 },
                             "&:hover": {
                               bgcolor: showCopy
                                 ? tokens.tones.warning.bg
@@ -804,17 +802,10 @@ export function DesktopWorkspaceSidebar({
                               py: "5px",
                               textAlign: "left",
                               borderRadius: "inherit",
+                              cursor: "default",
+                              "&:active": { cursor: "grabbing" },
                             }}
                           >
-                            <DragIndicatorOutlined
-                              data-dnd-grip=""
-                              sx={{
-                                fontSize: "0.78rem",
-                                color: tokens.text.muted,
-                                opacity: isCursor ? 0.55 : 0,
-                                flexShrink: 0,
-                              }}
-                            />
                             <Box
                               component="span"
                               sx={{

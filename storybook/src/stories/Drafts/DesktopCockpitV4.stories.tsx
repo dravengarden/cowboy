@@ -137,8 +137,10 @@ function InnerScrollbarSync(): React.JSX.Element {
 type FocusTargetId = "nav" | "prompt" | WorkPaneSlot["id"];
 type CockpitSplitterId = "sidebar-prompt" | "prompt-work" | "work-col" | "work-row";
 
-const DEFAULT_SIDEBAR_WIDTH = 248;
-const DEFAULT_PROMPT_WIDTH = 352;
+const DEFAULT_SIDEBAR_WIDTH = 260;
+const DEFAULT_PROMPT_WIDTH = 360;
+const SIDEBAR_MIN_WIDTH = 240;
+const PROMPT_MIN_WIDTH = 340;
 const DEFAULT_WORK_COL_RATIO = 0.52;
 const DEFAULT_WORK_ROW_RATIO = 0.5;
 
@@ -738,8 +740,16 @@ function DesktopCockpitInner({
   const effectiveBottomBar = showBottomBar && !zenMode;
   const hasPrompt = zoomedSlotId === null;
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
-  const effectiveSidebarW = Math.min(sidebarWidth, Math.max(180, Math.round(viewportW * 0.34)));
-  const effectivePromptW = Math.min(promptWidth, Math.max(260, Math.round(viewportW * 0.44)));
+  // Minimum widths: below these the pane's bars would wrap or truncate row
+  // metadata, so the work stage shrinks instead (FOCUS.md "Pane minimums").
+  const effectiveSidebarW = Math.max(
+    SIDEBAR_MIN_WIDTH,
+    Math.min(sidebarWidth, Math.round(viewportW * 0.34)),
+  );
+  const effectivePromptW = Math.max(
+    PROMPT_MIN_WIDTH,
+    Math.min(promptWidth, Math.round(viewportW * 0.44)),
+  );
 
   const visibleSplitters: CockpitSplitterId[] = [
     ...(effectiveSidebar && hasPrompt ? (["sidebar-prompt"] as const) : []),
@@ -776,9 +786,9 @@ function DesktopCockpitInner({
 
   const adjustSplitter = (id: CockpitSplitterId, dir: -1 | 1, fast = false) => {
     if (id === "sidebar-prompt") {
-      setSidebarWidth((w) => clampNum(w + dir * (fast ? 64 : 24), 180, 420));
+      setSidebarWidth((w) => clampNum(w + dir * (fast ? 64 : 24), SIDEBAR_MIN_WIDTH, 420));
     } else if (id === "prompt-work") {
-      setPromptWidth((w) => clampNum(w + dir * (fast ? 64 : 24), 260, 620));
+      setPromptWidth((w) => clampNum(w + dir * (fast ? 64 : 24), PROMPT_MIN_WIDTH, 620));
     } else if (id === "work-col") {
       setWorkColRatio((r) =>
         clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75),
@@ -2107,7 +2117,7 @@ function DesktopCockpitInner({
                   label="Resize Sidebar"
                   active={activeSplitter === "sidebar-prompt"}
                   valueLabel={`${String(Math.round(effectiveSidebarW))}px`}
-                  onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, 180, 420))}
+                  onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, SIDEBAR_MIN_WIDTH, 420))}
                   onReset={() => resetSplitter("sidebar-prompt")}
                 />
               ) : null}
@@ -2179,7 +2189,7 @@ function DesktopCockpitInner({
                 label="Resize Prompt"
                 active={activeSplitter === "prompt-work"}
                 valueLabel={`${String(Math.round(effectivePromptW))}px`}
-                onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, 260, 620))}
+                onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, PROMPT_MIN_WIDTH, 620))}
                 onReset={() => resetSplitter("prompt-work")}
               />
             ) : null}

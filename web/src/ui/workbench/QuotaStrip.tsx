@@ -324,52 +324,6 @@ function accountBreakdown(acc: QuotaAccountReading): string {
   return [acc.accountName, ...rows].join("\n");
 }
 
-/**
- * Two stacked hairline bars: the short window (5h) on top, the long window
- * (weekly) below, each filled to its remaining share in its own tone.
- */
-function MiniWindowMeter({
-  windows,
-  tokens,
-}: {
-  windows: readonly QuotaWindowReading[];
-  tokens: CowboyUiTokens;
-}): React.JSX.Element {
-  return (
-    <Box
-      component="span"
-      sx={{ display: "inline-flex", flexDirection: "column", gap: "2px", width: "16px" }}
-    >
-      {windows.slice(0, 2).map((w) => (
-        <Box
-          key={w.windowLabel}
-          component="span"
-          sx={{
-            position: "relative",
-            height: "3px",
-            borderRadius: "2px",
-            bgcolor: tokens.border.subtle,
-            overflow: "hidden",
-          }}
-        >
-          <Box
-            component="span"
-            sx={{
-              position: "absolute",
-              inset: 0,
-              width: `${String(Math.max(0, Math.min(100, w.remaining)))}%`,
-              borderRadius: "2px",
-              bgcolor:
-                w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.secondary,
-              opacity: w.remaining <= 30 ? 1 : 0.7,
-            }}
-          />
-        </Box>
-      ))}
-    </Box>
-  );
-}
-
 function CompactQuotaButton({
   rootRef,
   accounts,
@@ -398,7 +352,7 @@ function CompactQuotaButton({
         {
           display: "inline-flex",
           alignItems: "center",
-          gap: "12px",
+          gap: "10px",
           height: frameless ? "22px" : "24px",
           px: frameless ? "6px" : "8px",
           borderRadius: `${String(UI_RADIUS.inset)}px`,
@@ -416,46 +370,74 @@ function CompactQuotaButton({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {accounts.map((acc) => {
-        const all = accountWindows(acc);
-        if (all.length === 0) return null;
-        // One number per account: the tightest window across its groups. The
-        // meter shows that group's short and long windows; the rest is in the
-        // tooltip and the ␣TU inspector.
-        const binding = all.reduce((min, cur) =>
-          cur.window.remaining < min.window.remaining ? cur : min,
-        );
-        const bindingGroup = acc.groups?.find((g) => g.label === binding.group);
-        const meterWindows = bindingGroup ? bindingGroup.windows : [binding.window];
+      {accounts.map((acc, accIdx) => {
+        const groups = acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []);
+        if (groups.length === 0) return null;
+        const multi = groups.length > 1;
         return (
           <Box
             key={acc.id}
             component="span"
             title={accountBreakdown(acc)}
             data-ui-quota-account={acc.id}
-            sx={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+            sx={{
+              display: "inline-flex",
+              alignItems: "baseline",
+              gap: "6px",
+              // Accounts are separated by a hairline rule with air on both sides.
+              ...(accIdx > 0
+                ? { pl: "10px", borderLeft: `1px solid ${tokens.border.subtle}` }
+                : {}),
+            }}
           >
             <Box
               component="span"
-              sx={{ fontSize: "0.68rem", fontWeight: 620, color: tokens.text.secondary }}
+              sx={{ fontSize: "0.68rem", fontWeight: 650, color: tokens.text.primary }}
             >
               {acc.accountName}
             </Box>
-            <MiniWindowMeter windows={meterWindows} tokens={tokens} />
-            <Box
-              component="span"
-              sx={{
-                minWidth: "2.1em",
-                textAlign: "right",
-                fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: "0.66rem",
-                fontWeight: 700,
-                fontVariantNumeric: "tabular-nums",
-                color: quotaToneColor(binding.window.remaining, tokens),
-              }}
-            >
-              {`${String(binding.window.remaining)}%`}
-            </Box>
+            {groups.map((g) => (
+              <Box
+                key={g.label || "only"}
+                component="span"
+                sx={{ display: "inline-flex", alignItems: "baseline", gap: "4px" }}
+              >
+                {multi ? (
+                  <Box
+                    component="span"
+                    sx={{ fontSize: "0.62rem", fontWeight: 560, color: tokens.text.muted }}
+                  >
+                    {g.label.split(/[ /]/)[0]}
+                  </Box>
+                ) : null}
+                {g.windows.map((w) => (
+                  <Box
+                    key={w.windowLabel}
+                    component="span"
+                    sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}
+                  >
+                    <Box
+                      component="span"
+                      sx={{ fontSize: "0.58rem", fontWeight: 600, color: tokens.text.muted }}
+                    >
+                      {w.windowLabel}
+                    </Box>
+                    <Box
+                      component="span"
+                      sx={{
+                        fontFamily: UI_FONT_FAMILY.mono,
+                        fontSize: "0.66rem",
+                        fontWeight: 700,
+                        fontVariantNumeric: "tabular-nums",
+                        color: quotaToneColor(w.remaining, tokens),
+                      }}
+                    >
+                      {`${String(w.remaining)}%`}
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            ))}
           </Box>
         );
       })}

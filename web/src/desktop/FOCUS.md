@@ -646,15 +646,25 @@ slot.
 as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
-**Sidebar activity bar.** The view switcher is one segmented control: a
-single quiet track holding one segment per view (icon + full leader keycap,
-`␣S1` `␣S2` `␣S3`), the current view raised on an elevated fill. Never a row
-of separate boxed buttons, stacked keycaps, or subscript digits.
+**Sidebar views.** The sidebar has no separate activity row: its section
+title *is* the view switcher — a `ChoiceMenu` chip (`[📁 Workspace ⌄ ␣S]`)
+whose menu lists Workspace, Automations and Trash with digits `1`–`3`, so
+`␣S1`…`␣S3` stay one motion. Rejected: subscript digits, stacked keycaps, a
+row of boxed buttons, a segmented bar.
 
-**Quota telemetry.** The status line shows one number per account — the
-tightest remaining window across its groups — with a two-line meter (short
-window over weekly). Group and window detail with reset times lives in the
-account's tooltip and the `␣TU` inspector; never single-letter group codes.
+**Sidebar rows.** Rows spend no width on chrome: no drag grip column (the
+whole row drags), the leading glyph sits in the folder chevron's column and
+the title aligns with the folder icon.
+
+**Pane minimums.** Sidebar ≥ 240px, Prompt ≥ 340px. Below that the work
+stage shrinks instead; a pane's bars never wrap and its row metadata is not
+cut to fragments.
+
+**Quota telemetry.** The status line shows every account's windows as
+percentages, each with its small window label (`5h 74%  W 23%`); accounts
+with several groups prefix each group with its name (`Gemini …  Claude …`),
+never a single letter. Accounts are separated by a hairline rule with air on
+both sides. Reset times live in the tooltip and the `␣TU` inspector.
 
 **Updates.** A new Cowboy app version is announced by the update banner
 (app scope). A Provider runtime update is not an app update: it never takes a

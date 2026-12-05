@@ -931,6 +931,8 @@ export function DesktopPromptPane({
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "4px",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
                     height: "22px",
                     px: "7px",
                     borderRadius: `${String(UI_RADIUS.inset)}px`,

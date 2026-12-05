@@ -198,7 +198,10 @@ export function ChoiceMenu<T extends string>({
           <Box
             component="span"
             sx={{
-              fontFamily: tone === "neutral" ? UI_FONT_FAMILY.mono : undefined,
+              fontFamily:
+                tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
+                  ? UI_FONT_FAMILY.mono
+                  : undefined,
               fontSize: tone === "neutral" ? "0.68rem" : "0.71rem",
               fontWeight: tone === "neutral" ? 640 : 660,
               color: tone === "neutral" ? tokens.text.primary : "inherit",

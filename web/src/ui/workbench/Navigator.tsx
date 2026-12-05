@@ -1,9 +1,10 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
+import { ChoiceMenu } from "./ChoiceMenu";
 import { ChromeAction } from "./ChromeAction";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -20,6 +21,8 @@ export interface NavigatorProps {
   views?: readonly NavigatorViewTab[] | undefined;
   activeViewId?: string | undefined;
   onViewChange?: ((id: string) => void) | undefined;
+  /** Leader chord shown on the view switcher (views are picked with its digits). */
+  viewsChord?: string | undefined;
   title: string;
   /** Whether the Navigator sidebar currently owns active Desktop keyboard focus. */
   focused?: boolean | undefined;
@@ -62,6 +65,7 @@ function DefaultSearchGlyph(): React.JSX.Element {
 
 function NavigatorHeaderRow({
   title,
+  titleNode,
   headerActions,
   filterOpen,
   filterQuery,
@@ -72,6 +76,8 @@ function NavigatorHeaderRow({
   onFilterQueryChange,
 }: {
   title: string;
+  /** Replaces the overline title (e.g. the view switcher). */
+  titleNode?: ReactNode | undefined;
   headerActions?: ReactNode | undefined;
   filterOpen: boolean;
   filterQuery: string;
@@ -168,9 +174,11 @@ function NavigatorHeaderRow({
         flexShrink: 0,
       }}
     >
-      <Text role="overline" tone="muted">
-        {title}
-      </Text>
+      {titleNode ?? (
+        <Text role="overline" tone="muted">
+          {title}
+        </Text>
+      )}
       <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
         {onFilterOpenChange ? (
           <ChromeAction
@@ -194,6 +202,7 @@ function NavigatorHeaderRow({
  */
 export function Navigator({
   views,
+  viewsChord,
   activeViewId,
   onViewChange,
   title,
@@ -213,6 +222,7 @@ export function Navigator({
   sx,
 }: NavigatorProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
 
   return (
     <FocusFrame
@@ -239,78 +249,38 @@ export function Navigator({
         sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}
       >
         {/* Optional activity switcher rail (omitted in Workspace-First sidebars) */}
-        {views && views.length > 0 && onViewChange ? (
-          // Activity bar (VS Code placement) drawn as one segmented control: a
-          // single quiet track, each segment = icon + its full leader keycap,
-          // the current view raised. One box, not a row of boxes.
-          <Box
-            sx={{
-              px: "8px",
-              py: "6px",
-              borderBottom: `1px solid ${tokens.border.subtle}`,
-              flexShrink: 0,
-            }}
-          >
-            <Box
-              role="tablist"
-              aria-label="Sidebar views"
-              sx={{
-                display: "flex",
-                gap: "2px",
-                p: "2px",
-                borderRadius: `${String(UI_RADIUS.control)}px`,
-                bgcolor: tokens.surface.canvas,
-                border: `1px solid ${tokens.border.subtle}`,
-              }}
-            >
-              {views.map((view) => {
-                const active = view.id === activeViewId;
-                return (
-                  <ButtonBase
-                    key={view.id}
-                    role="tab"
-                    aria-selected={active}
-                    aria-label={view.count ? `${view.label} (${String(view.count)})` : view.label}
-                    title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
-                    onClick={() => onViewChange(view.id)}
-                    sx={{
-                      flex: 1,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: "6px",
-                      height: "24px",
-                      borderRadius: `${String(Math.max(2, UI_RADIUS.control - 2))}px`,
-                      bgcolor: active ? tokens.surface.elevated : "transparent",
-                      boxShadow: active ? tokens.shadow.control : "none",
-                      color: active ? tokens.accent.main : tokens.text.muted,
-                      transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-                      "&:hover": { color: active ? tokens.accent.main : tokens.text.primary },
-                    }}
-                  >
-                    <Box
-                      component="span"
-                      sx={{ display: "inline-flex", fontSize: "0.95rem", lineHeight: 0 }}
-                    >
-                      {view.icon}
-                    </Box>
-                    {view.shortcut ? (
-                      <Keycap
-                        keys={view.shortcut}
-                        size="xs"
-                        state={active ? "active" : "available"}
-                      />
-                    ) : null}
-                  </ButtonBase>
-                );
-              })}
-            </Box>
-          </Box>
-        ) : null}
-
         {/* Section title + inline zero-height filter */}
         <NavigatorHeaderRow
           title={title}
+          titleNode={
+            views && views.length > 0 && onViewChange ? (
+              // The section title IS the view switcher (FOCUS.md "Sidebar views"):
+              // one ChoiceMenu chip, `␣S` then the view's digit — no extra row.
+              <ChoiceMenu
+                label="Sidebar view"
+                chord={viewsChord ?? "␣S"}
+                align="start"
+                options={views.map((view) => ({
+                  id: view.id,
+                  title: view.label,
+                  short: view.label,
+                  icon: (
+                    <Box
+                      component="span"
+                      sx={{ display: "inline-flex", fontSize: "0.9rem", lineHeight: 0 }}
+                    >
+                      {view.icon}
+                    </Box>
+                  ),
+                  detail: view.count !== undefined ? `${String(view.count)} items` : undefined,
+                }))}
+                value={activeViewId ?? views[0]!.id}
+                onChange={(id) => onViewChange(id)}
+                open={viewMenuOpen}
+                onOpenChange={setViewMenuOpen}
+              />
+            ) : undefined
+          }
           headerActions={headerActions}
           filterOpen={filterOpen}
           filterQuery={filterQuery}

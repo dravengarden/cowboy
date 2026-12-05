@@ -56,8 +56,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L20 | No status words as pills anywhere (Doing/Done/Fork/Spawned/TARGET): a `StatusGlyph` (animated while running) with the word in a hover tooltip. Counts stay plain numbers. | Decided | 2026-12-05 |
 | L21 | Top tabs `␣1`…`␣9`, `␣0` = tenth; every visible tab shows its digit. | Decided | 2026-12-05 |
 | L22 | Pane splitters have no grip bump; the line lights after a hover delay. | Decided | 2026-12-05 |
-| L23 | Sidebar activity bar = one segmented control (single track, icon + `␣S1`/`␣S2`/`␣S3` per segment, current view raised). Rejected: subscript digits, stacked keycaps, separate boxed buttons. | Decided | 2026-12-05 |
-| L24 | Status-line quotas: one number per account (tightest window) + two-line meter; detail with reset times in the tooltip / `␣TU`. No single-letter group codes (they collided: C = Claude/Codex/Claude-GPT, G = Gemini/Grok). | Decided | 2026-12-05 |
+| L23 | Sidebar views: the section title is the view switcher (`ChoiceMenu` `[📁 Workspace ⌄ ␣S]`, digits 1–3). Rejected: subscript digits, stacked keycaps, boxed buttons, segmented bar. | Decided | 2026-12-05 |
+| L24 | Status-line quotas show percentages for every window with labels (`5h 74%  W 23%`), group names for multi-group accounts (Husky: Gemini, Claude), hairline separators between accounts; resets in tooltip / `␣TU`. No single-letter codes (they collided). | Decided | 2026-12-05 |
 | L25 | `␣WP` = open the Plan as a work-pane tab; `ChromeAction` with a split-pane glyph (not the external-link glyph). | Decided | 2026-12-05 |
 
 | L26 | Chrome controls are one chip family: icon + keycap inside one visible chip (`ChromeAction`), matching `ChoiceMenu` triggers and companion tabs; the Filter `/` trigger included. | Decided | 2026-12-05 |
@@ -66,6 +66,9 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L29 | Keyed controls carry no text labels (Rich/Raw, Clear, Steer/Queue, Draft, Send, row actions): icon + keycap (+ data such as `2/5`, `38%`); the name lives in the tooltip. | Decided | 2026-12-05 |
 | L30 | Plan/Queue/Drafts are one row: `[☑ 2/5 ␣L] [⊞ 2 ␣Q] [✎ 2 ␣D]`; Queue uses a stack glyph (the clock belongs to Schedule). Tooltips name each and explain the number. | Decided | 2026-12-05 |
+
+| L31 | Sidebar rows: no grip column, glyph in the chevron column, title aligned with the folder icon. | Decided | 2026-12-05 |
+| L32 | Pane minimum widths: sidebar 240px, Prompt 340px; bars never wrap. | Decided | 2026-12-05 |
 
 ## 3. Navigation and focus
 
