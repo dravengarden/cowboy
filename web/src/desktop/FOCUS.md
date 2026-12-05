@@ -607,10 +607,12 @@ within one bar. In repeated pane headers the keycap is `available` only in
 the focused pane and `inactive` elsewhere. A solid primary button keeps its
 keycap visible with `Keycap surface="onSolid"` (Send `⌘↵`).
 
-**Tight toolbars stack.** When a toolbar runs out of width, controls switch
-to `layout="stacked"` (keycap under the icon, ~34px wide) instead of hiding
-keys or labels: the Prompt action row draws Draft `⌘S`, Schedule `␣H` and
-Side question `␣?` this way next to Stop and Send.
+**Tight toolbars shed text, never keys.** When a bar runs out of width,
+drop optional text first (Send is an icon + `⌘↵`, not "Send"); never stack
+the keycap under the icon and never hide the key. Every control of a bar —
+including Stop (`danger` tone) and Send (`primary` tone, solid accent) — is
+the same `ChromeAction` chip: same 24px height, control radius and padding;
+only colour changes.
 
 **Icons identify, never repeat.** Within one list, menu, palette or toolbar,
 an icon belongs to exactly one item. If several items would share a glyph,
@@ -636,9 +638,10 @@ slot.
 as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
-**Sidebar activity bar keys.** View switchers use the standard stacked
-chrome control: icon over its full leader keycap (`␣S1`, `␣S2`, `␣S3`) in one
-chip. Never abbreviate a slot into a bare subscript digit or a shared prefix.
+**Sidebar activity bar.** The view switcher is one segmented control: a
+single quiet track holding one segment per view (icon + full leader keycap,
+`␣S1` `␣S2` `␣S3`), the current view raised on an elevated fill. Never a row
+of separate boxed buttons, stacked keycaps, or subscript digits.
 
 **Quota telemetry.** The status line shows one number per account — the
 tightest remaining window across its groups — with a two-line meter (short

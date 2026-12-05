@@ -20,19 +20,19 @@ export interface ChromeActionProps {
   /** False when the action's scope (e.g. its pane) does not own focus: the keycap goes `inactive`. */
   inScope?: boolean | undefined;
   /**
-   * `inline` (default): icon and keycap side by side in one 24px chip — pane
-   * headers, top bar, list headers. `stacked`: keycap under the icon in one
-   * narrow control — tight toolbars where width is scarce (Prompt action row).
+   * `neutral` (default) chrome chip; `primary` = the one solid accent action of
+   * a bar (Send); `danger` = an armed stop/destructive action. Every tone has
+   * the same height, radius and padding — only colour changes.
    */
-  layout?: "inline" | "stacked" | undefined;
+  tone?: "neutral" | "primary" | "danger" | undefined;
+  disabled?: boolean | undefined;
 }
 
 /**
- * The one Desktop chrome control. Icon and keycap always sit inside the same
- * visible chip (quiet panel fill + hairline), so a key never floats apart
- * from the thing it runs, and every chrome control — `ChromeAction`, the
- * `ChoiceMenu` trigger, companion tabs — reads as one family. Active = accent
- * tint. Text buttons and icon buttons never mix within one bar.
+ * The one Desktop chrome control: icon + keycap inside one 24px chip with the
+ * control radius — the same chip as a `ChoiceMenu` trigger and the companion
+ * tabs. When a bar runs out of width, drop optional text first; never stack
+ * the keycap under the icon and never hide the key.
  */
 export function ChromeAction({
   label,
@@ -43,43 +43,56 @@ export function ChromeAction({
   dot,
   text,
   inScope = true,
-  layout = "inline",
+  tone = "neutral",
+  disabled = false,
 }: ChromeActionProps): React.JSX.Element {
   const tokens = useUiTokens();
-  const stacked = layout === "stacked";
+  const palette =
+    tone === "primary"
+      ? { bg: tokens.accent.main, border: tokens.accent.main, fg: tokens.accent.contrastText }
+      : tone === "danger"
+        ? {
+            bg: tokens.tones.error.bg,
+            border: tokens.tones.error.border,
+            fg: tokens.tones.error.fg,
+          }
+        : active
+          ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.main }
+          : { bg: tokens.surface.panel, border: tokens.border.subtle, fg: tokens.text.secondary };
+  const quiet = tone === "neutral" && !active;
   return (
     <ButtonBase
       aria-label={`${label} (${shortcut})`}
       aria-pressed={active || undefined}
       title={`${label} · ${shortcut}`}
-      data-ui-chrome-action={layout}
+      data-ui-chrome-action={tone}
+      disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
         onClick();
       }}
       sx={{
         display: "inline-flex",
-        flexDirection: stacked ? "column" : "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: stacked ? "2px" : "4px",
-        height: stacked ? "34px" : "24px",
-        minWidth: stacked ? "34px" : undefined,
-        px: stacked ? "3px" : undefined,
-        pl: stacked ? undefined : "6px",
-        pr: stacked ? undefined : "3px",
+        gap: "4px",
+        height: "24px",
+        pl: "6px",
+        pr: "3px",
         borderRadius: `${String(UI_RADIUS.control)}px`,
-        bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
-        border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
-        color: active ? tokens.accent.main : tokens.text.secondary,
+        bgcolor: palette.bg,
+        border: `1px solid ${palette.border}`,
+        color: palette.fg,
         fontSize: "0.7rem",
-        fontWeight: 600,
+        fontWeight: 620,
         flexShrink: 0,
-        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
+        opacity: disabled ? 0.45 : 1,
+        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, filter ${UI_MOTION.instant}`,
         "&:hover": {
-          bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
-          borderColor: active ? tokens.accent.softBorder : tokens.border.strong,
-          color: active ? tokens.accent.main : tokens.text.primary,
+          bgcolor: quiet ? tokens.surface.hover : palette.bg,
+          borderColor: quiet ? tokens.border.strong : palette.border,
+          color: quiet ? tokens.text.primary : palette.fg,
+          filter: tone === "neutral" ? undefined : "brightness(1.08)",
         },
       }}
     >
@@ -104,12 +117,12 @@ export function ChromeAction({
           />
         ) : null}
       </Box>
-      {text && !stacked ? <span>{text}</span> : null}
+      {text ? <span>{text}</span> : null}
       <Keycap
         keys={shortcut}
         size="xs"
+        surface={tone === "primary" ? "onSolid" : "default"}
         state={active ? "active" : inScope ? "available" : "inactive"}
-        sx={stacked ? { height: "0.95rem", fontSize: "0.58rem", px: "3px" } : undefined}
       />
     </ButtonBase>
   );

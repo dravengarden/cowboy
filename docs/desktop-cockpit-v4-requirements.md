@@ -56,12 +56,12 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L20 | No status words as pills anywhere (Doing/Done/Fork/Spawned/TARGET): a `StatusGlyph` (animated while running) with the word in a hover tooltip. Counts stay plain numbers. | Decided | 2026-12-05 |
 | L21 | Top tabs `␣1`…`␣9`, `␣0` = tenth; every visible tab shows its digit. | Decided | 2026-12-05 |
 | L22 | Pane splitters have no grip bump; the line lights after a hover delay. | Decided | 2026-12-05 |
-| L23 | Sidebar activity bar: stacked chrome controls, icon over full keycap (`␣S1`/`␣S2`/`␣S3`). Subscript digits rejected (ugly, not the keycap spec). | Decided | 2026-12-05 |
+| L23 | Sidebar activity bar = one segmented control (single track, icon + `␣S1`/`␣S2`/`␣S3` per segment, current view raised). Rejected: subscript digits, stacked keycaps, separate boxed buttons. | Decided | 2026-12-05 |
 | L24 | Status-line quotas: one number per account (tightest window) + two-line meter; detail with reset times in the tooltip / `␣TU`. No single-letter group codes (they collided: C = Claude/Codex/Claude-GPT, G = Gemini/Grok). | Decided | 2026-12-05 |
 | L25 | `␣WP` = open the Plan as a work-pane tab; `ChromeAction` with a split-pane glyph (not the external-link glyph). | Decided | 2026-12-05 |
 
 | L26 | Chrome controls are one chip family: icon + keycap inside one visible chip (`ChromeAction`), matching `ChoiceMenu` triggers and companion tabs; the Filter `/` trigger included. | Decided | 2026-12-05 |
-| L27 | Tight toolbars stack keycap under icon (`layout="stacked"`) instead of dropping keys: Prompt row = Draft `⌘S` · Schedule `␣H` · Side question `␣?` · Stop · Send. | Decided | 2026-12-05 |
+| L27 | Tight toolbars shed text, never keys, and never stack keycaps (rejected as ugly). Prompt row = `[✎ ⌘S] [⏲ ␣H] [💬 ␣?] … [■ ⌘.] [➤ ⌘↵]`, all the same `ChromeAction` chip; Send is icon-only, `primary` tone with the same radius/height. | Decided | 2026-12-05 |
 | L28 | Icons never repeat within one list/menu/palette/toolbar; give each item its own glyph or move it to the group header. Palette fixed (layout wireframes, Usage ≠ Settings) and its stale chords updated (`␣WL1–5`, `␣,`, `␣?`). | Decided | 2026-12-05 |
 
 ## 3. Navigation and focus

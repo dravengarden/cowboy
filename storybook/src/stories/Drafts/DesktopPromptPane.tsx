@@ -26,6 +26,7 @@ import {
   OpenInNewOutlined,
   QuickreplyOutlined,
   RefreshOutlined,
+  SaveOutlined,
   ScheduleOutlined,
   SendRounded,
   StopRounded,
@@ -778,7 +779,6 @@ export function DesktopPromptPane({
                 <>
                   {/* Tight toolbar: stacked controls keep every key visible in ~34px each. */}
                   <ChromeAction
-                    layout="stacked"
                     label="Save as Draft"
                     icon={<EditNoteOutlined sx={{ fontSize: "0.95rem" }} />}
                     shortcut="⌘S"
@@ -799,7 +799,6 @@ export function DesktopPromptPane({
                     }}
                   />
                   <ChromeAction
-                    layout="stacked"
                     label="Schedule send"
                     icon={<ScheduleOutlined sx={{ fontSize: "0.95rem" }} />}
                     shortcut="␣H"
@@ -809,7 +808,6 @@ export function DesktopPromptPane({
                   />
                   {onToggleBtw ? (
                     <ChromeAction
-                      layout="stacked"
                       label={`Side question about ${targetMeta.shortLabel} (never enters the transcript)`}
                       icon={<QuickreplyOutlined sx={{ fontSize: "0.95rem" }} />}
                       shortcut="␣?"
@@ -832,113 +830,35 @@ export function DesktopPromptPane({
             </Box>
 
             <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-              <ShortcutTooltip
-                label={isRunning ? "Stop current turn" : "Stop (idle)"}
-                shortcut="⌘."
-                detail={
+              {/* Same chip as every chrome control: only tone differs (FOCUS.md). */}
+              <ChromeAction
+                label={
                   isRunning
-                    ? `Cancel running turn on ${targetMeta.shortLabel}`
-                    : `${targetMeta.shortLabel} has no active turn running`
+                    ? `Stop the running turn on ${targetMeta.shortLabel}`
+                    : `${targetMeta.shortLabel} is idle`
                 }
-              >
-                <Box component="span" sx={{ display: "inline-flex" }}>
-                  <ButtonBase
-                    data-ui-stop-btn="true"
-                    data-ui-stop-state={isRunning ? "active" : "disabled"}
-                    aria-label={
-                      isRunning ? "Stop current turn (⌘.)" : "Stop turn (disabled · idle)"
-                    }
-                    disabled={!isRunning}
-                    onClick={() => {
-                      if (!isRunning) return;
-                      onStopTurn?.();
-                    }}
-                    sx={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      height: "28px",
-                      px: "8px",
-                      gap: "4px",
-                      borderRadius: `${String(UI_RADIUS.control)}px`,
-                      bgcolor: isRunning ? tokens.tones.error.bg : tokens.surface.panel,
-                      border: `1px solid ${isRunning ? tokens.tones.error.border : tokens.border.subtle}`,
-                      color: isRunning ? tokens.tones.error.fg : tokens.text.muted,
-                      opacity: isRunning ? 1 : 0.45,
-                      fontSize: "0.71rem",
-                      fontWeight: 620,
-                      whiteSpace: "nowrap",
-                      flexShrink: 0,
-                      transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, opacity ${UI_MOTION.instant}`,
-                      "&:hover": isRunning ? { filter: "brightness(1.08)" } : undefined,
-                    }}
-                  >
-                    <StopRounded sx={{ fontSize: "0.94rem" }} />
-                    <Keycap keys="⌘." size="xs" />
-                  </ButtonBase>
-                </Box>
-              </ShortcutTooltip>
-
+                icon={<StopRounded sx={{ fontSize: "0.95rem" }} />}
+                shortcut="⌘."
+                tone={isRunning ? "danger" : "neutral"}
+                disabled={!isRunning}
+                onClick={() => onStopTurn?.()}
+              />
               {activeBuffer.kind === "prompt" ? (
-                <ShortcutTooltip
+                <ChromeAction
                   label={`Send to ${targetMeta.shortLabel}`}
+                  icon={<SendRounded sx={{ fontSize: "0.95rem" }} />}
                   shortcut="⌘↵"
-                  detail={targetMeta.label}
-                >
-                  <ButtonBase
-                    data-ui-send-btn="true"
-                    aria-label={`Send to ${targetMeta.shortLabel} (⌘↵)`}
-                    onClick={onSend}
-                    sx={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      height: "28px",
-                      px: "10px",
-                      gap: "5px",
-                      borderRadius: `${String(UI_RADIUS.control)}px`,
-                      bgcolor: tokens.accent.main,
-                      border: `1px solid ${tokens.accent.main}`,
-                      color: tokens.accent.contrastText,
-                      fontSize: "0.73rem",
-                      fontWeight: 660,
-                      whiteSpace: "nowrap",
-                      flexShrink: 0,
-                      transition: `filter ${UI_MOTION.instant}`,
-                      "&:hover": { filter: "brightness(1.08)" },
-                    }}
-                  >
-                    <SendRounded sx={{ fontSize: "0.88rem" }} />
-                    <span>Send</span>
-                    <Keycap keys="⌘↵" size="xs" surface="onSolid" />
-                  </ButtonBase>
-                </ShortcutTooltip>
+                  tone="primary"
+                  onClick={onSend}
+                />
               ) : (
-                <ButtonBase
-                  data-ui-send-btn="true"
-                  aria-label="Save buffer (⌘S)"
+                <ChromeAction
+                  label="Save this buffer"
+                  icon={<SaveOutlined sx={{ fontSize: "0.95rem" }} />}
+                  shortcut="⌘S"
+                  tone="primary"
                   onClick={saveAndCloseBuffer}
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    height: "28px",
-                    px: "10px",
-                    gap: "5px",
-                    borderRadius: `${String(UI_RADIUS.control)}px`,
-                    bgcolor: tokens.accent.main,
-                    border: `1px solid ${tokens.accent.main}`,
-                    color: tokens.accent.contrastText,
-                    fontSize: "0.73rem",
-                    fontWeight: 660,
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
-                    "&:hover": { filter: "brightness(1.08)" },
-                  }}
-                >
-                  <span>Save</span>
-                  <Keycap keys="⌘S" size="xs" state="active" />
-                </ButtonBase>
+                />
               )}
             </Box>
           </Box>

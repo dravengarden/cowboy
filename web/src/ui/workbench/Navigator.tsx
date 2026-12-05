@@ -240,43 +240,71 @@ export function Navigator({
       >
         {/* Optional activity switcher rail (omitted in Workspace-First sidebars) */}
         {views && views.length > 0 && onViewChange ? (
+          // Activity bar (VS Code placement) drawn as one segmented control: a
+          // single quiet track, each segment = icon + its full leader keycap,
+          // the current view raised. One box, not a row of boxes.
           <Box
-            role="tablist"
-            aria-label="Sidebar views"
             sx={{
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
               px: "8px",
-              height: "44px",
+              py: "6px",
               borderBottom: `1px solid ${tokens.border.subtle}`,
               flexShrink: 0,
-              overflowX: "auto",
-              overflowY: "hidden",
-              scrollbarWidth: "none",
-              "&::-webkit-scrollbar": { display: "none" },
             }}
           >
-            {views.map((view) => (
-              // Activity bar (VS Code style): the standard stacked chrome control —
-              // icon over its full leader keycap (`␣S1`) in one chip; current view
-              // = accent tint (FOCUS.md "Tight toolbars stack").
-              <Box
-                key={view.id}
-                role="tab"
-                aria-selected={view.id === activeViewId}
-                sx={{ display: "inline-flex" }}
-              >
-                <ChromeAction
-                  layout="stacked"
-                  label={view.count ? `${view.label} (${String(view.count)})` : view.label}
-                  icon={view.icon}
-                  shortcut={view.shortcut ?? ""}
-                  active={view.id === activeViewId}
-                  onClick={() => onViewChange(view.id)}
-                />
-              </Box>
-            ))}
+            <Box
+              role="tablist"
+              aria-label="Sidebar views"
+              sx={{
+                display: "flex",
+                gap: "2px",
+                p: "2px",
+                borderRadius: `${String(UI_RADIUS.control)}px`,
+                bgcolor: tokens.surface.canvas,
+                border: `1px solid ${tokens.border.subtle}`,
+              }}
+            >
+              {views.map((view) => {
+                const active = view.id === activeViewId;
+                return (
+                  <ButtonBase
+                    key={view.id}
+                    role="tab"
+                    aria-selected={active}
+                    aria-label={view.count ? `${view.label} (${String(view.count)})` : view.label}
+                    title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
+                    onClick={() => onViewChange(view.id)}
+                    sx={{
+                      flex: 1,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: "6px",
+                      height: "24px",
+                      borderRadius: `${String(Math.max(2, UI_RADIUS.control - 2))}px`,
+                      bgcolor: active ? tokens.surface.elevated : "transparent",
+                      boxShadow: active ? tokens.shadow.control : "none",
+                      color: active ? tokens.accent.main : tokens.text.muted,
+                      transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
+                      "&:hover": { color: active ? tokens.accent.main : tokens.text.primary },
+                    }}
+                  >
+                    <Box
+                      component="span"
+                      sx={{ display: "inline-flex", fontSize: "0.95rem", lineHeight: 0 }}
+                    >
+                      {view.icon}
+                    </Box>
+                    {view.shortcut ? (
+                      <Keycap
+                        keys={view.shortcut}
+                        size="xs"
+                        state={active ? "active" : "available"}
+                      />
+                    ) : null}
+                  </ButtonBase>
+                );
+              })}
+            </Box>
           </Box>
         ) : null}
 
