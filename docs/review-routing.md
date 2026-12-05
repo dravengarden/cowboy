@@ -234,6 +234,14 @@ callers:
 ```
 
 Token counts are not billing or subscription quota; the guidance says so.
+
+Since the native-first capability plan (2026-12-05) this policy is on demand:
+sessions carry only a one-line pointer from the review Plugin, and
+`calls.capabilities()` returns the rules in `review_selection` (at most
+1,024 bytes) with `round_budgets`, `astra_max_requires_user_approval` and
+`fable_requires_user_request`. The Controller enforces every rule whether or
+not the agent read them.
+
 The guidance becomes: skip small/mechanical/UI-copy/docs/test-only work unless
 the user asks; review non-trivial plans before coding (`design: true`); declare
 the tier from the review root's risk guidance; omit `preset` unless warranted

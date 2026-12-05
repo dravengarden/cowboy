@@ -9,7 +9,19 @@ mod rounds;
 mod routing;
 pub use routing::effort;
 
-pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus High; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex, both routine and risk:'high' automatically route to Sol Max (sol-6-2-max); NEVER call Astra Max (astra-max) unless the human user explicitly requested Astra Max or explicitly approved it — Cowboy refuses unapproved Astra Max calls with astra_max_approval_required across review, design_review, and analysis (omit preset to use Sol Max; only pass ask:true with notify:true or ask in chat when Astra Max is genuinely warranted beyond Sol Max). On Claude risk:'high', automatic routing uses Opus Max (opus-max; fallback opus-high). NEVER call Fable (fable-max / fable-high) unless the human user explicitly requested Fable — Cowboy refuses unrequested Fable calls with fable_explicit_user_request_required across review, design_review, and analysis; use opus-max (or omit preset) for high-risk Claude reviews instead. Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
+/// On-demand review policy (`calls.capabilities().review_selection`); the
+/// resident call guidance only points here. Every rule is enforced below.
+pub const GUIDANCE: &str = "Review policy, enforced by Cowboy. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Review a non-trivial plan once before coding (purpose:'design_review'). Routine: at most 1 round per task and 2 per owner turn; fix valid findings, verify, stop (no fix-confirmation loops). risk:'high' needs a concrete reason and is only for data loss, auth/permissions/isolation, money/limits, routing/deploy/protocol/concurrency or the review root's AGENTS.md high-risk areas: up to 3 rounds per task (6 reviews per owner turn) while critical/high findings remain. Omit preset: Codex uses Sol Max for routine and high risk, Claude uses Opus Max for high risk. Never call Astra Max unless the user explicitly asks for or approves it (astra_max_approval_required), and never Fable unless the user asks for it. Another vendor is preferred; the caller's own model is refused (same_model). Honor explicit user review requests. Pass notify:true, end your turn and read calls.result on the notice.";
+
+/// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
+pub fn round_budgets() -> Value {
+    json!({
+        "routine_per_task": rounds::MAX_ROUTINE_REVIEW_ROUNDS,
+        "routine_per_turn": rounds::MAX_ROUTINE_REVIEWS_PER_TURN,
+        "high_per_task": rounds::MAX_HIGH_REVIEW_ROUNDS,
+        "total_per_turn": rounds::MAX_TOTAL_REVIEWS_PER_TURN,
+    })
+}
 
 pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
     !(provider == "antigravity"
@@ -680,6 +692,29 @@ pub fn named_quota(read: &Value, now: i64, interval_ms: i64) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_demand_review_policy_stays_compact_and_names_every_gate() {
+        assert!(GUIDANCE.len() <= 1024, "{} bytes", GUIDANCE.len());
+        for rule in [
+            "design_review",
+            "1 round per task and 2 per owner turn",
+            "risk:'high' needs a concrete reason",
+            "3 rounds per task",
+            "Sol Max",
+            "Opus Max",
+            "astra_max_approval_required",
+            "never Fable",
+            "same_model",
+            "notify:true",
+        ] {
+            assert!(GUIDANCE.contains(rule), "{rule}");
+        }
+        assert_eq!(
+            round_budgets(),
+            json!({"routine_per_task":1,"routine_per_turn":2,"high_per_task":3,"total_per_turn":6})
+        );
+    }
 
     #[test]
     fn routing_tiers_choose_and_bound_reviewers_within_the_family_lists() {
