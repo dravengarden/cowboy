@@ -10,6 +10,18 @@
 
 use serde_json::{Value, json};
 
+use super::PostEditMode;
+
+pub(super) fn empty() -> Value {
+    json!({"deliver":false,"files":[],"truncated":false})
+}
+
+pub(super) fn apply_mode(value: &mut Value, mode: PostEditMode) {
+    if mode != PostEditMode::Inject {
+        value["deliver"] = Value::Bool(false);
+    }
+}
+
 pub(super) const MAX_PATHS: usize = 5;
 const MAX_ERRORS: usize = 10;
 const MAX_WARNINGS: usize = 5;
