@@ -735,6 +735,8 @@ function OpenDraftSurface({ onNotify }: { onNotify: (msg: string) => void }): Re
       body={draft.body}
       onBodyChange={draft.onBodyChange}
       status={draft.status}
+      breadcrumb={draft.breadcrumb}
+      properties={draft.properties}
       onCopyToSession={() => onNotify(`Copied "${draft.title}" to a session's Drafts`)}
       onHistory={() => onNotify("Opened recovery history")}
       onExport={() => onNotify(`Exported ${draft.title}`)}

@@ -1,47 +1,68 @@
 import { Box, InputBase, useTheme } from "@mui/material";
 import {
+  CodeRounded,
   ContentCopyOutlined,
+  EditNoteOutlined,
   FileDownloadOutlined,
   HistoryOutlined,
+  MoreHorizRounded,
   TitleOutlined,
-  WidthNormalOutlined,
   WidthWideOutlined,
 } from "@mui/icons-material";
+import { markdown } from "@codemirror/lang-markdown";
 import CodeMirror from "@uiw/react-codemirror";
 import { EditorView } from "@codemirror/view";
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { cmTheme } from "../../cmTheme";
 import { livePreviewExtensions } from "../../composerExtensions";
+import { UI_FONT_FAMILY } from "../tokens/designTokens";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { ChoiceMenu } from "./ChoiceMenu";
 import { ChromeAction } from "./ChromeAction";
+
+export interface DraftProperty {
+  readonly key: string;
+  readonly value: string;
+  readonly icon?: ReactNode | undefined;
+}
 
 export interface DraftEditorProps {
   title: string;
   onTitleChange: (title: string) => void;
   body: string;
   onBodyChange: (body: string) => void;
-  /** Quiet status for the bottom bar, e.g. `Saved · offline-ready`. */
+  /** View-header path, e.g. `["Garden"]` (the title is appended). */
+  breadcrumb?: readonly string[] | undefined;
+  /** Obsidian-style properties shown under the title. */
+  properties?: readonly DraftProperty[] | undefined;
+  /** Quiet status, e.g. `Saved`. */
   status?: string | undefined;
   onCopyToSession?: (() => void) | undefined;
   onHistory?: (() => void) | undefined;
   onExport?: (() => void) | undefined;
 }
 
+type DocAction = "title" | "copy" | "history" | "export" | "width";
+
 /**
- * Draft document (FOCUS.md "Draft document"): an Obsidian-style editor — a
- * frameless, centred reading column whose inline title is the document's
- * first line, Markdown live preview (syntax hides off the caret line), and the
- * document's actions drawn once in a bottom bar with their keys. A Draft is
- * written here; a Doc (rendered Markdown with annotations) is read and
- * reviewed in the document reader instead.
+ * Draft document (FOCUS.md "Draft document"), modelled on Obsidian and drawn
+ * in Cowboy's language:
+ * - a quiet view header: breadcrumb on the left; on the right the Source /
+ *   Live preview toggle (`␣UE`) and the `⋯` document menu (`␣M`: title `R`,
+ *   copy to a session `Y`, history `H`, export `E`, width `W`);
+ * - a frameless centred column: inline title as the first line, then a
+ *   compact Properties block, then the body in CM6 live preview;
+ * - no toolbar or bottom bar: a faint status line floats bottom-right.
  */
 export function DraftEditor({
   title,
   onTitleChange,
   body,
   onBodyChange,
-  status,
+  breadcrumb = [],
+  properties = [],
+  status = "Saved",
   onCopyToSession,
   onHistory,
   onExport,
@@ -50,36 +71,148 @@ export function DraftEditor({
   const theme = useTheme();
   const titleRef = useRef<HTMLInputElement | null>(null);
   const [wide, setWide] = useState(false);
+  const [source, setSource] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+
   const extensions = useMemo(
     () => [
-      livePreviewExtensions(),
-      cmTheme(theme),
+      ...(source ? [markdown()] : livePreviewExtensions()),
+      cmTheme(theme, source),
       EditorView.lineWrapping,
       EditorView.theme({
-        "&": { backgroundColor: "transparent", fontSize: "0.95rem" },
-        ".cm-content": { padding: "0", lineHeight: "1.7", caretColor: tokens.accent.main },
+        "&": { backgroundColor: "transparent", fontSize: source ? "0.85rem" : "0.95rem" },
+        ".cm-content": { padding: "0", lineHeight: "1.72", caretColor: tokens.accent.main },
         ".cm-line": { padding: "0" },
         "&.cm-focused": { outline: "none" },
-        ".cm-scroller": { overflow: "visible" },
+        ".cm-scroller": {
+          overflow: "visible",
+          fontFamily: source ? UI_FONT_FAMILY.mono : "inherit",
+        },
       }),
     ],
-    [theme, tokens.accent.main],
+    [source, theme, tokens.accent.main],
   );
   const words = body.trim() ? body.trim().split(/\s+/).length : 0;
+
+  const run = (action: DocAction) => {
+    if (action === "title") requestAnimationFrame(() => titleRef.current?.focus());
+    else if (action === "copy") onCopyToSession?.();
+    else if (action === "history") onHistory?.();
+    else if (action === "export") onExport?.();
+    else setWide((v) => !v);
+  };
 
   return (
     <Box
       data-ui-draft-editor=""
-      sx={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
+      sx={{
+        position: "relative",
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        minHeight: 0,
+      }}
     >
+      {/* View header: breadcrumb · mode · ⋯ — quiet, no bar chrome. */}
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          height: "36px",
+          px: "12px",
+          flexShrink: 0,
+        }}
+      >
+        <Box
+          sx={{
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            overflow: "hidden",
+          }}
+        >
+          {[...breadcrumb, title || "Untitled"].map((part, i, all) => (
+            <Fragment key={`${part}-${String(i)}`}>
+              {i > 0 ? (
+                <Text role="micro" tone="muted">
+                  ›
+                </Text>
+              ) : null}
+              <Text
+                role="micro"
+                tone={i === all.length - 1 ? "secondary" : "muted"}
+                weight={i === all.length - 1 ? 620 : 500}
+                truncate
+              >
+                {part}
+              </Text>
+            </Fragment>
+          ))}
+        </Box>
+        <ChromeAction
+          label={
+            source ? "Source mode — switch to live preview" : "Live preview — switch to source"
+          }
+          icon={source ? <CodeRounded /> : <EditNoteOutlined />}
+          shortcut="␣UE"
+          active={source}
+          onClick={() => setSource((v) => !v)}
+        />
+        <ChoiceMenu<DocAction>
+          label="Document"
+          chord="␣M"
+          triggerIcon={<MoreHorizRounded sx={{ fontSize: "1rem" }} />}
+          options={[
+            {
+              id: "title",
+              title: "Edit title",
+              key: "R",
+              icon: <TitleOutlined sx={{ fontSize: "1rem" }} />,
+            },
+            {
+              id: "copy",
+              title: "Copy to a session's Drafts",
+              key: "Y",
+              detail: "Source kept",
+              icon: <ContentCopyOutlined sx={{ fontSize: "1rem" }} />,
+            },
+            {
+              id: "history",
+              title: "Recovery history",
+              key: "H",
+              icon: <HistoryOutlined sx={{ fontSize: "1rem" }} />,
+            },
+            {
+              id: "export",
+              title: "Export Markdown",
+              key: "E",
+              icon: <FileDownloadOutlined sx={{ fontSize: "1rem" }} />,
+            },
+            {
+              id: "width",
+              title: wide ? "Readable width" : "Full width",
+              key: "W",
+
+              icon: <WidthWideOutlined sx={{ fontSize: "1rem" }} />,
+            },
+          ]}
+          onChange={run}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+        />
+      </Box>
+
       <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
         <Box
           sx={{
-            maxWidth: wide ? "1040px" : "720px",
+            maxWidth: wide ? "1040px" : "700px",
             mx: "auto",
             px: "40px",
-            pt: "36px",
-            pb: "80px",
+            pt: "20px",
+            pb: "96px",
           }}
         >
           <InputBase
@@ -90,14 +223,54 @@ export function DraftEditor({
             fullWidth
             inputProps={{ "aria-label": "Draft title" }}
             sx={{
-              mb: "14px",
-              fontSize: "1.75rem",
-              fontWeight: 720,
-              letterSpacing: "-0.01em",
+              fontSize: "2rem",
+              fontWeight: 760,
+              letterSpacing: "-0.015em",
+              lineHeight: 1.2,
               color: tokens.text.primary,
               "& input::placeholder": { color: tokens.text.muted, opacity: 1 },
             }}
           />
+
+          {properties.length > 0 ? (
+            // Properties (Obsidian): compact rows of icon · muted key · value.
+            <Box
+              role="table"
+              aria-label="Properties"
+              sx={{
+                mt: "12px",
+                mb: "22px",
+                pb: "14px",
+                borderBottom: `1px solid ${tokens.border.subtle}`,
+              }}
+            >
+              {properties.map((p) => (
+                <Box
+                  key={p.key}
+                  role="row"
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: "20px 104px 1fr",
+                    alignItems: "center",
+                    minHeight: "26px",
+                    color: tokens.text.muted,
+                    "& svg": { fontSize: "0.85rem" },
+                  }}
+                >
+                  <Box sx={{ display: "inline-flex" }}>{p.icon}</Box>
+                  <Text role="micro" tone="muted">
+                    {p.key}
+                  </Text>
+                  <Text role="caption" tone="secondary" truncate>
+                    {p.value}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          ) : (
+            <Box sx={{ height: "18px" }} />
+          )}
+
           <CodeMirror
             value={body}
             onChange={onBodyChange}
@@ -113,53 +286,21 @@ export function DraftEditor({
           />
         </Box>
       </Box>
-      <Box
+
+      {/* Status (Obsidian status bar): faint text, bottom-right, no bar. */}
+      <Text
+        role="micro"
+        tone="muted"
         sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: "6px",
-          height: "36px",
-          px: "10px",
-          flexShrink: 0,
-          borderTop: `1px solid ${tokens.border.subtle}`,
-          bgcolor: tokens.surface.subtle,
+          position: "absolute",
+          right: "14px",
+          bottom: "8px",
+          fontVariantNumeric: "tabular-nums",
+          pointerEvents: "none",
         }}
       >
-        <Text role="micro" tone="muted" truncate sx={{ flex: 1, minWidth: 0 }}>
-          {`${status ?? "Saved"} · ${String(words)} words`}
-        </Text>
-        <ChromeAction
-          label="Edit title"
-          icon={<TitleOutlined />}
-          shortcut="␣R"
-          onClick={() => titleRef.current?.focus()}
-        />
-        <ChromeAction
-          label="Copy to a session's Drafts (source kept)"
-          icon={<ContentCopyOutlined />}
-          shortcut="␣Y"
-          onClick={() => onCopyToSession?.()}
-        />
-        <ChromeAction
-          label="Recovery history"
-          icon={<HistoryOutlined />}
-          shortcut="␣H"
-          onClick={() => onHistory?.()}
-        />
-        <ChromeAction
-          label="Export Markdown"
-          icon={<FileDownloadOutlined />}
-          shortcut="␣E"
-          onClick={() => onExport?.()}
-        />
-        <ChromeAction
-          label={wide ? "Readable width" : "Wide width"}
-          icon={wide ? <WidthNormalOutlined /> : <WidthWideOutlined />}
-          shortcut="␣UW"
-          active={wide}
-          onClick={() => setWide((v) => !v)}
-        />
-      </Box>
+        {`${status} · ${String(words)} words · ${String(body.length)} chars`}
+      </Text>
     </Box>
   );
 }

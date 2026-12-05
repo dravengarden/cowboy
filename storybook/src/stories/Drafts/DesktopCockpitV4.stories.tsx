@@ -9,6 +9,10 @@ import {
   CodeOutlined,
   DeleteOutlineOutlined,
   ArticleOutlined,
+  ScheduleOutlined,
+  CloudDoneOutlined,
+  LocalOfferOutlined,
+  FolderOutlined,
   DescriptionOutlined,
   EditNoteOutlined,
   FullscreenExitOutlined,
@@ -773,7 +777,32 @@ function DesktopCockpitInner({
             draftEdits[activeWorkspaceItem.id]?.title ??
             activeWorkspaceItem.title.replace(/\.md$/, ""),
           body: draftEdits[activeWorkspaceItem.id]?.body ?? activeWorkspaceItem.draftBody ?? "",
-          status: activeWorkspaceItem.subtitle.replace(/^Draft · /, "Saved · "),
+          status: "Saved",
+          breadcrumb: [
+            workspaces.find((w) => w.items.some((i) => i.id === activeWorkspaceItem.id))?.name ??
+              "Inbox",
+          ],
+          properties: [
+            {
+              key: "folder",
+              value:
+                workspaces.find((w) => w.items.some((i) => i.id === activeWorkspaceItem.id))
+                  ?.name ?? "Inbox",
+              icon: <FolderOutlined />,
+            },
+            {
+              key: "tags",
+              value:
+                activeWorkspaceItem.id === "doc-book-spec" ? "#garden  #design" : "#ovh  #network",
+              icon: <LocalOfferOutlined />,
+            },
+            { key: "updated", value: "Today 14:20 · autosaved", icon: <ScheduleOutlined /> },
+            {
+              key: "sync",
+              value: activeWorkspaceItem.subtitle.replace(/^Draft · /, ""),
+              icon: <CloudDoneOutlined />,
+            },
+          ],
           onTitleChange: (title) =>
             setDraftEdits((prev) => ({
               ...prev,
