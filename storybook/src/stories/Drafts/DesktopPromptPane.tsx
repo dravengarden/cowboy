@@ -53,12 +53,12 @@ import {
 } from "@cowboy/web/ui";
 import {
   INITIAL_PLAN_STEPS,
-  WRITABLE_SESSION_META,
   type PendingPromptItem,
   type PlanStepItem,
   type PromptTarget,
 } from "./cockpitFixtures";
 import { DND_SESSION_DRAFT } from "./DesktopWorkspaceSidebar";
+import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { ShortcutTooltip } from "./ShortcutTooltip";
 
 const DND_PENDING_ITEM = "application/x-cowboy-pending-item";
@@ -157,7 +157,8 @@ export function DesktopPromptPane({
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalEditorRef ?? internalRef;
   const [targetMenuAnchor, setTargetMenuAnchor] = useState<HTMLElement | null>(null);
-  const targetMeta = WRITABLE_SESSION_META[promptTarget];
+  const { metas, mock } = useDesktopCockpitData();
+  const targetMeta = metas[promptTarget];
   const activeOption = targetOptions.find((o) => o.id === promptTarget);
 
   const [companionTab, setCompanionTab] = useState<"plan" | "queue" | "drafts" | null>("queue");
@@ -423,7 +424,7 @@ export function DesktopPromptPane({
                 }}
               >
                 {targetOptions.map((opt, idx) => {
-                  const meta = WRITABLE_SESSION_META[opt.id];
+                  const meta = metas[opt.id];
                   const selected = opt.id === promptTarget;
                   return (
                     <MenuItem
@@ -703,7 +704,7 @@ export function DesktopPromptPane({
                       onClick={() => {
                         if (!draftText.trim()) return;
                         setDraftItems((prev) => [
-                          { id: `d-${String(Date.now())}`, kind: "draft", text: draftText.trim(), meta: "Saved just now" },
+                          { id: mock.nextPreviewId("draft"), kind: "draft", text: draftText.trim(), meta: "Saved just now" },
                           ...prev,
                         ]);
                         onChangeDraftText("");
@@ -1330,7 +1331,7 @@ export function DesktopPromptPane({
               if (target) {
                 e.preventDefault();
                 onChangeTarget(target.id);
-                onNotify(`Prompt target → ${WRITABLE_SESSION_META[target.id].shortLabel}`);
+                onNotify(`Prompt target → ${metas[target.id].shortLabel}`);
               }
               return;
             }

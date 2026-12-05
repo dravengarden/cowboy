@@ -27,7 +27,6 @@ import {
   type TabStripItem,
 } from "@cowboy/web/ui";
 import {
-  WRITABLE_SESSION_META,
   isWritableSurface,
   type DesktopSurfaceId,
   type PromptTarget,
@@ -36,7 +35,10 @@ import {
 import { DesktopSurfaceContent } from "./DesktopSurfaceContent";
 import type { InspectorPayload } from "./DesktopToolInspectorModal";
 import { DND_T2_TAB } from "./DesktopWorkspaceSidebar";
-import type { TranscriptCaseId, TranscriptProviderId } from "./transcriptRichFixtures";
+import type { TranscriptProviderId } from "./transcriptRichFixtures";
+import type { CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
+import { projectApprovals } from "./desktopCockpitData";
 
 export interface WorkPaneSlot {
   readonly id: "pane-1" | "pane-2" | "pane-3" | "pane-4";
@@ -67,7 +69,7 @@ export interface DesktopTilingWorkStageProps {
   promptPinned: boolean;
   detachedIds: readonly PromptTarget[];
   t2Items: readonly TabStripItem[];
-  transcriptCase: TranscriptCaseId;
+  transcriptCase: CockpitTranscriptCase;
   providerId: TranscriptProviderId;
   emptyKind: ConversationEmptyKind;
   annotations: readonly DocAnnotation[];
@@ -97,7 +99,7 @@ export interface DesktopTilingWorkStageProps {
   onOpenReplyDoc: () => void;
   onOpenRunConfig: () => void;
   onStageCitation: (c: string) => void;
-  onDismissApproval: (msg: string) => void;
+  onDismissApproval: (optionId: "allow_once" | "reject_once") => void;
   onDismissToast: () => void;
   onNotify: (msg: string) => void;
 }
@@ -159,6 +161,8 @@ export function DesktopTilingWorkStage({
   onNotify,
 }: DesktopTilingWorkStageProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const { metas, snapshot, rootId } = useDesktopCockpitData();
+  const approval = projectApprovals(snapshot, rootId)[0];
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [dropState, setDropState] = useState<{ paneId: string; edge: "center" | "right" | "bottom" } | null>(null);
   const [surfaceMenu, setSurfaceMenu] = useState<{ paneId: WorkPaneSlot["id"]; anchor: HTMLElement } | null>(null);
@@ -185,7 +189,7 @@ export function DesktopTilingWorkStage({
     if (!pane) return null;
     const isFocused = focusedPaneId === pane.id;
     const isPromptTarget = pane.surface === promptTarget;
-    const writableMeta = isWritableSurface(pane.surface) ? WRITABLE_SESSION_META[pane.surface] : null;
+    const writableMeta = isWritableSurface(pane.surface) ? metas[pane.surface] : null;
     const canDetach =
       writableMeta &&
       writableMeta.relation !== "root" &&
@@ -461,14 +465,14 @@ export function DesktopTilingWorkStage({
                 ) : null}
 
                 {/* Render global approval / toast inside Pane 1 (or focused pane) cleanly */}
-                {idx === 0 && showApproval ? (
+                {idx === 0 && showApproval && approval ? (
                   <Box sx={{ p: "10px", pb: 0 }}>
                     <Decision
-                      requestId={`desk-req-${String(approvalSeq)}`}
-                      sourceLabel="Spawned Worker · Cardea M1 · Hawk"
-                      summary="nix develop -c just check-compact"
-                      onDeny={() => onDismissApproval("Approval denied")}
-                      onAllowOnce={() => onDismissApproval("Allowed once (request bound)")}
+                      requestId={approval.requestId}
+                      sourceLabel={metas.conv.label + " · " + metas.conv.host}
+                      summary={approval.title}
+                      onDeny={() => onDismissApproval("reject_once")}
+                      onAllowOnce={() => onDismissApproval("allow_once")}
                     />
                   </Box>
                 ) : null}

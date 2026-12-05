@@ -9,183 +9,182 @@ import {
   TuneOutlined,
 } from "@mui/icons-material";
 import type { FuzzyPickerItem } from "@cowboy/web/ui";
-import { PICKER_FIXTURE_NOW } from "./cockpitFixtures";
+import {
+  COCKPIT_IDS,
+  COCKPIT_BRANCH,
+  CODEC_FILE,
+  MAIN_PROMPT,
+} from "../../runtime/cockpitWireFixtures";
+import { DEMO_NOW, type LiveScenarioState } from "../../runtime/mockCowboyFixtures";
+import {
+  DESKTOP_TARGET_IDS,
+  projectTargetMeta,
+  sessionAccount,
+  sessionModel,
+} from "./desktopCockpitData";
 
-export const DESKTOP_PICKER_ITEMS: readonly FuzzyPickerItem[] = [
-  {
-    id: "ws-main",
-    scope: "sessions",
-    category: "Sessions",
-    title: "cardea-v3-cutover",
-    subtitle: "columbus/cardea · OVH → Hawk · Husky · 2w · 1f",
-    keywords: ["cardea", "cbor", "v3", "apns", "outbox"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 60_000,
-    running: true,
-    badge: "2w · 1f",
-    badgeTone: "accent",
-    previewMeta: [
-      { label: "Placement", value: "OVH (Controller) → Hawk (Exec)" },
-      { label: "Account", value: "Husky · Gemini 4 Neon (74% 5h / 23% W)" },
-      { label: "Branch", value: "feat/cardea-v3-cbor-outbox" },
-    ],
-    previewBody:
-      "Enforce strict v3 CBOR envelope decoding in cardea-proto and prune HTTP 410 Unregistered tokens in cardea_apns_badge_sync_outbox.",
-  },
-  {
-    id: "plan",
-    scope: "docs",
-    category: "Docs · Lasso",
-    title: "decision.md · Cardea v3 Cutover Plan",
-    subtitle: "work-items/active/cardea-v3/decision.md · 2 pending comments",
-    keywords: ["plan", "lasso", "artifact", "cardea", "cbor"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 3 * 60_000,
-    icon: <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />,
-    badge: "v2",
-    badgeTone: "info",
-    previewMeta: [
-      { label: "Owner", value: "Lasso Artifact · sha256:a8f3c1" },
-      { label: "Pending", value: "2 inline review annotations" },
-    ],
-    previewBody:
-      "Reject 0xCA02 legacy headers under StrictV3 and mark APNs 410 Unregistered tokens terminal_410 without retry loops.",
-  },
-  {
-    id: "db-prod",
-    scope: "surfaces",
-    category: "Surfaces · D1",
-    title: "D1 · cardea-prod (ARMED Write Guard)",
-    subtitle: "Cloudflare D1 · cardea-prod · 14 tables",
-    keywords: ["database", "sql", "cloudflare", "prod", "outbox"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 7 * 60_000,
-    icon: <StorageOutlined sx={{ fontSize: "0.95rem" }} />,
-    statusTone: "error",
-    badge: "ARMED",
-    badgeTone: "error",
-    previewMeta: [
-      { label: "Endpoint", value: "cardea-prod · read-bounded / write-guarded" },
-      { label: "Drift", value: "0 schema drift vs cardea-stg" },
-    ],
-    previewBody: "SELECT state, count(*) FROM cardea_apns_badge_sync_outbox GROUP BY state;",
-  },
-  {
-    id: "cmd-runconfig",
-    scope: "commands",
-    category: "Commands",
-    title: "Session Run Configuration (␣TR)",
-    subtitle: "Access · Model · Effort · Fast · Tools · Linked Sessions · Replace/Fork",
-    keywords: ["run", "config", "model", "access", "effort", "fast", "fork", "tools", "tr"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 9 * 60_000,
-    icon: <TuneOutlined sx={{ fontSize: "0.95rem" }} />,
-    badge: "␣TR",
-    badgeTone: "accent",
-    previewMeta: [
-      { label: "Active", value: "Full access · Gemini 4 Neon · Max · Fast off" },
-      { label: "Write Model", value: "Agent staged (⌘↵ Apply) · Tools instant-save" },
-    ],
-    previewBody:
-      "Opens the Run Configuration modal for the active prompt target.",
-  },
-  {
-    id: "cmd-usage",
-    scope: "commands",
-    category: "Commands",
-    title: "Inspect Account Quotas & Usage (␣TU)",
-    subtitle: "Open Husky · Lark · Pika 5h & Weekly breakdown",
-    keywords: ["quota", "usage", "limits", "husky", "lark", "pika"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 12 * 60_000,
-    icon: <SettingsOutlined sx={{ fontSize: "0.95rem" }} />,
-    badge: "␣TU",
-    badgeTone: "warning",
-    previewBody:
-      "Opens Account Quotas & Usage showing 5h windows, Weekly resets, and prompt cache hit rate.",
-  },
-  {
-    id: "ws-auth",
-    scope: "sessions",
-    category: "Sessions",
-    title: "passkey-stepup-policy",
-    subtitle: "columbus/cardea · OVH → Hawk · Lark · Ready",
-    keywords: ["auth", "passkey", "stepup", "security", "mac"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 18 * 60_000,
-    statusTone: "success",
-    badge: "Ready",
-    badgeTone: "success",
-    previewMeta: [
-      { label: "Account", value: "Lark · 90% Weekly (5d7h)" },
-      { label: "Tests", value: "All Passkey step-up & Mac quota tests passing" },
-    ],
-    previewBody:
-      "Verified 6-digit code + Passkey step-up registration and isolated Mac pending-registration quota (2/account, 1/source).",
-  },
-  {
-    id: "fork1",
-    scope: "surfaces",
-    category: "Side Sessions",
-    title: "Fork #1 · d1-outbox-audit",
-    subtitle: "Writable side thread · independent draft buffer",
-    keywords: ["fork", "btw", "side", "audit", "outbox"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 24 * 60_000,
-    icon: <CallSplitOutlined sx={{ fontSize: "0.95rem" }} />,
-    badge: "writable",
-    badgeTone: "accent",
-    previewMeta: [
-      { label: "Parent", value: "cardea-v3-cutover" },
-      { label: "Isolation", value: "Separate context · promote anytime" },
-    ],
-    previewBody: "Auditing cardea-prod vs cardea-stg outbox rows without polluting the main session transcript.",
-  },
-  {
-    id: "review",
-    scope: "surfaces",
-    category: "Surfaces · Review",
-    title: "Code Review · crates/cardea-proto/src/v3.rs",
-    subtitle: "4 findings · quote any line directly to Prompt",
-    keywords: ["diff", "git", "review", "rust", "cbor"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 42 * 60_000,
-    icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
-    badge: "4",
-    badgeTone: "info",
-    previewMeta: [
-      { label: "Diff", value: "+142 / -68 across 6 files" },
-      { label: "Verdict", value: "Codex Astra Max · Approved with nits" },
-    ],
-    previewBody:
-      "decode_envelope_v3 rejects legacy 0xCA02 frames before falling through to v2 JSON compatibility.",
-  },
-  {
-    id: "browser",
-    scope: "surfaces",
-    category: "Remote Runtimes",
-    title: "OVH Remote Browser · Husky",
-    subtitle: "Account-isolated Chromium · ⌘⇧Esc host release",
-    keywords: ["chrome", "remote", "browser", "vnc"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 95 * 60_000,
-    icon: <LanguageOutlined sx={{ fontSize: "0.95rem" }} />,
-    statusTone: "success",
-    badge: "Live",
-    badgeTone: "success",
-    previewMeta: [
-      { label: "Host", value: "OVH runtime-only container" },
-      { label: "Release", value: "⌘⇧Esc always reserved by host" },
-    ],
-    previewBody:
-      "Isolated browser stream with fail-closed input capture bar outside remote pixels.",
-  },
-  {
-    id: "ws-storm",
-    scope: "sessions",
-    category: "Sessions",
-    title: "stormbird-ebpf-tuning",
-    subtitle: "columbus · hawk · Pika · Idle",
-    keywords: ["ebpf", "network", "mtu", "pika"],
-    lastUsedAt: PICKER_FIXTURE_NOW - 6 * 3600_000,
-    statusTone: "neutral",
-    badge: "Idle",
-    previewMeta: [
-      { label: "Account", value: "Pika · 99% Weekly (6d23h)" },
-      { label: "Machine", value: "Hawk · NixOS test VM" },
-    ],
-    previewBody:
-      "Validated WireGuard MTU and nftables transparent proxy throughput inside isolated KVM guest.",
-  },
-];
+export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem[] {
+  const metas = projectTargetMeta(snapshot, COCKPIT_IDS.main);
+  const sessionItems: FuzzyPickerItem[] = snapshot.sessions.flatMap((s, index) => {
+    if (s.trashed_at_ms !== undefined || s.system) return [];
+    const target = Object.entries(DESKTOP_TARGET_IDS).find(
+      ([key, id]) => key !== "conv" && id === s.id,
+    );
+    const id = target?.[0] ?? s.id;
+    const meta = target ? metas[target[0] as keyof typeof metas] : undefined;
+    const running = s.status === "busy";
+    const badge = s.attention?.approvals
+      ? "Approval"
+      : s.status === "interrupted"
+        ? "Interrupted"
+        : (meta?.status ?? (running ? "Doing" : "Ready"));
+    const prompt = snapshot.timelines
+      .get(s.id)
+      ?.find(
+        (e) =>
+          e.kind === "update" &&
+          e.update.sessionUpdate === "user_message_chunk" &&
+          e.update.content?.type === "text",
+      );
+    const body = prompt?.kind === "update" ? prompt.update.content?.text : undefined;
+    return [
+      {
+        id,
+        scope: target ? "surfaces" : "sessions",
+        category: target ? "Side Sessions" : "Sessions",
+        title: meta?.label ?? s.title,
+        subtitle: `${s.workspace_name} · ${s.machine_id} · ${sessionModel(snapshot, s)} · ${sessionAccount(s)}`,
+        keywords: [s.provider, s.workspace_name ?? "", s.cwd],
+        lastUsedAt: DEMO_NOW - (index + 1) * 60_000,
+        running,
+        badge,
+        badgeTone:
+          s.attention?.approvals || s.status === "interrupted"
+            ? "warning"
+            : running
+              ? "info"
+              : "success",
+        ...(target ? { icon: <CallSplitOutlined sx={{ fontSize: "0.95rem" }} /> } : {}),
+        previewMeta: [
+          { label: "Session", value: s.id },
+          { label: "Account", value: sessionAccount(s) },
+          { label: "Worktree", value: s.cwd },
+          ...(s.id === COCKPIT_IDS.main ? [{ label: "Branch", value: COCKPIT_BRANCH }] : []),
+        ],
+        previewBody:
+          s.id === COCKPIT_IDS.main && body
+            ? MAIN_PROMPT
+            : (body ?? "Fresh isolated conversation — no prompt sent yet."),
+      },
+    ];
+  });
+  const call = snapshot.managedCalls?.[0];
+  return [
+    ...sessionItems,
+    {
+      id: "plan",
+      scope: "docs",
+      category: "Docs · Lasso",
+      title: "decision.md · Cardea v3 Cutover Plan",
+      subtitle: "work-items/active/cardea-v3/decision.md · 2 pending comments",
+      keywords: ["plan", "lasso", "cardea"],
+      lastUsedAt: DEMO_NOW - 3 * 60_000,
+      icon: <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />,
+      badge: "v2",
+      badgeTone: "info",
+      previewBody:
+        "Keep legacy compatibility until strict mode is enabled; record terminal 410 once, and gate staging.",
+    },
+    {
+      id: "db-prod",
+      scope: "surfaces",
+      category: "Surfaces · D1",
+      title: "D1 · cardea-prod (fixture snapshot)",
+      subtitle: "14 tables · local snapshot · write-guarded",
+      keywords: ["database", "sqlite", "outbox"],
+      lastUsedAt: DEMO_NOW - 7 * 60_000,
+      icon: <StorageOutlined sx={{ fontSize: "0.95rem" }} />,
+      badge: "ARMED",
+      badgeTone: "error",
+      previewBody: "SELECT state, count(*) FROM cardea_apns_badge_sync_outbox GROUP BY state;",
+    },
+    {
+      id: "cmd-runconfig",
+      scope: "commands",
+      category: "Commands",
+      title: "Session Run Configuration (␣TR)",
+      subtitle: "Access · Model · Effort · Fast · Tools · Linked Sessions · Replace/Fork",
+      keywords: ["run", "config", "model", "access", "effort", "fast"],
+      lastUsedAt: DEMO_NOW - 9 * 60_000,
+      icon: <TuneOutlined sx={{ fontSize: "0.95rem" }} />,
+      badge: "␣TR",
+      badgeTone: "accent",
+      previewMeta: [{ label: "Active", value: `${metas.conv.model} · ${metas.conv.host}` }],
+      previewBody: "Opens Run Configuration for the active prompt target.",
+    },
+    {
+      id: "cmd-usage",
+      scope: "commands",
+      category: "Commands",
+      title: "Inspect Account Quotas & Usage (␣TU)",
+      subtitle: "Husky · Lark · Pika · Finch — real collector window shapes",
+      keywords: ["quota", "usage", "limits"],
+      lastUsedAt: DEMO_NOW - 12 * 60_000,
+      icon: <SettingsOutlined sx={{ fontSize: "0.95rem" }} />,
+      badge: "␣TU",
+      badgeTone: "warning",
+      previewBody:
+        "Inspect remaining 5h and weekly windows, scheduled resets and observed cache usage.",
+    },
+    ...(call
+      ? [
+          {
+            id: "call-astra",
+            scope: "surfaces",
+            category: "Managed Calls",
+            title: "Call · Astra · Cardea v3 regression review",
+            subtitle: `${call.call_id} · ${call.state}`,
+            lastUsedAt: call.updated_at_ms,
+            icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+            badge: "Done",
+            badgeTone: "success" as const,
+            previewMeta: [
+              { label: "Parent", value: call.placement.parent_session_id },
+              { label: "Preset", value: call.preset ?? "—" },
+            ],
+            previewBody: call.result?.text ?? "Review in progress.",
+          } satisfies FuzzyPickerItem,
+        ]
+      : []),
+    ...(snapshot.codeFiles.size
+      ? [
+          {
+            id: "review",
+            scope: "surfaces",
+            category: "Surfaces · Review",
+            title: `Code Review · ${CODEC_FILE}`,
+            subtitle: `${snapshot.codeFiles.size} changed files · quote any line directly to Prompt`,
+            keywords: ["diff", "git", "review"],
+            lastUsedAt: DEMO_NOW - 42 * 60_000,
+            icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+            badge: String(snapshot.codeFiles.size),
+            badgeTone: "info" as const,
+            previewBody: snapshot.codeFiles.get(CODEC_FILE)?.diff ?? "",
+          } satisfies FuzzyPickerItem,
+        ]
+      : []),
+    {
+      id: "browser",
+      scope: "surfaces",
+      category: "Remote Runtimes",
+      title: "OVH Remote Browser · Husky",
+      subtitle: "Account-isolated Chromium",
+      keywords: ["chrome", "remote", "browser"],
+      lastUsedAt: DEMO_NOW - 95 * 60_000,
+      icon: <LanguageOutlined sx={{ fontSize: "0.95rem" }} />,
+      badge: "Live",
+      badgeTone: "success",
+      previewBody: "Isolated browser stream with host release controls.",
+    },
+  ];
+}

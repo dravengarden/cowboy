@@ -36,6 +36,7 @@ import {
   UI_RADIUS,
   useUiTokens,
 } from "@cowboy/web/ui";
+import { toolResult } from "@cowboy/web/tools/result";
 import { DEFAULT_HOST_CONTEXT } from "../../fixtures/providers";
 
 /**
@@ -338,26 +339,30 @@ export function RedesignedToolDetailPanel({
       : typeof rawInputObj.cmd === "string"
         ? rawInputObj.cmd
         : null;
-  const outputText = Array.isArray(item.content)
-    ? item.content
-        .map((c: unknown) => {
-          if (c && typeof c === "object" && "type" in c && (c as { type?: unknown }).type === "text" && "text" in c) {
-            return String((c as { text?: unknown }).text ?? "");
-          }
-          return JSON.stringify(c);
-        })
-        .join("\n")
-        .trim()
-    : typeof item.content === "string"
-      ? item.content.trim()
-      : "";
+  // Native tool results can contain stdout/stderr, a structured MCP
+  // result or an ACP diff. Keep Raw byte-faithful; format the actual payload.
+  const outputText = toolResult(item.content).blocks.map((block) => {
+    if (block.kind === "data" && block.value && typeof block.value === "object" && !Array.isArray(block.value)) {
+      const result = block.value as Record<string, unknown>;
+      if (typeof result.stdout === "string" || typeof result.stderr === "string") {
+        return [result.stdout, result.stderr,
+          typeof result.exitCode === "number" ? `Exit code: ${result.exitCode}` : "",
+          typeof result.duration_ms === "number" ? `Duration: ${(result.duration_ms / 1000).toFixed(2)}s` : "",
+        ].filter(Boolean).join("\n");
+      }
+    }
+    if (block.kind === "text") return block.text;
+    if (block.kind === "data") return JSON.stringify(block.value, null, 2);
+    if (block.kind === "diff") return [block.value.path, "--- before", block.value.oldText, "+++ after", block.value.newText].filter(Boolean).join("\n");
+    return JSON.stringify(block.value, null, 2);
+  }).join("\n").trim();
   const isError = item.status === "failed";
   const statusLabel =
     item.status === "completed"
       ? "Done"
       : item.status === "failed"
         ? "Failed"
-        : "Doing";
+        : item.status === "interrupted" ? "Interrupted" : item.status === "pending" ? "Pending" : "Doing";
   const statusTone =
     item.status === "completed"
       ? "success"
@@ -366,7 +371,7 @@ export function RedesignedToolDetailPanel({
         : "accent";
 
   const rawJson = JSON.stringify(
-    { tool: item.toolName, status: item.status, input: item.rawInput, output: outputText || undefined },
+    { tool: item.toolName, status: item.status, input: item.rawInput, output: item.content },
     null,
     2,
   );

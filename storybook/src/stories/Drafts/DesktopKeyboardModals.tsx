@@ -34,7 +34,11 @@ import {
   useUiTokens,
 } from "@cowboy/web/ui";
 import { ALL_PROVIDER_MANIFESTS } from "../../fixtures/providers";
-import { QUOTA_ACCOUNT_FIXTURES } from "./cockpitFixtures";
+import { DEMO_PROVIDERS, DEMO_PROVIDER_IDS, modelLabel, isDemoProvider } from "../../fixtures/providerFacts";
+import { DEMO_NOW } from "../../runtime/mockCowboyFixtures";
+import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
+import { projectQuotas, sessionModel, sessionAccount } from "./desktopCockpitData";
+import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
 
 export type DesktopModalKind =
   | "none"
@@ -119,13 +123,10 @@ function SegmentedChoice<T extends string>({
   );
 }
 
-const PROVIDER_ACCOUNT_BINDINGS: Record<string, { accounts: string; state: string; latestVersion?: string }> = {
-  antigravity: { accounts: "Husky (default)", state: "Ready", latestVersion: "3.129.0" },
-  "claude-code": { accounts: "Lark (default)", state: "Ready" },
-  codex: { accounts: "Pika (default)", state: "Ready" },
-  "deepseek-harness": { accounts: "API Key · falcon", state: "Ready" },
-  grok: { accounts: "API Key · hawk", state: "Ready" },
-};
+const PROVIDER_ACCOUNT_BINDINGS: Record<string, { accounts: string; state: string; latestVersion?: string }> =
+  Object.fromEntries(DEMO_PROVIDER_IDS.map((id) => [id, {
+    accounts: DEMO_PROVIDERS[id].accountLabel, state: "Ready",
+  }]));
 
 /**
  * Full 7-Section Production Cowboy Settings & Control Center:
@@ -144,6 +145,24 @@ export function DesktopWorkspaceModal({
   onNotify,
 }: DesktopWorkspaceModalProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const { snapshot, metas, rootId } = useDesktopCockpitData();
+  const quotaAccounts = projectQuotas(snapshot);
+  const main = snapshot.sessions.find((s) => s.id === COCKPIT_IDS.main);
+  const hawk = snapshot.machines.find((m) => m.id === "hawk")!;
+  const falcon = snapshot.machines.find((m) => m.id === "falcon")!;
+  const ovh = snapshot.machines.find((m) => m.id === "ovh")!;
+  const memoryPct = (m: typeof hawk) => m.resources ? Math.round(100 * (1 - m.resources.memory_available_bytes / m.resources.memory_total_bytes)) : 0;
+  const machineReading = (m: typeof hawk) => {
+    const gib = (n: number) => (n / 1024 ** 3).toFixed(1);
+    const r = m.resources;
+    return `${m.platform} / ${m.architecture} · ${r ? `${gib(r.memory_total_bytes - r.memory_available_bytes)} / ${gib(r.memory_total_bytes)} GiB RAM · ` : ""}${m.active_sessions} / ${m.capacity.max_sessions} sessions`;
+  };
+  const allUsage = [...snapshot.timelines.values()].flatMap((events) => events.flatMap((event) => event.kind === "turn_end" && event.usage ? [event.usage] : []));
+  const inputTokens = allUsage.reduce((sum, row) => sum + row.input_tokens, 0);
+  const cacheTokens = allUsage.reduce((sum, row) => sum + (row.cached_input_tokens ?? 0), 0);
+  const cacheReading = inputTokens ? `${(100 * cacheTokens / inputTokens).toFixed(1)}% · ${(cacheTokens / 1000).toFixed(1)}k cached tokens` : "No observed turns";
+  const activeSessions = snapshot.machines.reduce((sum, m) => sum + m.active_sessions, 0);
+  const capacity = snapshot.machines.reduce((sum, m) => sum + m.capacity.max_sessions, 0);
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
 
@@ -229,7 +248,7 @@ export function DesktopWorkspaceModal({
           const next = CURATED_ACCENT_THEMES[Math.min(CURATED_ACCENT_THEMES.length - 1, Math.max(0, idx) + 1)];
           if (next) applyThemeImmediate(next.id);
         } else if (activeSection === "usage") {
-          setSelectedCallIdx((prev) => Math.min(2, prev + 1));
+          setSelectedCallIdx((prev) => Math.max(0, Math.min((snapshot.managedCalls?.length ?? 0) - 1, prev + 1)));
         }
       } else if (event.key === "k" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -248,13 +267,23 @@ export function DesktopWorkspaceModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeSection, focusCol, navLayout, onClose, onSelectTheme, selectedThemeId]);
 
-  const CALL_ITEMS = [
-    { id: "c1", title: "Call · Codex Astra Max (Cardea v3 Audit)", status: "Done", tone: "success" as const, model: "gpt-5.4 · high", tokens: "42.8k", duration: "1m 14s", detail: "Verified StrictV3 fail-closed 0xCA02 rejection and HTTP 410 terminal outbox transition." },
-    { id: "c2", title: "Side · Fork #1 (D1 Outbox Audit)", status: "Ready", tone: "warning" as const, model: "claude-opus-4-6", tokens: "18.2k", duration: "0m 39s", detail: "Inspected 14 D1 tables across cardea-prod and cardea-stg with 0 schema drift." },
-    { id: "c3", title: "Worker · Cardea M2a (v3 Codec)", status: "Running", tone: "info" as const, model: "6.2 Sol Max", tokens: "29.4k", duration: "2m 08s", detail: "Running 128 fuzz vectors on canonical CBOR map ordering." },
-  ];
-
-  const activeCall = CALL_ITEMS[selectedCallIdx] ?? CALL_ITEMS[0]!;
+  const CALL_ITEMS = (snapshot.managedCalls ?? []).map((call) => {
+    const elapsed = Math.max(0, ((call.finished_at_ms ?? DEMO_NOW) - (call.started_at_ms ?? call.created_at_ms)) / 1000);
+    const provider = isDemoProvider(call.provider) ? call.provider : "codex";
+    return {
+      id: call.call_id, title: `Call · ${call.labels.task ?? call.purpose}`,
+      status: call.state === "completed" ? "Done" : call.state === "failed" ? "Failed" : "Running",
+      tone: call.state === "completed" ? "success" as const : call.state === "failed" ? "error" as const : "info" as const,
+      model: `${modelLabel(provider, call.configuration?.model)} · ${call.configuration?.reasoning_effort ?? call.configuration?.effort ?? "default"}`,
+      tokens: call.usage ? (call.usage.total_tokens / 1000).toFixed(1) + "k" : "—",
+      duration: `${Math.floor(elapsed / 60)}m ${Math.floor(elapsed % 60)}s`,
+      detail: call.result?.text ?? call.error?.detail ?? "Awaiting the child result.",
+    };
+  });
+  const activeCall = CALL_ITEMS[selectedCallIdx] ?? CALL_ITEMS[0] ?? {
+    title: "No managed calls", status: "Ready", tone: "neutral" as const, model: "—", tokens: "—", duration: "—",
+    detail: "This scenario has no managed call ledger entries.",
+  };
 
   return (
     <Overlay
@@ -408,7 +437,7 @@ export function DesktopWorkspaceModal({
               })}
             </Box>
             <Box sx={{ px: "6px", pt: "8px", borderTop: `1px solid ${tokens.border.subtle}` }}>
-              <Text role="micro" tone="muted" as="div">Host · OVH → Hawk</Text>
+              <Text role="micro" tone="muted" as="div">Host · {metas.conv.host}</Text>
               <Text role="micro" tone="muted" as="div" truncate>
                 {`Theme · ${CURATED_ACCENT_THEMES.find((t) => t.id === selectedThemeId)?.name ?? "Lilac Flow"}`}
               </Text>
@@ -821,12 +850,11 @@ export function DesktopWorkspaceModal({
             <Stack gap="md">
               <Box data-ui-providers-list="true" sx={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 {ALL_PROVIDER_MANIFESTS.map((manifest) => {
-                  const binding = PROVIDER_ACCOUNT_BINDINGS[manifest.id] ?? { accounts: "Default", state: "Ready" };
-                  const canUpdate = manifest.id === "antigravity" && hasUpdate;
+                  const binding = { ...(PROVIDER_ACCOUNT_BINDINGS[manifest.id] ?? { accounts: "Default", state: "Ready" }),
+                    ...(main?.provider === manifest.id && main.provider_update_available ? { latestVersion: main.provider_update_available.version } : {}) };
+                  const canUpdate = Boolean(binding.latestVersion && hasUpdate);
                   const effectiveVersion =
-                    manifest.id === "antigravity" && !hasUpdate && binding.latestVersion
-                      ? binding.latestVersion
-                      : manifest.version;
+                    canUpdate ? main?.provider_version ?? manifest.version : manifest.version;
                   return (
                     <Surface
                       key={manifest.id}
@@ -906,22 +934,22 @@ export function DesktopWorkspaceModal({
                 <Row
                   kind="kv"
                   divided
-                  title="OVH Controller (Runtime-Only)"
-                  subtitle="controller v0.48.2 · Stormbird MagicDNS · zero build toolchains"
-                  trailing={<StatusBadge label="Online · 11ms" tone="success" dot size="xs" />}
+                  title="OVH · Linux Machine"
+                  subtitle={machineReading(ovh)}
+                  trailing={<StatusBadge label={ovh.status} tone="success" dot size="xs" />}
                 />
                 <Row
                   kind="kv"
                   divided
-                  title="Hawk (Primary Build & Exec · NixOS)"
-                  subtitle="managed_node v0.48.2 · 14.2 / 64 GiB RAM · 4 active sessions"
-                  trailing={<Progress variant="ring" value={38} showPercent size={17} />}
+                  title="Hawk (Primary Linux Build & Exec)"
+                  subtitle={machineReading(hawk)}
+                  trailing={<Progress variant="ring" value={memoryPct(hawk)} showPercent size={17} />}
                 />
                 <Row
                   kind="kv"
-                  title="Falcon (Peer Dev Host · NixOS)"
-                  subtitle="managed_node v0.48.2 · 18ms · 0 active sessions"
-                  trailing={<StatusBadge label="Standby" tone="neutral" size="xs" />}
+                  title="Falcon (macOS / arm64)"
+                  subtitle={machineReading(falcon)}
+                  trailing={<StatusBadge label={falcon.status} tone="neutral" size="xs" />}
                 />
               </Surface>
 
@@ -945,14 +973,14 @@ export function DesktopWorkspaceModal({
           ) : activeSection === "usage" ? (
             <Stack gap="md">
               <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
-                {QUOTA_ACCOUNT_FIXTURES.map((acc) => (
+                {quotaAccounts.map((acc) => (
                   <Surface key={acc.id} variant="panel" radius="control" padding="md">
                     <Stack gap="sm">
                       <Stack direction="row" justify="space-between" align="center">
                         <Text role="section">{acc.accountName}</Text>
                         <StatusBadge
-                          label={acc.groups ? "Multi-provider" : acc.summary?.windowLabel ?? "Quota"}
-                          tone={acc.id === "husky" ? "warning" : "success"}
+                          label={(acc.groups?.length ?? 0) > 1 ? "Multi-provider" : acc.summary?.windowLabel ?? "Quota"}
+                          tone={acc.groups?.some((g) => g.windows.some((w) => w.remaining <= 30)) ? "warning" : "success"}
                           dot
                           size="xs"
                         />
@@ -986,8 +1014,8 @@ export function DesktopWorkspaceModal({
               </Box>
 
               <Surface variant="panel" radius="control" padding="sm">
-                <Row kind="kv" divided title="Prompt Cache Hit Rate (24h)" trailing={<StatusBadge label="89.4% · 1.42M cached tokens" tone="success" size="xs" />} />
-                <Row kind="kv" title="Active Sessions & Managed Calls" trailing={<Text role="mono">4 sessions · 1 done call</Text>} />
+                <Row kind="kv" divided title="Prompt Cache Hit Rate (observed turns)" trailing={<StatusBadge label={cacheReading} tone="success" size="xs" />} />
+                <Row kind="kv" title="Active Sessions & Managed Calls" trailing={<Text role="mono">{`${activeSessions} sessions · ${snapshot.managedCalls?.filter((c) => c.state === "completed").length ?? 0} done calls`}</Text>} />
               </Surface>
 
               <Box sx={{ display: "grid", gridTemplateColumns: "300px 1fr", gap: "10px" }}>
@@ -1025,7 +1053,7 @@ export function DesktopWorkspaceModal({
               <Surface variant="panel" radius="control" padding="sm">
                 <Row kind="kv" divided title="Passkey · MacBook Air (Touch ID)" subtitle="WebAuthn Resident Key · last step-up 14m ago" trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />} />
                 <Row kind="kv" divided title="Passkey · iPhone 16 Pro (Face ID)" subtitle="Cardea hardware attestation · active" trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />} />
-                <Row kind="kv" title="Session Capacity" subtitle="Concurrent live sessions across hawk & falcon" trailing={<Text role="mono">4 / 12</Text>} />
+                <Row kind="kv" title="Session Capacity" subtitle="Concurrent live sessions across hawk & falcon" trailing={<Text role="mono">{`${activeSessions} / ${capacity}`}</Text>} />
               </Surface>
 
               <Surface variant="panel" radius="control" padding="sm">

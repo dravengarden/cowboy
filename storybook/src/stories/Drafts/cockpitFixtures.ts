@@ -1,3 +1,4 @@
+import type { WireQueued } from "@cowboy/web/protocol";
 import type { DocAnnotation, QuotaAccountReading } from "@cowboy/web/ui";
 
 export const QUOTA_ACCOUNT_FIXTURES: readonly QuotaAccountReading[] = [
@@ -40,6 +41,8 @@ export interface PendingPromptItem {
   readonly kind: "queued" | "draft";
   readonly text: string;
   readonly meta: string;
+  /** Backing Controller record in the desktop wire fixture. */
+  readonly wire?: WireQueued | undefined;
 }
 
 export const INITIAL_QUEUE_ITEMS: readonly PendingPromptItem[] = [
