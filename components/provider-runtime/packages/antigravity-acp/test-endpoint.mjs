@@ -40,7 +40,7 @@ export async function fakeEndpoint(
     // The executor's notifications naming a process (its output and its
     // end), as the worker forwards them; `false` drops every one.
     notifications = true,
-    // Milliseconds each request waits before it is served.
+    // Milliseconds (or a promise) each request waits before it is served.
     delay = () => 0,
     // The target user's home directory the executor reports, if any.
     home = undefined,
@@ -67,6 +67,7 @@ export async function fakeEndpoint(
     }
   };
   const processes = new Map();
+  const forgotten = new Set();
   const handles = new Map();
   const missing = () => ({ code: -32004, message: "No such file or directory (os error 2)" });
   const path = (params) => toReal(fileURLToPath(params.path));
@@ -177,7 +178,10 @@ export async function fakeEndpoint(
         wake("process/exited");
         if (Number.isFinite(retainClosedMs)) {
           setTimeout(() => {
-            if (processes.get(params.processId) === entry) processes.delete(params.processId);
+            if (processes.get(params.processId) === entry) {
+              processes.delete(params.processId);
+              forgotten.add(params.processId);
+            }
           }, retainClosedMs).unref?.();
         }
       });
@@ -240,7 +244,8 @@ export async function fakeEndpoint(
       maxInflight = Math.max(maxInflight, inflight);
       try {
         const wait = delay(frame.method, frame.params);
-        if (wait) await new Promise((done) => setTimeout(done, wait));
+        if (typeof wait?.then === "function") await wait;
+        else if (wait) await new Promise((done) => setTimeout(done, wait));
         const method = methods[frame.method];
         if (!method) throw { code: -32601, message: "unknown method" };
         const failure = fail(frame.method, frame.params);
@@ -266,6 +271,8 @@ export async function fakeEndpoint(
   await new Promise((done) => http.listen(socketPath, done));
   return {
     calls,
+    /** Whether the executor forgot this process `retainClosedMs` after it closed. */
+    forgot: (processId) => forgotten.has(processId),
     /** The most requests this endpoint was serving at once. */
     maxInflight: () => maxInflight,
     close: () => {
