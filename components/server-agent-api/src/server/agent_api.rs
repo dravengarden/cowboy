@@ -73,67 +73,10 @@ fn error(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code}})
 }
 
-/// The compact status: no program, no runtime start.
-pub(super) fn status(state: &Arc<AppState>, meta: &SessionMeta, grant: &Grant) -> Value {
-    let Some(info) = state.hub.session_info(&meta.id) else {
-        return error("not_found");
-    };
-    let meta = &info.meta;
-    let mut value = status_view(
-        &info,
-        super::agent_tools::effective(state, meta).calls.enabled,
-        grant,
-    );
-    value["control"] = json!({"writes": control_supported(state,meta),"minimum_execution_protocol":crate::machine_protocol::AGENT_CONTROL_PROTOCOL_VERSION});
-    let policy = super::capability_exposure::policy(state, meta);
-    if policy.commands && command_actions::commands_ready(state, meta) {
-        value["commands"] = json!({"enabled": true});
-    }
-    if policy.subagents {
-        value["subagents"] = json!({
-            "enabled": true,
-            "worktrees": subagent_actions::subagents_worktrees(state, meta),
-        });
-    }
-    if policy.swarm && swarm_actions::swarm_ready(state, meta) {
-        value["swarm"] = json!({"enabled": true});
-    }
-    if policy.workflows && workflow_actions::workflows_ready(state, meta) {
-        value["workflows"] = json!({"enabled": true});
-    }
-    if super::session_configuration::antigravity_orchestrator_accepted(state, meta) {
-        value["orchestrator_accepted"] = json!(true);
-    }
-    value
-}
-
-fn control_supported(state: &AppState, meta: &SessionMeta) -> bool {
-    state
-        .runtime_router
-        .runtime(&meta.machine_id)
-        .and_then(|runtime| runtime.managed_call_authority(&state.service_id, meta).ok())
-        .and_then(|authority| {
-            state
-                .machine_control
-                .connection_protocol(&authority.placement().machine_id)
-        })
-        .is_some()
-}
-
-fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant) -> Value {
-    json!({
-        "schema": 1,
-        "state": "ok",
-        "api": API_VERSION,
-        "revision": crate::agent_api::revision(),
-        "blitz_manifest_revision": manifest::revision(),
-        // The authenticated grant describes the execution Machine. The
-        // session's runtime Machine can have a different protocol version.
-        "actions": grant.agent_actions,
-        "session": session_view(info),
-        "calls": {"enabled": calls_enabled},
-    })
-}
+use manifest::control_supported;
+pub(super) use manifest::status;
+#[cfg(test)]
+use manifest::status_view;
 
 pub(super) async fn read(
     state: &Arc<AppState>,
@@ -181,6 +124,7 @@ pub(super) async fn read(
         meta,
         ledger,
         cowboy_mcp_profile,
+        exposure: manifest::exposure(state, meta),
         observed_ops: parking_lot::Mutex::new(Vec::new()),
         observed_help_topic: parking_lot::Mutex::new(None),
         observed_paginated: std::sync::atomic::AtomicBool::new(false),
@@ -261,6 +205,7 @@ struct SessionHost<'a> {
     meta: &'a SessionMeta,
     ledger: &'a Ledger,
     cowboy_mcp_profile: String,
+    exposure: crate::agent_api::HelpExposure,
     observed_ops: parking_lot::Mutex<Vec<String>>,
     observed_help_topic: parking_lot::Mutex<Option<String>>,
     observed_paginated: std::sync::atomic::AtomicBool,
@@ -337,25 +282,6 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
-fn help(args: &Value, profile: &str) -> Result<Value, String> {
-    only_keys(args, &["topic"])?;
-    let topic = arg_str(args, "topic")?;
-    // Model evidence ships with the Controller, not the shared SDK crate.
-    if topic == "models" || topic.starts_with("models.") {
-        return Ok(super::model_catalog::help());
-    }
-    if matches!(topic, "blitz" | "manifest") {
-        return Ok(manifest::blitz_help());
-    }
-    let mut value = crate::agent_api::help_for_profile(topic, profile).ok_or("invalid_help")?;
-    if topic == "index"
-        && let Some(topics) = value["help"].as_array_mut()
-    {
-        topics.push(Value::from("models"));
-    }
-    Ok(value)
-}
-
 fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
     let Value::Object(map) = args else {
         return Err("invalid_argument: options must be an object".to_owned());
@@ -875,7 +801,7 @@ impl SessionHost<'_> {
                 if let Some(topic) = args.get("topic").and_then(Value::as_str) {
                     *self.observed_help_topic.lock() = Some(topic.to_owned());
                 }
-                help(args, &self.cowboy_mcp_profile)?
+                manifest::help(args, &self.cowboy_mcp_profile, &self.exposure, self.meta)?
             }
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
@@ -1400,7 +1326,7 @@ fn call_error(op: &str, echo: &str, error: String) -> Value {
             "; use 1 to 64 letters, digits, dots, underscores or hyphens".to_owned()
         }
         "invalid_base" => "; give a full commit SHA or a valid branch name".to_owned(),
-        "invalid_help" => format!("; topics: {}", crate::agent_api::HELP_TOPICS.join(", ")),
+        "invalid_help" => "; see cowboy_read({help:\"index\"})".to_owned(),
         "unknown_operation" => "; discover names with cowboy.control.list(domain)".to_owned(),
         "selection_too_large" => {
             "; pass {describe:true} first, then a deeper path or smaller limit/chars".to_owned()

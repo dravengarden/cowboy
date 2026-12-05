@@ -220,3 +220,13 @@ several executors finish together" are deferred and are **not** part of v1.
 5. The wait-on-spawn implementation is reviewed in code review for the
    detached-writer case (a response already gone must never mark the result
    delivered; it then goes to the notice path).
+
+## Delivery modes
+
+| Scenario | Decision | Reason |
+|---|---|---|
+| 1. Initial task | `sessions.delegate` (the brief is the new session's first turn) with notify; add `wait_ms_before_async` (cap 60 s) only when the task should finish within a minute; otherwise end the planner turn. | No running turn exists; ending the planner turn protects its prompt cache; the inline wait catches short tasks without a wake. |
+| 2. Answer to an executor question | `queue.submit` `next_turn`, `notify:true`. | The executor's turn has ended; steering would be refused (`promptRequired`). |
+| 3. Mid-run correction | `queue.submit` with the delivery `queue.options` recommends: Claude `next_checkpoint`, Codex `current_turn`, Antigravity `next_turn` with `front:true`. `not_delivered` means the turn already ended: resubmit as `next_turn` with `notify:true` under a new operation (the first outcome is definite). Hard stop: `interrupt` with `target`. | Keeps the executor's cache hot and stops wasted work; the retry costs one in-turn tool call, not a wake (F6). |
+| 4. Scope addition | `next_turn` (FIFO) with `notify:true`. | Never mix new scope into an active commit/STATUS boundary. |
+| 5. Completion/failure notices to the planner | Queued `next_turn` notices; never steered into a busy planner. Reads already withdraw stale call/command/subagent notices (F8). Coalescing deferred until D21 data shows bursts worth a ledger change. | Steering breaks the planner's reasoning; coalescing is high-risk for little measured gain (F7). |
