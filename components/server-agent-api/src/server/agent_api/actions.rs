@@ -53,6 +53,11 @@ struct CallInput {
     /// design_review (a continued round declares its own tier).
     #[serde(default)]
     risk: Option<String>,
+    /// Explicitly request one-time owner approval in Cowboy UI when a
+    /// restricted preset (such as Codex `astra-max`) was not already requested
+    /// by the user.
+    #[serde(default)]
+    ask: bool,
 }
 
 const SESSIONS_ALONE: &str = "sessions makes a fresh analysis call over recorded history only; omit purpose (or pass analysis), capability, child_session_id, files and root";
@@ -102,6 +107,7 @@ const CALL_INPUT_KEYS: &[&str] = &[
     "fresh",
     "notify",
     "risk",
+    "ask",
 ];
 
 impl CallRefusal {
@@ -799,6 +805,7 @@ async fn start_call(
         Ok(input) => input,
         Err(refusal) => return refusal.value(),
     };
+    let ask = input.ask;
     let build_policy = match call_build_policy(state, meta, ledger, action, &input, operation).await
     {
         Ok(policy) => policy,
@@ -814,8 +821,10 @@ async fn start_call(
         super::super::managed_calls::pin_bounds(state, &meta.id, ledger, request).await;
     }
     call_result(
-        super::super::managed_calls::dispatch_calls_from(state, meta, ledger, action, &origin)
-            .await,
+        super::super::managed_calls::dispatch_calls_with_options(
+            state, meta, ledger, action, &origin, ask,
+        )
+        .await,
     )
 }
 
@@ -1939,5 +1948,38 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn call_input_accepts_optional_ask_flag_and_defaults_false() {
+        let default_input = parse_call_input(json!({"focus": "check"})).unwrap();
+        assert!(!default_input.ask);
+        let asked_review = parse_call_input(json!({
+            "focus": "check",
+            "risk": "high",
+            "provider": "codex",
+            "preset": "astra-max",
+            "ask": true,
+            "notify": true,
+        }))
+        .unwrap();
+        assert!(asked_review.ask);
+        assert!(
+            call_action(
+                "review.start",
+                json!({"focus":"check","risk":"high","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-review"
+            )
+            .is_ok()
+        );
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"instruction":"analyze","provider":"codex","preset":"astra-max","ask":true,"notify":true}),
+                "op-ask-call"
+            )
+            .is_ok()
+        );
+        assert!(parse_call_input(json!({"focus": "check", "ask": "yes"})).is_err());
     }
 }

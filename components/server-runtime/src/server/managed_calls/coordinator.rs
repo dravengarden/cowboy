@@ -44,6 +44,7 @@ struct GrantEntry {
 }
 
 mod agent_actions;
+mod astra_gate;
 mod context_only;
 mod fable_gate;
 mod observation;
@@ -538,6 +539,19 @@ pub async fn dispatch_calls_from(
     action: Action,
     origin: &CallOrigin,
 ) -> Value {
+    dispatch_calls_with_options(state, meta, ledger, action, origin, false).await
+}
+
+/// [`dispatch_calls_from`] with optional interactive owner-approval opt-in
+/// (`ask: true`) for restricted presets such as Codex Astra Max.
+pub async fn dispatch_calls_with_options(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    action: Action,
+    origin: &CallOrigin,
+    ask: bool,
+) -> Value {
     if state.hub.is_orchestrated_child(&meta.id) {
         return error("orchestrated_child_calls_forbidden", "not_submitted");
     }
@@ -571,7 +585,7 @@ pub async fn dispatch_calls_from(
                 *request,
                 wait_ms,
                 preset.as_deref(),
-                origin,
+                (origin, ask),
             )
             .await
         }
@@ -956,7 +970,7 @@ async fn start(
     request: Request,
     wait_ms: u64,
     preset: Option<&str>,
-    origin: &CallOrigin,
+    (origin, ask): (&CallOrigin, bool),
 ) -> Value {
     // The caller's gateways time this exchange from its receipt; approval,
     // readiness and admission spend the same budget as the observation.
@@ -1055,6 +1069,11 @@ async fn start(
     }) {
         return error("preset_unavailable", "not_submitted");
     }
+    let admission_ctx = review_routing::CallAdmissionCtx {
+        origin,
+        requested: submitted,
+        ask,
+    };
     if let Err(refused) = review_routing::route_call(
         state,
         meta,
@@ -1064,6 +1083,7 @@ async fn start(
         &mut target,
         (&policy.review, &account, owner_turn),
         preset,
+        &admission_ctx,
     )
     .await
     {

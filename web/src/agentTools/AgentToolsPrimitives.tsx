@@ -27,13 +27,15 @@ import {
 import { ProviderIcon } from "../ProviderIcon";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 
-export function Row(
-  { label, description, children }: {
-    label: string;
-    description?: string;
-    children: React.ReactNode;
-  },
-): React.JSX.Element {
+export function Row({
+  label,
+  description,
+  children,
+}: {
+  label: string;
+  description?: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
   return (
     <Stack
       data-settings-row
@@ -51,18 +53,12 @@ export function Row(
           </Typography>
         )}
       </Stack>
-      <Box
-        sx={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 1 }}
-      >
-        {children}
-      </Box>
+      <Box sx={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 1 }}>{children}</Box>
     </Stack>
   );
 }
 
-export function Heading(
-  { children }: { children: React.ReactNode },
-): React.JSX.Element {
+export function Heading({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <Typography
       variant="overline"
@@ -75,53 +71,79 @@ export function Heading(
 }
 
 /** Reviewer family order and routine effort for each agent kind. */
-export function ReviewPreferenceRows(
-  { review: current, disabled, onChange }: {
-    review: ReviewPreferences | undefined;
-    disabled: boolean;
-    onChange: (review: ReviewPreferences) => void;
-  },
-): React.JSX.Element {
+export function ReviewPreferenceRows({
+  review: current,
+  disabled,
+  onChange,
+}: {
+  review: ReviewPreferences | undefined;
+  disabled: boolean;
+  onChange: (review: ReviewPreferences) => void;
+}): React.JSX.Element {
   return (
     <>
       <Heading>Review preference</Heading>
       {(["claude", "gpt"] as const).map((family) => {
         const review = current ?? DEFAULT_REVIEW_PREFERENCES;
-        const models: [string, string] = family === "claude" ? ["opus", "fable"] : ["astra", "sol"];
-        const label = (model: string) => ({ opus: "Opus", fable: "Fable", astra: "Astra", sol: "SOL" })[model];
+        const models: [string, string] = family === "claude" ? ["opus", "fable"] : ["sol", "astra"];
+        const label = (model: string) =>
+          ({ opus: "Opus", fable: "Fable", astra: "Astra", sol: "SOL" })[model];
         const choices = [models, [...models].reverse(), [models[0]], [models[1]]];
         return (
-          <Row key={family} label={family === "claude" ? "Claude reviewer" : "GPT reviewer"}
-            description="Preferred model first; alternatives only when quota or availability requires it">
-            <Select size="small" value={review[family].join(",")} disabled={disabled}
-              inputProps={{ "aria-label": `${family === "claude" ? "Claude" : "GPT"} review preference` }}
-              onChange={(event) => onChange({ ...review, [family]: event.target.value.split(",") })}>
-              {choices.map((order) => <MenuItem key={order.join(",")} value={order.join(",")}>
-                {order.length === 1 ? `${label(order[0]!)} only` : order.map(label).join(" → ")}
-              </MenuItem>)}
+          <Row
+            key={family}
+            label={family === "claude" ? "Claude reviewer" : "GPT reviewer"}
+            description="Preferred model first; alternatives only when quota or availability requires it"
+          >
+            <Select
+              size="small"
+              value={review[family].join(",")}
+              disabled={disabled}
+              inputProps={{
+                "aria-label": `${family === "claude" ? "Claude" : "GPT"} review preference`,
+              }}
+              onChange={(event) => onChange({ ...review, [family]: event.target.value.split(",") })}
+            >
+              {choices.map((order) => (
+                <MenuItem key={order.join(",")} value={order.join(",")}>
+                  {order.length === 1 ? `${label(order[0]!)} only` : order.map(label).join(" → ")}
+                </MenuItem>
+              ))}
             </Select>
           </Row>
         );
       })}
       {/* Older Controllers omit effort and reject it on write. */}
-      {current?.claude_effort !== undefined && (["claude", "gpt"] as const).map((family) => {
-        const review = current;
-        const key = family === "claude" ? "claude_effort" : "gpt_effort";
-        const name = family === "claude" ? "Claude" : "GPT";
-        return (
-          <Row key={key} label={`${name} review cost`}
-            description={family === "gpt"
-              ? "Balanced: routine uses Sol Max; high-risk uses Astra Max when quota is ample (else Sol Max). Economy: routine reviews start at Medium."
-              : "Balanced: routine uses Opus High; high-risk uses Opus Max. Fable only when explicitly requested by the user. Economy: routine uses Opus default."}>
-            <Select size="small" value={review[key] ?? "max"} disabled={disabled}
-              inputProps={{ "aria-label": `${name} review cost` }}
-              onChange={(event) => onChange({ ...review, [key]: event.target.value as ReviewEffort })}>
-              <MenuItem value="max">Balanced</MenuItem>
-              <MenuItem value="standard">Economy</MenuItem>
-            </Select>
-          </Row>
-        );
-      })}
+      {current?.claude_effort !== undefined &&
+        (["claude", "gpt"] as const).map((family) => {
+          const review = current;
+          const key = family === "claude" ? "claude_effort" : "gpt_effort";
+          const name = family === "claude" ? "Claude" : "GPT";
+          return (
+            <Row
+              key={key}
+              label={`${name} review cost`}
+              description={
+                family === "gpt"
+                  ? "Balanced: routine and high-risk reviews use Sol Max; Astra Max only when explicitly requested or approved by the user. Economy: routine reviews start at Medium."
+                  : "Balanced: routine uses Opus High; high-risk uses Opus Max. Fable only when explicitly requested by the user. Economy: routine uses Opus default."
+              }
+            >
+              <Select
+                size="small"
+                value={review[key] ?? "max"}
+                disabled={disabled}
+                inputProps={{ "aria-label": `${name} review cost` }}
+                onChange={(event) =>
+                  onChange({ ...review, [key]: event.target.value as ReviewEffort })
+                }
+              >
+                <MenuItem value="max">Balanced</MenuItem>
+                <MenuItem value="standard">Economy</MenuItem>
+              </Select>
+            </Row>
+          );
+        })}
     </>
   );
 }
@@ -130,16 +152,21 @@ type Preset = ToolPreset;
 
 /** One recommended choice inside a target card: a compact selectable row in
  * the Run configuration preset material. */
-export function PresetChoice(
-  { name, detail, tag, selected, disabled, onSelect }: {
-    name: string;
-    detail: string;
-    tag?: string | undefined;
-    selected: boolean;
-    disabled: boolean;
-    onSelect: () => void;
-  },
-): React.JSX.Element {
+export function PresetChoice({
+  name,
+  detail,
+  tag,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  name: string;
+  detail: string;
+  tag?: string | undefined;
+  selected: boolean;
+  disabled: boolean;
+  onSelect: () => void;
+}): React.JSX.Element {
   return (
     <ButtonBase
       role="radio"
@@ -182,12 +209,7 @@ export function PresetChoice(
           )}
         </Stack>
         {detail && (
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            noWrap
-            component="div"
-          >
+          <Typography variant="caption" color="text.secondary" noWrap component="div">
             {detail}
           </Typography>
         )}
@@ -202,9 +224,7 @@ export function PresetChoice(
   );
 }
 
-export function SectionLabel(
-  { children }: { children: React.ReactNode },
-): React.JSX.Element {
+export function SectionLabel({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <Typography
       variant="overline"
@@ -223,8 +243,7 @@ function choiceSummary(
   options: readonly ToolOption[],
 ): string {
   if (choice?.preset) {
-    return presets.find((preset) => preset.id === choice.preset)?.name ??
-      choice.preset;
+    return presets.find((preset) => preset.id === choice.preset)?.name ?? choice.preset;
   }
   if (choice?.options) {
     const parts = options
@@ -261,7 +280,9 @@ function CallTargetCustomOptions({
       <Stack spacing={1} data-call-target-options>
         {options.map((option) => (
           <Stack key={option.id} direction="row" alignItems="center" spacing={1.5}>
-            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>{option.name}</Typography>
+            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
+              {option.name}
+            </Typography>
             <Select
               size="small"
               displayEmpty
@@ -272,10 +293,14 @@ function CallTargetCustomOptions({
               sx={{ minWidth: 168, maxWidth: "60%" }}
             >
               <MenuItem value="">
-                <Typography component="span" color="text.secondary">Agent default</Typography>
+                <Typography component="span" color="text.secondary">
+                  Agent default
+                </Typography>
               </MenuItem>
               {option.choices.map((item) => (
-                <MenuItem key={item.value} value={item.value}>{item.name}</MenuItem>
+                <MenuItem key={item.value} value={item.value}>
+                  {item.name}
+                </MenuItem>
               ))}
             </Select>
           </Stack>
@@ -285,18 +310,25 @@ function CallTargetCustomOptions({
   );
 }
 
-export function CallTargetCard(
-  { agent, presets, options, allowed, choice, disabled, onAllowed, onChoice }: {
-    agent: string;
-    presets: readonly Preset[];
-    options: readonly ToolOption[];
-    allowed: boolean;
-    choice: TargetChoice | undefined;
-    disabled: boolean;
-    onAllowed: (allowed: boolean) => void;
-    onChoice: (choice: TargetChoice) => void;
-  },
-): React.JSX.Element {
+export function CallTargetCard({
+  agent,
+  presets,
+  options,
+  allowed,
+  choice,
+  disabled,
+  onAllowed,
+  onChoice,
+}: {
+  agent: string;
+  presets: readonly Preset[];
+  options: readonly ToolOption[];
+  allowed: boolean;
+  choice: TargetChoice | undefined;
+  disabled: boolean;
+  onAllowed: (allowed: boolean) => void;
+  onChoice: (choice: TargetChoice) => void;
+}): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const label = agentLabel(agent);
   const values = choiceValues(choice, presets);
@@ -340,12 +372,7 @@ export function CallTargetCard(
             <Typography variant="body2" sx={{ fontWeight: 700 }}>
               {label}
             </Typography>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              noWrap
-              component="div"
-            >
+            <Typography variant="caption" color="text.secondary" noWrap component="div">
               {allowed ? choiceSummary(choice, presets, options) : "Not called"}
             </Typography>
           </Box>
@@ -368,11 +395,7 @@ export function CallTargetCard(
       <Collapse in={open} unmountOnExit>
         <Box sx={{ px: 1.5, pb: 1.5 }}>
           <SectionLabel>Recommended</SectionLabel>
-          <Stack
-            role="radiogroup"
-            aria-label={`${label} model and reasoning`}
-            spacing={0.75}
-          >
+          <Stack role="radiogroup" aria-label={`${label} model and reasoning`} spacing={0.75}>
             <PresetChoice
               name="Agent default"
               detail={`${label}'s own default model and reasoning`}
@@ -392,7 +415,13 @@ export function CallTargetCard(
               />
             ))}
           </Stack>
-          <CallTargetCustomOptions label={label} options={options} values={values} editable={editable} onSetValue={setValue} />
+          <CallTargetCustomOptions
+            label={label}
+            options={options}
+            values={values}
+            editable={editable}
+            onSetValue={setValue}
+          />
         </Box>
       </Collapse>
     </Box>
@@ -404,4 +433,3 @@ export function choices(values: readonly number[], current: number): number[] {
 }
 
 /** One editor for a session's effective tools and an agent kind's defaults. */
-

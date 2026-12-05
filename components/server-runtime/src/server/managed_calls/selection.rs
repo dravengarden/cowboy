@@ -1,15 +1,15 @@
-//! Evidence and quota-pace-aware routing for managed reviews and analyses.
-//! Simple/routine reviews stay on Sol Max / Opus; high-risk reviews dynamically
-//! switch Codex priority between Astra Max and Sol Max by fresh quota headroom
-//! relative to reset time, and agents may self-assess important changes to name
-//! Astra Max with risk:'high' and a concrete reason.
+//! Evidence-driven routing for managed reviews and analyses.
+//! Routine and high-risk Codex reviews default to Sol Max (`sol-6-2-max`), and
+//! Claude reviews default to Opus High (routine) / Opus Max (high). Both Fable
+//! and Astra Max are restricted and gated by the Controller.
 use crate::managed_calls::service::ReviewRoundCounts;
 use serde_json::{Value, json};
 
 mod rounds;
 mod routing;
+pub use routing::effort;
 
-pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and live quota and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus High; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex risk:'high', automatic priority switches between Astra Max (ample fresh quota) and Sol Max (conserve); check review_routing.high and quota_mode, or explicitly name preset:'astra-max' with risk:'high' + reason when warranted. On Claude risk:'high', automatic routing uses Opus Max (opus-max; fallback opus-high). NEVER call Fable (fable-max / fable-high) unless the human user explicitly requested Fable — Cowboy refuses unrequested Fable calls with fable_explicit_user_request_required across review, design_review, and analysis; use opus-max (or omit preset) for high-risk Claude reviews instead. Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
+pub const GUIDANCE: &str = "Controller routes Review/Design Review presets from providers[].review_routing by declared risk and enforces tier-aware round budgets per owner turn. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Plan/design stage (review.start design:true): review non-trivial plans before coding (max 1 round for routine plans; up to 3 for truly critical plans while critical/high flaws remain). Implementation stage: routine changes (UI, copy, docs, tests, ordinary refactors/bugfixes) take 0 or at most 1 round (Sol Max / Claude Opus High; stronger presets fail preset_outside_tier) — fix valid findings, verify with tests/gates, and stop; never run fix-confirmation loops (Cowboy enforces max 1 routine round per task and 2 per owner turn). Only truly critical work (data loss/corruption, auth/permissions/isolation, billing/limits, routing/deployment/protocol/concurrency, or review root AGENTS.md high-risk areas) may use risk:'high' + concrete reason and iterate up to 3 rounds (max 6 per owner turn) while genuine critical/high findings remain; stop as soon as verdict is approve or no critical/high findings remain. Always honor explicit user requests for a review or extra round (a new user message starts a fresh turn budget). On Codex, both routine and risk:'high' automatically route to Sol Max (sol-6-2-max); NEVER call Astra Max (astra-max) unless the human user explicitly requested Astra Max or explicitly approved it — Cowboy refuses unapproved Astra Max calls with astra_max_approval_required across review, design_review, and analysis (omit preset to use Sol Max; only pass ask:true with notify:true or ask in chat when Astra Max is genuinely warranted beyond Sol Max). On Claude risk:'high', automatic routing uses Opus Max (opus-max; fallback opus-high). NEVER call Fable (fable-max / fable-high) unless the human user explicitly requested Fable — Cowboy refuses unrequested Fable calls with fable_explicit_user_request_required across review, design_review, and analysis; use opus-max (or omit preset) for high-risk Claude reviews instead. Prefer another vendor (Auto tries others first); own vendor is allowed, never own model (same_model). Audits are analysis, not reviews. Tokens != quota; usedPercent is USED, resetsAt is epoch s. Large quota: cowboy.usage.read. Diagnose failures before retrying.";
 
 pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
     !(provider == "antigravity"
@@ -765,7 +765,7 @@ mod tests {
         let routine = candidates(&gpt, "codex", &preference, false);
         assert_eq!(
             ids(routine.clone()),
-            ["sol-max", "astra-medium", "sol-medium"]
+            ["sol-max", "sol-medium", "astra-medium"]
         );
         assert_eq!(
             review_preset(&routine, &all, Some("astra-max")),
@@ -776,11 +776,11 @@ mod tests {
             "astra-medium"
         );
         // High risk also starts at Sol Max; Astra Max needs an explicit,
-        // high-risk request.
+        // high-risk request (and owner request/approval at the Controller gate).
         let high = candidates(&gpt, "codex", &preference, true);
         assert_eq!(
             ids(high.clone()),
-            ["sol-max", "astra-max", "astra-medium", "sol-medium"]
+            ["sol-max", "sol-medium", "astra-max", "astra-medium"]
         );
         assert_eq!(
             review_preset(&high, &all, Some("astra-max")).unwrap(),
@@ -789,7 +789,7 @@ mod tests {
         preference.gpt_effort = ReviewEffort::Standard;
         assert_eq!(
             ids(candidates(&gpt, "codex", &preference, false)),
-            ["sol-medium", "astra-medium", "sol-max"]
+            ["sol-medium", "sol-max", "astra-medium"]
         );
         assert_eq!(
             ids(candidates(&gpt, "codex", &preference, true))[0],
@@ -806,7 +806,7 @@ mod tests {
             ids(candidates(&gpt, "codex", &preference, true))[0],
             "sol-max"
         );
-        // A generation the table does not know keeps the legacy order.
+        // A generation the table does not know keeps the legacy order (Sol first by default).
         let older = json!([
             {"id":"astra-max","values":{"model":"gpt-6-astra","reasoning_effort":"max"}},
             {"id":"sol-max","values":{"model":"gpt-6.1-sol","reasoning_effort":"max"}}
@@ -814,7 +814,7 @@ mod tests {
         let preference = ReviewPreferences::default();
         assert_eq!(
             ids(candidates(&older, "codex", &preference, false)),
-            ["astra-max", "sol-max"]
+            ["sol-max", "astra-max"]
         );
         assert_eq!(family("gpt-6-astra"), Some("astra"));
         assert_eq!(family("gpt-6-luna"), None);
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_high_risk_switches_between_astra_and_sol_by_quota_pace() {
+    fn codex_high_risk_always_routes_automatically_to_sol_max_even_with_ample_quota() {
         use super::super::super::agent_tools::ReviewPreferences;
         let gpt = json!([
             {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
@@ -1341,8 +1341,8 @@ mod tests {
             })
         };
 
-        // 1. Ahead of linear pace (57% used => 43% left, 2.14d/7d => 30.6% time left): high -> astra-max, routine stays sol-max.
-        let ample = mk_quota(57.0, 51.4, false);
+        // 1. Even with ample fresh quota (10% used, 90% left), Codex high-risk routes automatically to sol-max.
+        let ample = mk_quota(10.0, 165.0, false);
         let view = routing_view(
             &gpt,
             "codex",
@@ -1350,103 +1350,28 @@ mod tests {
             (false, Some(None)),
             Some((&ample, now_ms)),
         );
-        assert_eq!(view["high"]["preset"], "astra-max");
+        assert_eq!(view["high"]["preset"], "sol-max");
         assert_eq!(view["routine"]["preset"], "sol-max");
-        assert_eq!(view["quota_mode"], "ample");
+        assert!(view.get("quota_mode").is_none());
 
-        // 2. Early-window abundance (10% used => 90% left >= 70% comfort even with 6.9d left): high -> astra-max.
-        let fresh_week = mk_quota(10.0, 165.0, false);
-        let view = routing_view(
-            &gpt,
-            "codex",
-            &preference,
-            (false, Some(None)),
-            Some((&fresh_week, now_ms)),
-        );
-        assert_eq!(view["high"]["preset"], "astra-max");
-        assert_eq!(view["quota_mode"], "ample");
-
-        // 3. Behind linear pace (45% used => 55% left, 5.5d/7d => 78.6% time left): conserve -> sol-max.
-        let burning_fast = mk_quota(45.0, 132.0, false);
-        let view = routing_view(
-            &gpt,
-            "codex",
-            &preference,
-            (false, Some(None)),
-            Some((&burning_fast, now_ms)),
-        );
-        assert_eq!(view["high"]["preset"], "sol-max");
-        assert_eq!(view["quota_mode"], "conserve");
-        assert_eq!(view["quota_headroom"]["reason"], "behind_pace");
-
-        // 4. Below 20% safety floor even near reset (85% used => 15% left, 6h left): conserve -> sol-max.
-        let low_floor = mk_quota(85.0, 6.0, false);
-        let view = routing_view(
-            &gpt,
-            "codex",
-            &preference,
-            (false, Some(None)),
-            Some((&low_floor, now_ms)),
-        );
-        assert_eq!(view["high"]["preset"], "sol-max");
-        assert_eq!(view["quota_mode"], "conserve");
-        assert_eq!(view["quota_headroom"]["reason"], "below_safety_floor");
-
-        // 5. Stale quota fails safe to conserve -> sol-max.
-        let stale = mk_quota(10.0, 24.0, true);
-        let view = routing_view(
-            &gpt,
-            "codex",
-            &preference,
-            (false, Some(None)),
-            Some((&stale, now_ms)),
-        );
-        assert_eq!(view["high"]["preset"], "sol-max");
-        assert_eq!(view["quota_mode"], "conserve");
-        assert_eq!(view["quota_headroom"]["reason"], "quota_stale");
-
-        // 6. Tight secondary 5h burst window overrides ample 7d window -> conserve.
-        let burst_tight = json!({
-            "status": "available",
-            "stale": false,
-            "limits": {
-                "rateLimitsByLimitId": {
-                    "codex": {
-                        "primary": {"usedPercent": 85.0, "windowDurationMins": 300, "resetsAt": now_s + 3600},
-                        "secondary": {"usedPercent": 20.0, "windowDurationMins": 10080, "resetsAt": now_s + 86400}
-                    }
-                }
-            }
-        });
-        let view = routing_view(
-            &gpt,
-            "codex",
-            &preference,
-            (false, Some(None)),
-            Some((&burst_tight, now_ms)),
-        );
-        assert_eq!(view["high"]["preset"], "sol-max");
-        assert_eq!(view["quota_mode"], "conserve");
-
-        // 7. Same-model exclusion under ample quota: Astra caller falls back to sol-max; Sol caller gets astra-max.
+        // 2. Same-model exclusion: a Sol caller never auto-escalates to astra-max (returns same_model);
+        // an Astra caller still gets sol-max automatically.
         let high_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-high","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
             "labels":{"review_risk":"high","selection_reason":"critical state machine"}
         })).unwrap();
-        assert_eq!(
-            admit(
-                &high_req,
-                &gpt,
-                "codex",
-                &preference,
-                None,
-                (true, Some(Some("sol"))),
-                Some((&ample, now_ms))
-            )
-            .unwrap(),
-            "astra-max"
-        );
+        let sol_same = admit(
+            &high_req,
+            &gpt,
+            "codex",
+            &preference,
+            None,
+            (true, Some(Some("sol"))),
+            Some((&ample, now_ms)),
+        )
+        .unwrap_err();
+        assert_eq!(sol_same["error"]["code"], "same_model");
         assert_eq!(
             admit(
                 &high_req,
@@ -1460,7 +1385,8 @@ mod tests {
             .unwrap(),
             "sol-max"
         );
-        // Even under conserve, agent can still explicitly choose astra-max with risk:high + reason.
+        // Explicit astra-max passes tier admission only with risk:high + reason
+        // (and is then checked by the Controller Astra Max approval gate).
         assert_eq!(
             admit(
                 &high_req,
@@ -1469,12 +1395,12 @@ mod tests {
                 &preference,
                 Some("astra-max"),
                 (false, Some(None)),
-                Some((&burning_fast, now_ms))
+                Some((&ample, now_ms))
             )
             .unwrap(),
             "astra-max"
         );
-        // Routine review ALWAYS refuses astra-max even when quota is ample.
+        // Routine review ALWAYS refuses astra-max.
         let routine_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-routine","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
