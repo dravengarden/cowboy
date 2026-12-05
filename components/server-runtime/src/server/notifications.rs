@@ -183,6 +183,128 @@ fn input_still_waits(state: &AppState, intent: &Intent) -> bool {
     true
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum InputDestination {
+    Original,
+    Parent { session: String, input: String },
+    Resolved,
+}
+
+impl InputDestination {
+    fn apply(&self, payload: &mut Value) {
+        if let Self::Parent { session, input } = self {
+            payload["sessionId"] = json!(session);
+            payload["input"] = json!(input);
+        }
+    }
+}
+
+/// Resolve a permission's occurrence sequence even if its event left the
+/// hot tail. The occurrence and event are committed in the same batch; the
+/// live request set decides whether it still waits.
+async fn pending_permission_id(
+    hub: &crate::core::Hub,
+    store: &Store,
+    child: &str,
+    seq: u64,
+) -> anyhow::Result<Option<String>> {
+    if let Some(id) = hub.pending_attention_request_at(child, seq, None) {
+        return Ok(Some(id));
+    }
+    let (events, _, _) = store.history_page(child, seq.saturating_add(1), 1).await?;
+    let durable_id = events.first().and_then(|row| match &row.event {
+        Event::PermissionRequest { request_id, .. } if row.seq == seq => Some(request_id.as_str()),
+        _ => None,
+    });
+    Ok(hub.pending_attention_request_at(child, seq, durable_id))
+}
+
+/// Retarget only real owner-input occurrences of a watched delegated child.
+/// Keep the original intent, preferences, deduplication and delivery identity;
+/// the destination is chosen again at every send (including retries).
+async fn input_destination(
+    state: &AppState,
+    store: &Store,
+    intent: &Intent,
+) -> anyhow::Result<InputDestination> {
+    let child = &intent.session_id;
+    let key = &intent.dedupe_key;
+    if intent.category != Category::Input || !state.hub.is_delegated_executor(child) {
+        return Ok(InputDestination::Original);
+    }
+    let request = |prefix: &str| {
+        key.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix(child.as_str()))
+            .and_then(|rest| rest.strip_prefix(':'))
+    };
+    let permission_seq = request(PERMISSION_PREFIX).and_then(|seq| seq.parse::<u64>().ok());
+    let peer_input = request("peer-input:");
+    let call_approval = request(APPROVAL_PREFIX);
+    if permission_seq.is_none() && peer_input.is_none() && call_approval.is_none() {
+        return Ok(InputDestination::Original);
+    }
+    let Some(user) = store.user_by_id(&intent.owner_user_id).await? else {
+        return Ok(InputDestination::Resolved);
+    };
+    if user.disabled_at_ms.is_some() {
+        return Ok(InputDestination::Resolved);
+    }
+    let principal = super::product_principal(&state.hub, &user);
+    let parent = || {
+        state
+            .peer_watches
+            .input_parent(&state.hub, &principal, child)
+    };
+    if parent().is_none() {
+        return Ok(InputDestination::Original);
+    }
+    let id = if let Some(seq) = permission_seq {
+        pending_permission_id(&state.hub, store, child, seq).await?
+    } else if let Some(request) = peer_input {
+        state
+            .hub
+            .pending_attention_ids(child)
+            .and_then(|(approvals, questions)| {
+                approvals
+                    .into_iter()
+                    .chain(questions)
+                    .find(|id| id == request)
+            })
+    } else if let Some(request) = call_approval {
+        let input = state
+            .hub
+            .session_info(child)
+            .and_then(|info| super::peer_notices::call_approval_input(state, &info.meta));
+        // The occurrence names the original call request, not its generated
+        // approval id. Focus the same aggregate row as the watch projection.
+        input
+            .filter(|_| state.managed_calls.approval_waiting(child, request))
+            .and_then(|input| input["request_id"].as_str().map(str::to_owned))
+    } else {
+        None
+    };
+    let Some(id) = id else {
+        return Ok(InputDestination::Resolved);
+    };
+    // The owner or watch can have changed during a cold read. The fragment
+    // carries an opaque request id, bounded to fit a push and the SW validator.
+    let Some(session) = parent() else {
+        return Ok(InputDestination::Original);
+    };
+    if !safe_session_id(child)
+        || !safe_session_id(&session)
+        || id.is_empty()
+        || id.len() > 512
+        || id.chars().any(char::is_control)
+    {
+        return Ok(InputDestination::Original);
+    }
+    Ok(InputDestination::Parent {
+        session,
+        input: format!("{child}:{id}"),
+    })
+}
+
 fn preferences(subscription: &StoredSubscription) -> Option<WebPushPreferences> {
     serde_json::from_str(&subscription.preferences).ok()
 }
@@ -418,7 +540,12 @@ async fn send_group(
         .hub
         .session_info(&first.intent.session_id)
         .map_or_else(|| "Session".to_owned(), |info| info.meta.title);
-    let (message, tag) = payload(&live, prefs.show_session_names, &title);
+    let destination = input_destination(state, store, &first.intent).await?;
+    if destination == InputDestination::Resolved {
+        return settle(store, &live, "dropped").await;
+    }
+    let (mut message, tag) = payload(&live, prefs.show_session_names, &title);
+    destination.apply(&mut message);
     let body = message.to_string();
     let ttl = live
         .iter()
@@ -720,3 +847,207 @@ pub async fn acknowledgements(
 #[cfg(test)]
 #[path = "notifications_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod delegated_inputs_tests {
+    use super::*;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use crate::server::peer_notices::tests::{fixture, open_watch};
+
+    fn intent(occurrence: Occurrence) -> Intent {
+        Intent {
+            dedupe_key: occurrence.dedupe_key,
+            session_id: occurrence.session_id,
+            owner_user_id: OWNER_ID.into(),
+            category: occurrence.category,
+            destination: occurrence.destination,
+            marker: occurrence.marker,
+            expires_at_ms: i64::MAX,
+        }
+    }
+
+    fn permission(id: &str) -> Event {
+        Event::PermissionRequest {
+            request_id: id.into(),
+            tool_call: json!({"title":"Shell"}),
+            options: json!([]),
+        }
+    }
+
+    fn mark_executor(hub: &crate::core::Hub, child: &str) {
+        hub.set_setting(
+            format!(
+                "{}{child}",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX
+            ),
+            json!({"planner":"planner","task_id":"t1"}),
+        );
+    }
+
+    fn expected(id: &str) -> InputDestination {
+        InputDestination::Parent {
+            session: "planner".into(),
+            input: format!("executor:{id}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_input_notification_targets_the_parent_without_changing_its_intent() {
+        let fixture = fixture().await;
+        let state = &fixture.state;
+        let hub = &state.hub;
+        let store = state.store.as_ref().unwrap();
+        fixture.add("planner", "codex", false).await;
+        fixture.add("executor", "codex", false).await;
+        hub.set_status("executor", crate::core::Status::Busy, None);
+        hub.push("executor", permission(r#""native:req #1""#));
+        let seq = hub.last_event_seq("executor").unwrap();
+        let delivery = Delivery {
+            intent: intent(Occurrence::permission("executor", seq)),
+            endpoint_sha256: "device".into(),
+            attempts: 0,
+        };
+        let (original, tag) = payload(std::slice::from_ref(&delivery), true, "Executor");
+        assert_eq!(original["sessionId"], "executor");
+        mark_executor(hub, "executor");
+        assert_eq!(
+            input_destination(state, store, &delivery.intent)
+                .await
+                .unwrap(),
+            InputDestination::Original,
+            "without an open watch"
+        );
+        let registration = open_watch(state, "executor");
+        let route = input_destination(state, store, &delivery.intent)
+            .await
+            .unwrap();
+        assert_eq!(route, expected(r#""native:req #1""#));
+        let mut message = original.clone();
+        route.apply(&mut message);
+        assert_eq!(message["sessionId"], "planner");
+        assert_eq!(message["input"], r#"executor:"native:req #1""#);
+        assert_eq!(message["tag"], tag);
+        assert_eq!(message["body"], original["body"]);
+        assert_eq!(delivery.intent.session_id, "executor");
+
+        let peer = intent(Occurrence {
+            session_id: "executor".into(),
+            dedupe_key: r#"peer-input:executor:"native:req #1""#.into(),
+            category: Category::Input,
+            destination: String::new(),
+            marker: String::new(),
+        });
+        assert_eq!(input_destination(state, store, &peer).await.unwrap(), route);
+        // A cancelled or answered child request must not send a stale alert.
+        hub.push(
+            "executor",
+            Event::PermissionResolved {
+                request_id: r#""native:req #1""#.into(),
+                option_id: None,
+            },
+        );
+        assert_eq!(
+            input_destination(state, store, &peer).await.unwrap(),
+            InputDestination::Resolved
+        );
+        assert_eq!(
+            input_destination(state, store, &delivery.intent)
+                .await
+                .unwrap(),
+            InputDestination::Resolved
+        );
+        hub.push("executor", permission(r#""native:req #1""#));
+        assert_eq!(
+            input_destination(state, store, &delivery.intent)
+                .await
+                .unwrap(),
+            InputDestination::Resolved,
+            "a reused native id is not the old occurrence"
+        );
+
+        // A watched but ordinary session, and a non-input task alert, retain
+        // the previous payload and routing regardless of an open watch.
+        fixture.add("ordinary", "codex", false).await;
+        let _ordinary = open_watch(state, "ordinary");
+        hub.push("ordinary", permission("1"));
+        let ordinary = intent(Occurrence::permission(
+            "ordinary",
+            hub.last_event_seq("ordinary").unwrap(),
+        ));
+        let finished = intent(Occurrence::call(
+            "executor",
+            "call",
+            Category::Completion,
+            10,
+        ));
+        for intent in [ordinary, finished] {
+            assert_eq!(
+                input_destination(state, store, &intent).await.unwrap(),
+                InputDestination::Original
+            );
+        }
+        drop(registration);
+        assert_eq!(
+            input_destination(state, store, &peer).await.unwrap(),
+            InputDestination::Original
+        );
+    }
+
+    #[tokio::test]
+    async fn delegated_input_notification_resolves_evicted_sequence_and_live_call_prompt() {
+        let fixture = fixture().await;
+        let state = &fixture.state;
+        let hub = &state.hub;
+        let store = state.store.as_ref().unwrap();
+        fixture.add("planner", "codex", false).await;
+        fixture.add("executor", "codex", false).await;
+        hub.set_status("executor", crate::core::Status::Busy, None);
+        mark_executor(hub, "executor");
+        let _registration = open_watch(state, "executor");
+        // Cold event and a native snapshot of the still-pending id, as
+        // after a Controller restored only the suffix of a long turn.
+        let seq = 10;
+        store
+            .upsert_event_batch(
+                &[crate::core::Envelope {
+                    session_id: "executor".into(),
+                    seq,
+                    cmid: None,
+                    event: permission("cold"),
+                }],
+                &[("executor".to_owned(), seq + 1)].into(),
+            )
+            .await
+            .unwrap();
+        hub.reconcile_session_attention("executor", &["cold".into()]);
+        let cold = intent(Occurrence::permission("executor", seq));
+        assert_eq!(
+            input_destination(state, store, &cold).await.unwrap(),
+            expected("cold")
+        );
+        hub.reconcile_session_attention("executor", &[]);
+        assert_eq!(
+            input_destination(state, store, &cold).await.unwrap(),
+            InputDestination::Resolved
+        );
+
+        let request: crate::managed_calls::Request = serde_json::from_value(json!({
+            "schema":1, "request_id":"call-1", "purpose":"review", "instruction":"Review",
+            "context":{"scope":"current-worktree"}, "access":"read-only", "conversation":{"mode":"fresh"}
+        })).unwrap();
+        let approvals = &state.managed_calls.approvals;
+        let _ = approvals.refused("executor", &request, "codex", "calls_disabled");
+        let view = approvals.view("executor", "codex").unwrap();
+        let approval_id = view["request_ids"][0].as_str().unwrap();
+        let call = intent(Occurrence::approval("executor", "call-1"));
+        assert_eq!(
+            input_destination(state, store, &call).await.unwrap(),
+            expected(approval_id)
+        );
+        approvals.admitted("executor", "call-1");
+        assert_eq!(
+            input_destination(state, store, &call).await.unwrap(),
+            InputDestination::Resolved
+        );
+    }
+}

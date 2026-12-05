@@ -671,24 +671,15 @@ async fn watch_prompt(
             }
             None => None,
         };
-        let attention = if machine_offline {
-            Some(Attention::Offline)
-        } else if !observed.approvals.is_empty() {
-            Some(Attention::Approval)
-        } else if !observed.questions.is_empty() {
-            Some(Attention::Question)
-        } else {
-            None
-        };
         registration.observe(
-            Observation {
-                state: if ran {
+            observed.into_watch(
+                if ran {
                     WatchState::Running
                 } else {
                     WatchState::Queued
                 },
-                attention,
-            },
+                machine_offline,
+            ),
             last_reminder,
         );
     }
@@ -731,15 +722,78 @@ fn observe_executor(state: &AppState, target: &str) -> Observed {
         .hub
         .session_info(target)
         .map(|info| {
-            let (approvals, questions) =
-                state.hub.pending_attention_ids(target).unwrap_or_default();
+            let delegated = state.hub.is_delegated_executor(target);
+            let mut inputs = if delegated {
+                state.hub.pending_attention_inputs(target)
+            } else {
+                Vec::new()
+            };
+            let (approvals, questions) = if delegated {
+                let ids = |kind| {
+                    inputs
+                        .iter()
+                        .filter(|input| input["kind"] == kind)
+                        .filter_map(|input| input["request_id"].as_str().map(str::to_owned))
+                        .collect()
+                };
+                (ids("permission"), ids("question"))
+            } else {
+                state.hub.pending_attention_ids(target).unwrap_or_default()
+            };
             let idle = state
                 .hub
                 .session_last_activity(target)
                 .map_or(Duration::ZERO, |at| at.elapsed());
-            Observed::of(&info.meta, approvals, questions, idle)
+            let mut observed = Observed::of(&info.meta, approvals, questions, idle);
+            if delegated {
+                if let Some(approval) = call_approval_input(state, &info.meta) {
+                    // The call's own occurrence already notifies the owner.
+                    // It holds the idle clock but needs no native reminder.
+                    inputs.push(approval);
+                    observed.idle = None;
+                }
+                observed.inputs = inputs;
+            }
+            observed
         })
         .unwrap_or_default()
+}
+
+/// One managed-call approval is an aggregate prompt, exactly as it is in
+/// the child's overlay. The first presented approval id identifies that
+/// row; all request ids (not just those with visible items) bind the answer.
+pub(super) fn call_approval_input(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> Option<Value> {
+    if matches!(
+        meta.status,
+        Status::Exited | Status::Crashed | Status::Interrupted
+    ) {
+        return None;
+    }
+    let approval = state
+        .managed_calls
+        .approvals
+        .view(&meta.id, &meta.provider)?;
+    project_call_approval(&meta.id, &approval)
+}
+
+fn project_call_approval(child: &str, approval: &Value) -> Option<Value> {
+    let request_id = approval["request_ids"].as_array()?.first()?.as_str()?;
+    // ttl_ms decreases on every read; it is not part of an observation's
+    // identity. Approvals::view prunes expired requests before projecting.
+    Some(json!({
+        "kind": "call_approval",
+        "child": child,
+        "request_id": request_id,
+        "title": "Agent call approval",
+        "summary": "Review the pending agent calls.",
+        "request_ids": approval["request_ids"],
+        "prompt_revision": approval["prompt_revision"],
+        "reason": approval["reason"],
+        "items": approval["items"],
+    }))
 }
 
 async fn send_advisory(
@@ -804,6 +858,8 @@ struct Observed {
     /// Time since the turn's last activity; `None` while held (paused,
     /// waiting on a resource or on the human) or not busy.
     idle: Option<Duration>,
+    /// Owner-facing projection for delegated executors only.
+    inputs: Vec<Value>,
 }
 
 impl Observed {
@@ -821,6 +877,29 @@ impl Observed {
             approvals,
             questions,
             idle: (meta.status == Status::Busy && !held).then_some(idle),
+            inputs: Vec::new(),
+        }
+    }
+
+    fn into_watch(self, state: WatchState, offline: bool) -> Observation {
+        let attention = if offline {
+            Some(Attention::Offline)
+        } else if !self.approvals.is_empty()
+            || self
+                .inputs
+                .iter()
+                .any(|input| input["kind"] == "call_approval")
+        {
+            Some(Attention::Approval)
+        } else if !self.questions.is_empty() {
+            Some(Attention::Question)
+        } else {
+            None
+        };
+        Observation {
+            state,
+            attention,
+            inputs: self.inputs,
         }
     }
 }

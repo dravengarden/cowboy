@@ -294,6 +294,12 @@ fn outbound_session_fixtures() -> Vec<(&'static str, crate::core::Outbound)> {
     let mut owned = sample_session_meta();
     owned.owner_user_id = Some("0123456789abcdef0123456789abcdef".to_owned());
     owned.owner_username = Some("draven".to_owned());
+    owned.awaiting = Some(crate::model::SessionAwaiting {
+        delegations: 2,
+        oldest_started_at_ms: 1_700_000_000_000,
+        needs_owner: true,
+        inputs: 3,
+    });
     vec![
         (
             "auth_session",

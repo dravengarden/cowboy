@@ -24,6 +24,11 @@ export const FAMILIES = [
     name: "outboundFixtures",
     type: "Outbound",
   },
+  {
+    file: "contracts/protocol/watch_inputs.json",
+    name: "peerWatchInputFixtures",
+    type: "PeerWatchInput",
+  },
 ] as const;
 
 export const OUTPUT = "web/src/protocol.fixtures.generated.ts";
