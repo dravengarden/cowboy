@@ -56,6 +56,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub mod colocated_binding;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
