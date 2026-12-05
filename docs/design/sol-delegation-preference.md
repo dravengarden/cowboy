@@ -279,25 +279,36 @@ Two different kinds of stop are handled differently:
    the owner asked for a plan first). Logins, authorizations and other human
    steps are still arranged by the parent with the owner before dispatch, as
    today.
-2. Fewer permission prompts. Executors inherit the parent's Tools policy.
-   In addition, edits and local commands inside the executor's own managed
-   worktree are allowed without a prompt (the worktree is isolated and owned
-   by the task). Prompts remain for anything outside it: other paths, remote
-   or production mutations, gated network access.
-3. Owner answers from the parent. A pending permission request of an
-   executor appears in its parent:
-   - on the delegated-task card in the parent transcript: "Waiting for your
-     approval", a two-line summary (tool and command or path), and
-     **Allow once**, **Allow for this task**, **Deny**, **Open task**;
-   - in a strip above the parent's composer (like Queued Messages):
-     "N sub-tasks need your approval", expandable to the same rows, so it is
-     seen even when the card has scrolled away;
-   - on the parent's row in the Sessions list as a count badge;
-   - a push notification opens the parent with the request focused.
-   "Allow for this task" adds a rule to that executor only and never changes
-   the parent. Answering uses the existing owner permission response for the
-   child session; the parent agent is not woken and spends no tokens.
-   The parent agent never answers permission prompts.
+2. Fewer permission prompts. Sessions already start in the Provider's
+   full-access mode when it is offered (`startup_full_access_mode`, Codex
+   Full Access auto-approves in `permission_auto_approve_enabled`), so Sol
+   executors normally raise no native tool prompts. No path-scoped rule is
+   added. What can still need the owner: a native prompt when full access is
+   not in effect, a managed-call approval (`call_approval`), and a question
+   (elicitation). All three are covered by 3.
+3. Owner answers from the parent. Today the parent only shows
+   `DelegationWaitLine` ("… waiting for your approval") with a link, and the
+   push notification opens the child. New:
+   - The parent's watch list (`GET /api/sessions/{id}/watches`) carries, per
+     executor, its pending owner inputs: native permission requests
+     (`request_id`, tool title, two-line summary, options), managed-call
+     approvals and questions, updated live.
+   - The delegated-task line in the parent transcript expands into one row
+     per pending input with the same actions as the child's own overlay:
+     **Allow once**, **Allow for this task** (when the request offers an
+     "always" option), **Deny**, **Open task**; questions show **Answer**
+     (opens the child's question sheet in place).
+   - A strip above the parent's composer (the `PendingPanel` pattern):
+     "N sub-tasks need your input", expandable to the same rows.
+   - The parent's row in the Sessions list counts its executors' pending
+     inputs in its action badge.
+   - The push notification for an executor's input opens the parent with
+     that row focused (`/?session=<parent>#input=<child>:<request>`).
+   Answers go to the child exactly as from the child's view (WebSocket
+   `permission` with the child's session id, `POST
+   /api/sessions/{child}/calls/approval`, the child's question answer), so
+   no new authority is created; the server checks that the owner can see
+   the child. The parent agent is not woken and never answers these.
 
 ## 5. Decided by the owner (revision 3)
 
