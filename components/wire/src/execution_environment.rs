@@ -11,6 +11,8 @@ mod colocated;
 pub use automation_run::{AUTOMATION_RUN_BINDING_PHASE, AutomationRunV1};
 pub use colocated::{
     COLOCATED_PENDING_PHASE, COLOCATED_PHASE, ColocatedBindingV1, ColocatedPendingV1,
+    DIRECT_NATIVE_ARGUMENT, DIRECT_NATIVE_ARGUMENT_ENV, SPLIT_EXECUTION_ARGUMENT,
+    supports_direct_native,
 };
 
 pub const EXECUTION_BINDING_SCHEMA: u16 = 1;

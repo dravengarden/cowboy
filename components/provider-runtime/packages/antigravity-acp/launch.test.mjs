@@ -672,7 +672,7 @@ touch "${marker}"
       "direct native",
       [`${modeFlag}=direct-native`],
       descriptor,
-      /direct-native execution is unavailable/,
+      /direct-native execution cannot carry a remote execution descriptor/,
     ],
     [
       "descriptor only in credentials directory",
@@ -836,6 +836,20 @@ test("direct mode validates 0600 loopback descriptors, installs policy atomicall
   });
   assert.equal(delegated.status, 0, delegated.stderr);
   assert.equal(delegated.stdout.trim(), `PROXY:${managedArgs.join(" ")}`);
+  const nativeArgs = splitArgs.map((arg) =>
+    arg === `${modeFlag}=split-execution` ? `${modeFlag}=direct-native` : arg,
+  );
+  const native = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), ...nativeArgs], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: "" },
+  });
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout.trim(), `PROXY:${nativeArgs.join(" ")}`);
+  const unboundSplit = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), ...splitArgs], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: "" },
+  });
+  assert.equal(unboundSplit.status, 64);
 });
 
 test("routingText reflects whether URL fetch confinement is active", () => {

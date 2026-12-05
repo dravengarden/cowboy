@@ -29,7 +29,7 @@ impl Supervisor {
         refuse_trashed(&self.hub, session_id)?;
         if let Some(info) = self.hub.session_info(session_id) {
             info.meta.require_colocated_admission()?;
-            if info.meta.execution_binding.is_some() {
+            if info.meta.has_non_colocated_binding() {
                 // Retry must enqueue before launching a split-runtime worker. The
                 // dispatch preflight first asks the target whether its lifetime
                 // survived; only target-proven loss permits a new incarnation.

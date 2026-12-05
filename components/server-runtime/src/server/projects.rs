@@ -153,6 +153,14 @@ pub async fn placements(
                 || remote_executor
                     .as_ref()
                     .is_some_and(|executor| accepts(&generation.behavior, executor)))
+                && (remote
+                    || installed.plugin_id != "antigravity"
+                    || super::colocated_preparation::supports_generation(
+                        &state,
+                        &machine.id,
+                        &generation.version,
+                        &generation.digest,
+                    ))
             {
                 placements.push(serde_json::json!({"runtime_machine_id":machine.id,"provider":installed.plugin_id,"mode":if remote {"remote"} else {"local"}}));
             }

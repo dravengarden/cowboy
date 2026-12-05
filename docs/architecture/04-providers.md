@@ -236,10 +236,35 @@ or omits a required account. Nothing automatically clears that requirement.
 Until policy activation is separately accepted, these are internal
 Machine/Controller commands; there is intentionally no MCP or UI policy
 writer.
-This does not alter Antigravity's currently deployed concurrent OVH profile,
-the owner-gated production acceptance, or the direct-native launch refusal.
+This does not alter Antigravity's currently deployed concurrent OVH profile.
+For the owner's 2026-12-05 single-account development-Machine trust decision,
+serialized admission remains off for the direct-native profile as well.
 
-An Antigravity session's execution binding uses the worker's loopback endpoint
+#### Colocated direct-native Antigravity
+
+When runtime and development Machine are the same, ordinary Antigravity
+creation registers `ColocatedPendingV1`, after resolving the project source
+on the owning Machine. It uses the existing attested worktree preparation
+driver, not the target keeper. Only a finalized matching binding plus the
+exact signed alternate launch argument
+(`runtime.environment.COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT`) admits the
+descriptorless native launch. The Machine verifies the worktree marker again
+on each spawn; the worker selects `--cowboy-execution-mode=direct-native`
+instead of the ordinary split argument and launches agy in that cwd, with
+the account's projected HOME and the Machine's normal command PATH.
+
+The live hook and mode-generation permission enforcement apply only to the
+direct-native mode; native write, edit and run requests require the owner.
+The process has the same Machine-user trust as native Codex/Claude, not a
+new isolated filesystem role. The worker keeps its unsynchronized
+direct-native activity pin through idle until stop/reap; a fully idle Stop or
+a prompt result does not prove all native tasks ended. See
+[Colocated workspace preparation](../execution-environments.md#colocated-workspace-preparation).
+The OVH split-execution and managed-read-only profiles and Claude Code
+placement retain their current routes.
+
+A split-execution or managed-read-only Antigravity session's execution binding
+uses the worker's loopback endpoint
 (`Endpoint::start_with_options`, bearer token, 14 MiB frames, carrying optional
 extension summaries and managed-continuation bindings). The endpoint keeps the
 trusted process ledger: every `process/start` is recorded under the current

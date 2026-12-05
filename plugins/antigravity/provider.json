@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.70",
+  "version": "0.2.71",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -287,7 +287,9 @@
         ]
       }
     },
-    "environment": {},
+    "environment": {
+      "COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT": "--cowboy-execution-mode=direct-native"
+    },
     "remove_environment": [
       "DBUS_SESSION_BUS_ADDRESS",
       "XDG_RUNTIME_DIR",
@@ -303,16 +305,16 @@
     "dependencies": [
       {
         "id": "cowboy-antigravity-launch",
-        "version": "1.1.5",
+        "version": "1.1.6",
         "source": "cowboy:components/provider-runtime/packages/antigravity-launch",
-        "integrity": "sha256:13ae879147bb68e9136a31c6893a537322f212771442428886c186aad53142de",
+        "integrity": "sha256:a6e744d470a455a5855797cbf498705c516dc32475e50501be8e3aa373a890c3",
         "private": true
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.53",
+        "version": "1.0.54",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:ecf09f3f08b97642aa6008eb950fbc95b556ebad59b3799cd82e0a3425542218",
+        "integrity": "sha256:ceecd3a1d672243155f34514ffaf87de729032a5411c4da1f7e381fcf975833a",
         "private": true
       },
       {

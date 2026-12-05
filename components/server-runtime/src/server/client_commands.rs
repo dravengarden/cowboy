@@ -781,7 +781,7 @@ pub fn force_cancel_grace(state: &AppState, session_id: &str) -> std::time::Dura
     if state
         .hub
         .session_info(session_id)
-        .is_some_and(|info| info.meta.execution_binding.is_some())
+        .is_some_and(|info| info.meta.has_non_colocated_binding())
     {
         EXECUTION_FORCE_CANCEL_GRACE
     } else {

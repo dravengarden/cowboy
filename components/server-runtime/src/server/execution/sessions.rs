@@ -98,8 +98,8 @@ pub async fn availability(
         && target_registered
         && state.runtime_router.connected(runtime)
         && let Some(machine) = machine
-        && let Ok(executor) = executor(&state, target).await
     {
+        let executor = executor(&state, target).await.ok();
         let inventory = providers(machine);
         for installed in &inventory {
             if !state
@@ -114,9 +114,26 @@ pub async fn availability(
                 &inventory,
                 &installed.plugin_id,
                 SchedulingAuthentication::Discovery,
-            ) && accepts(&generation.behavior, &executor)
-            {
-                compatible.push(installed.plugin_id.clone());
+            ) {
+                let compatible_profile = if super::super::colocated_preparation::direct_native(
+                    &installed.plugin_id,
+                    runtime,
+                    target,
+                ) {
+                    super::super::colocated_preparation::supports_generation(
+                        &state,
+                        runtime,
+                        &generation.version,
+                        &generation.digest,
+                    )
+                } else {
+                    executor
+                        .as_ref()
+                        .is_some_and(|executor| accepts(&generation.behavior, executor))
+                };
+                if compatible_profile {
+                    compatible.push(installed.plugin_id.clone());
+                }
             }
         }
     }
@@ -159,7 +176,7 @@ pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
     inheritance: Option<Extension<SessionCreationInheritance>>,
-    Json(request): Json<CreateRequest>,
+    Json(mut request): Json<CreateRequest>,
 ) -> axum::response::Response {
     if !authenticated
         .principal
@@ -179,7 +196,26 @@ pub async fn create(
         .initial_prompt
         .as_ref()
         .is_some_and(|text| !text.trim().is_empty());
-    match create_checked(&state, &authenticated, request, inheritance.as_deref()).await {
+    let provider_account_id =
+        match apply_create_defaults(&state, &authenticated.principal, &mut request).await {
+            Ok(account) => account,
+            Err(error) => return (StatusCode::CONFLICT, error).into_response(),
+        };
+    if super::super::colocated_preparation::direct_native(
+        &request.provider,
+        &request.runtime_machine_id,
+        &request.machine_id,
+    ) {
+        return create_colocated(
+            &state,
+            &authenticated,
+            request,
+            provider_account_id,
+            inheritance.as_deref(),
+        )
+        .await;
+    }
+    match create_checked(&state, &authenticated, request, provider_account_id, inheritance.as_deref()).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
             "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
@@ -192,15 +228,105 @@ pub async fn create(
     }
 }
 
+/// The explicit execution creation endpoint also supports a colocated
+/// Antigravity choice. It uses the same account-aware registration and t1
+/// driver as POST /api/sessions, never allocating a remote runtime entry.
+async fn create_colocated(
+    state: &Arc<AppState>,
+    authenticated: &AuthenticatedProductRequest,
+    request: CreateRequest,
+    account: crate::provider_account::ProviderAccountId,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> axum::response::Response {
+    use super::super::{NewSessionRequest, session_api::create_machine_session};
+    if !state
+        .supervisor
+        .runtime_allowed(&request.provider, &request.runtime_machine_id)
+    {
+        return (
+            StatusCode::CONFLICT,
+            "Provider policy does not permit this runtime Machine",
+        )
+            .into_response();
+    }
+    let session_id = request
+        .reserved_id
+        .unwrap_or_else(|| state.supervisor.reserve_session_id());
+    if state
+        .plugin_lifecycle_fences
+        .read()
+        .contains_key(&(request.machine_id.clone(), request.provider.clone()))
+    {
+        return (
+            StatusCode::CONFLICT,
+            "Provider is changing on the selected Machine",
+        )
+            .into_response();
+    }
+    let initial_prompt_id = request
+        .initial_prompt
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|_| format!("initial:{session_id}"));
+    let cwd = Some(request.cwd);
+    let req = NewSessionRequest {
+        provider: request.provider,
+        provider_account_id: Some(account.clone()),
+        machine_id: request.machine_id,
+        runtime_machine_id: Some(request.runtime_machine_id),
+        cwd: cwd.clone(),
+        folder_id: request.folder_id,
+        preset: request.preset,
+        system: false,
+        origin: request.origin,
+        initial_prompt: request.initial_prompt,
+        context_sources: request.context_sources,
+        reserved_id: None,
+        retained_auth_generation: request.retained_auth_generation,
+    };
+    let response = create_machine_session(
+        state,
+        authenticated,
+        req,
+        session_id.clone(),
+        cwd,
+        account,
+        inheritance,
+    )
+    .await;
+    if !response.status().is_success() {
+        return response;
+    }
+    let Some(info) = state.hub.session_info(&session_id) else {
+        return (
+            StatusCode::CONFLICT,
+            "Session was removed during preparation",
+        )
+            .into_response();
+    };
+    let meta = info.meta;
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "session_id":meta.id, "provider_version":meta.provider_version,
+            "initial_prompt_id":initial_prompt_id,
+            "provider_generation_digest":meta.provider_generation_digest,
+            "provider_auth_generation":meta.provider_auth_generation,
+            "provider_account_id":meta.provider_account_id,
+            "machine_id":meta.machine_id,"cwd":meta.cwd,"execution_binding":meta.execution_binding,
+        })),
+    )
+        .into_response()
+}
+
 async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
-    mut request: CreateRequest,
+    request: CreateRequest,
+    provider_account_id: crate::provider_account::ProviderAccountId,
     inheritance: Option<&SessionCreationInheritance>,
 ) -> Result<crate::core::SessionMeta, String> {
     use super::super::folder_defaults;
-    let provider_account_id =
-        apply_create_defaults(state, &authenticated.principal, &mut request).await?;
     if !state
         .supervisor
         .runtime_allowed(&request.provider, &request.runtime_machine_id)

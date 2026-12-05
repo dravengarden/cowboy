@@ -706,14 +706,38 @@ impl SessionMeta {
         self.require_runtime_environment()
     }
 
+    /// Bindings other than colocated worktrees retain the existing execution
+    /// recovery path. A pending colocated record is still non-runnable.
+    pub fn has_non_colocated_binding(&self) -> bool {
+        self.execution_binding
+            .as_ref()
+            .is_some_and(|record| !record.is_colocated())
+    }
+
     pub const COLOCATED_ADMISSION_UNAVAILABLE: &str = "colocated_admission_unavailable";
 
     pub fn require_colocated_admission(&self) -> Result<(), String> {
-        if self
-            .execution_binding
-            .as_ref()
-            .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
-        {
+        let Some(record) = &self.execution_binding else {
+            return Ok(());
+        };
+        if !record.is_colocated() {
+            return Ok(());
+        }
+        if !record.colocated().is_some_and(|binding| {
+            binding.accepts_launch(
+                &self.provider,
+                &self.id,
+                &self.provider_account_id,
+                &self.cwd,
+            ) && binding.pending.machine_id == self.machine_id
+                && self.workspace_id.as_deref() == Some(&binding.workspace.id)
+                && self.workspace_source_path.as_deref() == Some(&binding.workspace.source_path)
+                && !self.is_orchestrated_child()
+                && self.subagent_policy.is_none()
+                && self.swarm_policy.is_none()
+                && self.workflow_agent_policy.is_none()
+                && !self.system
+        }) {
             return Err(Self::COLOCATED_ADMISSION_UNAVAILABLE.into());
         }
         Ok(())
@@ -826,6 +850,9 @@ impl SessionMeta {
             }
         }
         if let Some(binding) = &self.execution_binding {
+            if binding.is_colocated() {
+                return self.require_colocated_admission();
+            }
             if let Some(child) = binding.managed_child() {
                 return if child.accepts(&self.id, &self.machine_id, &self.cwd)
                     && !self.provider_version.is_empty()

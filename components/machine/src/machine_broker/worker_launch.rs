@@ -206,6 +206,18 @@ impl Broker {
             |provider| provider.behavior.clone(),
         );
         validate_launch_placement(session, provider, &behavior)?;
+        if let Some(binding) = colocated_launch(session) {
+            ensure!(
+                self.args.worker_environment.get("COWBOY_LOGS_MACHINE_ID")
+                    == Some(&binding.pending.machine_id),
+                "colocated binding names another Machine"
+            );
+            crate::session_workspace::colocated::verify_colocated_launch(
+                &binding,
+                &self.args.worktree_root,
+            )
+            .await?;
+        }
         self.launch_session_environment(session, provider, &behavior)
             .await
     }
@@ -222,7 +234,7 @@ impl Broker {
         // Local parents run their tools in this worker's process tree. Remote
         // parents receive the context from their target keeper instead, and
         // managed children never receive one: delegation is not recursive.
-        if session.execution_binding.is_none()
+        if uses_native_workspace(session)
             && !session.system
             && let Some(path) = self.args.call_context_root.as_deref().and_then(|root| {
                 crate::managed_calls::host::context_file(root, &session.session_id)
@@ -245,7 +257,10 @@ impl Broker {
             if let Some(home) = &provider.home {
                 session_environment.push(("HOME", home.display().to_string()));
             }
-            if session.execution_binding.is_some() && session.provider == "antigravity" {
+            if session.execution_binding.is_some()
+                && session.provider == "antigravity"
+                && colocated_launch(session).is_none()
+            {
                 session_environment.push((
                     crate::execution_relay::EXECUTION_LEDGER_ENV,
                     self.execution_ledger(&session.session_id)?
@@ -312,6 +327,76 @@ impl Broker {
     }
 }
 
+pub(super) fn uses_native_workspace(session: &StartSession) -> bool {
+    session.execution_binding.is_none() || colocated_launch(session).is_some()
+}
+
+/// Recognize only a finalized, ordinary Antigravity declaration. Pending or
+/// malformed records must never become an unbound (local) session.
+pub(super) fn colocated_launch(
+    session: &StartSession,
+) -> Option<crate::execution_environment::ColocatedBindingV1> {
+    session
+        .execution_binding
+        .as_ref()?
+        .colocated()
+        .filter(|binding| {
+            binding.accepts_launch(
+                &session.provider,
+                &session.session_id,
+                &session.provider_account_id,
+                &session.cwd,
+            ) && !session.provider_version.is_empty()
+                && !session.provider_generation_digest.is_empty()
+                && session
+                    .provider_auth_generation
+                    .is_some_and(|generation| generation > 0)
+                && !session.system
+                && session.native_fork.is_none()
+                && session.mcp_plan.is_none()
+                && session.subagent_policy.is_none()
+                && session.swarm_policy.is_none()
+                && session.workflow_agent_policy.is_none()
+        })
+}
+
+pub(super) fn invalid_execution_binding(session: &StartSession) -> bool {
+    session.execution_binding.as_ref().is_some_and(|binding| {
+        if binding.is_colocated() {
+            return colocated_launch(session).is_none();
+        }
+        binding.decode().is_err()
+            && binding.managed_child().is_none()
+            && binding
+                .automation_run()
+                .is_none_or(|run| run.validate().is_err())
+    })
+}
+
+fn validate_colocated_launch(
+    session: &StartSession,
+    provider: Option<&ProviderLaunchContext>,
+) -> Result<()> {
+    ensure!(
+        colocated_launch(session).is_some(),
+        "colocated_admission_unavailable"
+    );
+    let installed =
+        provider.context("direct-native requires an exact signed Provider generation")?;
+    ensure!(
+        installed.home.is_some(),
+        "direct-native requires a projected account home"
+    );
+    let package =
+        cowboy_provider_sdk::ProviderPackage::from_bytes(&std::fs::read(&installed.package_path)?)?;
+    ensure!(
+        package.manifest.id == session.provider
+            && crate::execution_environment::supports_direct_native(&package.manifest.runtime),
+        "Provider generation has no signed direct-native launch profile"
+    );
+    Ok(())
+}
+
 /// The installed generation must match what the session declared, and a
 /// managed child or execution binding must be launchable by it.
 pub(super) fn validate_launch_placement(
@@ -333,6 +418,13 @@ pub(super) fn validate_launch_placement(
             session.provider_version == installed.version,
             "session Provider version does not match the installed generation"
         );
+    }
+    if session
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.is_colocated())
+    {
+        return validate_colocated_launch(session, provider.as_ref());
     }
     let managed_child = session
         .execution_binding
@@ -543,4 +635,59 @@ mod managed_resume_tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
+    let pending: crate::execution_environment::ColocatedPendingV1 =
+        serde_json::from_value(serde_json::json!({
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
+            "session_id": "s", "machine_id": "hawk", "workspace_id": "repo",
+            "source_path": "/source/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap();
+    let mut session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "s", "provider": "antigravity", "provider_version": "1.0.0",
+        "provider_generation_digest": "signed", "provider_auth_generation": 1,
+        "provider_account_id": pending.account_id, "cwd": "/source/repo",
+        "generation": "worker", "execution_binding": pending
+    }))
+    .unwrap();
+    assert!(invalid_execution_binding(&session));
+    let binding = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "repo".into(),
+                worktree_id: "s".into(),
+                source_path: "/source/repo".into(),
+                cwd: "/worktrees/s".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    session.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+        serde_json::to_value(binding).unwrap(),
+    ));
+    assert!(invalid_execution_binding(&session));
+    session.cwd = "/worktrees/s".into();
+    assert!(!invalid_execution_binding(&session));
+    assert!(validate_colocated_launch(&session, None).is_err());
+    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../../plugins/antigravity/provider.json"
+    ))
+    .unwrap();
+    let mut manifest = source.compile().unwrap();
+    assert!(crate::execution_environment::supports_direct_native(
+        &manifest.runtime
+    ));
+    manifest
+        .runtime
+        .environment
+        .remove(crate::execution_environment::DIRECT_NATIVE_ARGUMENT_ENV);
+    assert!(!crate::execution_environment::supports_direct_native(
+        &manifest.runtime
+    ));
+    session.provider = "claude-code".into();
+    assert!(invalid_execution_binding(&session));
 }

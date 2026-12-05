@@ -301,16 +301,20 @@ pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String>
                 .into(),
         );
     }
-    let binding = state
-        .hub
-        .session_info(session_id)
-        .and_then(|info| info.meta.execution_binding);
+    let meta = state.hub.session_info(session_id).map(|info| info.meta);
+    let colocated = meta.as_ref().is_some_and(|meta| {
+        meta.execution_binding
+            .as_ref()
+            .is_some_and(|binding| binding.is_colocated())
+            && meta.require_colocated_admission().is_ok()
+    });
+    let binding = meta.and_then(|meta| meta.execution_binding);
     if binding
         .as_ref()
         .is_some_and(|binding| binding.managed().is_some())
     {
         managed_calls::delete_child(state, session_id)
-    } else if binding.is_some() {
+    } else if binding.is_some() && !colocated {
         let result = execution::sessions::delete(state, session_id);
         managed_calls::parent_deleted(state, session_id);
         result

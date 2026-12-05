@@ -1062,15 +1062,12 @@ impl Broker {
         // Deletion takes the same cancelled -> sessions lock order.
         let cancelled = self.cancelled_sessions.lock();
         let mut sessions = self.sessions.lock();
-        if incoming.is_some_and(|binding| {
-            binding.decode().is_err()
-                && binding.managed_child().is_none()
-                && binding
-                    .automation_run()
-                    .is_none_or(|run| run.validate().is_err())
-        }) || launch
+        if launch
             .as_ref()
-            .is_some_and(|launch| launch.session_id != session_id)
+            .is_some_and(worker_launch::invalid_execution_binding)
+            || launch
+                .as_ref()
+                .is_some_and(|launch| launch.session_id != session_id)
             || sessions.get(&session_id).is_some_and(|declared| {
                 declared.execution_binding.as_ref() != incoming
                     || (launch.is_none() && mcp_launch::requires_launch(declared))
@@ -3278,7 +3275,7 @@ impl Broker {
         // A bound worker is only the runtime; its cwd may belong to another
         // Machine. The target Manager owns that binding's cache environment.
         // Only caller-owned local ACP workspaces use the broker's cwd here.
-        let storage_environment = if session.execution_binding.is_none() {
+        let storage_environment = if worker_launch::uses_native_workspace(session) {
             self.args
                 .worktree_root
                 .storage_environment(Path::new(&session.cwd))?

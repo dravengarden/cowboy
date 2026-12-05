@@ -1,4 +1,4 @@
-//! Durable workspace preparation records. Both phases are inert to launchers.
+//! Durable workspace preparation records. Only a finalized binding can admit a direct-native launch.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +7,30 @@ use crate::provider_account::ProviderAccountId;
 
 pub const COLOCATED_PENDING_PHASE: &str = "colocated_pending_v1";
 pub const COLOCATED_PHASE: &str = "colocated_v1";
+
+/// Signed, non-secret alternate mode argument, resolved from the exact
+/// Provider package's runtime environment. Older packages do not opt in.
+pub const DIRECT_NATIVE_ARGUMENT_ENV: &str = "COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT";
+pub const DIRECT_NATIVE_ARGUMENT: &str = "--cowboy-execution-mode=direct-native";
+pub const SPLIT_EXECUTION_ARGUMENT: &str = "--cowboy-execution-mode=split-execution";
+
+pub fn supports_direct_native(runtime: &cowboy_provider_sdk::RuntimeContract) -> bool {
+    use cowboy_provider_sdk::RuntimeValue;
+    let mut modes = runtime
+        .arguments
+        .iter()
+        .filter_map(|argument| match argument {
+            RuntimeValue::Literal(value) if value.starts_with("--cowboy-execution-mode") => {
+                Some(value.as_str())
+            }
+            _ => None,
+        });
+    matches!(
+        runtime.environment.get(DIRECT_NATIVE_ARGUMENT_ENV),
+        Some(RuntimeValue::Literal(argument)) if argument == DIRECT_NATIVE_ARGUMENT
+    ) && modes.next() == Some(SPLIT_EXECUTION_ARGUMENT)
+        && modes.next().is_none()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +64,11 @@ impl ColocatedPendingV1 {
         if self.schema != EXECUTION_BINDING_SCHEMA
             || self.phase != COLOCATED_PENDING_PHASE
             || self.machine_id == "local"
+            || self.session_id.len() > 128
+            || !self
+                .session_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             || ![
                 &self.preparation_id,
                 &self.session_id,
@@ -76,6 +105,22 @@ impl ColocatedPendingV1 {
 }
 
 impl ColocatedBindingV1 {
+    /// Structural placement only; the broker also checks the signed profile,
+    /// live Machine identity and worktree attestation before spawning.
+    pub fn accepts_launch(
+        &self,
+        provider: &str,
+        session_id: &str,
+        account_id: &ProviderAccountId,
+        cwd: &str,
+    ) -> bool {
+        self.validate().is_ok()
+            && provider == "antigravity"
+            && self.pending.session_id == session_id
+            && &self.pending.account_id == account_id
+            && self.workspace.cwd == cwd
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         self.pending.validate()?;
         let workspace = &self.workspace;

@@ -8,6 +8,9 @@ const EXECUTION_UPDATES = new Set([
 
 export function pinDirectNativeActivity(proxy, sessionId) {
   if (typeof sessionId !== "string" || proxy.closing) return;
+  // The proxy must also not recycle itself at a vendor-reported "idle"
+  // boundary while these native processes may still be running.
+  proxy.directNativePinned = true;
   proxy.client({
     jsonrpc: "2.0",
     method: "_cowboy/direct_native_activity",
