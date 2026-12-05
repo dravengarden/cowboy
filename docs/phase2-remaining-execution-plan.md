@@ -1,6 +1,6 @@
 # Phase 2 remaining execution plan
 
-Status: proposed, revision 3 (2026-12-05). Parent design: [phase2-antigravity-direct-tasks-acpv2-plan.md](phase2-antigravity-direct-tasks-acpv2-plan.md) (Rev 4 + §3.8 amendment). Reviews: round 1 `call-e39541f89ecce7c02c872274` (11 findings), round 2 `call-17a2a127054deda657e35c8c` (11 findings), both Gemini 4 Neon Extra `needs-attention`; dispositions are at the end. Where this plan and the parent disagree, the parent's safety rules win and the executor stops.
+Status: approved for dispatch, revision 4 (2026-12-05). Parent design: [phase2-antigravity-direct-tasks-acpv2-plan.md](phase2-antigravity-direct-tasks-acpv2-plan.md) (Rev 4 + §3.8 amendment). Reviews: round 1 `call-e39541f89ecce7c02c872274` (11 findings), round 2 `call-17a2a127054deda657e35c8c` (11 findings), round 3 `call-8b9afeeb651b01fca2177518` (6 findings), all Gemini 4 Neon Extra `needs-attention`; round 3 was the last allowed round and its findings were fixed without another review; dispositions are at the end. Where this plan and the parent disagree, the parent's safety rules win and the executor stops.
 
 ## Goal
 
@@ -73,6 +73,8 @@ owns: components/wire/src/machine_protocol.rs (variants only), components/wire/s
       components/store/src/model.rs, components/store/src/store/{colocated_binding.rs,colocated_binding/tests.rs,
         session_metadata.rs}, components/store/src/store/colocated_recovery.rs (new; PG+SQLite queries),
       components/store/src/store.rs and store/sqlite.rs (forwarders only),
+      components/store/src/session_workspace/colocated.rs (new) + components/store/src/session_workspace.rs
+        (mod line, visibility, and the create-path helper extraction only),
       migrations/0113_session_colocated_failure.sql, migrations/sqlite/0088_session_colocated_failure.sql,
       src/migration_policy.rs, docs/execution-environments.md
 depends_on: []
@@ -92,19 +94,25 @@ decided:
             | Refused { code } where code ∈ { workspace_not_configured, shared_root, foreign_worktree,
               cwd_overlaps_source, source_not_canonical, worktree_conflict, io_error }.
     Gate: COLOCATED_WORKSPACE_PROTOCOL_VERSION (D2).
-  - Machine preparation, all under the session workspace lock:
+  - Machine preparation runs entirely inside ONE new store entry point,
+    session_workspace::colocated::prepare_colocated(...) (new module components/store/src/session_workspace/colocated.rs;
+    session_workspace.rs gets only the `mod` line and, if needed, a pub(super) visibility change or an extracted
+    helper per D5). It acquires the existing private per-session lock (`.locks/<session_id>`) once and holds it for
+    steps 1-4; it never calls the public `prepare` (which takes the same lock) and never runs `reuse_existing`:
     1. Source must be a configured Machine workspace (workspace_not_configured) and
        canonicalize(pending.source_path) == pending.source_path exactly (source_not_canonical).
-    2. If the destination <worktree root>/<session_id> exists, inspect it WITHOUT calling prepare: git common-dir
-       must be the source repo (else foreign_worktree); marker `<git-dir>/cowboy-colocated.json` with the same
-       preparation_id → return the stored Prepared; marker with another preparation_id → worktree_conflict; no marker
-       → only if current branch is cowboy/<session_id> and the tree is clean, write a marker and return Prepared,
-       else worktree_conflict.
-    3. Otherwise call session_workspace::prepare (remote default-branch fetch, WorktreeRoots routing,
-       cowboy/<session_id> branch). isolated=false → shared_root. Map prepare errors: foreign repo → foreign_worktree,
-       others → io_error. Reject cwd equal to, below or above the source (cwd_overlaps_source).
+    2. If the destination <worktree root>/<session_id> exists: it must be a real directory, not a symlink;
+       `git rev-parse --show-toplevel` must equal its canonical path and `--git-common-dir` must be the source repo
+       (else foreign_worktree); resolve relative_path and apply the cwd_overlaps_source rule. Then: marker
+       `<git-dir>/cowboy-colocated.json` with the same preparation_id → return the stored Prepared; another
+       preparation_id → worktree_conflict; no marker → only if the current branch is cowboy/<session_id> and the
+       tree is clean, write a marker and return Prepared, else worktree_conflict.
+    3. Otherwise create a fresh worktree with the same internals prepare uses for creation (remote default-branch
+       fetch, WorktreeRoots routing, cowboy/<session_id> branch) via a shared helper extracted from prepare's
+       create path; a non-isolated result → shared_root; errors → io_error. Apply cwd_overlaps_source.
     4. Marker: atomic write (tmp + rename + dir fsync) of
        { "schema": 1, "session_id", "preparation_id", "worktree_incarnation" }; incarnation = 128-bit random hex.
+       The lock is released only after the marker is durable.
   - Failure persistence: column sessions.colocated_failure (nullable JSON { preparation_id, code, at_ms }) via D6.
     set_colocated_failure runs under the same row lock as prepare_colocated_binding and only writes if the row's
     binding is still the pending record with that preparation_id. prepare_colocated_binding sets
@@ -130,8 +138,8 @@ decided:
 verify: nix develop -c just test-rust-filter colocated; nix develop -c just test-postgres;
         nix develop -c just structure-check; nix develop -c just docs-index-check;
         foreground nix develop -c just check-compact
-stop_only_if: session_workspace::prepare cannot be called from the Machine command path without moving it across
-              crates (report the dependency edge).
+stop_only_if: the Machine crate cannot depend on the store crate's session_workspace module (report the
+              dependency edge).
 executor: codex/sol-6-2-medium — owner choice.
 ```
 
@@ -148,8 +156,13 @@ goal: For an account marked serialized on the Machine, every credential-owning o
 owns: components/machine/src/account_admission.rs (new) + account_admission/{policy.rs,store.rs,reconcile.rs,stop.rs,
         tests.rs} (new), components/machine/src/lib.rs (pub mod only),
       call sites (helpers extracted per D5) in components/machine/src/{machine_broker.rs,machine_cli.rs,
-        machine_cli/command_login.rs,machine_cli/command_provider_auth.rs,machine_plugins/native_usage/named_native.rs}
+        machine_cli/command_login.rs,machine_cli/command_provider_auth.rs,machine_plugins/native_usage/named_native.rs,
+        machine_broker/recycle.rs,machine_broker/account_unit.rs}
         and the native login/logout modules (native_login.rs, native_logout.rs),
+      components/wire/src/machine_protocol/native_usage.rs, src/machine_control/native_reset.rs,
+      components/store/src/store/serialized_requirements.rs (new; PG+SQLite), store.rs/sqlite.rs forwarders,
+      migrations/0114_serialized_account_requirements.sql, migrations/sqlite/0089_serialized_account_requirements.sql,
+      src/migration_policy.rs,
       components/wire/src/machine_protocol.rs (variants only), components/wire/src/machine_protocol/account_admission.rs
         (new), components/wire/src/machine_command_protocol.rs, components/wire/src/runtime_wire.rs (CommandAck error
         detail only),
@@ -170,7 +183,8 @@ decided:
   - Policy: per (provider, account_id). AdmissionPolicy::Serialized iff the Machine auth store contains
     `account-admissions/policy/<key>.json` { schema:1, provider, account_id, serialized: true }; otherwise Concurrent.
     key = sha256(provider "\0" account_id). No production writer creates policy files (D1); tests do. No provider-sdk
-    or manifest change.
+    or manifest change. MachineHello gains an additive `serialized_accounts: Vec<{provider, account_id}>` field
+    (serde default empty) listing the policy files, read by the Controller latch below.
   - Coverage: every credential-owning entry point (worker launch in any execution mode, usage, reset, login, logout)
     calls admission. If the account is Serialized, it must acquire the reservation; if Concurrent, admission is a
     no-op. Competing managed calls, split sessions and Tier B starts on a serialized account therefore get busy.
@@ -185,10 +199,21 @@ decided:
     whole-tree exit (containment `populated 0` for direct children; systemd_exit confirmation for transient units;
     reconcile_direct_usage_unit for usage); (c) re-take the fence and release the record only if the fence still
     matches. A worker launch already holding session_lifecycle_gate must have reserved before taking it.
-  - Busy: AccountBusy { provider, account_id, holder_kind, operation_id } carried in the real reply: CommandAck error
-    detail (workers), PluginHostResponse with started=false (usage/reset), CommandResult/LoginState failure (login),
-    NativeLogoutObserved failure (logout). Gate SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION (D2). Usage never
+  - Busy: AccountBusy { provider, account_id, holder_kind, operation_id } is an additive field
+    `#[serde(default, skip_serializing_if = "Option::is_none")] busy: Option<AccountBusy>` on the real replies:
+    runtime_wire::Frame::CommandAck (workers), PluginHostResponse with started=false (usage/reset),
+    CommandResult and LoginState (login), NativeLogoutObserved (logout); propagated through
+    src/machine_control/reply.rs Reply::PluginHost and Reply::NativeLogout. Gate
+    SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION (D2). Add "account_busy" to PRE_START_RESET_REFUSALS and to
+    native_usage_error_code in components/wire/src/machine_protocol/native_usage.rs so a busy reset is classified as
+    unsent (never a possibly-spent reset) and usage reports account_busy, not native_usage_unavailable. Usage never
     preempts. Waiters always resolve.
+  - Worker replacement: in machine_broker/recycle.rs reset_session_inner (used by RecoverExecutionSession and
+    reset-StopSession), before taking account_fence_gates, mark the session's own reservation as replacing (same
+    operation, bumped fence); force_recycle_failed_start must confirm predecessor whole-tree exit; then advance the
+    reservation to the replacement launch before ensure_session_in_lifecycle, which recognises a reservation already
+    held by the same session+fence and does not report self-busy. ReadmitAccountSession (machine_broker/account_unit.rs)
+    acquires admission the same way as EnsureSession.
   - Holder query and stop: MachineCommand::QueryAccountAdmission { request_id, provider, account_id } → holder view;
     MachineCommand::StopAccountAdmission { request_id, provider, account_id, operation_id } runs stop-and-confirm for
     any holder kind (worker: session stop; login: cancel + tree-exit confirmation; usage: reconcile_direct_usage_unit;
@@ -197,12 +222,20 @@ decided:
   - Restart reconciliation: boot_id differs → release (proven reboot); exact holder confirmed exited → release;
     otherwise keep (D3) and retry confirmation in the background.
   - Fencing: every step compares the stored fence; a cancelled or stale operation cannot advance or spawn.
-  - Controller: for sessions/calls on a Machine whose hello reports any serialized account, require the gate at
-    bind, reconnect and rollback (src/remote_runtime.rs, src/supervisor.rs, machine_connection.rs); else refuse with
-    broker_capability_missing. Surface AccountBusy as retryable account_busy in sessions, managed calls and Tier B.
+  - Controller latch: the Controller persists serialized requirements per (machine_id, provider, account_id) in a
+    new Store table `serialized_account_requirements` (forward migrations 0114 PG / 0089 SQLite per D6, created after
+    t1's 0113/0088; checksums registered). A row is inserted when a capable Machine's hello first reports the account
+    as serialized (or by tests). Rows are removed only by an explicit Store call (no production caller in this plan).
+    Whenever a latched Machine connects below SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION, or stops reporting a
+    latched account as serialized, the Controller refuses sessions, managed calls, usage, reset, login and logout for
+    that (machine, provider, account) with broker_capability_missing (checked in src/remote_runtime.rs,
+    src/supervisor.rs, machine_connection.rs and server-accounts). Surface AccountBusy as retryable account_busy in
+    sessions, managed calls and Tier B.
   - Deterministic scenarios: simultaneous claimants; cancel between reserve and spawn; broker restart in each state;
     unresolved exit; surviving background work; logout while pinned; reboot (boot_id change); a Concurrent account
-    unaffected; worker launch vs logout on the same account without deadlock (lock-order test).
+    unaffected; worker launch vs logout on the same account without deadlock (lock-order test); replacement via
+    reset_session_inner without self-busy; busy reset classified as unsent; Controller latch refusing after a
+    Machine reconnects with an older protocol or without the account in serialized_accounts.
 verify: nix develop -c just test-rust-filter account_admission; nix develop -c just test-rust-filter machine_broker;
         nix develop -c just structure-check; nix develop -c just docs-index-check;
         foreground nix develop -c just check-compact
@@ -243,9 +276,18 @@ decided:
   - Live mode source for the stateless hooks: the proxy atomically writes `<private runtime dir>/direct-native-mode.json`
     { schema:1, mode: "writable"|"plan", generation } (tmp + rename) whenever the effective mode changes, before
     acknowledging it. Its path is passed to agy via env at spawn. Both hooks read it on every call; missing,
-    unreadable or unparseable → treat as plan (fail closed). The proxy writes "plan" before agy starts and switches
-    to "writable" only after hook validation passes.
-  - Hook decisions in direct-native (both hook.mjs and relay):
+    unreadable or unparseable → treat as plan (fail closed). The proxy writes "plan" before agy starts and keeps it
+    through startup, session/new, session/load, session/resume, beginModeReopen and beginModeSwitch. It writes
+    "writable" only when hook validation has passed AND the session's effectiveMode is confirmed unrestricted
+    (isUnrestrictedMode); it writes "plan" again before acknowledging any transition whose effectiveMode becomes
+    plan, switching or undefined.
+  - Hook evaluation in direct-native (both hook.mjs and the relay) is a fail-closed allowlist, in this order:
+    malformed or oversized stdin, or missing toolCall.name → deny; the explicit rules below; otherwise allow only
+    the read-only native set read_file, update_steps, ask_question, search_web and mcp_cowboy_* tools;
+    read_url_content and view_content_chunk keep the existing COWBOY_URL_FETCH_CONFINED + webUrlArguments check
+    unchanged; every other tool (unknown or future) → deny unknown_tool_denied. proxy.mjs::allows mirrors the same
+    set for direct-native.
+  - Hook decisions in direct-native:
     write_file, edit_file, run_command → in writable: `force_ask` with no overwrite (so agy always sends an ACP
     permission request whose input is the executed input); in plan: deny plan_mode_refused.
     manage_task → excluded from the orchestration deny set; allow read actions only (the exact action names are
@@ -380,3 +422,14 @@ Round 2 (`call-17a2a127054deda657e35c8c`):
 | 9 | high | Fixed. Existing destinations inspected before prepare; failure write guarded by preparation_id under the row lock and cleared on finalize; recovery query takes Option machine_id and excludes deleted/trashed rows. |
 | 10 | medium | Fixed. manage_task excluded from the orchestration deny set; subagents.mjs added. |
 | 11 | medium | Fixed. D5 lists real capped files and requires wire submodules; D6 adds 0113/0088 and checksum registration without folding. |
+
+Round 3 (`call-8b9afeeb651b01fca2177518`; round-2 items #3, #5–#8, #10, #11 confirmed resolved):
+
+| # | Severity | Disposition |
+| --- | --- | --- |
+| 1 | critical | Fixed. One locked store entry point `session_workspace::colocated::prepare_colocated` holds the per-session lock for steps 1-4 and never calls `prepare`/`reuse_existing`; existing destinations check symlink, toplevel, common-dir and cwd overlap. |
+| 2 | critical | Fixed. Controller-side latch table `serialized_account_requirements` (0114/0089) fails closed when a latched Machine downgrades or stops reporting the account. |
+| 3 | high | Fixed. Mode file stays plan until hook validation passed and effectiveMode is confirmed unrestricted; reverts to plan before any restricted/switching state is acknowledged. |
+| 4 | high | Fixed. Direct-native hooks are a fail-closed allowlist with the existing URL-fetch confinement check; unknown tools denied; `allows` mirrors it. |
+| 5 | high | Fixed. Additive `busy` field on every real reply; `account_busy` added to the reset pre-start refusals and usage error codes; files added to t2. |
+| 6 | high | Fixed. `recycle.rs` and `account_unit.rs` owned by t2 with an explicit reservation handoff in `reset_session_inner`. |
