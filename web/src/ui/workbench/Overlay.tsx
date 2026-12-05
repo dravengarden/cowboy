@@ -110,7 +110,10 @@ function OverlayFooter({
         {!isMobile && shortcutItems.length > 0 ? (
           <Box sx={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
             {shortcutItems.map((hint) => (
-              <Box key={`${hint.keys}-${hint.label}`} sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <Box
+                key={`${hint.keys}-${hint.label}`}
+                sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+              >
                 <Keycap keys={hint.keys} size="xs" />
                 <Text role="micro" tone="muted">
                   {hint.label}
@@ -120,7 +123,15 @@ function OverlayFooter({
           </Box>
         ) : null}
         {footer ? (
-          <Box sx={{ display: "flex", alignItems: "center", gap: "6px", ml: isMobile ? 0 : "auto", width: isMobile ? "100%" : undefined }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: "6px",
+              ml: isMobile ? 0 : "auto",
+              width: isMobile ? "100%" : undefined,
+            }}
+          >
             {footer}
           </Box>
         ) : null}
@@ -178,12 +189,7 @@ export function Overlay({
   }
 
   const resolvedSize: OverlaySize =
-    size ??
-    (intent === "confirm"
-      ? "compact"
-      : intent === "picker"
-        ? "wide"
-        : "workspace");
+    size ?? (intent === "confirm" ? "compact" : intent === "picker" ? "wide" : "workspace");
 
   const desktopDimensions =
     resolvedSize === "workspace"
@@ -236,7 +242,14 @@ export function Overlay({
     >
       {isMobile && intent !== "confirm" ? (
         <Box sx={{ display: "flex", justifyContent: "center", pt: "8px", pb: "4px" }}>
-          <Box sx={{ width: "34px", height: "4px", borderRadius: "99px", bgcolor: tokens.border.strong }} />
+          <Box
+            sx={{
+              width: "34px",
+              height: "4px",
+              borderRadius: "99px",
+              bgcolor: tokens.border.strong,
+            }}
+          />
         </Box>
       ) : null}
 
@@ -287,7 +300,11 @@ export interface ModalLayerProps {
  * `Overlay` in a sizing box — `Overlay` owns its size tier, this layer owns
  * placement, so a modal can never drift off-center.
  */
-export function ModalLayer({ onDismiss, zIndex = 40, children }: ModalLayerProps): React.JSX.Element {
+export function ModalLayer({
+  onDismiss,
+  zIndex = 40,
+  children,
+}: ModalLayerProps): React.JSX.Element {
   const tokens = useUiTokens();
   return (
     <Box
@@ -307,7 +324,13 @@ export function ModalLayer({ onDismiss, zIndex = 40, children }: ModalLayerProps
     >
       <Box
         onClick={(event) => event.stopPropagation()}
-        sx={{ display: "flex", justifyContent: "center", maxWidth: "100%", maxHeight: "100%", minHeight: 0 }}
+        sx={{
+          display: "flex",
+          justifyContent: "center",
+          maxWidth: "100%",
+          maxHeight: "100%",
+          minHeight: 0,
+        }}
       >
         {children}
       </Box>

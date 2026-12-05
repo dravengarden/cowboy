@@ -1,17 +1,8 @@
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
-import type {
-  ContentChunk,
-  ConversationEmptyContext,
-  RenderItem,
-} from "@cowboy/web/components";
+import type { ContentChunk, ConversationEmptyContext, RenderItem } from "@cowboy/web/components";
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 
-export type TranscriptCaseId =
-  | "full"
-  | "tools"
-  | "recovery"
-  | "empty"
-  | "loading";
+export type TranscriptCaseId = "full" | "tools" | "recovery" | "empty" | "loading";
 
 export type TranscriptProviderId =
   | "antigravity"
@@ -304,8 +295,7 @@ export const RUNNING_TOOL_ITEM: Extract<RenderItem, { kind: "tool" }> = {
   title: "cargo test -p cardea-worker --test apns_outbox_drain -- --nocapture",
   status: "in_progress",
   rawInput: {
-    command:
-      "nix develop -c cargo test -p cardea-worker --test apns_outbox_drain -- --nocapture",
+    command: "nix develop -c cargo test -p cardea-worker --test apns_outbox_drain -- --nocapture",
   },
 };
 
@@ -360,7 +350,8 @@ export const RESOLVED_PERMISSION_REJECT: Extract<RenderItem, { kind: "permission
   key: "perm-resolved-reject",
   requestId: "req-reject-1",
   requestKind: "permission",
-  title: "wrangler d1 execute cardea-prod --remote --command \"DELETE FROM cardea_apns_badge_sync_outbox\"",
+  title:
+    'wrangler d1 execute cardea-prod --remote --command "DELETE FROM cardea_apns_badge_sync_outbox"',
   resolved: true,
   chosen: "reject_once",
   options: [
@@ -413,11 +404,12 @@ export const FORK1_SQL_TOOL: Extract<RenderItem, { kind: "tool" }> = {
   id: "tc-fork-sql-1",
   toolName: "Bash",
   toolKind: "execute",
-  title: "wrangler d1 execute cardea-prod --remote --command \"SELECT state, count(*) FROM cardea_apns_badge_sync_outbox GROUP BY state\"",
+  title:
+    'wrangler d1 execute cardea-prod --remote --command "SELECT state, count(*) FROM cardea_apns_badge_sync_outbox GROUP BY state"',
   status: "completed",
   rawInput: {
     command:
-      "wrangler d1 execute cardea-prod --remote --command \"SELECT state, count(*) AS rows FROM cardea_apns_badge_sync_outbox GROUP BY state\"",
+      'wrangler d1 execute cardea-prod --remote --command "SELECT state, count(*) AS rows FROM cardea_apns_badge_sync_outbox GROUP BY state"',
   },
   content: [
     {

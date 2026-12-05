@@ -48,7 +48,9 @@ export function AnnotationCard({
         gap: "6px",
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
+      >
         <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
           <StatusBadge
             size="xs"
@@ -75,7 +77,13 @@ export function AnnotationCard({
           <ButtonBase
             aria-label="Delete comment"
             onClick={onRemove}
-            sx={{ color: tokens.text.muted, fontSize: "0.78rem", px: "4px", borderRadius: "4px", "&:hover": { color: tokens.text.primary } }}
+            sx={{
+              color: tokens.text.muted,
+              fontSize: "0.78rem",
+              px: "4px",
+              borderRadius: "4px",
+              "&:hover": { color: tokens.text.primary },
+            }}
           >
             ×
           </ButtonBase>
@@ -172,9 +180,7 @@ export function ReviewTray({
         <Text role="caption" tone="secondary" truncate>
           {`Target: ${targetLabel}`}
         </Text>
-        {revisionTag ? (
-          <StatusBadge label={revisionTag} tone="neutral" mono size="xs" />
-        ) : null}
+        {revisionTag ? <StatusBadge label={revisionTag} tone="neutral" mono size="xs" /> : null}
       </Box>
 
       <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
@@ -244,7 +250,17 @@ export function ReaderViewport({
           <Divider />
         </>
       ) : null}
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", gap: "18px", px: "16px", py: "14px" }}>
+      <Box
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          display: "flex",
+          gap: "18px",
+          px: "16px",
+          py: "14px",
+        }}
+      >
         <Box
           sx={{
             flex: 1,

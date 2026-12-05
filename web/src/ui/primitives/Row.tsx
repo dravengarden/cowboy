@@ -252,7 +252,15 @@ export function Row({
         {slots}
       </ButtonBase>
       {actions ? (
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px", pr: "6px", flexShrink: 0 }}>
+        <Box
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
+            pr: "6px",
+            flexShrink: 0,
+          }}
+        >
           {actions}
         </Box>
       ) : null}

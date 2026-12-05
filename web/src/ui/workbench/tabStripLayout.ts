@@ -116,7 +116,10 @@ function distributeWidth(
   return entries.map((e, idx) => {
     const share = totalSlack > 0 ? Math.floor((remaining * (slacks[idx] ?? 0)) / totalSlack) : 0;
     const rawW = Math.min(e.pref, e.floor + share);
-    const maxAllowed = Math.max(e.floor, budget - totalGaps - used - entries.slice(idx + 1).reduce((s, n) => s + n.floor, 0));
+    const maxAllowed = Math.max(
+      e.floor,
+      budget - totalGaps - used - entries.slice(idx + 1).reduce((s, n) => s + n.floor, 0),
+    );
     const width = Math.min(rawW, maxAllowed);
     used += width;
     return {
@@ -151,9 +154,7 @@ function selectVisibleEntries(
     while (picked.length > 0) {
       picked.pop();
       const candidateCost =
-        picked.reduce((s, e) => s + e.floor, 0) +
-        activeEntry.floor +
-        picked.length * gap;
+        picked.reduce((s, e) => s + e.floor, 0) + activeEntry.floor + picked.length * gap;
       if (picked.length === 0 || candidateCost <= fitBudget) {
         picked.push(activeEntry);
         break;

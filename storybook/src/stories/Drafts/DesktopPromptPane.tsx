@@ -12,8 +12,8 @@ import {
   DescriptionOutlined,
   DragIndicatorOutlined,
   EditNoteOutlined,
-  ExpandLessOutlined,
-  ExpandMoreOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
   FormatBoldOutlined,
   FormatItalicOutlined,
   FormatListBulletedOutlined,
@@ -24,6 +24,7 @@ import {
   LockOutlined,
   NotesOutlined,
   OpenInNewOutlined,
+  QuickreplyOutlined,
   RefreshOutlined,
   ScheduleOutlined,
   SendRounded,
@@ -35,6 +36,7 @@ import {
 import {
   Action,
   ChoiceMenu,
+  ChromeAction,
   Divider,
   Keycap,
   PaneHeader,
@@ -96,6 +98,11 @@ export interface DesktopPromptPaneProps {
   onVimModeChange?: ((mode: "INSERT" | "NORMAL") => void) | undefined;
   onActivate: () => void;
   onTogglePinned: () => void;
+  /** BTW side question about the target session (`␣?`). */
+  btwOpen?: boolean | undefined;
+  onToggleBtw?: (() => void) | undefined;
+  /** `␣L` / `␣Q` / `␣D` from the cockpit leader: open that panel and focus its list. */
+  companionRequest?: { tab: "plan" | "queue" | "drafts"; seq: number } | undefined;
   /** Prompt target menu (`␣WT`), opened by the cockpit's leader handler. */
   targetMenuOpen: boolean;
   onTargetMenuOpenChange: (open: boolean) => void;
@@ -145,6 +152,9 @@ export function DesktopPromptPane({
   onTogglePinned,
   targetMenuOpen,
   onTargetMenuOpenChange,
+  companionRequest,
+  btwOpen = false,
+  onToggleBtw,
   onToggleZoom,
   onChangeTarget,
   onChangeDraftText,
@@ -171,7 +181,9 @@ export function DesktopPromptPane({
   const [bufferDraft, setBufferDraft] = useState("");
   const [sourceMode, setSourceMode] = useState(false);
   const [localDeliveryMode, setLocalDeliveryMode] = useState<"Steer" | "Queue">("Steer");
-  const [dragHoverTarget, setDragHoverTarget] = useState<"queue" | "drafts" | "editor" | string | null>(null);
+  const [dragHoverTarget, setDragHoverTarget] = useState<
+    "queue" | "drafts" | "editor" | string | null
+  >(null);
 
   const deliveryMode = controlledDeliveryMode ?? localDeliveryMode;
   const setDeliveryMode = (next: "Steer" | "Queue") => {
@@ -210,7 +222,10 @@ export function DesktopPromptPane({
       const found = draftItems.find((d) => d.id === payload.id);
       if (!found) return;
       setDraftItems((prev) => prev.filter((d) => d.id !== payload.id));
-      setQueueItems((prev) => [...prev, { ...found, kind: "queued", meta: "Enqueued from Drafts" }]);
+      setQueueItems((prev) => [
+        ...prev,
+        { ...found, kind: "queued", meta: "Enqueued from Drafts" },
+      ]);
       setCompanionTab("queue");
       onNotify("Moved Session Draft → Queue");
       return;
@@ -219,13 +234,18 @@ export function DesktopPromptPane({
       const found = queueItems.find((q) => q.id === payload.id);
       if (!found) return;
       setQueueItems((prev) => prev.filter((q) => q.id !== payload.id));
-      setDraftItems((prev) => [{ ...found, kind: "draft", meta: "Demoted from Queue (safe)" }, ...prev]);
+      setDraftItems((prev) => [
+        { ...found, kind: "draft", meta: "Demoted from Queue (safe)" },
+        ...prev,
+      ]);
       setCompanionTab("drafts");
       onNotify("Demoted Queue item → Drafts (auto-send cancelled)");
     }
   };
 
-  const parsePendingDrop = (e: React.DragEvent): { kind: "queued" | "draft"; id: string } | null => {
+  const parsePendingDrop = (
+    e: React.DragEvent,
+  ): { kind: "queued" | "draft"; id: string } | null => {
     const raw = e.dataTransfer.getData(DND_PENDING_ITEM);
     if (!raw) return null;
     try {
@@ -239,6 +259,66 @@ export function DesktopPromptPane({
   const setEditorValue = (val: string) => {
     if (activeBuffer.kind === "prompt") onChangeDraftText(val);
     else setBufferDraft(val);
+  };
+
+  // Queue / Drafts list grammar (FOCUS.md "Queue and Draft"): J/K move, gg/G
+  // ends, L/Enter/I open, R return to Drafts (Queue), Q enqueue (Drafts),
+  // X remove, H/Esc back to the editor. Hints paint only on the cursor row.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [listFocused, setListFocused] = useState(false);
+  const [listCursor, setListCursor] = useState<string | null>(null);
+  const pendingG = useRef(false);
+  const listItems =
+    companionTab === "queue" ? queueItems : companionTab === "drafts" ? draftItems : [];
+  const cursorId = listItems.some((i) => i.id === listCursor)
+    ? listCursor
+    : (listItems[0]?.id ?? null);
+
+  useEffect(() => {
+    if (!companionRequest) return;
+    setCompanionTab(companionRequest.tab);
+    requestAnimationFrame(() => {
+      if (companionRequest.tab === "plan") return;
+      listRef.current?.focus();
+    });
+  }, [companionRequest]);
+
+  const removePending = (item: PendingPromptItem) => {
+    if (item.kind === "queued") setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
+    else setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+    onNotify(`Removed ${item.kind === "queued" ? "queued prompt" : "draft"}`);
+  };
+
+  const onListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const idx = Math.max(
+      0,
+      listItems.findIndex((i) => i.id === cursorId),
+    );
+    const item = listItems[idx];
+    const key = e.key;
+    if (key !== "g") pendingG.current = false;
+    let handled = true;
+    if (key === "j" || key === "ArrowDown")
+      setListCursor(listItems[Math.min(listItems.length - 1, idx + 1)]?.id ?? null);
+    else if (key === "k" || key === "ArrowUp")
+      setListCursor(listItems[Math.max(0, idx - 1)]?.id ?? null);
+    else if (key === "G") setListCursor(listItems[listItems.length - 1]?.id ?? null);
+    else if (key === "g") {
+      if (pendingG.current) setListCursor(listItems[0]?.id ?? null);
+      pendingG.current = !pendingG.current;
+    } else if ((key === "Enter" || key === "l" || key === "i") && item) openPendingBuffer(item);
+    else if (key === "r" && item?.kind === "queued")
+      movePendingBetweenLists({ kind: "queued", id: item.id }, "drafts");
+    else if (key === "q" && item?.kind === "draft")
+      movePendingBetweenLists({ kind: "draft", id: item.id }, "queue");
+    else if (key === "x" && item) removePending(item);
+    else if (key === "Escape" || key === "h") textareaRef.current?.focus();
+    else handled = false;
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   const openPendingBuffer = (item: PendingPromptItem) => {
@@ -256,7 +336,9 @@ export function DesktopPromptPane({
       onNotify("Saved Queue item edits & released hold");
     } else if (activeBuffer.kind === "draft") {
       setDraftItems((prev) =>
-        prev.map((d) => (d.id === activeBuffer.item.id ? { ...d, text: bufferDraft, meta: "Saved just now" } : d)),
+        prev.map((d) =>
+          d.id === activeBuffer.item.id ? { ...d, text: bufferDraft, meta: "Saved just now" } : d,
+        ),
       );
       onNotify("Saved Session Draft");
     }
@@ -308,14 +390,62 @@ export function DesktopPromptPane({
   });
 
   const formatButtons = [
-    { id: "bold", label: "Bold", shortcut: "⌘B", icon: <FormatBoldOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("**", "**", "bold") },
-    { id: "italic", label: "Italic", shortcut: "⌘I", icon: <FormatItalicOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("*", "*", "italic") },
-    { id: "code", label: "Inline code", shortcut: "⌘⇧E", icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("`", "`", "code") },
-    { id: "codeblock", label: "Code block", shortcut: "⌘⇧C", icon: <DataObjectOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("\n```rust\n", "\n```\n", "// snippet") },
-    { id: "link", label: "Link", shortcut: "⌘⇧K", icon: <LinkOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("[", "](https://)", "label") },
-    { id: "list", label: "Bullet list", shortcut: "⌘⇧8", icon: <FormatListBulletedOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("\n- ", "", "item") },
-    { id: "quote", label: "Blockquote", shortcut: "⌘⇧9", icon: <FormatQuoteOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("\n> ", "", "quote") },
-    { id: "heading", label: "Heading", shortcut: "⌘⌥1", icon: <TitleOutlined sx={{ fontSize: "0.95rem" }} />, run: () => applyFormat("\n## ", "", "Section") },
+    {
+      id: "bold",
+      label: "Bold",
+      shortcut: "⌘B",
+      icon: <FormatBoldOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("**", "**", "bold"),
+    },
+    {
+      id: "italic",
+      label: "Italic",
+      shortcut: "⌘I",
+      icon: <FormatItalicOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("*", "*", "italic"),
+    },
+    {
+      id: "code",
+      label: "Inline code",
+      shortcut: "⌘⇧E",
+      icon: <CodeOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("`", "`", "code"),
+    },
+    {
+      id: "codeblock",
+      label: "Code block",
+      shortcut: "⌘⇧C",
+      icon: <DataObjectOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("\n```rust\n", "\n```\n", "// snippet"),
+    },
+    {
+      id: "link",
+      label: "Link",
+      shortcut: "⌘⇧K",
+      icon: <LinkOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("[", "](https://)", "label"),
+    },
+    {
+      id: "list",
+      label: "Bullet list",
+      shortcut: "⌘⇧8",
+      icon: <FormatListBulletedOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("\n- ", "", "item"),
+    },
+    {
+      id: "quote",
+      label: "Blockquote",
+      shortcut: "⌘⇧9",
+      icon: <FormatQuoteOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("\n> ", "", "quote"),
+    },
+    {
+      id: "heading",
+      label: "Heading",
+      shortcut: "⌘⌥1",
+      icon: <TitleOutlined sx={{ fontSize: "0.95rem" }} />,
+      run: () => applyFormat("\n## ", "", "Section"),
+    },
   ];
 
   return (
@@ -335,14 +465,25 @@ export function DesktopPromptPane({
                   chord="␣WT"
                   align="start"
                   tone={promptPinned ? "warning" : "accent"}
-                  status={promptPinned ? <LockOutlined data-ui-prompt-pin="pinned" sx={{ fontSize: "0.8rem" }} /> : null}
+                  status={
+                    promptPinned ? (
+                      <LockOutlined data-ui-prompt-pin="pinned" sx={{ fontSize: "0.8rem" }} />
+                    ) : null
+                  }
                   options={targetOptions.map((opt) => {
                     const meta = metas[opt.id];
                     return {
                       id: opt.id,
-                      title: opt.slotNumber ? `[${String(opt.slotNumber)}] ${meta.label}` : meta.label,
+                      title: opt.slotNumber
+                        ? `[${String(opt.slotNumber)}] ${meta.label}`
+                        : meta.label,
                       short: `${opt.slotNumber ? `[${String(opt.slotNumber)}] ` : ""}→ ${meta.shortLabel}`,
-                      icon: <StatusDot tone={promptPinned && opt.id === promptTarget ? "warning" : meta.tone} size={6} />,
+                      icon: (
+                        <StatusDot
+                          tone={promptPinned && opt.id === promptTarget ? "warning" : meta.tone}
+                          size={6}
+                        />
+                      ),
                       trailing: <StatusBadge label={meta.relationTag} tone={meta.tone} size="xs" />,
                     };
                   })}
@@ -355,7 +496,11 @@ export function DesktopPromptPane({
                       id: "pin",
                       title: promptPinned ? "Unpin target (auto target)" : "Pin target",
                       key: "p",
-                      icon: promptPinned ? <LockOpenOutlined sx={{ fontSize: "1rem" }} /> : <LockOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: promptPinned ? (
+                        <LockOpenOutlined sx={{ fontSize: "1rem" }} />
+                      ) : (
+                        <LockOutlined sx={{ fontSize: "1rem" }} />
+                      ),
                       active: promptPinned,
                     },
                   ]}
@@ -368,36 +513,38 @@ export function DesktopPromptPane({
           }
           actions={
             <Stack direction="row" gap="xxs" align="center">
-              <ShortcutTooltip
+              <ChromeAction
                 label="Reload session runtime"
+                icon={<RefreshOutlined sx={{ fontSize: "0.9rem" }} />}
                 shortcut="␣TL"
-                detail="Reconnect provider worker without losing transcript"
-              >
-                <ButtonBase
-                  data-ui-reload-session-btn="true"
-                  aria-label="Reload session runtime (␣TL)"
-                  onClick={() => (onReloadSession ? onReloadSession() : onNotify(`Reloaded runtime for ${targetMeta.shortLabel}`))}
-                  sx={{
-                    width: "24px",
-                    height: "22px",
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    color: tokens.text.muted,
-                    transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                  }}
-                >
-                  <RefreshOutlined sx={{ fontSize: "0.9rem" }} />
-                </ButtonBase>
-              </ShortcutTooltip>
-              <Action variant="ghost" shortcut="␣WZ" onClick={onToggleZoom}>
-                {zoomed ? "Unzoom" : "Zoom"}
-              </Action>
+                onClick={() =>
+                  onReloadSession
+                    ? onReloadSession()
+                    : onNotify(`Reloaded runtime for ${targetMeta.shortLabel}`)
+                }
+              />
+              <ChromeAction
+                label={zoomed ? "Unzoom Prompt" : "Zoom Prompt"}
+                icon={
+                  zoomed ? (
+                    <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                  ) : (
+                    <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                  )
+                }
+                shortcut="␣WZ"
+                active={zoomed}
+                inScope={focused}
+                onClick={onToggleZoom}
+              />
             </Stack>
           }
         />
       }
       footer={
-        <Box sx={{ borderTop: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}>
+        <Box
+          sx={{ borderTop: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}
+        >
           {/* Row 1: Single-Row Rich-Text Toolbar (never wraps Rich/Raw onto an orphan 2nd line) */}
           <Box
             data-ui-rich-text-toolbar="true"
@@ -446,7 +593,15 @@ export function DesktopPromptPane({
                 </ShortcutTooltip>
               ))}
 
-              <Box sx={{ width: "1px", height: "13px", bgcolor: tokens.border.subtle, mx: "3px", flexShrink: 0 }} />
+              <Box
+                sx={{
+                  width: "1px",
+                  height: "13px",
+                  bgcolor: tokens.border.subtle,
+                  mx: "3px",
+                  flexShrink: 0,
+                }}
+              />
 
               <ShortcutTooltip label="Mention file or symbol" shortcut="@">
                 <ButtonBase
@@ -484,7 +639,9 @@ export function DesktopPromptPane({
               </ShortcutTooltip>
             </Box>
 
-            <Box sx={{ width: "1px", height: "13px", bgcolor: tokens.border.subtle, flexShrink: 0 }} />
+            <Box
+              sx={{ width: "1px", height: "13px", bgcolor: tokens.border.subtle, flexShrink: 0 }}
+            />
 
             <ShortcutTooltip
               label={sourceMode ? "Markdown Raw Mode" : "Rich Text Mode"}
@@ -508,7 +665,10 @@ export function DesktopPromptPane({
                   fontSize: "0.69rem",
                   fontWeight: 600,
                   whiteSpace: "nowrap",
-                  "&:hover": { bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover, color: sourceMode ? tokens.accent.main : tokens.text.primary },
+                  "&:hover": {
+                    bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover,
+                    color: sourceMode ? tokens.accent.main : tokens.text.primary,
+                  },
                 }}
               >
                 {sourceMode ? (
@@ -545,7 +705,9 @@ export function DesktopPromptPane({
                 <ButtonBase
                   data-ui-compact-btn="true"
                   aria-label={`Compact conversation (${String(contextPct)}% · ⌘⇧.)`}
-                  onClick={() => (onCompact ? onCompact() : onNotify("Compacted conversation context"))}
+                  onClick={() =>
+                    onCompact ? onCompact() : onNotify("Compacted conversation context")
+                  }
                   sx={secondaryFooterBtnSx(24)}
                 >
                   <Progress variant="ring" value={contextPct} showPercent size={14} />
@@ -561,7 +723,11 @@ export function DesktopPromptPane({
                 <ButtonBase
                   data-ui-clear-btn="true"
                   aria-label="Clear conversation (⌘⇧L)"
-                  onClick={() => (onClearConversation ? onClearConversation() : onNotify("Cleared active turn context"))}
+                  onClick={() =>
+                    onClearConversation
+                      ? onClearConversation()
+                      : onNotify("Cleared active turn context")
+                  }
                   sx={secondaryFooterBtnSx(24)}
                 >
                   <CleaningServicesOutlined sx={{ fontSize: "0.8rem" }} />
@@ -609,14 +775,23 @@ export function DesktopPromptPane({
             <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
               {activeBuffer.kind === "prompt" ? (
                 <>
-                  <ShortcutTooltip label="Save as Draft" shortcut="⌘S" detail="Move editor text into Session Drafts">
+                  <ShortcutTooltip
+                    label="Save as Draft"
+                    shortcut="⌘S"
+                    detail="Move editor text into Session Drafts"
+                  >
                     <ButtonBase
                       data-ui-draft-btn="true"
                       aria-label="Save as Draft (⌘S)"
                       onClick={() => {
                         if (!draftText.trim()) return;
                         setDraftItems((prev) => [
-                          { id: mock.nextPreviewId("draft"), kind: "draft", text: draftText.trim(), meta: "Saved just now" },
+                          {
+                            id: mock.nextPreviewId("draft"),
+                            kind: "draft",
+                            text: draftText.trim(),
+                            meta: "Saved just now",
+                          },
                           ...prev,
                         ]);
                         onChangeDraftText("");
@@ -638,13 +813,42 @@ export function DesktopPromptPane({
                     <ButtonBase
                       data-ui-schedule-btn="true"
                       aria-label="Schedule draft (␣H)"
-                      onClick={() => (onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC"))}
+                      onClick={() =>
+                        onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC")
+                      }
                       sx={secondaryFooterBtnSx(28)}
                     >
                       <ScheduleOutlined sx={{ fontSize: "0.88rem" }} />
                       <Keycap keys="␣H" size="xs" />
                     </ButtonBase>
                   </ShortcutTooltip>
+                  {onToggleBtw ? (
+                    <ShortcutTooltip
+                      label="Side question"
+                      shortcut="␣?"
+                      detail={`Quick read-only question about ${targetMeta.shortLabel} · never enters the transcript`}
+                    >
+                      <ButtonBase
+                        data-ui-btw-trigger="true"
+                        aria-label="Side question (␣?)"
+                        aria-pressed={btwOpen}
+                        onClick={onToggleBtw}
+                        sx={[
+                          secondaryFooterBtnSx(28),
+                          btwOpen
+                            ? {
+                                bgcolor: tokens.accent.softBg,
+                                color: tokens.accent.main,
+                                borderColor: tokens.accent.softBorder,
+                              }
+                            : {},
+                        ]}
+                      >
+                        <QuickreplyOutlined sx={{ fontSize: "0.9rem" }} />
+                        <Keycap keys="␣?" size="xs" state={btwOpen ? "active" : "available"} />
+                      </ButtonBase>
+                    </ShortcutTooltip>
+                  ) : null}
                 </>
               ) : (
                 <ButtonBase
@@ -673,7 +877,9 @@ export function DesktopPromptPane({
                   <ButtonBase
                     data-ui-stop-btn="true"
                     data-ui-stop-state={isRunning ? "active" : "disabled"}
-                    aria-label={isRunning ? "Stop current turn (⌘.)" : "Stop turn (disabled · idle)"}
+                    aria-label={
+                      isRunning ? "Stop current turn (⌘.)" : "Stop turn (disabled · idle)"
+                    }
                     disabled={!isRunning}
                     onClick={() => {
                       if (!isRunning) return;
@@ -799,13 +1005,34 @@ export function DesktopPromptPane({
           flexShrink: 0,
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", px: "8px", py: "5px" }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "4px",
+            px: "8px",
+            py: "5px",
+          }}
+        >
           <Stack direction="row" gap="xs" align="center" wrap>
             {(
               [
-                ["plan", `Plan ${String(doneCount)}/${String(planSteps.length)}`, <ChecklistOutlined key="p" sx={{ fontSize: "0.85rem" }} />],
-                ["queue", `Queue ${String(queueItems.length)}`, <ScheduleOutlined key="q" sx={{ fontSize: "0.85rem" }} />],
-                ["drafts", `Drafts ${String(draftItems.length)}`, <EditNoteOutlined key="d" sx={{ fontSize: "0.85rem" }} />],
+                [
+                  "plan",
+                  `Plan ${String(doneCount)}/${String(planSteps.length)}`,
+                  <ChecklistOutlined key="p" sx={{ fontSize: "0.85rem" }} />,
+                ],
+                [
+                  "queue",
+                  `Queue ${String(queueItems.length)}`,
+                  <ScheduleOutlined key="q" sx={{ fontSize: "0.85rem" }} />,
+                ],
+                [
+                  "drafts",
+                  `Drafts ${String(draftItems.length)}`,
+                  <EditNoteOutlined key="d" sx={{ fontSize: "0.85rem" }} />,
+                ],
               ] as const
             ).map(([id, label, icon]) => {
               const active = companionTab === id;
@@ -859,8 +1086,14 @@ export function DesktopPromptPane({
                   }}
                 >
                   {icon}
-                  <span>{isDropTarget ? (id === "queue" ? "Drop → Queue" : "Drop → Drafts") : label}</span>
-                  {active ? <ExpandLessOutlined sx={{ fontSize: "0.82rem" }} /> : <ExpandMoreOutlined sx={{ fontSize: "0.82rem" }} />}
+                  <span>
+                    {isDropTarget ? (id === "queue" ? "Drop → Queue" : "Drop → Drafts") : label}
+                  </span>
+                  <Keycap
+                    keys={id === "plan" ? "␣L" : id === "queue" ? "␣Q" : "␣D"}
+                    size="xs"
+                    state={active ? "active" : "available"}
+                  />
                 </ButtonBase>
               );
             })}
@@ -889,7 +1122,10 @@ export function DesktopPromptPane({
         {companionTab === "plan" ? (
           <Box sx={{ px: "10px", pb: "8px", display: "flex", flexDirection: "column", gap: "3px" }}>
             {planSteps.map((step) => (
-              <Box key={step.id} sx={{ display: "flex", alignItems: "center", gap: "7px", py: "1px" }}>
+              <Box
+                key={step.id}
+                sx={{ display: "flex", alignItems: "center", gap: "7px", py: "1px" }}
+              >
                 <StatusDot
                   tone={step.done ? "success" : step.active ? "accent" : "neutral"}
                   size={6}
@@ -908,6 +1144,11 @@ export function DesktopPromptPane({
         ) : companionTab === "queue" ? (
           <Box
             data-ui-queue-list="true"
+            ref={listRef}
+            tabIndex={0}
+            onFocus={() => setListFocused(true)}
+            onBlur={() => setListFocused(false)}
+            onKeyDown={onListKeyDown}
             onDragOver={(e) => {
               if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
               e.preventDefault();
@@ -918,11 +1159,21 @@ export function DesktopPromptPane({
               const p = parsePendingDrop(e);
               if (p) movePendingBetweenLists(p, "queue");
             }}
-            sx={{ px: "8px", pb: "8px", display: "flex", flexDirection: "column", gap: "3px" }}
+            sx={{
+              px: "8px",
+              pb: "8px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "3px",
+              outline: "none",
+            }}
           >
             {queueItems.length === 0 ? (
               <Box sx={{ px: "6px", py: "5px" }}>
-                <Text role="micro" tone="muted">{`No queued prompts for ${targetMeta.shortLabel} · drag a Draft here or press ⌥↵ to queue`}</Text>
+                <Text
+                  role="micro"
+                  tone="muted"
+                >{`No queued prompts for ${targetMeta.shortLabel} · drag a Draft here or press ⌥↵ to queue`}</Text>
               </Box>
             ) : null}
             {queueItems.map((q, idx) => (
@@ -931,7 +1182,10 @@ export function DesktopPromptPane({
                 data-ui-queue-item={q.id}
                 draggable
                 onDragStart={(e) => {
-                  e.dataTransfer.setData(DND_PENDING_ITEM, JSON.stringify({ kind: "queued", id: q.id }));
+                  e.dataTransfer.setData(
+                    DND_PENDING_ITEM,
+                    JSON.stringify({ kind: "queued", id: q.id }),
+                  );
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 onDragEnd={() => setDragHoverTarget(null)}
@@ -956,36 +1210,91 @@ export function DesktopPromptPane({
                   px: "7px",
                   py: "5px",
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: activeBuffer.kind === "queued" && activeBuffer.item.id === q.id ? tokens.accent.softBg : tokens.surface.panel,
-                  border: `1px solid ${activeBuffer.kind === "queued" && activeBuffer.item.id === q.id ? tokens.accent.softBorder : tokens.border.subtle}`,
-                  "&::before": dragHoverTarget === q.id
-                    ? { content: '""', position: "absolute", top: "-2px", left: "4px", right: "4px", height: "2px", bgcolor: tokens.accent.main }
-                    : undefined,
+                  bgcolor:
+                    activeBuffer.kind === "queued" && activeBuffer.item.id === q.id
+                      ? tokens.accent.softBg
+                      : listFocused && cursorId === q.id
+                        ? tokens.surface.selected
+                        : tokens.surface.panel,
+                  border: `1px solid ${tokens.border.subtle}`,
+                  "& [data-row-action]": { opacity: listFocused && cursorId === q.id ? 1 : 0 },
+                  "&:hover [data-row-action]": { opacity: 1 },
+                  "&::before":
+                    dragHoverTarget === q.id
+                      ? {
+                          content: '""',
+                          position: "absolute",
+                          top: "-2px",
+                          left: "4px",
+                          right: "4px",
+                          height: "2px",
+                          bgcolor: tokens.accent.main,
+                        }
+                      : undefined,
                 }}
               >
-                <DragIndicatorOutlined sx={{ fontSize: "0.8rem", color: tokens.text.muted, cursor: "grab", flexShrink: 0 }} />
+                <DragIndicatorOutlined
+                  sx={{
+                    fontSize: "0.8rem",
+                    color: tokens.text.muted,
+                    cursor: "grab",
+                    flexShrink: 0,
+                  }}
+                />
                 <ButtonBase
                   onClick={() => openPendingBuffer(q)}
-                  sx={{ minWidth: 0, flex: 1, textAlign: "left", display: "flex", flexDirection: "column", alignItems: "flex-start" }}
+                  sx={{
+                    minWidth: 0,
+                    flex: 1,
+                    textAlign: "left",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                  }}
                 >
-                  <Text role="caption" as="div" truncate sx={{ width: "100%" }}>{`#${String(idx + 1)} ${q.text}`}</Text>
-                  <Text role="micro" tone="muted">{q.meta}</Text>
+                  <Text
+                    role="caption"
+                    as="div"
+                    truncate
+                    sx={{ width: "100%" }}
+                  >{`#${String(idx + 1)} ${q.text}`}</Text>
+                  <Text role="micro" tone="muted">
+                    {q.meta}
+                  </Text>
                 </ButtonBase>
                 <ButtonBase
-                  aria-label="Demote to Drafts"
-                  title="Demote to Drafts (u)"
+                  data-row-action=""
+                  aria-label="Return to Drafts (R)"
                   onClick={() => movePendingBetweenLists({ kind: "queued", id: q.id }, "drafts")}
-                  sx={{ px: "5px", height: "20px", borderRadius: `${String(UI_RADIUS.tail)}px`, color: tokens.text.muted, fontSize: "0.65rem", "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary } }}
+                  sx={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    px: "5px",
+                    height: "20px",
+                    borderRadius: `${String(UI_RADIUS.tail)}px`,
+                    color: tokens.text.muted,
+                    fontSize: "0.65rem",
+                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                  }}
                 >
                   Draft
+                  {listFocused && cursorId === q.id ? <Keycap keys="R" size="xs" /> : null}
                 </ButtonBase>
-                <Keycap keys="e" size="xs" />
+                {listFocused && cursorId === q.id ? (
+                  <Keycap keys="↵" size="xs" state="active" />
+                ) : null}
               </Box>
             ))}
           </Box>
         ) : companionTab === "drafts" ? (
           <Box
             data-ui-draft-list="true"
+            ref={listRef}
+            tabIndex={0}
+            onFocus={() => setListFocused(true)}
+            onBlur={() => setListFocused(false)}
+            onKeyDown={onListKeyDown}
             onDragOver={(e) => {
               if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
               e.preventDefault();
@@ -996,7 +1305,14 @@ export function DesktopPromptPane({
               const p = parsePendingDrop(e);
               if (p) movePendingBetweenLists(p, "drafts");
             }}
-            sx={{ px: "8px", pb: "8px", display: "flex", flexDirection: "column", gap: "3px" }}
+            sx={{
+              px: "8px",
+              pb: "8px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "3px",
+              outline: "none",
+            }}
           >
             {draftItems.map((d) => (
               <Box
@@ -1004,8 +1320,14 @@ export function DesktopPromptPane({
                 data-ui-draft-item={d.id}
                 draggable
                 onDragStart={(e) => {
-                  e.dataTransfer.setData(DND_PENDING_ITEM, JSON.stringify({ kind: "draft", id: d.id }));
-                  e.dataTransfer.setData(DND_SESSION_DRAFT, JSON.stringify({ id: d.id, text: d.text }));
+                  e.dataTransfer.setData(
+                    DND_PENDING_ITEM,
+                    JSON.stringify({ kind: "draft", id: d.id }),
+                  );
+                  e.dataTransfer.setData(
+                    DND_SESSION_DRAFT,
+                    JSON.stringify({ id: d.id, text: d.text }),
+                  );
                   e.dataTransfer.effectAllowed = "copyMove";
                 }}
                 onDragEnd={() => setDragHoverTarget(null)}
@@ -1016,27 +1338,67 @@ export function DesktopPromptPane({
                   px: "7px",
                   py: "5px",
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: activeBuffer.kind === "draft" && activeBuffer.item.id === d.id ? tokens.accent.softBg : tokens.surface.panel,
-                  border: `1px solid ${activeBuffer.kind === "draft" && activeBuffer.item.id === d.id ? tokens.accent.softBorder : tokens.border.subtle}`,
+                  bgcolor:
+                    activeBuffer.kind === "draft" && activeBuffer.item.id === d.id
+                      ? tokens.accent.softBg
+                      : listFocused && cursorId === d.id
+                        ? tokens.surface.selected
+                        : tokens.surface.panel,
+                  border: `1px solid ${tokens.border.subtle}`,
+                  "& [data-row-action]": { opacity: listFocused && cursorId === d.id ? 1 : 0 },
+                  "&:hover [data-row-action]": { opacity: 1 },
                 }}
               >
-                <DragIndicatorOutlined sx={{ fontSize: "0.8rem", color: tokens.text.muted, cursor: "grab", flexShrink: 0 }} />
+                <DragIndicatorOutlined
+                  sx={{
+                    fontSize: "0.8rem",
+                    color: tokens.text.muted,
+                    cursor: "grab",
+                    flexShrink: 0,
+                  }}
+                />
                 <ButtonBase
                   onClick={() => openPendingBuffer(d)}
-                  sx={{ minWidth: 0, flex: 1, textAlign: "left", display: "flex", flexDirection: "column", alignItems: "flex-start" }}
+                  sx={{
+                    minWidth: 0,
+                    flex: 1,
+                    textAlign: "left",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                  }}
                 >
-                  <Text role="caption" as="div" truncate sx={{ width: "100%" }}>{d.text}</Text>
-                  <Text role="micro" tone="muted">{`${d.meta} · drag to Queue, Editor, or Workspace`}</Text>
+                  <Text role="caption" as="div" truncate sx={{ width: "100%" }}>
+                    {d.text}
+                  </Text>
+                  <Text
+                    role="micro"
+                    tone="muted"
+                  >{`${d.meta} · drag to Queue, Editor, or Workspace`}</Text>
                 </ButtonBase>
                 <ButtonBase
-                  aria-label="Enqueue draft"
-                  title="Move to Queue (q)"
+                  data-row-action=""
+                  aria-label="Move to Queue (Q)"
                   onClick={() => movePendingBetweenLists({ kind: "draft", id: d.id }, "queue")}
-                  sx={{ px: "5px", height: "20px", borderRadius: `${String(UI_RADIUS.tail)}px`, color: tokens.accent.main, fontSize: "0.65rem", fontWeight: 620, "&:hover": { bgcolor: tokens.accent.softBg } }}
+                  sx={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    px: "5px",
+                    height: "20px",
+                    borderRadius: `${String(UI_RADIUS.tail)}px`,
+                    color: tokens.accent.main,
+                    fontSize: "0.65rem",
+                    fontWeight: 620,
+                    "&:hover": { bgcolor: tokens.accent.softBg },
+                  }}
                 >
                   Queue
+                  {listFocused && cursorId === d.id ? <Keycap keys="Q" size="xs" /> : null}
                 </ButtonBase>
-                <Keycap keys="e" size="xs" />
+                {listFocused && cursorId === d.id ? (
+                  <Keycap keys="↵" size="xs" state="active" />
+                ) : null}
               </Box>
             ))}
           </Box>
@@ -1062,7 +1424,11 @@ export function DesktopPromptPane({
         >
           <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
             <StatusBadge
-              label={activeBuffer.kind === "queued" ? "Editing Queue · Hold active" : "Editing Draft · Auto-saved"}
+              label={
+                activeBuffer.kind === "queued"
+                  ? "Editing Queue · Hold active"
+                  : "Editing Draft · Auto-saved"
+              }
               tone={activeBuffer.kind === "queued" ? "warning" : "info"}
               size="xs"
             />
@@ -1076,7 +1442,10 @@ export function DesktopPromptPane({
                 onClick={() => {
                   const moved = activeBuffer.item;
                   setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
-                  setDraftItems((prev) => [{ ...moved, kind: "draft", text: bufferDraft, meta: "Demoted from Queue" }, ...prev]);
+                  setDraftItems((prev) => [
+                    { ...moved, kind: "draft", text: bufferDraft, meta: "Demoted from Queue" },
+                    ...prev,
+                  ]);
                   setActiveBuffer({ kind: "prompt" });
                   setCompanionTab("drafts");
                 }}
@@ -1102,7 +1471,10 @@ export function DesktopPromptPane({
                 data-ui-buffer-action="promote"
                 aria-label="Promote to Workspace Document (p)"
                 title="Promote to Workspace Document (p)"
-                onClick={() => { onNotify("Promoted Draft to independent Workspace Document"); setActiveBuffer({ kind: "prompt" }); }}
+                onClick={() => {
+                  onNotify("Promoted Draft to independent Workspace Document");
+                  setActiveBuffer({ kind: "prompt" });
+                }}
                 sx={{
                   height: "22px",
                   px: "6px",
@@ -1125,7 +1497,10 @@ export function DesktopPromptPane({
               data-ui-buffer-action="discard"
               aria-label="Discard edits (⌘⌫)"
               title="Discard unsaved edits (⌘⌫)"
-              onClick={() => { setActiveBuffer({ kind: "prompt" }); onNotify("Discarded unsaved buffer edits"); }}
+              onClick={() => {
+                setActiveBuffer({ kind: "prompt" });
+                onNotify("Discarded unsaved buffer edits");
+              }}
               sx={{
                 height: "22px",
                 px: "6px",
@@ -1171,13 +1546,29 @@ export function DesktopPromptPane({
 
       {stagedCitation ? (
         <Box sx={{ px: "12px", pt: "6px", flexShrink: 0 }}>
-          <Surface variant="subtle" radius="control" padding="sm" sx={{ borderColor: tokens.accent.softBorder }}>
+          <Surface
+            variant="subtle"
+            radius="control"
+            padding="sm"
+            sx={{ borderColor: tokens.accent.softBorder }}
+          >
             <Stack gap="xxs">
               <Stack direction="row" justify="space-between" align="center">
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
-                <ButtonBase onClick={onClearCitation} sx={{ fontSize: "0.72rem", color: tokens.text.muted }}>Clear</ButtonBase>
+                <ButtonBase
+                  onClick={onClearCitation}
+                  sx={{ fontSize: "0.72rem", color: tokens.text.muted }}
+                >
+                  Clear
+                </ButtonBase>
               </Stack>
-              <Text role="mono" tone="secondary" sx={{ fontSize: "0.72rem", whiteSpace: "pre-wrap" }}>{stagedCitation}</Text>
+              <Text
+                role="mono"
+                tone="secondary"
+                sx={{ fontSize: "0.72rem", whiteSpace: "pre-wrap" }}
+              >
+                {stagedCitation}
+              </Text>
             </Stack>
           </Surface>
         </Box>
@@ -1197,9 +1588,10 @@ export function DesktopPromptPane({
           setDragHoverTarget(null);
           const p = parsePendingDrop(e);
           if (!p) return;
-          const found = p.kind === "queued"
-            ? queueItems.find((q) => q.id === p.id)
-            : draftItems.find((d) => d.id === p.id);
+          const found =
+            p.kind === "queued"
+              ? queueItems.find((q) => q.id === p.id)
+              : draftItems.find((d) => d.id === p.id);
           if (found) {
             openPendingBuffer(found);
             onNotify(`Opened ${p.kind === "queued" ? "Queue item" : "Session Draft"} in-place`);
@@ -1212,11 +1604,20 @@ export function DesktopPromptPane({
           flexDirection: "column",
           position: "relative",
           bgcolor: dragHoverTarget === "editor" ? tokens.accent.focusFill : "transparent",
-          boxShadow: dragHoverTarget === "editor" ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
+          boxShadow:
+            dragHoverTarget === "editor" ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
         }}
       >
         {dragHoverTarget === "editor" ? (
-          <Box sx={{ position: "absolute", top: "8px", right: "10px", pointerEvents: "none", zIndex: 2 }}>
+          <Box
+            sx={{
+              position: "absolute",
+              top: "8px",
+              right: "10px",
+              pointerEvents: "none",
+              zIndex: 2,
+            }}
+          >
             <StatusBadge label="Drop to edit in-place" tone="accent" size="xs" />
           </Box>
         ) : null}
@@ -1224,7 +1625,10 @@ export function DesktopPromptPane({
           ref={textareaRef}
           data-ui-frameless-editor="true"
           value={editorValue}
-          onFocus={() => { onActivate(); setVimMode("INSERT"); }}
+          onFocus={() => {
+            onActivate();
+            setVimMode("INSERT");
+          }}
           onBlur={() => setVimMode("NORMAL")}
           onChange={(e) => setEditorValue(e.target.value)}
           onKeyDown={(e) => {

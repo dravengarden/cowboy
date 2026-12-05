@@ -11,6 +11,7 @@ import {
 import type { ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
+  ChromeAction,
   Decision,
   Notice,
   PaneHeader,
@@ -88,7 +89,11 @@ export interface DesktopTilingWorkStageProps {
   onToggleZoomPane: (paneId: WorkPaneSlot["id"]) => void;
   onClosePane: (paneId: WorkPaneSlot["id"]) => void;
   onSwapWithMaster: (paneId: WorkPaneSlot["id"]) => void;
-  onDropTabOnPane: (paneId: WorkPaneSlot["id"], tabId: DesktopSurfaceId, edge: "center" | "right" | "bottom") => void;
+  onDropTabOnPane: (
+    paneId: WorkPaneSlot["id"],
+    tabId: DesktopSurfaceId,
+    edge: "center" | "right" | "bottom",
+  ) => void;
   onDetachSession: (id: PromptTarget) => void;
   onAddAnnotation: (ann: DocAnnotation) => void;
   onResolveAnnotation: (id: string) => void;
@@ -164,8 +169,14 @@ export function DesktopTilingWorkStage({
   const { metas, snapshot, rootId } = useDesktopCockpitData();
   const approval = projectApprovals(snapshot, rootId)[0];
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [dropState, setDropState] = useState<{ paneId: string; edge: "center" | "right" | "bottom" } | null>(null);
-  const [surfaceMenu, setSurfaceMenu] = useState<{ paneId: WorkPaneSlot["id"]; anchor: HTMLElement } | null>(null);
+  const [dropState, setDropState] = useState<{
+    paneId: string;
+    edge: "center" | "right" | "bottom";
+  } | null>(null);
+  const [surfaceMenu, setSurfaceMenu] = useState<{
+    paneId: WorkPaneSlot["id"];
+    anchor: HTMLElement;
+  } | null>(null);
 
   const activeCount = visiblePaneCountForLayout(layout);
   const visiblePanes = zoomedSlotId
@@ -185,15 +196,17 @@ export function DesktopTilingWorkStage({
     onDeltaRowRatio(deltaPx / Math.max(240, h));
   };
 
-  const renderPane = (pane: WorkPaneSlot | undefined, idx: number, flexWeight: number): React.JSX.Element | null => {
+  const renderPane = (
+    pane: WorkPaneSlot | undefined,
+    idx: number,
+    flexWeight: number,
+  ): React.JSX.Element | null => {
     if (!pane) return null;
     const isFocused = focusedPaneId === pane.id;
     const isPromptTarget = pane.surface === promptTarget;
     const writableMeta = isWritableSurface(pane.surface) ? metas[pane.surface] : null;
     const canDetach =
-      writableMeta &&
-      writableMeta.relation !== "root" &&
-      !detachedIds.includes(writableMeta.id);
+      writableMeta && writableMeta.relation !== "root" && !detachedIds.includes(writableMeta.id);
     const currentTabMeta = t2Items.find((t) => t.id === pane.surface);
     const paneDrop = dropState?.paneId === pane.id ? dropState.edge : null;
 
@@ -212,319 +225,308 @@ export function DesktopTilingWorkStage({
           position: "relative",
           overflow: "hidden",
           // Target accent hairline at top edge of the pane receiving Prompt output
-          boxShadow: isPromptTarget && isMultiPane
-            ? `inset 0 2px 0 ${tokens.accent.main}`
-            : "none",
+          boxShadow: isPromptTarget && isMultiPane ? `inset 0 2px 0 ${tokens.accent.main}` : "none",
         }}
       >
-            <SurfaceHost
-              instanceId={pane.id}
+        <SurfaceHost
+          instanceId={pane.id}
+          focused={isFocused}
+          onActivate={() => onFocusPane(pane.id)}
+          header={
+            <PaneHeader
               focused={isFocused}
-              onActivate={() => onFocusPane(pane.id)}
-              header={
-                <PaneHeader
-                  focused={isFocused}
-                  title={
-                    isMultiPane ? (
-                      <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
-                        {/* Slot Number Badge (g1..g4) */}
+              title={
+                isMultiPane ? (
+                  <Stack
+                    direction="row"
+                    gap="xs"
+                    align="center"
+                    sx={{ minWidth: 0, flex: 1, overflow: "hidden" }}
+                  >
+                    {/* Slot Number Badge (g1..g4) */}
+                    <Box
+                      component="span"
+                      data-ui-slot-badge={String(pane.slotNumber)}
+                      sx={{
+                        height: "18px",
+                        minWidth: "18px",
+                        px: "4px",
+                        borderRadius: `${String(UI_RADIUS.tail)}px`,
+                        bgcolor: isPromptTarget ? tokens.accent.main : tokens.surface.elevated,
+                        color: isPromptTarget ? tokens.accent.contrastText : tokens.text.secondary,
+                        border: `1px solid ${isPromptTarget ? tokens.accent.main : tokens.border.subtle}`,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontFamily: UI_FONT_FAMILY.mono,
+                        fontSize: "0.62rem",
+                        fontWeight: 740,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {String(pane.slotNumber)}
+                    </Box>
+
+                    {/* Compact Switchable Surface Picker Button (draggable for Track 4 / Detach) */}
+                    <ButtonBase
+                      draggable
+                      data-ui-pane-surface-btn={pane.id}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(DND_T2_TAB, pane.surface);
+                        e.dataTransfer.effectAllowed = "move";
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFocusPane(pane.id);
+                        setSurfaceMenu({ paneId: pane.id, anchor: e.currentTarget });
+                      }}
+                      sx={{
+                        height: "24px",
+                        px: "6px",
+                        gap: "5px",
+                        borderRadius: `${String(UI_RADIUS.inset)}px`,
+                        color: tokens.text.primary,
+                        fontSize: "0.75rem",
+                        fontWeight: 640,
+                        minWidth: 0,
+                        maxWidth: "100%",
+                        overflow: "hidden",
+                        "&:hover": { bgcolor: tokens.surface.hover },
+                      }}
+                    >
+                      {currentTabMeta?.icon ? (
                         <Box
                           component="span"
-                          data-ui-slot-badge={String(pane.slotNumber)}
-                          sx={{
-                            height: "18px",
-                            minWidth: "18px",
-                            px: "4px",
-                            borderRadius: `${String(UI_RADIUS.tail)}px`,
-                            bgcolor: isPromptTarget ? tokens.accent.main : tokens.surface.elevated,
-                            color: isPromptTarget ? tokens.accent.contrastText : tokens.text.secondary,
-                            border: `1px solid ${isPromptTarget ? tokens.accent.main : tokens.border.subtle}`,
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            fontFamily: UI_FONT_FAMILY.mono,
-                            fontSize: "0.62rem",
-                            fontWeight: 740,
-                            flexShrink: 0,
-                          }}
+                          sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
                         >
-                          {String(pane.slotNumber)}
+                          {currentTabMeta.icon}
                         </Box>
-
-                        {/* Compact Switchable Surface Picker Button (draggable for Track 4 / Detach) */}
-                        <ButtonBase
-                          draggable
-                          data-ui-pane-surface-btn={pane.id}
-                          onDragStart={(e) => {
-                            e.dataTransfer.setData(DND_T2_TAB, pane.surface);
-                            e.dataTransfer.effectAllowed = "move";
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onFocusPane(pane.id);
-                            setSurfaceMenu({ paneId: pane.id, anchor: e.currentTarget });
-                          }}
-                          sx={{
-                            height: "24px",
-                            px: "6px",
-                            gap: "5px",
-                            borderRadius: `${String(UI_RADIUS.inset)}px`,
-                            color: tokens.text.primary,
-                            fontSize: "0.75rem",
-                            fontWeight: 640,
-                            minWidth: 0,
-                            maxWidth: "100%",
-                            overflow: "hidden",
-                            "&:hover": { bgcolor: tokens.surface.hover },
-                          }}
-                        >
-                          {currentTabMeta?.icon ? (
-                            <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}>
-                              {currentTabMeta.icon}
-                            </Box>
-                          ) : null}
-                          <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {currentTabMeta?.label ?? pane.surface}
-                          </Box>
-                          <KeyboardArrowDownOutlined sx={{ fontSize: "0.88rem", color: tokens.text.muted, flexShrink: 0 }} />
-                        </ButtonBase>
-
-                        {writableMeta && writableMeta.relation !== "root" ? (
-                          <StatusBadge
-                            label={detachedIds.includes(writableMeta.id) ? "Standalone" : writableMeta.relationTag}
-                            tone={detachedIds.includes(writableMeta.id) ? "success" : writableMeta.tone}
-                            size="xs"
-                          />
-                        ) : null}
-
-                        {isPromptTarget ? (
-                          <StatusBadge
-                            label={promptPinned ? "← TARGET · PIN" : "← TARGET"}
-                            tone="accent"
-                            size="xs"
-                          />
-                        ) : null}
-                      </Stack>
-                    ) : (
-                      <TabStrip
-                        level="t2"
-                        items={t2Items}
-                        activeId={pane.surface}
-                        onSelect={(id) => onSelectPaneSurface(pane.id, id as DesktopSurfaceId)}
-                        onTabDragStart={(id, e) => {
-                          e.dataTransfer.setData(DND_T2_TAB, id);
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                        onClose={onCloseTab}
-                        onAdd={onAddSurface}
-                      />
-                    )
-                  }
-                  actions={
-                    <Stack direction="row" gap="xxs" align="center" sx={{ flexShrink: 0 }}>
-                      {canDetach ? (
-                        <ButtonBase
-                          data-ui-detach-btn={writableMeta.id}
-                          aria-label={`Detach ${writableMeta.shortLabel} to standalone Session`}
-                          title="Detach from current Session into top-level Workspace Session (or drag tab to Sidebar)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDetachSession(writableMeta.id);
-                          }}
-                          sx={{
-                            height: "22px",
-                            px: "6px",
-                            gap: "3px",
-                            borderRadius: `${String(UI_RADIUS.inset)}px`,
-                            border: `1px solid ${tokens.border.subtle}`,
-                            bgcolor: tokens.surface.panel,
-                            color: tokens.text.secondary,
-                            fontSize: "0.66rem",
-                            fontWeight: 600,
-                            "&:hover": { borderColor: tokens.accent.softBorder, color: tokens.accent.main },
-                          }}
-                        >
-                          <OpenInNewOutlined sx={{ fontSize: "0.78rem" }} />
-                          <span>Detach</span>
-                        </ButtonBase>
                       ) : null}
-                      {isMultiPane && idx > 0 ? (
-                        <ButtonBase
-                          aria-label={`Swap Pane ${String(pane.slotNumber)} with Pane 1 (␣WM)`}
-                          title="Swap with Pane 1 (␣WM)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSwapWithMaster(pane.id);
-                          }}
-                          sx={{
-                            width: "22px",
-                            height: "22px",
-                            borderRadius: `${String(UI_RADIUS.inset)}px`,
-                            color: tokens.text.muted,
-                            "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                          }}
-                        >
-                          <SwapHorizOutlined sx={{ fontSize: "0.86rem" }} />
-                        </ButtonBase>
-                      ) : null}
-                      <Action
-                        variant="ghost"
-                        shortcut={!isMultiPane || zoomedSlotId ? "␣WZ" : undefined}
-                        icon={zoomedSlotId === pane.id ? <FullscreenExitOutlined sx={{ fontSize: "0.86rem" }} /> : <FullscreenOutlined sx={{ fontSize: "0.86rem" }} />}
-                        iconOnly={isMultiPane && !zoomedSlotId}
-                        ariaLabel={zoomedSlotId === pane.id ? "Unzoom pane (␣WZ)" : "Zoom pane (␣WZ)"}
-                        onClick={() => onToggleZoomPane(pane.id)}
+                      <Box
+                        component="span"
+                        sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                       >
-                        {zoomedSlotId === pane.id ? "Unzoom" : "Zoom"}
-                      </Action>
-                      {isMultiPane ? (
-                        <ButtonBase
-                          data-ui-close-pane={pane.id}
-                          aria-label={`Close Pane ${String(pane.slotNumber)} (␣WX — keeps session running)`}
-                          title="Close tile (␣WX · keeps session alive)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onClosePane(pane.id);
-                          }}
-                          sx={{
-                            width: "22px",
-                            height: "22px",
-                            borderRadius: `${String(UI_RADIUS.inset)}px`,
-                            color: tokens.text.muted,
-                            "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                          }}
-                        >
-                          <CloseOutlined sx={{ fontSize: "0.84rem" }} />
-                        </ButtonBase>
-                      ) : null}
-                    </Stack>
-                  }
-                />
-              }
-            >
-              <Box
-                data-ui-work-stage-drop={pane.id}
-                onDragOver={(e) => {
-                  if (!Array.from(e.dataTransfer.types).includes(DND_T2_TAB)) return;
-                  e.preventDefault();
-                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                  const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
-                  const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
-                  const edge: "center" | "right" | "bottom" =
-                    !isMultiPane && rx > 0.65
-                      ? "right"
-                      : !isMultiPane && ry > 0.72
-                        ? "bottom"
-                        : "center";
-                  setDropState({ paneId: pane.id, edge });
-                }}
-                onDragLeave={(e) => {
-                  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
-                    setDropState((prev) => (prev?.paneId === pane.id ? null : prev));
-                  }
-                }}
-                onDrop={(e) => {
-                  const tabId = e.dataTransfer.getData(DND_T2_TAB) as DesktopSurfaceId;
-                  const edge = dropState?.paneId === pane.id ? dropState.edge : !isMultiPane ? "right" : "center";
-                  setDropState(null);
-                  if (!tabId) return;
-                  e.preventDefault();
-                  onDropTabOnPane(pane.id, tabId, edge);
-                }}
-                sx={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto" }}
-              >
-                {paneDrop ? (
-                  <Box
-                    data-ui-split-dropzone={paneDrop}
-                    sx={{
-                      position: "absolute",
-                      top: paneDrop === "bottom" ? "54%" : "8px",
-                      bottom: "8px",
-                      left: paneDrop === "right" ? "58%" : "8px",
-                      right: "8px",
-                      zIndex: 25,
-                      borderRadius: `${String(UI_RADIUS.panel)}px`,
-                      bgcolor: tokens.accent.focusFill,
-                      border: `2px dashed ${tokens.accent.main}`,
-                      display: "grid",
-                      placeItems: "center",
-                      pointerEvents: "none",
+                        {currentTabMeta?.label ?? pane.surface}
+                      </Box>
+                      <KeyboardArrowDownOutlined
+                        sx={{ fontSize: "0.88rem", color: tokens.text.muted, flexShrink: 0 }}
+                      />
+                    </ButtonBase>
+
+                    {writableMeta && writableMeta.relation !== "root" ? (
+                      <StatusBadge
+                        label={
+                          detachedIds.includes(writableMeta.id)
+                            ? "Standalone"
+                            : writableMeta.relationTag
+                        }
+                        tone={detachedIds.includes(writableMeta.id) ? "success" : writableMeta.tone}
+                        size="xs"
+                      />
+                    ) : null}
+
+                    {isPromptTarget ? (
+                      <StatusBadge
+                        label={promptPinned ? "← TARGET · PIN" : "← TARGET"}
+                        tone="accent"
+                        size="xs"
+                      />
+                    ) : null}
+                  </Stack>
+                ) : (
+                  <TabStrip
+                    level="t2"
+                    items={t2Items}
+                    activeId={pane.surface}
+                    onSelect={(id) => onSelectPaneSurface(pane.id, id as DesktopSurfaceId)}
+                    onTabDragStart={(id, e) => {
+                      e.dataTransfer.setData(DND_T2_TAB, id);
+                      e.dataTransfer.effectAllowed = "move";
                     }}
-                  >
-                    <StatusBadge
-                      label={
-                        paneDrop === "right"
-                          ? "Drop to Split 1×2 (␣WV)"
-                          : paneDrop === "bottom"
-                            ? "Drop to Split 2×1 (␣WS)"
-                            : `Drop into Pane [${String(pane.slotNumber)}]`
-                      }
-                      tone="accent"
+                    onClose={onCloseTab}
+                    onAdd={onAddSurface}
+                  />
+                )
+              }
+              actions={
+                <Stack direction="row" gap="xxs" align="center" sx={{ flexShrink: 0 }}>
+                  {canDetach ? (
+                    <ChromeAction
+                      label={`Detach ${writableMeta.shortLabel} to a standalone Session`}
+                      icon={<OpenInNewOutlined sx={{ fontSize: "0.9rem" }} />}
+                      shortcut="␣WD"
+                      inScope={isFocused}
+                      onClick={() => onDetachSession(writableMeta.id)}
                     />
-                  </Box>
-                ) : null}
-
-                {/* Render global approval / toast inside Pane 1 (or focused pane) cleanly */}
-                {idx === 0 && showApproval && approval ? (
-                  <Box sx={{ p: "10px", pb: 0 }}>
-                    <Decision
-                      requestId={approval.requestId}
-                      sourceLabel={metas.conv.label + " · " + metas.conv.host}
-                      summary={approval.title}
-                      onDeny={() => onDismissApproval("reject_once")}
-                      onAllowOnce={() => onDismissApproval("allow_once")}
+                  ) : null}
+                  {isMultiPane && idx > 0 ? (
+                    <ChromeAction
+                      label={`Swap Pane ${String(pane.slotNumber)} with Pane 1`}
+                      icon={<SwapHorizOutlined sx={{ fontSize: "0.9rem" }} />}
+                      shortcut="␣WM"
+                      inScope={isFocused}
+                      onClick={() => onSwapWithMaster(pane.id)}
                     />
-                  </Box>
-                ) : null}
-
-                {idx === 0 && toast ? (
-                  <Box sx={{ px: "12px", pt: "8px" }}>
-                    <Notice
-                      tone="info"
-                      compact
-                      action={
-                        <Stack direction="row" gap="xs">
-                          {undoHandler ? (
-                            <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
-                              Undo
-                            </Action>
-                          ) : null}
-                          <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
-                            Dismiss
-                          </Action>
-                        </Stack>
-                      }
-                    >
-                      {toast}
-                    </Notice>
-                  </Box>
-                ) : null}
-
-                <DesktopSurfaceContent
-                  activeT2={pane.surface}
-                  promptTarget={promptTarget}
-                  transcriptCase={transcriptCase}
-                  providerId={providerId}
-                  emptyKind={emptyKind}
-                  annotations={annotations}
-                  onAddAnnotation={onAddAnnotation}
-                  onResolveAnnotation={onResolveAnnotation}
-                  onRemoveAnnotation={onRemoveAnnotation}
-                  sentLog={sentLog}
-                  runningByTarget={runningByTarget}
-                  browserCaptured={browserCaptured}
-                  onToggleCapture={onToggleCapture}
-                  zenMode={zenMode}
-                  onToggleZen={onToggleZen}
-                  onSelectT2={(next) => onSelectPaneSurface(pane.id, next)}
-                  onInspect={onInspect}
-                  onOpenReplyDoc={onOpenReplyDoc}
-                  onOpenRunConfig={onOpenRunConfig}
-                  onStageCitation={onStageCitation}
-                  onNotify={onNotify}
+                  ) : null}
+                  <ChromeAction
+                    label={zoomedSlotId === pane.id ? "Unzoom pane" : "Zoom pane"}
+                    icon={
+                      zoomedSlotId === pane.id ? (
+                        <FullscreenExitOutlined sx={{ fontSize: "0.9rem" }} />
+                      ) : (
+                        <FullscreenOutlined sx={{ fontSize: "0.9rem" }} />
+                      )
+                    }
+                    shortcut="␣WZ"
+                    active={zoomedSlotId === pane.id}
+                    inScope={isFocused}
+                    onClick={() => onToggleZoomPane(pane.id)}
+                  />
+                  {isMultiPane ? (
+                    <ChromeAction
+                      label={`Close Pane ${String(pane.slotNumber)} (session keeps running)`}
+                      icon={<CloseOutlined sx={{ fontSize: "0.9rem" }} />}
+                      shortcut="␣WX"
+                      inScope={isFocused}
+                      onClick={() => onClosePane(pane.id)}
+                    />
+                  ) : null}
+                </Stack>
+              }
+            />
+          }
+        >
+          <Box
+            data-ui-work-stage-drop={pane.id}
+            onDragOver={(e) => {
+              if (!Array.from(e.dataTransfer.types).includes(DND_T2_TAB)) return;
+              e.preventDefault();
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+              const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+              const edge: "center" | "right" | "bottom" =
+                !isMultiPane && rx > 0.65
+                  ? "right"
+                  : !isMultiPane && ry > 0.72
+                    ? "bottom"
+                    : "center";
+              setDropState({ paneId: pane.id, edge });
+            }}
+            onDragLeave={(e) => {
+              if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
+                setDropState((prev) => (prev?.paneId === pane.id ? null : prev));
+              }
+            }}
+            onDrop={(e) => {
+              const tabId = e.dataTransfer.getData(DND_T2_TAB) as DesktopSurfaceId;
+              const edge =
+                dropState?.paneId === pane.id ? dropState.edge : !isMultiPane ? "right" : "center";
+              setDropState(null);
+              if (!tabId) return;
+              e.preventDefault();
+              onDropTabOnPane(pane.id, tabId, edge);
+            }}
+            sx={{
+              position: "relative",
+              flex: 1,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              overflowY: "auto",
+            }}
+          >
+            {paneDrop ? (
+              <Box
+                data-ui-split-dropzone={paneDrop}
+                sx={{
+                  position: "absolute",
+                  top: paneDrop === "bottom" ? "54%" : "8px",
+                  bottom: "8px",
+                  left: paneDrop === "right" ? "58%" : "8px",
+                  right: "8px",
+                  zIndex: 25,
+                  borderRadius: `${String(UI_RADIUS.panel)}px`,
+                  bgcolor: tokens.accent.focusFill,
+                  border: `2px dashed ${tokens.accent.main}`,
+                  display: "grid",
+                  placeItems: "center",
+                  pointerEvents: "none",
+                }}
+              >
+                <StatusBadge
+                  label={
+                    paneDrop === "right"
+                      ? "Drop to Split 1×2 (␣WV)"
+                      : paneDrop === "bottom"
+                        ? "Drop to Split 2×1 (␣WS)"
+                        : `Drop into Pane [${String(pane.slotNumber)}]`
+                  }
+                  tone="accent"
                 />
               </Box>
-            </SurfaceHost>
+            ) : null}
+
+            {/* Render global approval / toast inside Pane 1 (or focused pane) cleanly */}
+            {idx === 0 && showApproval && approval ? (
+              <Box sx={{ p: "10px", pb: 0 }}>
+                <Decision
+                  requestId={approval.requestId}
+                  sourceLabel={metas.conv.label + " · " + metas.conv.host}
+                  summary={approval.title}
+                  onDeny={() => onDismissApproval("reject_once")}
+                  onAllowOnce={() => onDismissApproval("allow_once")}
+                />
+              </Box>
+            ) : null}
+
+            {idx === 0 && toast ? (
+              <Box sx={{ px: "12px", pt: "8px" }}>
+                <Notice
+                  tone="info"
+                  compact
+                  action={
+                    <Stack direction="row" gap="xs">
+                      {undoHandler ? (
+                        <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
+                          Undo
+                        </Action>
+                      ) : null}
+                      <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
+                        Dismiss
+                      </Action>
+                    </Stack>
+                  }
+                >
+                  {toast}
+                </Notice>
+              </Box>
+            ) : null}
+
+            <DesktopSurfaceContent
+              activeT2={pane.surface}
+              promptTarget={promptTarget}
+              transcriptCase={transcriptCase}
+              providerId={providerId}
+              emptyKind={emptyKind}
+              annotations={annotations}
+              onAddAnnotation={onAddAnnotation}
+              onResolveAnnotation={onResolveAnnotation}
+              onRemoveAnnotation={onRemoveAnnotation}
+              sentLog={sentLog}
+              runningByTarget={runningByTarget}
+              browserCaptured={browserCaptured}
+              onToggleCapture={onToggleCapture}
+              zenMode={zenMode}
+              onToggleZen={onToggleZen}
+              onSelectT2={(next) => onSelectPaneSurface(pane.id, next)}
+              onInspect={onInspect}
+              onOpenReplyDoc={onOpenReplyDoc}
+              onOpenRunConfig={onOpenRunConfig}
+              onStageCitation={onStageCitation}
+              onNotify={onNotify}
+            />
+          </Box>
+        </SurfaceHost>
       </Box>
     );
   };
@@ -586,7 +588,15 @@ export function DesktopTilingWorkStage({
         <>
           {renderPane(visiblePanes[0], 0, colRatio)}
           {renderWorkColSplitter("work-col")}
-          <Box sx={{ flex: `${String(1 - colRatio)} 1 0px`, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <Box
+            sx={{
+              flex: `${String(1 - colRatio)} 1 0px`,
+              minWidth: 0,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
             {renderPane(visiblePanes[1], 1, rowRatio)}
             {renderWorkRowSplitter()}
             {renderPane(visiblePanes[2], 2, 1 - rowRatio)}
@@ -594,13 +604,29 @@ export function DesktopTilingWorkStage({
         </>
       ) : (
         <>
-          <Box sx={{ flex: `${String(rowRatio)} 1 0px`, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "row" }}>
+          <Box
+            sx={{
+              flex: `${String(rowRatio)} 1 0px`,
+              minWidth: 0,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "row",
+            }}
+          >
             {renderPane(visiblePanes[0], 0, colRatio)}
             {renderWorkColSplitter("work-col")}
             {renderPane(visiblePanes[1], 1, 1 - colRatio)}
           </Box>
           {renderWorkRowSplitter()}
-          <Box sx={{ flex: `${String(1 - rowRatio)} 1 0px`, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "row" }}>
+          <Box
+            sx={{
+              flex: `${String(1 - rowRatio)} 1 0px`,
+              minWidth: 0,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "row",
+            }}
+          >
             {renderPane(visiblePanes[2], 2, colRatio)}
             {renderWorkColSplitter("work-col-bottom")}
             {renderPane(visiblePanes[3], 3, 1 - colRatio)}
@@ -637,8 +663,14 @@ export function DesktopTilingWorkStage({
             }}
             sx={{ gap: "8px", fontSize: "0.78rem" }}
           >
-            {item.icon ? <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>{item.icon}</Box> : null}
-            <Text role="caption" sx={{ flex: 1 }}>{item.label}</Text>
+            {item.icon ? (
+              <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>
+                {item.icon}
+              </Box>
+            ) : null}
+            <Text role="caption" sx={{ flex: 1 }}>
+              {item.label}
+            </Text>
             {item.badge ? <StatusBadge label={item.badge} tone={item.badgeTone} size="xs" /> : null}
           </MenuItem>
         ))}

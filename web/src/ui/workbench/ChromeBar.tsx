@@ -51,11 +51,30 @@ export function ChromeBar({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1, overflow: "hidden" }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          minWidth: 0,
+          flex: 1,
+          overflow: "hidden",
+        }}
+      >
         {leading}
       </Box>
       {center ? (
-        <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1, justifyContent: "center", overflow: "hidden" }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            minWidth: 0,
+            flex: 1,
+            justifyContent: "center",
+            overflow: "hidden",
+          }}
+        >
           {center}
         </Box>
       ) : null}

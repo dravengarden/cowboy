@@ -87,15 +87,18 @@ export function Decision({
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "3px" }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <StatusBadge label="Approval" tone="warning" dot={armed} loading={!armed} size="xs" />
-          <Box component="span" sx={{ fontSize: "0.75rem", fontWeight: 600, color: tokens.text.secondary }}>
+          <Box
+            component="span"
+            sx={{ fontSize: "0.75rem", fontWeight: 600, color: tokens.text.secondary }}
+          >
             {sourceLabel}
           </Box>
           {!armed ? (
-            <Box
-              key={requestId}
-              sx={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
-            >
-              <Box component="span" sx={{ fontSize: "0.68rem", color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}>
+            <Box key={requestId} sx={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <Box
+                component="span"
+                sx={{ fontSize: "0.68rem", color: warn.fg, fontFamily: UI_FONT_FAMILY.mono }}
+              >
                 arming…
               </Box>
               <Box
@@ -146,13 +149,27 @@ export function Decision({
         ) : null}
       </Box>
 
-      <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0, justifyContent: "flex-end" }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          flexShrink: 0,
+          justifyContent: "flex-end",
+        }}
+      >
         {onInspect ? (
           <Action variant="ghost" density={density} disabled={!armed} onClick={onInspect}>
             Details
           </Action>
         ) : null}
-        <Action variant="danger" density={density} disabled={!armed} shortcut={isTouch ? undefined : "N"} onClick={onDeny}>
+        <Action
+          variant="danger"
+          density={density}
+          disabled={!armed}
+          shortcut={isTouch ? undefined : "N"}
+          onClick={onDeny}
+        >
           Deny
         </Action>
         <Action

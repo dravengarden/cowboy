@@ -41,7 +41,9 @@ export interface PrototypeDevWidgetProps {
   onChangeQuotaPlacement?: ((next: QuotaPlacementMode) => void) | undefined;
   settingsNavLayout?: SettingsNavLayout | undefined;
   onChangeSettingsNavLayout?: ((next: SettingsNavLayout) => void) | undefined;
-  onOpenModal?: ((kind: "workspace" | "runconfig" | "picker" | "palette" | "confirm") => void) | undefined;
+  onOpenModal?:
+    | ((kind: "workspace" | "runconfig" | "picker" | "palette" | "confirm") => void)
+    | undefined;
 }
 
 type OpacityPreset = "ghost" | "calm" | "solid";
@@ -228,7 +230,10 @@ export function PrototypeDevWidget({
     if (!drag.moved) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const nx = Math.min(Math.max(EDGE_MARGIN, drag.originX + dx), Math.max(EDGE_MARGIN, w - PILL_W - EDGE_MARGIN));
+    const nx = Math.min(
+      Math.max(EDGE_MARGIN, drag.originX + dx),
+      Math.max(EDGE_MARGIN, w - PILL_W - EDGE_MARGIN),
+    );
     const ny = Math.min(Math.max(40, drag.originY + dy), Math.max(40, h - PILL_H - 12));
     setPos((prev) => ({ ...prev, x: nx, y: ny }));
   };
@@ -262,7 +267,8 @@ export function PrototypeDevWidget({
     );
     const centerX = finalX + PILL_W / 2;
     const snapSide: "left" | "right" = centerX < w / 2 ? "left" : "right";
-    const snappedX = snapSide === "left" ? EDGE_MARGIN : Math.max(EDGE_MARGIN, w - PILL_W - EDGE_MARGIN);
+    const snappedX =
+      snapSide === "left" ? EDGE_MARGIN : Math.max(EDGE_MARGIN, w - PILL_W - EDGE_MARGIN);
     setDragging(false);
     setPos({ x: snappedX, y: finalY, side: snapSide });
   };
@@ -373,7 +379,9 @@ export function PrototypeDevWidget({
           sx={{
             position: "absolute",
             ...(pos.side === "right" ? { right: 0 } : { left: 0 }),
-            ...(openUpward ? { bottom: `${String(PILL_H + 8)}px` } : { top: `${String(PILL_H + 8)}px` }),
+            ...(openUpward
+              ? { bottom: `${String(PILL_H + 8)}px` }
+              : { top: `${String(PILL_H + 8)}px` }),
             width: `${String(panelWidth)}px`,
             maxHeight: "min(74vh, 540px)",
             overflowY: "auto",
@@ -392,22 +400,41 @@ export function PrototypeDevWidget({
           <Stack direction="row" justify="space-between" align="center">
             <Stack direction="row" gap="xs" align="center">
               <StatusDot tone="accent" size={6} />
-              <Text role="caption" weight={700}>Prototype Lab</Text>
-              <Text role="micro" tone="muted">Not part of app UI</Text>
+              <Text role="caption" weight={700}>
+                Prototype Lab
+              </Text>
+              <Text role="micro" tone="muted">
+                Not part of app UI
+              </Text>
             </Stack>
             <Stack direction="row" gap="xxs" align="center">
               <ButtonBase
                 aria-label="Hide Prototype Lab (⌘.)"
                 title="Hide (⌘.)"
-                onClick={() => { setHidden(true); setExpanded(false); }}
-                sx={{ width: "22px", height: "22px", borderRadius: `${String(UI_RADIUS.inset)}px`, color: tokens.text.muted, "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary } }}
+                onClick={() => {
+                  setHidden(true);
+                  setExpanded(false);
+                }}
+                sx={{
+                  width: "22px",
+                  height: "22px",
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  color: tokens.text.muted,
+                  "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                }}
               >
                 <VisibilityOffOutlined sx={{ fontSize: "0.86rem" }} />
               </ButtonBase>
               <ButtonBase
                 aria-label="Collapse Prototype Lab"
                 onClick={() => setExpanded(false)}
-                sx={{ width: "22px", height: "22px", borderRadius: `${String(UI_RADIUS.inset)}px`, color: tokens.text.muted, "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary } }}
+                sx={{
+                  width: "22px",
+                  height: "22px",
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  color: tokens.text.muted,
+                  "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                }}
               >
                 <CloseOutlined sx={{ fontSize: "0.88rem" }} />
               </ButtonBase>
@@ -514,11 +541,21 @@ export function PrototypeDevWidget({
 
           {desktop && onOpenModal ? (
             <ChipRow label="Preview Modals">
-              <LabPill dataAttr="modal:workspace" onClick={() => onOpenModal("workspace")}>Settings</LabPill>
-              <LabPill dataAttr="modal:runconfig" onClick={() => onOpenModal("runconfig")}>Run Config</LabPill>
-              <LabPill dataAttr="modal:picker" onClick={() => onOpenModal("picker")}>Picker</LabPill>
-              <LabPill dataAttr="modal:palette" onClick={() => onOpenModal("palette")}>Commands</LabPill>
-              <LabPill dataAttr="modal:confirm" onClick={() => onOpenModal("confirm")}>Confirm</LabPill>
+              <LabPill dataAttr="modal:workspace" onClick={() => onOpenModal("workspace")}>
+                Settings
+              </LabPill>
+              <LabPill dataAttr="modal:runconfig" onClick={() => onOpenModal("runconfig")}>
+                Run Config
+              </LabPill>
+              <LabPill dataAttr="modal:picker" onClick={() => onOpenModal("picker")}>
+                Picker
+              </LabPill>
+              <LabPill dataAttr="modal:palette" onClick={() => onOpenModal("palette")}>
+                Commands
+              </LabPill>
+              <LabPill dataAttr="modal:confirm" onClick={() => onOpenModal("confirm")}>
+                Confirm
+              </LabPill>
             </ChipRow>
           ) : null}
 
@@ -544,7 +581,9 @@ export function PrototypeDevWidget({
               ))}
             </Stack>
             <Stack direction="row" gap="xxs" align="center">
-              <Text role="micro" tone="muted">Hide</Text>
+              <Text role="micro" tone="muted">
+                Hide
+              </Text>
               <Keycap keys="⌘." size="xs" />
             </Stack>
           </Box>

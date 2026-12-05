@@ -102,11 +102,7 @@ export function rankFuzzyItems<T extends FuzzyRankableItem>(
   items: readonly T[],
   query: string,
 ): FuzzyRankedResult<T>[] {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
   if (tokens.length === 0) {
     return [...items]

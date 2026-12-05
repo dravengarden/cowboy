@@ -1,11 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
-import {
-  UI_FONT_FAMILY,
-  UI_MOTION,
-  UI_RADIUS,
-  type CowboyUiTokens,
-} from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type CowboyUiTokens } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -114,8 +109,13 @@ function FullAccountCell({
 }): React.JSX.Element {
   if (account.groups && account.groups.length > 0) {
     return (
-      <Box sx={{ display: "inline-flex", alignItems: "center", gap: "8px", px: "8px", flexShrink: 0 }}>
-        <Box component="span" sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}>
+      <Box
+        sx={{ display: "inline-flex", alignItems: "center", gap: "8px", px: "8px", flexShrink: 0 }}
+      >
+        <Box
+          component="span"
+          sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}
+        >
           {account.accountName}
         </Box>
         <Box sx={{ display: "flex", flexDirection: "column", gap: "1px", lineHeight: 1.18 }}>
@@ -132,17 +132,48 @@ function FullAccountCell({
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.ui, color: tokens.text.secondary, fontWeight: 540 }}>
+              <Box
+                component="span"
+                sx={{
+                  fontFamily: UI_FONT_FAMILY.ui,
+                  color: tokens.text.secondary,
+                  fontWeight: 540,
+                }}
+              >
                 {group.label}
               </Box>
               {group.windows.map((w) => (
-                <Box key={`${group.label}-${w.windowLabel}`} component="span" sx={{ display: "inline-flex", alignItems: "baseline", gap: "3px", whiteSpace: "nowrap" }}>
-                  <Box component="span" sx={{ color: tokens.text.muted }}>{w.windowLabel}</Box>
-                  <Box component="span" sx={{ fontWeight: 720, color: quotaToneColor(w.remaining, tokens) }}>
+                <Box
+                  key={`${group.label}-${w.windowLabel}`}
+                  component="span"
+                  sx={{
+                    display: "inline-flex",
+                    alignItems: "baseline",
+                    gap: "3px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <Box component="span" sx={{ color: tokens.text.muted }}>
+                    {w.windowLabel}
+                  </Box>
+                  <Box
+                    component="span"
+                    sx={{ fontWeight: 720, color: quotaToneColor(w.remaining, tokens) }}
+                  >
                     {`${String(w.remaining)}%`}
                   </Box>
                   {w.resetIn ? (
-                    <Box component="span" sx={{ color: w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.muted, opacity: 0.85, fontSize: "0.62rem" }}>
+                    <Box
+                      component="span"
+                      sx={{
+                        color:
+                          w.remaining <= 30
+                            ? quotaToneColor(w.remaining, tokens)
+                            : tokens.text.muted,
+                        opacity: 0.85,
+                        fontSize: "0.62rem",
+                      }}
+                    >
                       {w.resetIn}
                     </Box>
                   ) : null}
@@ -158,9 +189,24 @@ function FullAccountCell({
   const s = account.summary;
   if (!s) return <></>;
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: "1px", px: "8px", lineHeight: 1.18, flexShrink: 0 }}>
-      <Box sx={{ display: "inline-flex", alignItems: "baseline", gap: "5px", whiteSpace: "nowrap" }}>
-        <Box component="span" sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}>
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "center",
+        gap: "1px",
+        px: "8px",
+        lineHeight: 1.18,
+        flexShrink: 0,
+      }}
+    >
+      <Box
+        sx={{ display: "inline-flex", alignItems: "baseline", gap: "5px", whiteSpace: "nowrap" }}
+      >
+        <Box
+          component="span"
+          sx={{ fontSize: "0.72rem", fontWeight: 700, color: tokens.text.primary }}
+        >
           {account.accountName}
         </Box>
         <Box
@@ -176,7 +222,15 @@ function FullAccountCell({
           {`${String(s.remaining)}%`}
         </Box>
       </Box>
-      <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.62rem", color: tokens.text.muted, whiteSpace: "nowrap" }}>
+      <Box
+        component="span"
+        sx={{
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: "0.62rem",
+          color: tokens.text.muted,
+          whiteSpace: "nowrap",
+        }}
+      >
         {s.resetIn ? `${s.windowLabel} · ${s.resetIn}` : s.windowLabel}
       </Box>
     </Box>
@@ -312,24 +366,67 @@ function CompactQuotaButton({
     >
       <StatusDot tone={dotTone} size={5} />
       {accounts.map((acc, idx) => (
-        <Box key={acc.id} component="span" sx={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-          {idx > 0 ? <Box component="span" sx={{ width: "1px", height: "11px", bgcolor: tokens.border.subtle, mx: "1px" }} /> : null}
-          <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.ui, fontWeight: 660, color: tokens.text.primary }}>
+        <Box
+          key={acc.id}
+          component="span"
+          sx={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+        >
+          {idx > 0 ? (
+            <Box
+              component="span"
+              sx={{ width: "1px", height: "11px", bgcolor: tokens.border.subtle, mx: "1px" }}
+            />
+          ) : null}
+          <Box
+            component="span"
+            sx={{ fontFamily: UI_FONT_FAMILY.ui, fontWeight: 660, color: tokens.text.primary }}
+          >
             {acc.accountName}
           </Box>
           {acc.groups ? (
             acc.groups.map((g, gIdx) => (
-              <Box key={g.label} component="span" sx={{ display: "inline-flex", alignItems: "baseline", gap: "3px" }}>
-                {gIdx > 0 ? <Box component="span" sx={{ opacity: 0.35 }}>·</Box> : null}
-                <Box component="span" sx={{ color: tokens.text.muted }}>{g.label[0]}</Box>
+              <Box
+                key={g.label}
+                component="span"
+                sx={{ display: "inline-flex", alignItems: "baseline", gap: "3px" }}
+              >
+                {gIdx > 0 ? (
+                  <Box component="span" sx={{ opacity: 0.35 }}>
+                    ·
+                  </Box>
+                ) : null}
+                <Box component="span" sx={{ color: tokens.text.muted }}>
+                  {g.label[0]}
+                </Box>
                 {g.windows.map((w, wIdx) => (
-                  <Box key={`${g.label}-${w.windowLabel}`} component="span" sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}>
-                    {wIdx > 0 ? <Box component="span" sx={{ opacity: 0.35 }}>/</Box> : null}
-                    <Box component="span" sx={{ fontWeight: 700, color: quotaToneColor(w.remaining, tokens) }}>
+                  <Box
+                    key={`${g.label}-${w.windowLabel}`}
+                    component="span"
+                    sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}
+                  >
+                    {wIdx > 0 ? (
+                      <Box component="span" sx={{ opacity: 0.35 }}>
+                        /
+                      </Box>
+                    ) : null}
+                    <Box
+                      component="span"
+                      sx={{ fontWeight: 700, color: quotaToneColor(w.remaining, tokens) }}
+                    >
                       {`${String(w.remaining)}%`}
                     </Box>
                     {w.resetIn && (w.remaining <= 30 || wIdx === 0) ? (
-                      <Box component="span" sx={{ fontSize: "0.6rem", color: w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.muted, opacity: 0.85 }}>
+                      <Box
+                        component="span"
+                        sx={{
+                          fontSize: "0.6rem",
+                          color:
+                            w.remaining <= 30
+                              ? quotaToneColor(w.remaining, tokens)
+                              : tokens.text.muted,
+                          opacity: 0.85,
+                        }}
+                      >
                         {w.resetIn}
                       </Box>
                     ) : null}
@@ -338,8 +435,14 @@ function CompactQuotaButton({
               </Box>
             ))
           ) : acc.summary ? (
-            <Box component="span" sx={{ display: "inline-flex", alignItems: "baseline", gap: "3px" }}>
-              <Box component="span" sx={{ fontWeight: 700, color: quotaToneColor(acc.summary.remaining, tokens) }}>
+            <Box
+              component="span"
+              sx={{ display: "inline-flex", alignItems: "baseline", gap: "3px" }}
+            >
+              <Box
+                component="span"
+                sx={{ fontWeight: 700, color: quotaToneColor(acc.summary.remaining, tokens) }}
+              >
                 {`${String(acc.summary.remaining)}%`}
               </Box>
               {acc.summary.resetIn ? (
@@ -450,7 +553,15 @@ export function QuotaStrip({
         </Box>
       ))}
       {shortcut ? (
-        <Box sx={{ pl: "4px", borderLeft: `1px solid ${tokens.border.subtle}`, display: "inline-flex", alignItems: "center", height: "100%" }}>
+        <Box
+          sx={{
+            pl: "4px",
+            borderLeft: `1px solid ${tokens.border.subtle}`,
+            display: "inline-flex",
+            alignItems: "center",
+            height: "100%",
+          }}
+        >
           <Keycap keys={shortcut} size="xs" />
         </Box>
       ) : null}

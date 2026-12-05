@@ -70,11 +70,17 @@ export function Notice({
       </Box>
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
         {title ? (
-          <Box component="span" sx={{ fontSize: "0.78rem", fontWeight: 620, color: tokens.text.primary }}>
+          <Box
+            component="span"
+            sx={{ fontSize: "0.78rem", fontWeight: 620, color: tokens.text.primary }}
+          >
             {title}
           </Box>
         ) : null}
-        <Box component="span" sx={{ fontSize: "0.76rem", color: tokens.text.secondary, lineHeight: 1.45 }}>
+        <Box
+          component="span"
+          sx={{ fontSize: "0.76rem", color: tokens.text.secondary, lineHeight: 1.45 }}
+        >
           {children}
         </Box>
       </Box>

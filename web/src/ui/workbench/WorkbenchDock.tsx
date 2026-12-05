@@ -168,7 +168,14 @@ function TacticalRow({
 }): React.JSX.Element {
   const triggerPalette = triggerTone === "accent" ? tokens.tones.accent : tokens.tones[triggerTone];
   return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minHeight: `${String(UI_TOUCH_TARGET.primary)}px` }}>
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: "6px",
+        minHeight: `${String(UI_TOUCH_TARGET.primary)}px`,
+      }}
+    >
       {!docked ? (
         <ButtonBase
           aria-label="Return to Agent"
@@ -227,7 +234,10 @@ function TacticalRow({
           >
             {identTitle}
           </Box>
-          <Box component="span" sx={{ fontSize: "0.72rem", color: tokens.text.muted, flexShrink: 0 }}>
+          <Box
+            component="span"
+            sx={{ fontSize: "0.72rem", color: tokens.text.muted, flexShrink: 0 }}
+          >
             ▴
           </Box>
         </Box>
@@ -319,7 +329,11 @@ function SlotRailStrip({
   const triggerPalette = triggerTone === "accent" ? tokens.tones.accent : tokens.tones[triggerTone];
   const btnHeight = `${String(compact ? UI_TOUCH_TARGET.frequent : UI_TOUCH_TARGET.primary)}px`;
   return (
-    <Box role="tablist" aria-label="Workbench tabs" sx={{ display: "flex", alignItems: "center", gap: "4px", minHeight: btnHeight }}>
+    <Box
+      role="tablist"
+      aria-label="Workbench tabs"
+      sx={{ display: "flex", alignItems: "center", gap: "4px", minHeight: btnHeight }}
+    >
       {compact && !docked ? (
         <ButtonBase
           aria-label="Return to Agent"
@@ -342,7 +356,13 @@ function SlotRailStrip({
         </ButtonBase>
       ) : null}
       {slots.map((slot) => (
-        <SlotRailTile key={slot.id} slot={slot} active={slot.id === activeSlotId} tokens={tokens} onSelect={onSelectSlot} />
+        <SlotRailTile
+          key={slot.id}
+          slot={slot}
+          active={slot.id === activeSlotId}
+          tokens={tokens}
+          onSelect={onSelectSlot}
+        />
       ))}
       {onOpenDeck ? (
         <ButtonBase
@@ -551,7 +571,11 @@ export function MobileAgentCapsuleRail({
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: item.active ? tokens.accent.softBg : tokens.surface.panel,
           border: `1px solid ${item.active ? tokens.accent.softBorder : tone !== "neutral" ? palette.border : tokens.border.subtle}`,
-          color: item.active ? tokens.accent.main : tone !== "neutral" ? palette.fg : tokens.text.secondary,
+          color: item.active
+            ? tokens.accent.main
+            : tone !== "neutral"
+              ? palette.fg
+              : tokens.text.secondary,
           fontSize: "0.74rem",
           fontWeight: 620,
           fontVariantNumeric: "tabular-nums",
@@ -572,11 +596,21 @@ export function MobileAgentCapsuleRail({
     <Box
       data-ui-agent-capsule-rail=""
       sx={[
-        { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", minHeight: "36px", px: "10px", py: "2px" },
+        {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "6px",
+          minHeight: "36px",
+          px: "10px",
+          py: "2px",
+        },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, overflow: "hidden" }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, overflow: "hidden" }}
+      >
         {inPlace.map(renderCapsule)}
       </Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>

@@ -34,7 +34,12 @@ import {
   useUiTokens,
 } from "@cowboy/web/ui";
 import { ALL_PROVIDER_MANIFESTS } from "../../fixtures/providers";
-import { DEMO_PROVIDERS, DEMO_PROVIDER_IDS, modelLabel, isDemoProvider } from "../../fixtures/providerFacts";
+import {
+  DEMO_PROVIDERS,
+  DEMO_PROVIDER_IDS,
+  modelLabel,
+  isDemoProvider,
+} from "../../fixtures/providerFacts";
 import { DEMO_NOW } from "../../runtime/mockCowboyFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { projectQuotas, sessionModel, sessionAccount } from "./desktopCockpitData";
@@ -51,13 +56,55 @@ export type DesktopModalKind =
   | "confirm";
 
 const CONTROL_SECTIONS = [
-  { id: "appearance", key: "1", title: "Appearance & Reading", shortTitle: "Appearance", icon: <PaletteOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "editor", key: "2", title: "Editor & Keys", shortTitle: "Editor", icon: <KeyboardOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "notifications", key: "3", title: "Notifications", shortTitle: "Alerts", icon: <NotificationsOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "providers", key: "4", title: "Providers & Updates", shortTitle: "Providers", icon: <ExtensionOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "machines", key: "5", title: "Machines & Placement", shortTitle: "Machines", icon: <ComputerOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "usage", key: "6", title: "Usage & Quotas", shortTitle: "Usage", icon: <DataUsageOutlined sx={{ fontSize: "0.95rem" }} /> },
-  { id: "account", key: "7", title: "Account & Security", shortTitle: "Security", icon: <SecurityOutlined sx={{ fontSize: "0.95rem" }} /> },
+  {
+    id: "appearance",
+    key: "1",
+    title: "Appearance & Reading",
+    shortTitle: "Appearance",
+    icon: <PaletteOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "editor",
+    key: "2",
+    title: "Editor & Keys",
+    shortTitle: "Editor",
+    icon: <KeyboardOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "notifications",
+    key: "3",
+    title: "Notifications",
+    shortTitle: "Alerts",
+    icon: <NotificationsOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "providers",
+    key: "4",
+    title: "Providers & Updates",
+    shortTitle: "Providers",
+    icon: <ExtensionOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "machines",
+    key: "5",
+    title: "Machines & Placement",
+    shortTitle: "Machines",
+    icon: <ComputerOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "usage",
+    key: "6",
+    title: "Usage & Quotas",
+    shortTitle: "Usage",
+    icon: <DataUsageOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
+  {
+    id: "account",
+    key: "7",
+    title: "Account & Security",
+    shortTitle: "Security",
+    icon: <SecurityOutlined sx={{ fontSize: "0.95rem" }} />,
+  },
 ] as const;
 
 export type SettingsSectionId = (typeof CONTROL_SECTIONS)[number]["id"];
@@ -123,10 +170,18 @@ function SegmentedChoice<T extends string>({
   );
 }
 
-const PROVIDER_ACCOUNT_BINDINGS: Record<string, { accounts: string; state: string; latestVersion?: string }> =
-  Object.fromEntries(DEMO_PROVIDER_IDS.map((id) => [id, {
-    accounts: DEMO_PROVIDERS[id].accountLabel, state: "Ready",
-  }]));
+const PROVIDER_ACCOUNT_BINDINGS: Record<
+  string,
+  { accounts: string; state: string; latestVersion?: string }
+> = Object.fromEntries(
+  DEMO_PROVIDER_IDS.map((id) => [
+    id,
+    {
+      accounts: DEMO_PROVIDERS[id].accountLabel,
+      state: "Ready",
+    },
+  ]),
+);
 
 /**
  * Full 7-Section Production Cowboy Settings & Control Center:
@@ -151,16 +206,23 @@ export function DesktopWorkspaceModal({
   const hawk = snapshot.machines.find((m) => m.id === "hawk")!;
   const falcon = snapshot.machines.find((m) => m.id === "falcon")!;
   const ovh = snapshot.machines.find((m) => m.id === "ovh")!;
-  const memoryPct = (m: typeof hawk) => m.resources ? Math.round(100 * (1 - m.resources.memory_available_bytes / m.resources.memory_total_bytes)) : 0;
+  const memoryPct = (m: typeof hawk) =>
+    m.resources
+      ? Math.round(100 * (1 - m.resources.memory_available_bytes / m.resources.memory_total_bytes))
+      : 0;
   const machineReading = (m: typeof hawk) => {
     const gib = (n: number) => (n / 1024 ** 3).toFixed(1);
     const r = m.resources;
     return `${m.platform} / ${m.architecture} · ${r ? `${gib(r.memory_total_bytes - r.memory_available_bytes)} / ${gib(r.memory_total_bytes)} GiB RAM · ` : ""}${m.active_sessions} / ${m.capacity.max_sessions} sessions`;
   };
-  const allUsage = [...snapshot.timelines.values()].flatMap((events) => events.flatMap((event) => event.kind === "turn_end" && event.usage ? [event.usage] : []));
+  const allUsage = [...snapshot.timelines.values()].flatMap((events) =>
+    events.flatMap((event) => (event.kind === "turn_end" && event.usage ? [event.usage] : [])),
+  );
   const inputTokens = allUsage.reduce((sum, row) => sum + row.input_tokens, 0);
   const cacheTokens = allUsage.reduce((sum, row) => sum + (row.cached_input_tokens ?? 0), 0);
-  const cacheReading = inputTokens ? `${(100 * cacheTokens / inputTokens).toFixed(1)}% · ${(cacheTokens / 1000).toFixed(1)}k cached tokens` : "No observed turns";
+  const cacheReading = inputTokens
+    ? `${((100 * cacheTokens) / inputTokens).toFixed(1)}% · ${(cacheTokens / 1000).toFixed(1)}k cached tokens`
+    : "No observed turns";
   const activeSessions = snapshot.machines.reduce((sum, m) => sum + m.active_sessions, 0);
   const capacity = snapshot.machines.reduce((sum, m) => sum + m.capacity.max_sessions, 0);
   const theme = useTheme();
@@ -168,7 +230,10 @@ export function DesktopWorkspaceModal({
 
   const normalizedInitial: SettingsSectionId =
     initialSection === "themes" ? "appearance" : initialSection;
-  const initialIdx = Math.max(0, CONTROL_SECTIONS.findIndex((s) => s.id === normalizedInitial));
+  const initialIdx = Math.max(
+    0,
+    CONTROL_SECTIONS.findIndex((s) => s.id === normalizedInitial),
+  );
 
   const [sectionIdx, setSectionIdx] = useState(initialIdx);
   const [focusCol, setFocusCol] = useState<"rail" | "detail">("detail");
@@ -185,7 +250,9 @@ export function DesktopWorkspaceModal({
   const [leaveInsertKey, setLeaveInsertKey] = useState<"jj" | "jk" | "fd" | "Esc">("jj");
   const [defaultComposer, setDefaultComposer] = useState<"Rich" | "Raw">("Rich");
   const [defaultDelivery, setDefaultDelivery] = useState<"Steer" | "Queue">("Steer");
-  const [vimrc, setVimrc] = useState("inoremap jj <Esc>\nset relativenumber\nset ignorecase smartcase");
+  const [vimrc, setVimrc] = useState(
+    "inoremap jj <Esc>\nset relativenumber\nset ignorecase smartcase",
+  );
 
   const [notifDesktop, setNotifDesktop] = useState(true);
   const [notifIosPush, setNotifIosPush] = useState(true);
@@ -245,10 +312,13 @@ export function DesktopWorkspaceModal({
           setSectionIdx((prev) => Math.min(CONTROL_SECTIONS.length - 1, prev + 1));
         } else if (activeSection === "appearance") {
           const idx = CURATED_ACCENT_THEMES.findIndex((t) => t.id === selectedThemeId);
-          const next = CURATED_ACCENT_THEMES[Math.min(CURATED_ACCENT_THEMES.length - 1, Math.max(0, idx) + 1)];
+          const next =
+            CURATED_ACCENT_THEMES[Math.min(CURATED_ACCENT_THEMES.length - 1, Math.max(0, idx) + 1)];
           if (next) applyThemeImmediate(next.id);
         } else if (activeSection === "usage") {
-          setSelectedCallIdx((prev) => Math.max(0, Math.min((snapshot.managedCalls?.length ?? 0) - 1, prev + 1)));
+          setSelectedCallIdx((prev) =>
+            Math.max(0, Math.min((snapshot.managedCalls?.length ?? 0) - 1, prev + 1)),
+          );
         }
       } else if (event.key === "k" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -268,22 +338,37 @@ export function DesktopWorkspaceModal({
   }, [activeSection, focusCol, navLayout, onClose, onSelectTheme, selectedThemeId]);
 
   const CALL_ITEMS = (snapshot.managedCalls ?? []).map((call) => {
-    const elapsed = Math.max(0, ((call.finished_at_ms ?? DEMO_NOW) - (call.started_at_ms ?? call.created_at_ms)) / 1000);
+    const elapsed = Math.max(
+      0,
+      ((call.finished_at_ms ?? DEMO_NOW) - (call.started_at_ms ?? call.created_at_ms)) / 1000,
+    );
     const provider = isDemoProvider(call.provider) ? call.provider : "codex";
     return {
-      id: call.call_id, title: `Call · ${call.labels.task ?? call.purpose}`,
+      id: call.call_id,
+      title: `Call · ${call.labels.task ?? call.purpose}`,
       status: call.state === "completed" ? "Done" : call.state === "failed" ? "Failed" : "Running",
-      tone: call.state === "completed" ? "success" as const : call.state === "failed" ? "error" as const : "info" as const,
+      tone:
+        call.state === "completed"
+          ? ("success" as const)
+          : call.state === "failed"
+            ? ("error" as const)
+            : ("info" as const),
       model: `${modelLabel(provider, call.configuration?.model)} · ${call.configuration?.reasoning_effort ?? call.configuration?.effort ?? "default"}`,
       tokens: call.usage ? (call.usage.total_tokens / 1000).toFixed(1) + "k" : "—",
       duration: `${Math.floor(elapsed / 60)}m ${Math.floor(elapsed % 60)}s`,
       detail: call.result?.text ?? call.error?.detail ?? "Awaiting the child result.",
     };
   });
-  const activeCall = CALL_ITEMS[selectedCallIdx] ?? CALL_ITEMS[0] ?? {
-    title: "No managed calls", status: "Ready", tone: "neutral" as const, model: "—", tokens: "—", duration: "—",
-    detail: "This scenario has no managed call ledger entries.",
-  };
+  const activeCall = CALL_ITEMS[selectedCallIdx] ??
+    CALL_ITEMS[0] ?? {
+      title: "No managed calls",
+      status: "Ready",
+      tone: "neutral" as const,
+      model: "—",
+      tokens: "—",
+      duration: "—",
+      detail: "This scenario has no managed call ledger entries.",
+    };
 
   return (
     <Overlay
@@ -427,7 +512,10 @@ export function DesktopWorkspaceModal({
                   >
                     <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
                       {sec.icon}
-                      <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <Box
+                        component="span"
+                        sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      >
                         {sec.shortTitle}
                       </Box>
                     </Stack>
@@ -437,7 +525,9 @@ export function DesktopWorkspaceModal({
               })}
             </Box>
             <Box sx={{ px: "6px", pt: "8px", borderTop: `1px solid ${tokens.border.subtle}` }}>
-              <Text role="micro" tone="muted" as="div">Host · {metas.conv.host}</Text>
+              <Text role="micro" tone="muted" as="div">
+                Host · {metas.conv.host}
+              </Text>
               <Text role="micro" tone="muted" as="div" truncate>
                 {`Theme · ${CURATED_ACCENT_THEMES.find((t) => t.id === selectedThemeId)?.name ?? "Lilac Flow"}`}
               </Text>
@@ -501,7 +591,13 @@ export function DesktopWorkspaceModal({
                   divided
                   title="Color Mode"
                   subtitle="Synced with Storybook toolbar / OS preference"
-                  trailing={<StatusBadge label={isDark ? "Dark · Curlseal" : "Light · Curlseal"} tone="accent" size="xs" />}
+                  trailing={
+                    <StatusBadge
+                      label={isDark ? "Dark · Curlseal" : "Light · Curlseal"}
+                      tone="accent"
+                      size="xs"
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
@@ -511,7 +607,10 @@ export function DesktopWorkspaceModal({
                   trailing={
                     <SegmentedChoice
                       value={readingFont}
-                      onChange={(v) => { setReadingFont(v); onNotify(`Reading font → ${v}`); }}
+                      onChange={(v) => {
+                        setReadingFont(v);
+                        onNotify(`Reading font → ${v}`);
+                      }}
                       options={[
                         { value: "inter", label: "Inter" },
                         { value: "serif", label: "Source Serif 4" },
@@ -557,7 +656,10 @@ export function DesktopWorkspaceModal({
                   trailing={
                     <SegmentedChoice
                       value={autoCompact}
-                      onChange={(v) => { setAutoCompact(v); onNotify(`Auto-compact threshold → ${v}`); }}
+                      onChange={(v) => {
+                        setAutoCompact(v);
+                        onNotify(`Auto-compact threshold → ${v}`);
+                      }}
                       options={[
                         { value: "75%", label: "75%" },
                         { value: "85%", label: "85%" },
@@ -569,7 +671,11 @@ export function DesktopWorkspaceModal({
                 <Row
                   kind="kv"
                   title="Web Client Build"
-                  subtitle={clientReloaded ? "Running latest Cowboy Web v0.48.3" : "v0.48.2 active · v0.48.3 staged on OVH controller"}
+                  subtitle={
+                    clientReloaded
+                      ? "Running latest Cowboy Web v0.48.3"
+                      : "v0.48.2 active · v0.48.3 staged on OVH controller"
+                  }
                   trailing={
                     clientReloaded ? (
                       <StatusBadge label="v0.48.3 · Up to date" tone="success" dot size="xs" />
@@ -591,10 +697,16 @@ export function DesktopWorkspaceModal({
               </Surface>
 
               <Stack gap="xs">
-                <Text role="overline" tone="muted">Accent Colorway (12 Curated Palettes · j/k live preview)</Text>
+                <Text role="overline" tone="muted">
+                  Accent Colorway (12 Curated Palettes · j/k live preview)
+                </Text>
                 <Box
                   data-ui-theme-grid="true"
-                  sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: "8px" }}
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
+                    gap: "8px",
+                  }}
                 >
                   {CURATED_ACCENT_THEMES.map((item) => {
                     const pal = appearancePalette(item.id, isDark);
@@ -625,16 +737,27 @@ export function DesktopWorkspaceModal({
                       >
                         <Stack direction="row" justify="space-between" align="center">
                           <Stack direction="row" gap="xs" align="center">
-                            <Text role="caption" weight={650}>{item.name}</Text>
+                            <Text role="caption" weight={650}>
+                              {item.name}
+                            </Text>
                             {selected ? (
                               <StatusBadge label="Active" tone="accent" size="xs" />
                             ) : item.isDefault ? (
                               <StatusBadge label="Default" tone="neutral" size="xs" />
                             ) : null}
                           </Stack>
-                          <Box sx={{ width: "15px", height: "15px", borderRadius: `${String(UI_RADIUS.inset)}px`, bgcolor: pal.primary.main }} />
+                          <Box
+                            sx={{
+                              width: "15px",
+                              height: "15px",
+                              borderRadius: `${String(UI_RADIUS.inset)}px`,
+                              bgcolor: pal.primary.main,
+                            }}
+                          />
                         </Stack>
-                        <Text role="micro" tone="muted" truncate>{item.reference}</Text>
+                        <Text role="micro" tone="muted" truncate>
+                          {item.reference}
+                        </Text>
                       </ButtonBase>
                     );
                   })}
@@ -703,10 +826,22 @@ export function DesktopWorkspaceModal({
                     </Stack>
                   }
                 />
-                <Box sx={{ px: "10px", py: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                <Box
+                  sx={{
+                    px: "10px",
+                    py: "8px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
                   <Stack direction="row" justify="space-between" align="center">
-                    <Text role="caption" weight={600}>Custom .vimrc Excerpt</Text>
-                    <Text role="micro" tone="muted">Applied live to Prompt CodeMirror buffer</Text>
+                    <Text role="caption" weight={600}>
+                      Custom .vimrc Excerpt
+                    </Text>
+                    <Text role="micro" tone="muted">
+                      Applied live to Prompt CodeMirror buffer
+                    </Text>
                   </Stack>
                   <textarea
                     value={vimrc}
@@ -730,7 +865,13 @@ export function DesktopWorkspaceModal({
                 </Box>
               </Surface>
 
-              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px" }}>
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: "12px",
+                }}
+              >
                 {[
                   {
                     group: "Tiling Stage, Splitters & Chrome",
@@ -759,7 +900,9 @@ export function DesktopWorkspaceModal({
                 ].map((block) => (
                   <Surface key={block.group} variant="panel" radius="control" padding="sm">
                     <Stack gap="xs">
-                      <Text role="overline" tone="muted">{block.group}</Text>
+                      <Text role="overline" tone="muted">
+                        {block.group}
+                      </Text>
                       {block.rows.map(([keys, desc], i) => (
                         <Row
                           key={keys}
@@ -782,34 +925,64 @@ export function DesktopWorkspaceModal({
                   divided
                   title="Desktop Notifications"
                   subtitle="Show native alerts when a long-running session finishes or awaits approval"
-                  trailing={<Switch size="small" checked={notifDesktop} onChange={(_, v) => setNotifDesktop(v)} />}
+                  trailing={
+                    <Switch
+                      size="small"
+                      checked={notifDesktop}
+                      onChange={(_, v) => setNotifDesktop(v)}
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
                   divided
                   title="iOS / iPadOS Push (APNs)"
                   subtitle="Deliver badge sync and urgent approvals via Cardea APNs outbox"
-                  trailing={<Switch size="small" checked={notifIosPush} onChange={(_, v) => setNotifIosPush(v)} />}
+                  trailing={
+                    <Switch
+                      size="small"
+                      checked={notifIosPush}
+                      onChange={(_, v) => setNotifIosPush(v)}
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
                   divided
                   title="Focus-Aware Suppression"
                   subtitle="Suppress push alerts while the active session window is focused on Desktop"
-                  trailing={<Switch size="small" checked={notifFocusSuppress} onChange={(_, v) => setNotifFocusSuppress(v)} />}
+                  trailing={
+                    <Switch
+                      size="small"
+                      checked={notifFocusSuppress}
+                      onChange={(_, v) => setNotifFocusSuppress(v)}
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
                   divided
                   title="Critical & Approval Alerts Only"
                   subtitle="Notify only on permission requests, turn failures, or completed calls"
-                  trailing={<Switch size="small" checked={notifApprovalsOnly} onChange={(_, v) => setNotifApprovalsOnly(v)} />}
+                  trailing={
+                    <Switch
+                      size="small"
+                      checked={notifApprovalsOnly}
+                      onChange={(_, v) => setNotifApprovalsOnly(v)}
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
                   divided
                   title="Notification Sound"
-                  trailing={<Switch size="small" checked={notifSound} onChange={(_, v) => setNotifSound(v)} />}
+                  trailing={
+                    <Switch
+                      size="small"
+                      checked={notifSound}
+                      onChange={(_, v) => setNotifSound(v)}
+                    />
+                  }
                 />
                 <Row
                   kind="kv"
@@ -829,7 +1002,9 @@ export function DesktopWorkspaceModal({
 
               <Surface variant="panel" radius="control" padding="sm">
                 <Stack gap="xs">
-                  <Text role="overline" tone="muted" sx={{ px: "8px", pt: "4px" }}>Registered Push Endpoints</Text>
+                  <Text role="overline" tone="muted" sx={{ px: "8px", pt: "4px" }}>
+                    Registered Push Endpoints
+                  </Text>
                   <Row
                     kind="kv"
                     divided
@@ -848,13 +1023,24 @@ export function DesktopWorkspaceModal({
             </Stack>
           ) : activeSection === "providers" ? (
             <Stack gap="md">
-              <Box data-ui-providers-list="true" sx={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              <Box
+                data-ui-providers-list="true"
+                sx={{ display: "flex", flexDirection: "column", gap: "8px" }}
+              >
                 {ALL_PROVIDER_MANIFESTS.map((manifest) => {
-                  const binding = { ...(PROVIDER_ACCOUNT_BINDINGS[manifest.id] ?? { accounts: "Default", state: "Ready" }),
-                    ...(main?.provider === manifest.id && main.provider_update_available ? { latestVersion: main.provider_update_available.version } : {}) };
+                  const binding = {
+                    ...(PROVIDER_ACCOUNT_BINDINGS[manifest.id] ?? {
+                      accounts: "Default",
+                      state: "Ready",
+                    }),
+                    ...(main?.provider === manifest.id && main.provider_update_available
+                      ? { latestVersion: main.provider_update_available.version }
+                      : {}),
+                  };
                   const canUpdate = Boolean(binding.latestVersion && hasUpdate);
-                  const effectiveVersion =
-                    canUpdate ? main?.provider_version ?? manifest.version : manifest.version;
+                  const effectiveVersion = canUpdate
+                    ? (main?.provider_version ?? manifest.version)
+                    : manifest.version;
                   return (
                     <Surface
                       key={manifest.id}
@@ -865,7 +1051,15 @@ export function DesktopWorkspaceModal({
                         borderColor: canUpdate ? tokens.tones.warning.border : tokens.border.subtle,
                       }}
                     >
-                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+                      <Box
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "12px",
+                          flexWrap: "wrap",
+                        }}
+                      >
                         <Stack direction="row" gap="sm" align="center" sx={{ minWidth: 0 }}>
                           <Box
                             data-ui-provider-logo={manifest.id}
@@ -884,13 +1078,19 @@ export function DesktopWorkspaceModal({
                           </Box>
                           <Box sx={{ minWidth: 0 }}>
                             <Stack direction="row" gap="xs" align="center">
-                              <Text role="caption" weight={680}>{manifest.display.name}</Text>
+                              <Text role="caption" weight={680}>
+                                {manifest.display.name}
+                              </Text>
                               <Text role="mono" tone="muted" sx={{ fontSize: "0.68rem" }}>
                                 {`v${effectiveVersion}`}
                               </Text>
                               <StatusBadge label={binding.state} tone="success" dot size="xs" />
                               {canUpdate ? (
-                                <StatusBadge label={`→ v${binding.latestVersion ?? "next"}`} tone="warning" size="xs" />
+                                <StatusBadge
+                                  label={`→ v${binding.latestVersion ?? "next"}`}
+                                  tone="warning"
+                                  size="xs"
+                                />
                               ) : null}
                             </Stack>
                             <Text role="micro" tone="muted">
@@ -901,14 +1101,20 @@ export function DesktopWorkspaceModal({
 
                         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
                           {canUpdate ? (
-                            <Box component="span" data-ui-apply-provider-update="true" sx={{ display: "inline-flex" }}>
+                            <Box
+                              component="span"
+                              data-ui-apply-provider-update="true"
+                              sx={{ display: "inline-flex" }}
+                            >
                               <Action
                                 variant="primary"
                                 icon={<SystemUpdateAltOutlined sx={{ fontSize: "0.86rem" }} />}
                                 onClick={() => {
                                   setLocalUpdateAvailable(false);
                                   onApplyProviderUpdate?.();
-                                  onNotify(`Updated ${manifest.display.name} → v${binding.latestVersion ?? "latest"} on hawk`);
+                                  onNotify(
+                                    `Updated ${manifest.display.name} → v${binding.latestVersion ?? "latest"} on hawk`,
+                                  );
                                 }}
                               >
                                 {`Update → ${binding.latestVersion ?? "latest"}`}
@@ -917,7 +1123,11 @@ export function DesktopWorkspaceModal({
                           ) : null}
                           <Action
                             variant="ghost"
-                            onClick={() => onNotify(`Verified auth token for ${manifest.display.name} (${binding.accounts})`)}
+                            onClick={() =>
+                              onNotify(
+                                `Verified auth token for ${manifest.display.name} (${binding.accounts})`,
+                              )
+                            }
                           >
                             Re-auth
                           </Action>
@@ -953,7 +1163,13 @@ export function DesktopWorkspaceModal({
                         ) : null}
                         <StatusBadge
                           label={m.status.charAt(0).toUpperCase() + m.status.slice(1)}
-                          tone={m.status === "online" ? "success" : m.status === "offline" ? "error" : "neutral"}
+                          tone={
+                            m.status === "online"
+                              ? "success"
+                              : m.status === "offline"
+                                ? "error"
+                                : "neutral"
+                          }
                           dot
                           size="xs"
                         />
@@ -968,13 +1184,19 @@ export function DesktopWorkspaceModal({
                   variant="secondary"
                   shortcut="␣TL"
                   icon={<RefreshOutlined sx={{ fontSize: "0.88rem" }} />}
-                  onClick={() => (onReloadRuntime ? onReloadRuntime() : onNotify("Reloaded active session runtime on hawk"))}
+                  onClick={() =>
+                    onReloadRuntime
+                      ? onReloadRuntime()
+                      : onNotify("Reloaded active session runtime on hawk")
+                  }
                 >
                   Reload Active Runtime
                 </Action>
                 <Action
                   variant="ghost"
-                  onClick={() => onNotify("Checked component closure versions across OVH, hawk, and falcon")}
+                  onClick={() =>
+                    onNotify("Checked component closure versions across OVH, hawk, and falcon")
+                  }
                 >
                   Check Machine Closures
                 </Action>
@@ -982,15 +1204,29 @@ export function DesktopWorkspaceModal({
             </Stack>
           ) : activeSection === "usage" ? (
             <Stack gap="md">
-              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                  gap: "10px",
+                }}
+              >
                 {quotaAccounts.map((acc) => (
                   <Surface key={acc.id} variant="panel" radius="control" padding="md">
                     <Stack gap="sm">
                       <Stack direction="row" justify="space-between" align="center">
                         <Text role="section">{acc.accountName}</Text>
                         <StatusBadge
-                          label={(acc.groups?.length ?? 0) > 1 ? "Multi-provider" : acc.summary?.windowLabel ?? "Quota"}
-                          tone={acc.groups?.some((g) => g.windows.some((w) => w.remaining <= 30)) ? "warning" : "success"}
+                          label={
+                            (acc.groups?.length ?? 0) > 1
+                              ? "Multi-provider"
+                              : (acc.summary?.windowLabel ?? "Quota")
+                          }
+                          tone={
+                            acc.groups?.some((g) => g.windows.some((w) => w.remaining <= 30))
+                              ? "warning"
+                              : "success"
+                          }
                           dot
                           size="xs"
                         />
@@ -998,13 +1234,21 @@ export function DesktopWorkspaceModal({
                       {acc.groups ? (
                         acc.groups.map((g) => (
                           <Stack key={g.label} gap="xs">
-                            <Text role="overline" tone="muted">{g.label}</Text>
+                            <Text role="overline" tone="muted">
+                              {g.label}
+                            </Text>
                             {g.windows.map((w) => (
                               <Progress
                                 key={`${g.label}-${w.windowLabel}`}
                                 label={`${w.windowLabel}${w.resetIn ? ` · resets in ${w.resetIn}` : ""}`}
                                 value={w.remaining}
-                                tone={w.remaining <= 10 ? "error" : w.remaining <= 30 ? "warning" : "success"}
+                                tone={
+                                  w.remaining <= 10
+                                    ? "error"
+                                    : w.remaining <= 30
+                                      ? "warning"
+                                      : "success"
+                                }
                                 showPercent
                               />
                             ))}
@@ -1024,18 +1268,40 @@ export function DesktopWorkspaceModal({
               </Box>
 
               <Surface variant="panel" radius="control" padding="sm">
-                <Row kind="kv" divided title="Prompt Cache Hit Rate (observed turns)" trailing={<StatusBadge label={cacheReading} tone="success" size="xs" />} />
-                <Row kind="kv" title="Active Sessions & Managed Calls" trailing={<Text role="mono">{`${activeSessions} sessions · ${snapshot.managedCalls?.filter((c) => c.state === "completed").length ?? 0} done calls`}</Text>} />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Prompt Cache Hit Rate (observed turns)"
+                  trailing={<StatusBadge label={cacheReading} tone="success" size="xs" />}
+                />
+                <Row
+                  kind="kv"
+                  title="Active Sessions & Managed Calls"
+                  trailing={
+                    <Text role="mono">{`${activeSessions} sessions · ${snapshot.managedCalls?.filter((c) => c.state === "completed").length ?? 0} done calls`}</Text>
+                  }
+                />
               </Surface>
 
               <Box sx={{ display: "grid", gridTemplateColumns: "300px 1fr", gap: "10px" }}>
-                <Surface variant="subtle" radius="control" padding="xs" sx={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <Surface
+                  variant="subtle"
+                  radius="control"
+                  padding="xs"
+                  sx={{ display: "flex", flexDirection: "column", gap: "4px" }}
+                >
                   {CALL_ITEMS.map((c, idx) => (
                     <Row
                       key={c.id}
                       selected={idx === selectedCallIdx}
                       focused={focusCol === "detail" && idx === selectedCallIdx}
-                      leading={c.status === "Running" ? <LoadingMark tone="accent" size={13} /> : <StatusDot tone={c.tone} size={7} />}
+                      leading={
+                        c.status === "Running" ? (
+                          <LoadingMark tone="accent" size={13} />
+                        ) : (
+                          <StatusDot tone={c.tone} size={7} />
+                        )
+                      }
                       title={c.title}
                       subtitle={`${c.model} · ${c.duration}`}
                       trailing={<StatusBadge label={c.status} tone={c.tone} size="xs" />}
@@ -1049,11 +1315,18 @@ export function DesktopWorkspaceModal({
                 <Surface variant="panel" radius="control" padding="md">
                   <Stack gap="xs">
                     <Stack direction="row" justify="space-between" align="center">
-                      <Text role="caption" weight={660}>{activeCall.title}</Text>
+                      <Text role="caption" weight={660}>
+                        {activeCall.title}
+                      </Text>
                       <StatusBadge label={activeCall.status} tone={activeCall.tone} dot size="xs" />
                     </Stack>
-                    <Text role="micro" tone="muted">{`${activeCall.model} · ${activeCall.tokens} tokens · ${activeCall.duration}`}</Text>
-                    <Text role="caption" tone="secondary">{activeCall.detail}</Text>
+                    <Text
+                      role="micro"
+                      tone="muted"
+                    >{`${activeCall.model} · ${activeCall.tokens} tokens · ${activeCall.duration}`}</Text>
+                    <Text role="caption" tone="secondary">
+                      {activeCall.detail}
+                    </Text>
                   </Stack>
                 </Surface>
               </Box>
@@ -1061,19 +1334,53 @@ export function DesktopWorkspaceModal({
           ) : (
             <Stack gap="md">
               <Surface variant="panel" radius="control" padding="sm">
-                <Row kind="kv" divided title="Passkey · MacBook Air (Touch ID)" subtitle="WebAuthn Resident Key · last step-up 14m ago" trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />} />
-                <Row kind="kv" divided title="Passkey · iPhone 16 Pro (Face ID)" subtitle="Cardea hardware attestation · active" trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />} />
-                <Row kind="kv" title="Session Capacity" subtitle="Concurrent live sessions across hawk & falcon" trailing={<Text role="mono">{`${activeSessions} / ${capacity}`}</Text>} />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Passkey · MacBook Air (Touch ID)"
+                  subtitle="WebAuthn Resident Key · last step-up 14m ago"
+                  trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />}
+                />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Passkey · iPhone 16 Pro (Face ID)"
+                  subtitle="Cardea hardware attestation · active"
+                  trailing={<StatusBadge label="Verified" tone="success" dot size="xs" />}
+                />
+                <Row
+                  kind="kv"
+                  title="Session Capacity"
+                  subtitle="Concurrent live sessions across hawk & falcon"
+                  trailing={<Text role="mono">{`${activeSessions} / ${capacity}`}</Text>}
+                />
               </Surface>
 
               <Surface variant="panel" radius="control" padding="sm">
-                <Row kind="kv" divided title="Remote Browser Architecture" trailing={<Text role="mono">80% Core Keeper / 20% Provider Bridge</Text>} />
-                <Row kind="kv" divided title="Anti-Geo-Leak & Fail-Closed" trailing={<StatusBadge label="Enforced" tone="success" dot size="xs" />} />
-                <Row kind="kv" title="Host-Reserved Input Release" trailing={<Keycap keys="⌘⇧Esc" size="xs" />} />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Remote Browser Architecture"
+                  trailing={<Text role="mono">80% Core Keeper / 20% Provider Bridge</Text>}
+                />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Anti-Geo-Leak & Fail-Closed"
+                  trailing={<StatusBadge label="Enforced" tone="success" dot size="xs" />}
+                />
+                <Row
+                  kind="kv"
+                  title="Host-Reserved Input Release"
+                  trailing={<Keycap keys="⌘⇧Esc" size="xs" />}
+                />
               </Surface>
 
               <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
-                <Action variant="danger" onClick={() => onNotify("Sign-out requires Passkey confirmation")}>
+                <Action
+                  variant="danger"
+                  onClick={() => onNotify("Sign-out requires Passkey confirmation")}
+                >
                   Sign Out of All Devices
                 </Action>
               </Box>
@@ -1130,8 +1437,17 @@ export function DesktopConfirmModal({
       }
     >
       <Surface variant="subtle" radius="control">
-        <Row kind="kv" divided title="Session" trailing={<Text role="mono">cardea-v3-cutover</Text>} />
-        <Row kind="kv" title="Retention" trailing={<StatusBadge label="30 days · recoverable" tone="info" size="xs" />} />
+        <Row
+          kind="kv"
+          divided
+          title="Session"
+          trailing={<Text role="mono">cardea-v3-cutover</Text>}
+        />
+        <Row
+          kind="kv"
+          title="Retention"
+          trailing={<StatusBadge label="30 days · recoverable" tone="info" size="xs" />}
+        />
       </Surface>
     </Overlay>
   );
@@ -1146,7 +1462,10 @@ export function DesktopLeaderHud({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const entries = [
-    { keys: "?", label: "BTW Side Question", action: "btw" },
+    { keys: "?", label: "Side question (BTW)", action: "btw" },
+    { keys: "L", label: "Plan panel", action: "companion-plan" },
+    { keys: "Q", label: "Queue list", action: "companion-queue" },
+    { keys: "D", label: "Drafts list", action: "companion-drafts" },
     { keys: "WL", label: "Layout menu (then 1–5, Z zen)", action: "layout-menu" },
     { keys: "W=", label: "Cycle Grid (1/2/3/4)", action: "layout-cycle" },
     { keys: "WV", label: "Split Left/Right (1×2)", action: "split-v" },
@@ -1189,11 +1508,21 @@ export function DesktopLeaderHud({
           <Stack direction="row" gap="xs" align="center">
             <StatusBadge label="LEADER ARMED" tone="accent" size="xs" />
             <Keycap keys="␣" size="xs" state="active" />
-            <Text role="caption" tone="secondary">Press a chord key or click an entry</Text>
+            <Text role="caption" tone="secondary">
+              Press a chord key or click an entry
+            </Text>
           </Stack>
-          <Action variant="ghost" shortcut="Esc" onClick={onClose}>Dismiss</Action>
+          <Action variant="ghost" shortcut="Esc" onClick={onClose}>
+            Dismiss
+          </Action>
         </Stack>
-        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(165px, 1fr))", gap: "4px" }}>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(165px, 1fr))",
+            gap: "4px",
+          }}
+        >
           {entries.map((entry) => (
             <ButtonBase
               key={entry.action}

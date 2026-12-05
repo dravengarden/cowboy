@@ -26,6 +26,7 @@ import {
   CommandMenu,
   DEFAULT_ACCENT_THEME_ID,
   ChoiceMenu,
+  ChromeAction,
   FuzzyPicker,
   ModalLayer,
   PaneGroup,
@@ -57,17 +58,45 @@ import {
 } from "./cockpitFixtures";
 import { desktopPickerItems } from "./desktopPickerFixtures";
 import { demoPreset, DEMO_PROVIDER_IDS, isDemoProvider } from "../../fixtures/providerFacts";
-import { COCKPIT_IDS, COCKPIT_CASES, COCKPIT_SCENARIOS, type CockpitSeed, type CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+import {
+  COCKPIT_IDS,
+  COCKPIT_CASES,
+  COCKPIT_SCENARIOS,
+  type CockpitSeed,
+  type CockpitTranscriptCase,
+} from "../../runtime/cockpitWireFixtures";
 import { DEMO_NOW, type LiveScenarioId } from "../../runtime/mockCowboyFixtures";
 import {
-  createDesktopMock, resetDesktopMock, runDesktopAction, seedFromDesktopSettings,
-  useDesktopReviewRuntime, reduceDesktopSettings, DESKTOP_REVIEW_BAR, DESKTOP_LAYOUTS, DESKTOP_STAGES,
-  type DesktopReviewSettings, type DesktopReviewAction,
+  createDesktopMock,
+  resetDesktopMock,
+  runDesktopAction,
+  seedFromDesktopSettings,
+  useDesktopReviewRuntime,
+  reduceDesktopSettings,
+  DESKTOP_REVIEW_BAR,
+  DESKTOP_LAYOUTS,
+  DESKTOP_STAGES,
+  type DesktopReviewSettings,
+  type DesktopReviewAction,
 } from "../../runtime/desktopReviewRuntime";
 import {
-  DESKTOP_AUTOMATIONS, DESKTOP_TARGET_IDS, targetSessionId, projectTargetMeta, projectWorkspaces,
-  refreshWorkspaceReadings, projectTrash, projectPending, pendingToWire, projectPlan, projectApprovals,
-  projectQuotas, contextPercent, runConfigFromWire, initialEditorDrafts, applyRunConfigToWire, latestAssistantReply,
+  DESKTOP_AUTOMATIONS,
+  DESKTOP_TARGET_IDS,
+  targetSessionId,
+  projectTargetMeta,
+  projectWorkspaces,
+  refreshWorkspaceReadings,
+  projectTrash,
+  projectPending,
+  pendingToWire,
+  projectPlan,
+  projectApprovals,
+  projectQuotas,
+  contextPercent,
+  runConfigFromWire,
+  initialEditorDrafts,
+  applyRunConfigToWire,
+  latestAssistantReply,
 } from "./desktopCockpitData";
 import { DesktopCockpitDataContext } from "./DesktopCockpitDataContext";
 import { DesktopBtwOverlay } from "./DesktopBtwOverlay";
@@ -88,10 +117,7 @@ import {
   visiblePaneCountForLayout,
   type WorkPaneSlot,
 } from "./DesktopTilingWorkStage";
-import {
-  DesktopToolInspectorModal,
-  type InspectorPayload,
-} from "./DesktopToolInspectorModal";
+import { DesktopToolInspectorModal, type InspectorPayload } from "./DesktopToolInspectorModal";
 import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSidebar";
 import {
   PrototypeDevWidget,
@@ -99,9 +125,7 @@ import {
   type SettingsNavLayout,
 } from "./PrototypeDevWidget";
 import { ShortcutTooltip } from "./ShortcutTooltip";
-import type {
-  TranscriptProviderId,
-} from "./transcriptRichFixtures";
+import type { TranscriptProviderId } from "./transcriptRichFixtures";
 
 function InnerScrollbarSync(): React.JSX.Element {
   const tokens = useUiTokens();
@@ -120,11 +144,21 @@ const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min
 
 const LAYOUT_CYCLE: readonly WorkStageLayout[] = ["1", "1x2", "1+2", "2x2"];
 
-const LAYOUT_OPTIONS: readonly { id: WorkStageLayout; title: string; short: string; detail: string }[] = [
+const LAYOUT_OPTIONS: readonly {
+  id: WorkStageLayout;
+  title: string;
+  short: string;
+  detail: string;
+}[] = [
   { id: "1", title: "Single pane", short: "1", detail: "One full-width surface" },
   { id: "1x2", title: "Split left / right", short: "1×2", detail: "Two side-by-side panes" },
   { id: "2x1", title: "Split top / bottom", short: "2×1", detail: "Two stacked panes" },
-  { id: "1+2", title: "Master + 2 stack", short: "1+2", detail: "Left master, two panes stacked right" },
+  {
+    id: "1+2",
+    title: "Master + 2 stack",
+    short: "1+2",
+    detail: "Left master, two panes stacked right",
+  },
   { id: "2x2", title: "Quad grid", short: "2×2", detail: "Four equal panes" },
 ];
 
@@ -149,26 +183,66 @@ function LayoutWireframeIcon({
       style={{ display: "block" }}
     >
       {kind === "1" ? (
-        <rect x="3" y="3.5" width="10" height="9" rx="1" fill="currentColor" fillOpacity={fillOpacity} />
+        <rect
+          x="3"
+          y="3.5"
+          width="10"
+          height="9"
+          rx="1"
+          fill="currentColor"
+          fillOpacity={fillOpacity}
+        />
       ) : kind === "1x2" ? (
         <>
-          <rect x="2.3" y="2.8" width="5.2" height="10.4" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <rect
+            x="2.3"
+            y="2.8"
+            width="5.2"
+            height="10.4"
+            rx="0.9"
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
           <line x1="8" y1="2.2" x2="8" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
         </>
       ) : kind === "2x1" ? (
         <>
-          <rect x="2.3" y="2.8" width="11.4" height="4.8" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <rect
+            x="2.3"
+            y="2.8"
+            width="11.4"
+            height="4.8"
+            rx="0.9"
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
           <line x1="1.8" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
         </>
       ) : kind === "1+2" ? (
         <>
-          <rect x="2.3" y="2.8" width="4.8" height="10.4" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <rect
+            x="2.3"
+            y="2.8"
+            width="4.8"
+            height="10.4"
+            rx="0.9"
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
           <line x1="7.6" y1="2.2" x2="7.6" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
           <line x1="7.6" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
         </>
       ) : (
         <>
-          <rect x="2.3" y="2.8" width="5.2" height="4.8" rx="0.9" fill="currentColor" fillOpacity={fillOpacity} />
+          <rect
+            x="2.3"
+            y="2.8"
+            width="5.2"
+            height="4.8"
+            rx="0.9"
+            fill="currentColor"
+            fillOpacity={fillOpacity}
+          />
           <line x1="8" y1="2.2" x2="8" y2="13.8" stroke="currentColor" strokeWidth="1.25" />
           <line x1="1.8" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.25" />
         </>
@@ -291,7 +365,13 @@ function DesktopCockpitPrototype(props: DesktopCockpitProps) {
       <InnerScrollbarSync />
       <DesktopCockpitInner
         // Ordinary Storybook args select the story seed; Canvas settings use the mounted runtime.
-        key={[props.initialModal, props.initialLayout, props.initialProvider, props.initialTranscriptCase, props.initialScenario].join("|")}
+        key={[
+          props.initialModal,
+          props.initialLayout,
+          props.initialProvider,
+          props.initialTranscriptCase,
+          props.initialScenario,
+        ].join("|")}
         {...props}
         accentThemeId={accentThemeId}
         onChangeAccentTheme={setAccentThemeId}
@@ -317,13 +397,28 @@ function DesktopCockpitInner({
 }) {
   const tokens = useUiTokens();
 
-  const [reviewSeed, setReviewSeed] = useState<CockpitSeed>(() => seedFromDesktopSettings(reduceDesktopSettings({
-    scenario: "workspace", provider: initialProvider, preset: demoPreset(initialProvider).id,
-    transcript: "full", layout: initialLayout, stage: initialModal,
-  }, { scenario: initialScenario, transcript: initialTranscriptCase })));
+  const [reviewSeed, setReviewSeed] = useState<CockpitSeed>(() =>
+    seedFromDesktopSettings(
+      reduceDesktopSettings(
+        {
+          scenario: "workspace",
+          provider: initialProvider,
+          preset: demoPreset(initialProvider).id,
+          transcript: "full",
+          layout: initialLayout,
+          stage: initialModal,
+        },
+        { scenario: initialScenario, transcript: initialTranscriptCase },
+      ),
+    ),
+  );
   const [mock] = useState(() => createDesktopMock(reviewSeed));
   useEffect(() => () => mock.disposePreview(), [mock]);
-  const revision = useSyncExternalStore(mock.subscribePreview, mock.previewVersion, mock.previewVersion);
+  const revision = useSyncExternalStore(
+    mock.subscribePreview,
+    mock.previewVersion,
+    mock.previewVersion,
+  );
   const snapshot = useMemo(() => mock.snapshotPreview(), [mock, revision]);
   const [rootId, setRootId] = useState<string>(COCKPIT_IDS.main);
   const [selectedCallId, selectCall] = useState<string | null>(null);
@@ -360,11 +455,16 @@ function DesktopCockpitInner({
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [sidebarView, setSidebarView] = useState<SidebarView>("workspaces");
+  const [companionRequest, setCompanionRequest] = useState<
+    { tab: "plan" | "queue" | "drafts"; seq: number } | undefined
+  >(undefined);
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | null>(null);
 
-  const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() => projectWorkspaces(snapshot));
+  const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
+    projectWorkspaces(snapshot),
+  );
   const workspaces = refreshWorkspaceReadings(workspaceLayout, snapshot);
   const [trashItems, setTrashItems] = useState<TrashItemFixture[]>(() => projectTrash(snapshot));
   const [navFilterOpen, setNavFilterOpen] = useState(false);
@@ -384,47 +484,82 @@ function DesktopCockpitInner({
   // ACP records are authoritative for context, plan, pending items and status.
   // The unsent editor buffer/citations remain local, scoped to each wire id.
   const sessionId = targetSessionId(promptTarget, rootId);
-  const targetIds = (Object.keys(DESKTOP_TARGET_IDS) as PromptTarget[]);
-  const runningByTarget = Object.fromEntries(targetIds.map((target) => [
-    target, snapshot.sessions.find((session) => session.id === targetSessionId(target, rootId))?.status === "busy",
-  ])) as Record<PromptTarget, boolean>;
-  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(() => ({ ...INITIAL_DELIVERY_BY_TARGET }));
+  const targetIds = Object.keys(DESKTOP_TARGET_IDS) as PromptTarget[];
+  const runningByTarget = Object.fromEntries(
+    targetIds.map((target) => [
+      target,
+      snapshot.sessions.find((session) => session.id === targetSessionId(target, rootId))
+        ?.status === "busy",
+    ]),
+  ) as Record<PromptTarget, boolean>;
+  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(
+    () => ({ ...INITIAL_DELIVERY_BY_TARGET }),
+  );
   const [runConfigEdits, setRunConfigEdits] = useState<Record<string, SessionRunConfigState>>({});
-  const runConfigs = Object.fromEntries(targetIds.map((target) => {
-    const id = targetSessionId(target, rootId);
-    return [target, { ...runConfigFromWire(snapshot, id), ...runConfigEdits[id] }];
-  })) as Record<PromptTarget, SessionRunConfigState>;
-  const editorSeed = (seed: CockpitSeed): Record<string, string> => Object.fromEntries(targetIds.map((target) => [
-    DESKTOP_TARGET_IDS[target], initialEditorDrafts(seed)[target],
-  ]));
-  const [draftBuffers, setDraftBuffers] = useState<Record<string, string>>(() => editorSeed(reviewSeed));
-  const drafts = Object.fromEntries(targetIds.map((target) => [target, draftBuffers[targetSessionId(target, rootId)] ?? ""])) as Record<PromptTarget, string>;
-  const setDrafts = (updater: (prev: Record<PromptTarget, string>) => Record<PromptTarget, string>) => {
+  const runConfigs = Object.fromEntries(
+    targetIds.map((target) => {
+      const id = targetSessionId(target, rootId);
+      return [target, { ...runConfigFromWire(snapshot, id), ...runConfigEdits[id] }];
+    }),
+  ) as Record<PromptTarget, SessionRunConfigState>;
+  const editorSeed = (seed: CockpitSeed): Record<string, string> =>
+    Object.fromEntries(
+      targetIds.map((target) => [DESKTOP_TARGET_IDS[target], initialEditorDrafts(seed)[target]]),
+    );
+  const [draftBuffers, setDraftBuffers] = useState<Record<string, string>>(() =>
+    editorSeed(reviewSeed),
+  );
+  const drafts = Object.fromEntries(
+    targetIds.map((target) => [target, draftBuffers[targetSessionId(target, rootId)] ?? ""]),
+  ) as Record<PromptTarget, string>;
+  const setDrafts = (
+    updater: (prev: Record<PromptTarget, string>) => Record<PromptTarget, string>,
+  ) => {
     setDraftBuffers((prev) => {
-      const next = updater(Object.fromEntries(targetIds.map((target) => [target, prev[targetSessionId(target, rootId)] ?? ""])) as Record<PromptTarget, string>);
-      return { ...prev, ...Object.fromEntries(targetIds.map((target) => [targetSessionId(target, rootId), next[target]])) };
+      const next = updater(
+        Object.fromEntries(
+          targetIds.map((target) => [target, prev[targetSessionId(target, rootId)] ?? ""]),
+        ) as Record<PromptTarget, string>,
+      );
+      return {
+        ...prev,
+        ...Object.fromEntries(
+          targetIds.map((target) => [targetSessionId(target, rootId), next[target]]),
+        ),
+      };
     });
   };
-  const [stagedCitationByTarget, setStagedCitationByTarget] = useState<Record<string, string | null>>({});
+  const [stagedCitationByTarget, setStagedCitationByTarget] = useState<
+    Record<string, string | null>
+  >({});
   const contextPct = contextPercent(snapshot, sessionId);
   const setContextPct: React.Dispatch<React.SetStateAction<number>> = (updater) => {
     const session = mock.snapshotPreview().sessions.find((s) => s.id === sessionId);
     if (!session) return;
     const percent = typeof updater === "function" ? updater(contextPct) : updater;
-    mock.setPreviewContext(sessionId, Math.round((session.context_size ?? 0) * percent / 100));
+    mock.setPreviewContext(sessionId, Math.round(((session.context_size ?? 0) * percent) / 100));
   };
   const queueItems = projectPending(snapshot.queues.get(sessionId)?.queue ?? [], "queued");
   const draftItems = projectPending(snapshot.queues.get(sessionId)?.drafts ?? [], "draft");
-  const changePending = (kind: "queue" | "drafts", updater: React.SetStateAction<PendingPromptItem[]>) => {
+  const changePending = (
+    kind: "queue" | "drafts",
+    updater: React.SetStateAction<PendingPromptItem[]>,
+  ) => {
     const itemKind = kind === "queue" ? "queued" : "draft";
-    const prev = projectPending(mock.snapshotPreview().queues.get(sessionId)?.[kind] ?? [], itemKind);
+    const prev = projectPending(
+      mock.snapshotPreview().queues.get(sessionId)?.[kind] ?? [],
+      itemKind,
+    );
     const next = typeof updater === "function" ? updater(prev) : updater;
     mock.replacePreviewQueue(sessionId, kind, pendingToWire(next, itemKind));
   };
-  const setQueueItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => changePending("queue", updater);
-  const setDraftItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) => changePending("drafts", updater);
+  const setQueueItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) =>
+    changePending("queue", updater);
+  const setDraftItems: React.Dispatch<React.SetStateAction<PendingPromptItem[]>> = (updater) =>
+    changePending("drafts", updater);
   const stagedCitation = stagedCitationByTarget[sessionId] ?? null;
-  const setStagedCitation = (next: string | null) => setStagedCitationByTarget((prev) => ({ ...prev, [sessionId]: next }));
+  const setStagedCitation = (next: string | null) =>
+    setStagedCitationByTarget((prev) => ({ ...prev, [sessionId]: next }));
   const sentLog: readonly { target: PromptTarget; text: string }[] = []; // user chunks now arrive over the mock timeline
 
   const [annotations, setAnnotations] = useState<DocAnnotation[]>([...INITIAL_PLAN_ANNOTATIONS]);
@@ -472,7 +607,8 @@ function DesktopCockpitInner({
       return { ...ws, items };
     });
     setWorkspaces(next);
-    const targetWsName = workspaces.find((w) => w.id === targetWorkspaceId)?.name ?? targetWorkspaceId;
+    const targetWsName =
+      workspaces.find((w) => w.id === targetWorkspaceId)?.name ?? targetWorkspaceId;
     notifyWithUndo(
       sourceWorkspaceId === targetWorkspaceId
         ? `Reordered "${itemToPlace.title}" in ${targetWsName}`
@@ -510,7 +646,14 @@ function DesktopCockpitInner({
         ),
       );
       setTrashItems((prev) => [
-        { id: mock.nextPreviewId("trash"), kind: "draft", originalWorkspaceId: sourceWorkspaceId, originalWorkspaceName: wsName, title: draftItem.title, meta: "Moved to Session · 30d left" },
+        {
+          id: mock.nextPreviewId("trash"),
+          kind: "draft",
+          originalWorkspaceId: sourceWorkspaceId,
+          originalWorkspaceName: wsName,
+          title: draftItem.title,
+          meta: "Moved to Session · 30d left",
+        },
         ...prev,
       ]);
     }
@@ -528,10 +671,19 @@ function DesktopCockpitInner({
     );
   };
 
-  const handlePromoteSessionDraftToWorkspace = (draftId: string, text: string, workspaceId: string) => {
+  const handlePromoteSessionDraftToWorkspace = (
+    draftId: string,
+    text: string,
+    workspaceId: string,
+  ) => {
     const prevWorkspaces = workspaces;
     const wsName = workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace";
-    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 26) || "session-draft";
+    const slug =
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 26) || "session-draft";
     const newDoc: WorkspaceItem = {
       id: mock.nextPreviewId(`doc-promoted-${draftId}`),
       kind: "draft",
@@ -590,20 +742,28 @@ function DesktopCockpitInner({
   const visibleSplitters: CockpitSplitterId[] = [
     ...(effectiveSidebar && hasPrompt ? (["sidebar-prompt"] as const) : []),
     ...(hasPrompt && !promptZoomed ? (["prompt-work"] as const) : []),
-    ...(!promptZoomed && !zoomedSlotId && (workLayout === "1x2" || workLayout === "1+2" || workLayout === "2x2")
+    ...(!promptZoomed &&
+    !zoomedSlotId &&
+    (workLayout === "1x2" || workLayout === "1+2" || workLayout === "2x2")
       ? (["work-col"] as const)
       : []),
-    ...(!promptZoomed && !zoomedSlotId && (workLayout === "2x1" || workLayout === "1+2" || workLayout === "2x2")
+    ...(!promptZoomed &&
+    !zoomedSlotId &&
+    (workLayout === "2x1" || workLayout === "1+2" || workLayout === "2x2")
       ? (["work-row"] as const)
       : []),
   ];
 
-  const resolvePreferredSplitter = (preferAxis?: "vertical" | "horizontal"): CockpitSplitterId | null => {
+  const resolvePreferredSplitter = (
+    preferAxis?: "vertical" | "horizontal",
+  ): CockpitSplitterId | null => {
     if (preferAxis === "horizontal") {
       return visibleSplitters.includes("work-row") ? "work-row" : null;
     }
-    if (focusedPaneId === "nav" && visibleSplitters.includes("sidebar-prompt")) return "sidebar-prompt";
-    if (focusedPaneId === "prompt" && visibleSplitters.includes("prompt-work")) return "prompt-work";
+    if (focusedPaneId === "nav" && visibleSplitters.includes("sidebar-prompt"))
+      return "sidebar-prompt";
+    if (focusedPaneId === "prompt" && visibleSplitters.includes("prompt-work"))
+      return "prompt-work";
     if (isWorkPaneId(focusedPaneId)) {
       if (visibleSplitters.includes("work-col")) return "work-col";
       if (preferAxis !== "vertical" && visibleSplitters.includes("work-row")) return "work-row";
@@ -618,9 +778,13 @@ function DesktopCockpitInner({
     } else if (id === "prompt-work") {
       setPromptWidth((w) => clampNum(w + dir * (fast ? 64 : 24), 260, 620));
     } else if (id === "work-col") {
-      setWorkColRatio((r) => clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75));
+      setWorkColRatio((r) =>
+        clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75),
+      );
     } else {
-      setWorkRowRatio((r) => clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75));
+      setWorkRowRatio((r) =>
+        clampNum(Number((r + dir * (fast ? 0.1 : 0.04)).toFixed(3)), 0.25, 0.75),
+      );
     }
   };
 
@@ -676,7 +840,12 @@ function DesktopCockpitInner({
     setZoomedSlotId(null);
     setPromptZoomed(false);
     setWorkLayout(next);
-    if (next === "2x2" && typeof window !== "undefined" && window.innerWidth < 1520 && showSidebar) {
+    if (
+      next === "2x2" &&
+      typeof window !== "undefined" &&
+      window.innerWidth < 1520 &&
+      showSidebar
+    ) {
       setShowSidebar(false);
       notifyWithUndo("Switched to 2×2 Grid (Sidebar auto-folded for breathing room)", () => {
         setShowSidebar(true);
@@ -693,7 +862,11 @@ function DesktopCockpitInner({
     }
   };
 
-  const selectPaneSurface = (paneId: WorkPaneSlot["id"], surface: DesktopSurfaceId, preserveFocus = false) => {
+  const selectPaneSurface = (
+    paneId: WorkPaneSlot["id"],
+    surface: DesktopSurfaceId,
+    preserveFocus = false,
+  ) => {
     setPanes((prev) => prev.map((p) => (p.id === paneId ? { ...p, surface } : p)));
     if (!preserveFocus) setFocusedPaneId(paneId);
     if (isWritableSurface(surface) && !promptPinned) {
@@ -702,10 +875,13 @@ function DesktopCockpitInner({
   };
 
   const openSurfaceSmart = (surface: DesktopSurfaceId, preserveFocus = false) => {
-    const visibleMatch = panes.slice(0, visiblePaneCountForLayout(workLayout)).find((p) => p.surface === surface);
+    const visibleMatch = panes
+      .slice(0, visiblePaneCountForLayout(workLayout))
+      .find((p) => p.surface === surface);
     if (visibleMatch) {
       if (preserveFocus) {
-        if (isWritableSurface(visibleMatch.surface) && !promptPinned) setPromptTarget(visibleMatch.surface);
+        if (isWritableSurface(visibleMatch.surface) && !promptPinned)
+          setPromptTarget(visibleMatch.surface);
       } else {
         focusWorkPane(visibleMatch.id);
       }
@@ -719,8 +895,12 @@ function DesktopCockpitInner({
   };
 
   const reviewSettings: DesktopReviewSettings = {
-    scenario: reviewSeed.scenario, provider: providerId, preset: reviewSeed.preset ?? demoPreset(providerId).id,
-    transcript: transcriptCase, layout: workLayout, stage: activeModal,
+    scenario: reviewSeed.scenario,
+    provider: providerId,
+    preset: reviewSeed.preset ?? demoPreset(providerId).id,
+    transcript: transcriptCase,
+    layout: workLayout,
+    stage: activeModal,
   };
   const reseed = (seed: CockpitSeed, discardEditor: boolean) => {
     resetDesktopMock(mock, seed);
@@ -744,15 +924,21 @@ function DesktopCockpitInner({
     }
   };
   const applyReviewSettings = (next: DesktopReviewSettings) => {
-    const dataChanged = next.scenario !== reviewSettings.scenario || next.provider !== providerId ||
-      next.preset !== reviewSettings.preset || next.transcript !== transcriptCase;
+    const dataChanged =
+      next.scenario !== reviewSettings.scenario ||
+      next.provider !== providerId ||
+      next.preset !== reviewSettings.preset ||
+      next.transcript !== transcriptCase;
     if (dataChanged) {
       reseed(seedFromDesktopSettings(next), next.scenario !== reviewSeed.scenario);
       openSurfaceSmart("conv");
       setPromptTarget("conv");
     }
     if (next.layout !== workLayout) applyLayout(next.layout);
-    if (next.stage !== activeModal) { setInspectorPayload(null); setActiveModal(next.stage); }
+    if (next.stage !== activeModal) {
+      setInspectorPayload(null);
+      setActiveModal(next.stage);
+    }
   };
   const applyReviewAction = (action: DesktopReviewAction) => {
     if (action === "reset") {
@@ -768,7 +954,11 @@ function DesktopCockpitInner({
       runDesktopAction(mock, action);
     }
   };
-  useDesktopReviewRuntime({ current: reviewSettings, onSettings: applyReviewSettings, onAction: applyReviewAction });
+  useDesktopReviewRuntime({
+    current: reviewSettings,
+    onSettings: applyReviewSettings,
+    onAction: applyReviewAction,
+  });
 
   const handleSelectAttachedChild = (child: AttachedChildSession) => {
     openSurfaceSmart(child.id);
@@ -935,7 +1125,9 @@ function DesktopCockpitInner({
     }
     setZoomedSlotId(null);
     setPromptZoomed(false);
-    const existingFork = panes.slice(0, visiblePaneCountForLayout(workLayout)).find((p) => p.surface === "fork1");
+    const existingFork = panes
+      .slice(0, visiblePaneCountForLayout(workLayout))
+      .find((p) => p.surface === "fork1");
     if (existingFork) {
       setFocusedPaneId(existingFork.id);
       setPromptTarget("fork1");
@@ -993,10 +1185,22 @@ function DesktopCockpitInner({
   };
 
   const handleSchedule = () => {
-    const body = drafts[promptTarget].trim() || `Scheduled check for ${metas[promptTarget].shortLabel}`;
+    const body =
+      drafts[promptTarget].trim() || `Scheduled check for ${metas[promptTarget].shortLabel}`;
     const id = mock.nextPreviewId("scheduled");
     setDraftItems((prev) => [
-      { id, kind: "draft", text: body, meta: "Scheduled · 09:00 UTC", wire: { id, text: body, content: [{ type: "text", text: body }], schedule: { fire_at_ms: DEMO_NOW + 3_900_000, delivery: "back" } } },
+      {
+        id,
+        kind: "draft",
+        text: body,
+        meta: "Scheduled · 09:00 UTC",
+        wire: {
+          id,
+          text: body,
+          content: [{ type: "text", text: body }],
+          schedule: { fire_at_ms: DEMO_NOW + 3_900_000, delivery: "back" },
+        },
+      },
       ...prev,
     ]);
     if (drafts[promptTarget].trim()) {
@@ -1007,14 +1211,18 @@ function DesktopCockpitInner({
 
   const handleReloadSession = () => {
     const meta = metas[promptTarget];
-    notifyWithUndo(`Reloaded ${meta.provider} runtime for ${meta.shortLabel} (transcript preserved)`);
+    notifyWithUndo(
+      `Reloaded ${meta.provider} runtime for ${meta.shortLabel} (transcript preserved)`,
+    );
   };
 
   const handleApplyProviderUpdate = () => {
     const pending = mainSession?.provider_update_available;
     if (!pending) return;
     mock.applyPreviewProviderUpdate(COCKPIT_IDS.main);
-    notifyWithUndo(`Updated ${mainSession.provider} ${mainSession.provider_version} → ${pending.version} on ${mainSession.machine_id}`);
+    notifyWithUndo(
+      `Updated ${mainSession.provider} ${mainSession.provider_version} → ${pending.version} on ${mainSession.machine_id}`,
+    );
   };
 
   const jumpToSlot = (slotNum: 1 | 2 | 3 | 4) => {
@@ -1034,12 +1242,15 @@ function DesktopCockpitInner({
     if (action === "btw") setBtwOpen((v) => !v);
     else if (action === "layout-menu") setLayoutMenuOpen(true);
     else if (action === "target-menu") setTargetMenuOpen(true);
-    else if (action.startsWith("view-")) {
+    else if (action.startsWith("companion-")) {
+      setFocusedPaneId("prompt");
+      const tab = action.slice(10) as "plan" | "queue" | "drafts";
+      setCompanionRequest((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+    } else if (action.startsWith("view-")) {
       setShowSidebar(true);
       setSidebarView(action.slice(5) as SidebarView);
       setFocusedPaneId("nav");
-    }
-    else if (action === "layout-cycle") {
+    } else if (action === "layout-cycle") {
       const idx = LAYOUT_CYCLE.indexOf(workLayout);
       const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length] ?? "1";
       applyLayout(next);
@@ -1050,7 +1261,9 @@ function DesktopCockpitInner({
         setZoomedSlotId(null);
         setPromptZoomed((v) => !v);
       } else {
-        const targetSlot: WorkPaneSlot["id"] = isWorkPaneId(focusedPaneId) ? focusedPaneId : "pane-1";
+        const targetSlot: WorkPaneSlot["id"] = isWorkPaneId(focusedPaneId)
+          ? focusedPaneId
+          : "pane-1";
         setPromptZoomed(false);
         setZoomedSlotId((z) => (z === targetSlot ? null : targetSlot));
       }
@@ -1064,8 +1277,9 @@ function DesktopCockpitInner({
     else if (action === "topbar") setShowTopBar((v) => !v);
     else if (action === "statusbar") setShowBottomBar((v) => !v);
     else if (action === "zen") setZenMode((v) => !v);
-    else if (action === "approval") { applyReviewAction("approval"); }
-    else if (action === "workspace") setActiveModal("workspace");
+    else if (action === "approval") {
+      applyReviewAction("approval");
+    } else if (action === "workspace") setActiveModal("workspace");
     else if (action === "usage") setActiveModal("usage");
     else if (action === "updates") setActiveModal("providers");
     else if (action === "reload") handleReloadSession();
@@ -1120,7 +1334,11 @@ function DesktopCockpitInner({
         handleStopTurn();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && (event.key === "." || event.key === ">")) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        (event.key === "." || event.key === ">")
+      ) {
         event.preventDefault();
         handleCompact();
         return;
@@ -1147,7 +1365,8 @@ function DesktopCockpitInner({
         }
         if (event.key === "Tab") {
           const idx = visibleSplitters.indexOf(activeSplitter);
-          const nextIdx = (idx + (event.shiftKey ? -1 : 1) + visibleSplitters.length) % visibleSplitters.length;
+          const nextIdx =
+            (idx + (event.shiftKey ? -1 : 1) + visibleSplitters.length) % visibleSplitters.length;
           setActiveSplitter(visibleSplitters[nextIdx] ?? null);
           return;
         }
@@ -1202,7 +1421,14 @@ function DesktopCockpitInner({
         const lk = event.key.toLowerCase();
         if (lk === "h" || lk === "j" || lk === "k" || lk === "l") {
           event.preventDefault();
-          const next = resolveSpatialNext(focusedPaneId, lk, workLayout, effectiveSidebar, hasPrompt, zoomedSlotId);
+          const next = resolveSpatialNext(
+            focusedPaneId,
+            lk,
+            workLayout,
+            effectiveSidebar,
+            hasPrompt,
+            zoomedSlotId,
+          );
           if (next !== "prompt") {
             (document.activeElement as HTMLElement | null)?.blur();
           }
@@ -1258,7 +1484,11 @@ function DesktopCockpitInner({
         if (pendingChordRef.current === "s") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
-          const views: Record<string, SidebarView> = { "1": "workspaces", "2": "automations", "3": "trash" };
+          const views: Record<string, SidebarView> = {
+            "1": "workspaces",
+            "2": "automations",
+            "3": "trash",
+          };
           const view = views[k];
           if (view) {
             setShowSidebar(true);
@@ -1278,17 +1508,36 @@ function DesktopCockpitInner({
           else if (k === "u") runLeaderAction("usage");
           return;
         }
-        if (k === "w") { pendingChordRef.current = "w"; return; }
-        if (k === "t") { pendingChordRef.current = "t"; return; }
-        if (k === "u") { pendingChordRef.current = "u"; return; }
-        if (k === "s") { pendingChordRef.current = "s"; return; }
+        if (k === "w") {
+          pendingChordRef.current = "w";
+          return;
+        }
+        if (k === "t") {
+          pendingChordRef.current = "t";
+          return;
+        }
+        if (k === "u") {
+          pendingChordRef.current = "u";
+          return;
+        }
+        if (k === "s") {
+          pendingChordRef.current = "s";
+          return;
+        }
         if (event.key === "?") runLeaderAction("btw");
         else if (k === " ") runLeaderAction("picker");
         else if (k === "b") runLeaderAction("sidebar");
         else if (k === "h") runLeaderAction("schedule");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
-        else if (k === "a") runLeaderAction("approval");
+        else if (k === "l" || k === "q" || k === "d") {
+          setLeaderOpen(false);
+          setFocusedPaneId("prompt");
+          setCompanionRequest((prev) => ({
+            tab: k === "l" ? "plan" : k === "q" ? "queue" : "drafts",
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        } else if (k === "a") runLeaderAction("approval");
         else if (k === ",") runLeaderAction("workspace");
         else if (k === "z") runLeaderAction("zen");
         else setLeaderOpen(false);
@@ -1349,29 +1598,54 @@ function DesktopCockpitInner({
         requestAnimationFrame(() => promptEditorRef.current?.focus());
         return;
       }
-      if (toast && undoHandler && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") { event.preventDefault(); undoHandler(); }
-      else if (event.key === " ") { event.preventDefault(); pendingChordRef.current = null; setLeaderOpen(true); }
-      else if (event.key === "/") {
+      if (
+        toast &&
+        undoHandler &&
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "z"
+      ) {
+        event.preventDefault();
+        undoHandler();
+      } else if (event.key === " ") {
+        event.preventDefault();
+        pendingChordRef.current = null;
+        setLeaderOpen(true);
+      } else if (event.key === "/") {
         event.preventDefault();
         if (focusedPaneId === "nav") setNavFilterOpen(true);
         else setActiveModal("picker");
-      }
-      else if (event.key === ":") { event.preventDefault(); setActiveModal("palette"); }
-      else if (event.key === "s") { event.preventDefault(); setActiveModal("workspace"); }
-      else if (event.key === "d") { event.preventDefault(); setActiveModal("confirm"); }
-      else if (event.key === "[" || event.key === "]") {
+      } else if (event.key === ":") {
+        event.preventDefault();
+        setActiveModal("palette");
+      } else if (event.key === "s") {
+        event.preventDefault();
+        setActiveModal("workspace");
+      } else if (event.key === "d") {
+        event.preventDefault();
+        setActiveModal("confirm");
+      } else if (event.key === "[" || event.key === "]") {
         const targetId = resolvePreferredSplitter("vertical");
         if (targetId) {
           event.preventDefault();
           adjustSplitter(targetId, event.key === "[" ? -1 : 1, false);
         }
-      }
-      else if (focusedPaneId === "nav" && (event.key === "j" || event.key === "k" || event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      } else if (
+        focusedPaneId === "nav" &&
+        (event.key === "j" ||
+          event.key === "k" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowUp")
+      ) {
         event.preventDefault();
         if (filteredNavItems.length === 0) return;
-        const idx = Math.max(0, filteredNavItems.findIndex((item) => item.id === navCursorId));
+        const idx = Math.max(
+          0,
+          filteredNavItems.findIndex((item) => item.id === navCursorId),
+        );
         const down = event.key === "j" || event.key === "ArrowDown";
-        const nextIdx = down ? Math.min(filteredNavItems.length - 1, idx + 1) : Math.max(0, idx - 1);
+        const nextIdx = down
+          ? Math.min(filteredNavItems.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
         const nextItem = filteredNavItems[nextIdx];
         if (nextItem) setNavCursorId(nextItem.id);
       } else if (event.key === "h" || event.key === "j" || event.key === "k" || event.key === "l") {
@@ -1398,7 +1672,13 @@ function DesktopCockpitInner({
     const ordered: PromptTargetOption[] = [];
     const seen = new Set<PromptTarget>();
     for (const pane of visiblePanes) {
-      if (isWritableSurface(pane.surface) && snapshot.sessions.some((s) => s.id === targetSessionId(pane.surface as PromptTarget, rootId)) && !seen.has(pane.surface)) {
+      if (
+        isWritableSurface(pane.surface) &&
+        snapshot.sessions.some(
+          (s) => s.id === targetSessionId(pane.surface as PromptTarget, rootId),
+        ) &&
+        !seen.has(pane.surface)
+      ) {
         seen.add(pane.surface);
         ordered.push({ id: pane.surface, slotNumber: pane.slotNumber });
       }
@@ -1412,27 +1692,114 @@ function DesktopCockpitInner({
     return ordered;
   })();
 
-  const activeCall = snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
+  const activeCall =
+    snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
   const t2Items: TabStripItem[] = [
-    { id: "conv", label: metas.conv.shortLabel, icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣C" },
-    { id: "worker-m1", label: "Cardea M1", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: runningByTarget["worker-m1"], badge: metas["worker-m1"].status, badgeTone: metas["worker-m1"].tone, closable: true },
-    { id: "worker-m2a", label: "Cardea M2a", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, running: runningByTarget["worker-m2a"], badge: metas["worker-m2a"].status, badgeTone: metas["worker-m2a"].tone, closable: true },
-    { id: "fork1", label: "Fork #1", icon: <CallSplitOutlined sx={{ fontSize: "0.9rem" }} />, badge: "Fork", badgeTone: "warning", closable: true },
-    { id: "call-astra", label: activeCall?.preset === "opus-high" ? "Call · Opus" : "Call · Astra", icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />, badge: activeCall?.state === "completed" ? "Done" : activeCall?.state === "failed" ? "Failed" : "—", badgeTone: activeCall?.state === "failed" ? "error" : "success", closable: true },
-    { id: "plan", label: "Plan · Lasso", icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, badge: String(pendingCount), badgeTone: "accent", closable: true },
-    { id: "review", label: "Code Review", icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />, shortcut: "␣V", badge: String(snapshot.codeFiles.size), badgeTone: "info" },
-    { id: "db-prod", label: "D1 · prod", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "error", closable: true },
-    { id: "db-stg", label: "D1 · stg", icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: "success", closable: true },
-    { id: "browser", label: "Browser", icon: <LanguageOutlined sx={{ fontSize: "0.9rem" }} />, statusTone: browserCaptured ? "warning" : "success", closable: true },
+    {
+      id: "conv",
+      label: metas.conv.shortLabel,
+      icon: <AutoAwesomeOutlined sx={{ fontSize: "0.9rem" }} />,
+      shortcut: "␣C",
+    },
+    {
+      id: "worker-m1",
+      label: "Cardea M1",
+      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      running: runningByTarget["worker-m1"],
+      badge: metas["worker-m1"].status,
+      badgeTone: metas["worker-m1"].tone,
+      closable: true,
+    },
+    {
+      id: "worker-m2a",
+      label: "Cardea M2a",
+      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      running: runningByTarget["worker-m2a"],
+      badge: metas["worker-m2a"].status,
+      badgeTone: metas["worker-m2a"].tone,
+      closable: true,
+    },
+    {
+      id: "fork1",
+      label: "Fork #1",
+      icon: <CallSplitOutlined sx={{ fontSize: "0.9rem" }} />,
+      badge: "Fork",
+      badgeTone: "warning",
+      closable: true,
+    },
+    {
+      id: "call-astra",
+      label: activeCall?.preset === "opus-high" ? "Call · Opus" : "Call · Astra",
+      icon: <TerminalOutlined sx={{ fontSize: "0.9rem" }} />,
+      badge:
+        activeCall?.state === "completed"
+          ? "Done"
+          : activeCall?.state === "failed"
+            ? "Failed"
+            : "—",
+      badgeTone: activeCall?.state === "failed" ? "error" : "success",
+      closable: true,
+    },
+    {
+      id: "plan",
+      label: "Plan · Lasso",
+      icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />,
+      badge: String(pendingCount),
+      badgeTone: "accent",
+      closable: true,
+    },
+    {
+      id: "review",
+      label: "Code Review",
+      icon: <CodeOutlined sx={{ fontSize: "0.9rem" }} />,
+      shortcut: "␣V",
+      badge: String(snapshot.codeFiles.size),
+      badgeTone: "info",
+    },
+    {
+      id: "db-prod",
+      label: "D1 · prod",
+      icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />,
+      statusTone: "error",
+      closable: true,
+    },
+    {
+      id: "db-stg",
+      label: "D1 · stg",
+      icon: <StorageOutlined sx={{ fontSize: "0.9rem" }} />,
+      statusTone: "success",
+      closable: true,
+    },
+    {
+      id: "browser",
+      label: "Browser",
+      icon: <LanguageOutlined sx={{ fontSize: "0.9rem" }} />,
+      statusTone: browserCaptured ? "warning" : "success",
+      closable: true,
+    },
     ...(replyDocOpen
-      ? [{ id: "reply-doc", label: `Doc · Reply #${latestAssistantReply(snapshot, rootId)?.key ?? "—"}`, icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />, preview: true, closable: true }]
+      ? [
+          {
+            id: "reply-doc",
+            label: `Doc · Reply #${latestAssistantReply(snapshot, rootId)?.key ?? "—"}`,
+            icon: <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />,
+            preview: true,
+            closable: true,
+          },
+        ]
       : []),
   ];
 
   const handlePickerSelect = (item: FuzzyPickerItem, openInSplit = false) => {
     setActiveModal("none");
-    if (item.id === "cmd-runconfig") { setActiveModal("runconfig"); return; }
-    if (item.id === "cmd-usage") { setActiveModal("usage"); return; }
+    if (item.id === "cmd-runconfig") {
+      setActiveModal("runconfig");
+      return;
+    }
+    if (item.id === "cmd-usage") {
+      setActiveModal("usage");
+      return;
+    }
     const surfaceIds: readonly DesktopSurfaceId[] = [
       "conv",
       "worker-m1",
@@ -1454,12 +1821,19 @@ function DesktopCockpitInner({
       setRootId(selectedSession.id);
       setActiveT1(selectedSession.id);
       setNavCursorId(selectedSession.id);
-      if (!openInSplit) { openSurfaceSmart("conv"); setToast(`Jumped to ${item.title}`); return; }
+      if (!openInSplit) {
+        openSurfaceSmart("conv");
+        setToast(`Jumped to ${item.title}`);
+        return;
+      }
     }
     if (openInSplit) {
-      const targetSurface: DesktopSurfaceId = matchedSurface ?? (selectedSession ? "conv" : "review");
+      const targetSurface: DesktopSurfaceId =
+        matchedSurface ?? (selectedSession ? "conv" : "review");
       if (workLayout === "1") setWorkLayout("1x2");
-      setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: targetSurface } : p)));
+      setPanes((prev) =>
+        prev.map((p) => (p.id === "pane-2" ? { ...p, surface: targetSurface } : p)),
+      );
       setFocusedPaneId("pane-2");
       if (isWritableSurface(targetSurface) && !promptPinned) setPromptTarget(targetSurface);
       setToast(`Opened ${item.title} in Pane [2] (1×2)`);
@@ -1535,533 +1909,689 @@ function DesktopCockpitInner({
   };
 
   return (
-    <DesktopCockpitDataContext.Provider value={{ snapshot, rootId, metas, mock, selectedCallId, selectCall }}>
-    <Box
-      sx={{
-        height: "100vh",
-        minHeight: "760px",
-        display: "flex",
-        flexDirection: "column",
-        bgcolor: tokens.surface.canvas,
-        color: tokens.text.primary,
-        position: "relative",
-        overflow: "hidden",
-      }}
+    <DesktopCockpitDataContext.Provider
+      value={{ snapshot, rootId, metas, mock, selectedCallId, selectCall }}
     >
-      {effectiveTopBar ? (
-        <ChromeBar
-          edge="top"
-          height={quotaPlacement === "top" ? 40 : 34}
-          leading={
-            <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flex: 1, minWidth: 0 }}>
-              <ShortcutTooltip label="Toggle Sidebar" shortcut="␣B" placement="bottom">
-                <ButtonBase
-                  data-ui-sidebar-toggle="true"
-                  aria-label="Toggle Sidebar (␣B)"
-                  aria-pressed={showSidebar}
-                  onClick={() => setShowSidebar((v) => !v)}
+      <Box
+        sx={{
+          height: "100vh",
+          minHeight: "760px",
+          display: "flex",
+          flexDirection: "column",
+          bgcolor: tokens.surface.canvas,
+          color: tokens.text.primary,
+          position: "relative",
+          overflow: "hidden",
+        }}
+      >
+        {effectiveTopBar ? (
+          <ChromeBar
+            edge="top"
+            height={quotaPlacement === "top" ? 40 : 34}
+            leading={
+              <Box sx={{ display: "flex", alignItems: "center", gap: "6px", flex: 1, minWidth: 0 }}>
+                <ShortcutTooltip label="Toggle Sidebar" shortcut="␣B" placement="bottom">
+                  <ButtonBase
+                    data-ui-sidebar-toggle="true"
+                    aria-label="Toggle Sidebar (␣B)"
+                    aria-pressed={showSidebar}
+                    onClick={() => setShowSidebar((v) => !v)}
+                    sx={{
+                      width: "24px",
+                      height: "24px",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
+                      flexShrink: 0,
+                      bgcolor: showSidebar ? tokens.accent.softBg : "transparent",
+                      border: `1px solid ${showSidebar ? tokens.accent.softBorder : "transparent"}`,
+                      color: showSidebar ? tokens.accent.main : tokens.text.secondary,
+                      "&:hover": {
+                        bgcolor: showSidebar ? tokens.accent.softBg : tokens.surface.hover,
+                        color: tokens.text.primary,
+                      },
+                    }}
+                  >
+                    <ViewSidebarOutlined sx={{ fontSize: "0.95rem" }} />
+                  </ButtonBase>
+                </ShortcutTooltip>
+                <Box
                   sx={{
-                    width: "24px",
-                    height: "24px",
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
+                    width: "1px",
+                    height: "14px",
+                    bgcolor: tokens.border.subtle,
                     flexShrink: 0,
-                    bgcolor: showSidebar ? tokens.accent.softBg : "transparent",
-                    border: `1px solid ${showSidebar ? tokens.accent.softBorder : "transparent"}`,
-                    color: showSidebar ? tokens.accent.main : tokens.text.secondary,
-                    "&:hover": { bgcolor: showSidebar ? tokens.accent.softBg : tokens.surface.hover, color: tokens.text.primary },
                   }}
-                >
-                  <ViewSidebarOutlined sx={{ fontSize: "0.95rem" }} />
-                </ButtonBase>
-              </ShortcutTooltip>
-              <Box sx={{ width: "1px", height: "14px", bgcolor: tokens.border.subtle, flexShrink: 0 }} />
-              <TabStrip
-                level="t1"
-                activeId={activeT1}
-                onSelect={(id) => {
-                  const found = allWorkspaceItems.find((i) => i.id === id);
-                  if (found) handleSelectWorkspaceItem(found);
-                  else setActiveT1(id);
-                }}
-                onClose={handleCloseT1Tab}
-                items={t1Items}
-                overflowShortcut="␣␣"
-                onOverflowClick={() => setActiveModal("picker")}
-              />
-            </Box>
-          }
-          trailing={
-            <>
-              {quotaPlacement === "top" ? (
-                <QuotaStrip
-                  accounts={quotaAccounts}
-                  density="full"
-                  adaptive
-                  shortcut="␣TU"
-                  onInspect={() => setActiveModal("usage")}
                 />
-              ) : null}
-              <ChoiceMenu
-                label="Layout"
-                chord="␣WL"
-                options={LAYOUT_OPTIONS.map((opt) => ({
-                  ...opt,
-                  icon: <LayoutWireframeIcon kind={opt.id} active={workLayout === opt.id} />,
-                }))}
-                value={workLayout}
-                onChange={(next) => applyLayout(next)}
-                open={layoutMenuOpen}
-                onOpenChange={setLayoutMenuOpen}
-                actions={[
-                  { id: "zen", title: "Zen fullscreen", key: "z", chord: "␣UZ", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, active: zenMode },
-                ]}
-                onAction={(id) => {
-                  if (id === "zen") setZenMode((v) => !v);
-                }}
-              />
-              <Box component="span" data-ui-btw-trigger="true" sx={{ display: "inline-flex" }}>
-                <ShortcutTooltip
-                  label="BTW Side Question"
-                  shortcut="␣?"
-                  detail="Ephemeral read-only question · never pollutes transcript"
-                  placement="bottom"
-                >
-                  <ButtonBase
-                    aria-label="Toggle Ephemeral BTW Side Question (␣?)"
-                    aria-pressed={btwOpen}
-                    onClick={() => setBtwOpen((v) => !v)}
-                    sx={{
-                      height: "24px",
-                      px: "7px",
-                      gap: "4px",
-                      borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      bgcolor: btwOpen ? tokens.accent.softBg : "transparent",
-                      border: `1px solid ${btwOpen ? tokens.accent.softBorder : tokens.border.subtle}`,
-                      color: btwOpen ? tokens.accent.main : tokens.text.secondary,
-                      fontSize: "0.7rem",
-                      fontWeight: 620,
-                      "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary, bgcolor: btwOpen ? tokens.accent.softBg : tokens.surface.hover },
-                    }}
-                  >
-                    <HelpOutlineOutlined sx={{ fontSize: "0.86rem" }} />
-                    <span>BTW</span>
-                  </ButtonBase>
-                </ShortcutTooltip>
+                <TabStrip
+                  level="t1"
+                  activeId={activeT1}
+                  onSelect={(id) => {
+                    const found = allWorkspaceItems.find((i) => i.id === id);
+                    if (found) handleSelectWorkspaceItem(found);
+                    else setActiveT1(id);
+                  }}
+                  onClose={handleCloseT1Tab}
+                  items={t1Items}
+                  overflowShortcut="␣␣"
+                  onOverflowClick={() => setActiveModal("picker")}
+                />
               </Box>
-              {providerUpdateAvailable ? (
-                <ShortcutTooltip
-                  label="Provider Update Available"
-                  shortcut="␣TN"
-                  detail={`${mainSession?.provider} ${mainSession?.provider_version} → ${mainSession?.provider_update_available?.version} ready on ${mainSession?.machine_id}`}
-                  placement="bottom"
-                >
-                  <ButtonBase
-                    data-ui-update-badge="true"
-                    aria-label="Provider update available (␣TN)"
-                    onClick={() => setActiveModal("providers")}
-                    sx={{
-                      height: "24px",
-                      px: "7px",
-                      gap: "4px",
-                      borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      bgcolor: tokens.tones.warning.bg,
-                      border: `1px solid ${tokens.tones.warning.border}`,
-                      color: tokens.tones.warning.fg,
-                      fontSize: "0.69rem",
-                      fontWeight: 640,
-                      "&:hover": { filter: "brightness(1.08)" },
-                    }}
-                  >
-                    <SystemUpdateAltOutlined sx={{ fontSize: "0.84rem" }} />
-                    <span>Update</span>
-                  </ButtonBase>
-                </ShortcutTooltip>
-              ) : null}
-              <ShortcutTooltip label="Settings & Control Center" shortcut="⌘," placement="bottom">
-                <ButtonBase
-                  data-ui-settings-btn="true"
-                  aria-label="Open Settings & Control Center (⌘,)"
-                  onClick={() => setActiveModal("workspace")}
-                  sx={{
-                    width: "24px",
-                    height: "24px",
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    color: tokens.text.secondary,
-                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+            }
+            trailing={
+              <>
+                {quotaPlacement === "top" ? (
+                  <QuotaStrip
+                    accounts={quotaAccounts}
+                    density="full"
+                    adaptive
+                    shortcut="␣TU"
+                    onInspect={() => setActiveModal("usage")}
+                  />
+                ) : null}
+                <ChoiceMenu
+                  label="Layout"
+                  chord="␣WL"
+                  options={LAYOUT_OPTIONS.map((opt) => ({
+                    ...opt,
+                    icon: <LayoutWireframeIcon kind={opt.id} active={workLayout === opt.id} />,
+                  }))}
+                  value={workLayout}
+                  onChange={(next) => applyLayout(next)}
+                  open={layoutMenuOpen}
+                  onOpenChange={setLayoutMenuOpen}
+                  actions={[
+                    {
+                      id: "zen",
+                      title: "Zen fullscreen",
+                      key: "z",
+                      chord: "␣UZ",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      active: zenMode,
+                    },
+                  ]}
+                  onAction={(id) => {
+                    if (id === "zen") setZenMode((v) => !v);
                   }}
-                >
-                  <SettingsOutlined sx={{ fontSize: "0.94rem" }} />
-                </ButtonBase>
-              </ShortcutTooltip>
-            </>
-          }
-        />
-      ) : (
-        <Box sx={{ position: "absolute", top: "8px", right: "10px", zIndex: 20, display: "flex", gap: "6px" }}>
-          {zenMode ? (
-            <Action variant="secondary" shortcut="␣UZ" icon={<FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />} onClick={() => setZenMode(false)}>
-              Exit Stage Zen
-            </Action>
-          ) : (
-            <Action variant="secondary" shortcut="␣T" onClick={() => setShowTopBar(true)}>
-              Show TopBar
-            </Action>
-          )}
-        </Box>
-      )}
-
-      <Box sx={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
-        {effectiveSidebar ? (
-          <>
-            <Box data-ui-sidebar-pane="true" sx={{ width: `${String(effectiveSidebarW)}px`, flexShrink: 0, height: "100%" }}>
-              <DesktopWorkspaceSidebar
-                focused={focusedPaneId === "nav"}
-                view={sidebarView}
-                onViewChange={setSidebarView}
-                workspaces={workspaces}
-                automations={DESKTOP_AUTOMATIONS}
-                trashItems={trashItems}
-                activeItemId={activeT1}
-                cursorItemId={navCursorId}
-                filterOpen={navFilterOpen}
-                filterQuery={navFilterQuery}
-                onActivate={() => setFocusedPaneId("nav")}
-                onFilterOpenChange={setNavFilterOpen}
-                onFilterQueryChange={setNavFilterQuery}
-                onSelectItem={(item) => handleSelectWorkspaceItem(item)}
-                onSelectAttachedChild={handleSelectAttachedChild}
-                onDetachChildToWorkspace={handleDetachSession}
-                onMoveOrReorderItem={handleMoveOrReorderItem}
-                onCopyDraftToSession={handleCopyDraftToSession}
-                onPromoteSessionDraftToWorkspace={handlePromoteSessionDraftToWorkspace}
-                onRestoreTrashItem={handleRestoreTrashItem}
-                onOpenGlobalPicker={() => setActiveModal("picker")}
-                onNotify={(msg) => notifyWithUndo(msg)}
-              />
-            </Box>
-            {hasPrompt ? (
-              <PaneSplitter
-                id="sidebar-prompt"
-                orientation="vertical"
-                label="Resize Sidebar"
-                active={activeSplitter === "sidebar-prompt"}
-                valueLabel={`${String(Math.round(effectiveSidebarW))}px`}
-                onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, 180, 420))}
-                onReset={() => resetSplitter("sidebar-prompt")}
-              />
-            ) : null}
-          </>
-        ) : null}
-
-        <PaneGroup direction="row" dividers={false}>
-          {hasPrompt ? (
-            <Box
-              data-ui-prompt-container="true"
-              sx={{ width: promptZoomed ? "100%" : `${String(effectivePromptW)}px`, flexShrink: 0, display: "flex" }}
-            >
-              <DesktopPromptPane
-                focused={focusedPaneId === "prompt"}
-                zoomed={promptZoomed}
-                promptTarget={promptTarget}
-                promptPinned={promptPinned}
-                targetOptions={targetOptions}
-                editorRef={promptEditorRef}
-                runConfigSummary={toRunConfigSummary(runConfigs[promptTarget])}
-                planSteps={projectPlan(snapshot, sessionId)}
-                queueItems={queueItems}
-                draftItems={draftItems}
-                onChangeQueueItems={setQueueItems}
-                onChangeDraftItems={setDraftItems}
-                draftText={drafts[promptTarget]}
-                stagedCitation={stagedCitation}
-                contextPct={contextPct}
-                isRunning={runningByTarget[promptTarget]}
-                deliveryMode={deliveryByTarget[promptTarget]}
-                onChangeDeliveryMode={(next) => setDeliveryByTarget((prev) => ({ ...prev, [promptTarget]: next }))}
-                onVimModeChange={setPromptVimMode}
-                onActivate={() => setFocusedPaneId("prompt")}
-                onTogglePinned={() => setPromptPinned((v) => !v)}
-                targetMenuOpen={targetMenuOpen}
-                onTargetMenuOpenChange={setTargetMenuOpen}
-                onToggleZoom={() => setPromptZoomed((v) => !v)}
-                onChangeTarget={setPromptTarget}
-                onChangeDraftText={(val) => setDrafts((prev) => ({ ...prev, [promptTarget]: val }))}
-                onClearCitation={() => setStagedCitation(null)}
-                onSend={handleSend}
-                onStopTurn={handleStopTurn}
-                onCompact={handleCompact}
-                onClearConversation={handleClearConversation}
-                onSchedule={handleSchedule}
-                onReloadSession={handleReloadSession}
-                onOpenPlanSurface={() => openSurfaceSmart("plan")}
-                onOpenRunConfig={() => setActiveModal("runconfig")}
-                onNotify={(msg) => notifyWithUndo(msg)}
-              />
-            </Box>
-          ) : null}
-
-          {hasPrompt && !promptZoomed ? (
-            <PaneSplitter
-              id="prompt-work"
-              orientation="vertical"
-              label="Resize Prompt"
-              active={activeSplitter === "prompt-work"}
-              valueLabel={`${String(Math.round(effectivePromptW))}px`}
-              onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, 260, 620))}
-              onReset={() => resetSplitter("prompt-work")}
-            />
-          ) : null}
-
-          {!promptZoomed ? (
-            <DesktopTilingWorkStage
-              layout={workLayout}
-              panes={panes}
-              focusedPaneId={focusedPaneId}
-              zoomedSlotId={zoomedSlotId}
-              colRatio={workColRatio}
-              rowRatio={workRowRatio}
-              activeSplitter={activeSplitter}
-              onDeltaColRatio={(dr) => setWorkColRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))}
-              onDeltaRowRatio={(dr) => setWorkRowRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))}
-              onResetColRatio={() => resetSplitter("work-col")}
-              onResetRowRatio={() => resetSplitter("work-row")}
-              promptTarget={promptTarget}
-              promptPinned={promptPinned}
-              detachedIds={detachedIds}
-              t2Items={t2Items}
-              transcriptCase={transcriptCase}
-              providerId={providerId}
-              emptyKind={emptyKind}
-              annotations={annotations}
-              sentLog={sentLog}
-              runningByTarget={runningByTarget}
-              browserCaptured={browserCaptured}
-              zenMode={zenMode}
-              showApproval={showApproval}
-              approvalSeq={approvalSeq}
-              toast={toast}
-              undoHandler={undoHandler}
-              onFocusPane={(paneId) => focusWorkPane(paneId)}
-              onSelectPaneSurface={selectPaneSurface}
-              onCloseTab={(id) => {
-                if (id === "reply-doc") {
-                  setReplyDocOpen(false);
-                  setPanes((prev) => prev.map((p) => (p.surface === "reply-doc" ? { ...p, surface: "conv" } : p)));
-                }
-              }}
-              onAddSurface={() => setActiveModal("picker")}
-              onToggleZoomPane={(paneId) => {
-                setPromptZoomed(false);
-                setZoomedSlotId((z) => (z === paneId ? null : paneId));
-              }}
-              onClosePane={handleClosePane}
-              onSwapWithMaster={handleSwapWithMaster}
-              onDropTabOnPane={handleDropTabOnPane}
-              onDetachSession={(childId) => handleDetachSession(childId, "ws-cardea")}
-              onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
-              onResolveAnnotation={(id) => setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)))}
-              onRemoveAnnotation={(id) => setAnnotations((prev) => prev.filter((a) => a.id !== id))}
-              onToggleCapture={() => setBrowserCaptured((v) => !v)}
-              onToggleZen={() => setZenMode((v) => !v)}
-              onInspect={(payload) => setInspectorPayload(payload)}
-              onOpenReplyDoc={() => { setReplyDocOpen(true); openSurfaceSmart("reply-doc"); }}
-              onOpenRunConfig={() => setActiveModal("runconfig")}
-              onStageCitation={(c) => { setStagedCitation(c); setFocusedPaneId("prompt"); }}
-              onDismissApproval={(optionId) => { if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, optionId); notifyWithUndo(optionId === "allow_once" ? "Allowed once (request bound)" : "Approval denied"); }}
-              onDismissToast={() => { setToast(null); setUndoHandler(null); }}
-              onNotify={(msg) => notifyWithUndo(msg)}
-            />
-          ) : null}
-        </PaneGroup>
-      </Box>
-
-      {effectiveBottomBar ? (
-        <ChromeBar
-          edge="bottom"
-          height={quotaPlacement === "bottom-full" ? 36 : 28}
-          leading={
-            <>
-              <StatusSegment
-                label={activeSplitter ? "RESIZE" : browserCaptured ? "CAPTURE" : promptVimMode}
-                tone={activeSplitter || browserCaptured ? "warning" : promptVimMode === "INSERT" ? "success" : "accent"}
-                solid
-              />
-              <StatusSegment label={activeSplitter ? activeSplitter.toUpperCase() : focusedPaneId.toUpperCase()} />
-              <StatusSegment
-                label={`PROMPT → ${metas[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
-                tone={promptPinned ? "warning" : "info"}
-              />
-              <StatusSegment
-                label={
-                  zoomedSlotId
-                    ? `ZOOM:${zoomedSlotId.toUpperCase()}`
-                    : promptZoomed
-                      ? "ZOOM:PROMPT"
-                      : `GRID:${workLayout.toUpperCase()}`
-                }
-                tone={zoomedSlotId || promptZoomed ? "warning" : "neutral"}
-              />
-              {zoomedSlotId ? (
-                <RunConfigStrip
-                  items={toRunConfigSummary(runConfigs[promptTarget])}
-                  density="compact"
-                  icon={<TuneOutlined sx={{ fontSize: "0.85rem" }} />}
-                  shortcut="␣TR"
-                  onOpen={() => setActiveModal("runconfig")}
                 />
-              ) : null}
-            </>
-          }
-          trailing={
-            <>
-              {quotaPlacement === "bottom-compact" || (quotaPlacement === "top" && !effectiveTopBar) ? (
-                <QuotaStrip
-                  accounts={quotaAccounts}
-                  density="compact"
-                  frameless
-                  shortcut="␣TU"
-                  onInspect={() => setActiveModal("usage")}
+                {/* Provider runtime updates are not app updates: no pill — a dot on
+                  Settings, and ␣TN opens Providers. App updates use the banner. */}
+                <ChromeAction
+                  label={
+                    providerUpdateAvailable
+                      ? `Settings · ${String(mainSession?.provider)} ${String(mainSession?.provider_update_available?.version)} ready on ${String(mainSession?.machine_id)} (␣TN)`
+                      : "Settings & Control Center"
+                  }
+                  icon={<SettingsOutlined sx={{ fontSize: "0.95rem" }} />}
+                  shortcut="␣,"
+                  dot={providerUpdateAvailable ? "warning" : undefined}
+                  active={activeModal === "workspace" || activeModal === "providers"}
+                  onClick={() =>
+                    setActiveModal(providerUpdateAvailable ? "providers" : "workspace")
+                  }
                 />
-              ) : quotaPlacement === "bottom-full" ? (
-                <QuotaStrip
-                  accounts={quotaAccounts}
-                  density="full"
-                  frameless
-                  shortcut="␣TU"
-                  onInspect={() => setActiveModal("usage")}
-                />
-              ) : null}
-              <StatusSegment label="LIVE" tone="success" icon={<StatusDot tone="success" size={6} />} />
-              <Action variant="ghost" shortcut="␣" onClick={() => setLeaderOpen((v) => !v)} sx={{ minHeight: "20px", px: "5px", fontSize: "0.7rem" }}>Leader</Action>
-            </>
-          }
-        />
-      ) : !zenMode ? (
-        <Box sx={{ position: "absolute", bottom: "8px", right: "10px", zIndex: 20 }}>
-          <Action variant="secondary" shortcut="␣S" onClick={() => setShowBottomBar(true)}>Show Status Bar</Action>
-        </Box>
-      ) : null}
-
-      {btwOpen ? (
-        <DesktopBtwOverlay
-          sourceLabel={metas[promptTarget].label}
-          onPromoteToFork={handlePromoteBtwToFork}
-          onClose={() => setBtwOpen(false)}
-        />
-      ) : null}
-
-      {leaderOpen && activeModal === "none" ? (
-        <DesktopLeaderHud onSelect={runLeaderAction} onClose={() => setLeaderOpen(false)} />
-      ) : null}
-
-      {activeModal !== "none" ? (
-        <ModalLayer
-          zIndex={40}
-          onDismiss={activeModal === "runconfig" ? undefined : () => setActiveModal("none")}
-        >
-          <Box sx={{ display: "flex", justifyContent: "center", width: activeModal === "palette" ? "min(740px, 94vw)" : "auto" }}>
-            {activeModal === "runconfig" ? (
-              <DesktopRunConfigModal
-                key={`${sessionId}:${reviewSeed.provider}:${reviewSeed.preset}`}
-                targetLabel={metas[promptTarget].label}
-                sessionId={sessionId}
-                savedConfig={runConfigs[promptTarget]}
-                initialFocusFork={initialFocusFork}
-                onApply={(next) => {
-                  mock.setPreviewConfig(sessionId, applyRunConfigToWire(snapshot.configOptions.get(sessionId) ?? [], next));
-                  setRunConfigEdits((prev) => ({ ...prev, [sessionId]: next }));
-                }}
-                onFork={(summary) => {
-                  if (workLayout === "1") setWorkLayout("1x2");
-                  setPanes((prev) => prev.map((p) => (p.id === "pane-2" ? { ...p, surface: "fork1" } : p)));
-                  setFocusedPaneId("pane-2");
-                  setPromptTarget("fork1");
-                  setToast(summary);
-                }}
-                onClose={() => setActiveModal("none")}
-                onNotify={setToast}
-              />
-            ) : activeModal === "picker" ? (
-              <FuzzyPicker
-                items={desktopPickerItems(snapshot)}
-                now={DEMO_NOW}
-                onSelect={(item) => handlePickerSelect(item, false)}
-                onSelectSplit={(item) => handlePickerSelect(item, true)}
-                onInspectItem={() => setActiveModal("workspace")}
-                onClose={() => setActiveModal("none")}
-              />
-            ) : activeModal === "workspace" || activeModal === "usage" || activeModal === "providers" ? (
-              <DesktopWorkspaceModal
-                key={`${activeModal}:${reviewSeed.provider}:${reviewSeed.preset}`}
-                initialSection={
-                  activeModal === "usage"
-                    ? "usage"
-                    : activeModal === "providers"
-                      ? "providers"
-                      : "appearance"
-                }
-                navLayout={settingsNavLayout}
-                selectedThemeId={accentThemeId}
-                providerUpdateAvailable={providerUpdateAvailable}
-                onSelectTheme={(id) => onChangeAccentTheme(id)}
-                onApplyProviderUpdate={handleApplyProviderUpdate}
-                onReloadRuntime={handleReloadSession}
-                onClose={() => setActiveModal("none")}
-                onNotify={setToast}
-              />
-            ) : activeModal === "confirm" ? (
-              <DesktopConfirmModal
-                onCancel={() => setActiveModal("none")}
-                onConfirm={() => {
-                  setActiveModal("none");
-                  setToast("Moved session to Trash (30-day atomic retention)");
-                }}
-              />
+              </>
+            }
+          />
+        ) : (
+          <Box
+            sx={{
+              position: "absolute",
+              top: "8px",
+              right: "10px",
+              zIndex: 20,
+              display: "flex",
+              gap: "6px",
+            }}
+          >
+            {zenMode ? (
+              <Action
+                variant="secondary"
+                shortcut="␣UZ"
+                icon={<FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />}
+                onClick={() => setZenMode(false)}
+              >
+                Exit Stage Zen
+              </Action>
             ) : (
-              <CommandMenu
-                items={[
-                  { id: "btw", group: "Side Questions", title: "Toggle Ephemeral BTW Quick-Ask Overlay", subtitle: "Read-only snapshot · no tools · Promote → Fork anytime", icon: <HelpOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣?" },
-                  { id: "layout-1+2", group: "Tiling Stage", title: "Switch Work Stage to 1+2 (Main + 2 Workers)", subtitle: "Master left + Cardea M1 & M2a stacked right", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣W=" },
-                  { id: "layout-2x2", group: "Tiling Stage", title: "Switch Work Stage to 2×2 Quad Grid", subtitle: "4 equal panes · auto-folds Sidebar under 1520px", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} /> },
-                  { id: "split-v", group: "Tiling Stage", title: "Toggle 1×2 Left/Right Tiling", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WV" },
-                  { id: "split-h", group: "Tiling Stage", title: "Toggle 2×1 Top/Bottom Tiling", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WS" },
-                  { id: "runconfig", group: "Session", title: "Session Run Configuration (Access · Model · Tools · Fork)", subtitle: "Global 3-pane Vim modal · staged Apply + instant Tools", icon: <TuneOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TR" },
-                  { id: "picker", group: "Navigation", title: "Open Global Fuzzy Picker (Recent → Similarity)", subtitle: "Neovim Telescope 2-pane jump modal", icon: <SearchOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣␣" },
-                  { id: "usage", group: "Telemetry", title: "Inspect Account Quotas & Usage", subtitle: "Husky · Lark · Pika · Finch 5h & Weekly windows", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣TU" },
-                  { id: "workspace", group: "Modals", title: "Open Settings & Workspace Inspector", subtitle: "Instant-apply Themes · Usage · Keys · Machines", icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />, shortcut: "⌘," },
-                  { id: "plan", group: "Surfaces", title: "Open Plan Review · Lasso decision.md", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WP" },
-                  { id: "fork1", group: "Side Sessions", title: "Open Attached Fork #1 (Writable)", icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WB" },
-                  { id: "browser", group: "Remote Runtimes", title: "Open OVH Remote Browser (Husky)", icon: <LanguageOutlined sx={{ fontSize: "1rem" }} /> },
-                  { id: "zen", group: "Window", title: "Toggle Stage Zen Fullscreen", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣UZ" },
-                  { id: "confirm", group: "Modals", title: "Open Keyboard Confirm Dialog (Trash)", icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "d" },
-                ]}
-                onClose={() => setActiveModal("none")}
-                onRun={(item) => {
-                  if (item.id === "runconfig") { setActiveModal("runconfig"); return; }
-                  if (item.id === "picker") { setActiveModal("picker"); return; }
-                  if (item.id === "usage") { setActiveModal("usage"); return; }
-                  if (item.id === "workspace") { setActiveModal("workspace"); return; }
-                  if (item.id === "confirm") { setActiveModal("confirm"); return; }
-                  setActiveModal("none");
-                  if (item.id === "btw") setBtwOpen((v) => !v);
-                  else if (item.id === "layout-1+2") applyLayout("1+2");
-                  else if (item.id === "layout-2x2") applyLayout("2x2");
-                  else if (item.id === "split-v") runLeaderAction("split-v");
-                  else if (item.id === "split-h") runLeaderAction("split-h");
-                  else if (item.id === "plan") openSurfaceSmart("plan");
-                  else if (item.id === "fork1") openSurfaceSmart("fork1");
-                  else if (item.id === "browser") openSurfaceSmart("browser");
-                  else if (item.id === "zen") setZenMode((v) => !v);
-                }}
-              />
+              <Action variant="secondary" shortcut="␣T" onClick={() => setShowTopBar(true)}>
+                Show TopBar
+              </Action>
             )}
           </Box>
-        </ModalLayer>
-      ) : null}
+        )}
 
-      {inspectorPayload ? (
-        <ModalLayer zIndex={45} onDismiss={() => setInspectorPayload(null)}>
-          <DesktopToolInspectorModal
+        <Box sx={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+          {effectiveSidebar ? (
+            <>
+              <Box
+                data-ui-sidebar-pane="true"
+                sx={{ width: `${String(effectiveSidebarW)}px`, flexShrink: 0, height: "100%" }}
+              >
+                <DesktopWorkspaceSidebar
+                  focused={focusedPaneId === "nav"}
+                  view={sidebarView}
+                  onViewChange={setSidebarView}
+                  workspaces={workspaces}
+                  automations={DESKTOP_AUTOMATIONS}
+                  trashItems={trashItems}
+                  activeItemId={activeT1}
+                  cursorItemId={navCursorId}
+                  filterOpen={navFilterOpen}
+                  filterQuery={navFilterQuery}
+                  onActivate={() => setFocusedPaneId("nav")}
+                  onFilterOpenChange={setNavFilterOpen}
+                  onFilterQueryChange={setNavFilterQuery}
+                  onSelectItem={(item) => handleSelectWorkspaceItem(item)}
+                  onSelectAttachedChild={handleSelectAttachedChild}
+                  onDetachChildToWorkspace={handleDetachSession}
+                  onMoveOrReorderItem={handleMoveOrReorderItem}
+                  onCopyDraftToSession={handleCopyDraftToSession}
+                  onPromoteSessionDraftToWorkspace={handlePromoteSessionDraftToWorkspace}
+                  onRestoreTrashItem={handleRestoreTrashItem}
+                  onOpenGlobalPicker={() => setActiveModal("picker")}
+                  onNotify={(msg) => notifyWithUndo(msg)}
+                />
+              </Box>
+              {hasPrompt ? (
+                <PaneSplitter
+                  id="sidebar-prompt"
+                  orientation="vertical"
+                  label="Resize Sidebar"
+                  active={activeSplitter === "sidebar-prompt"}
+                  valueLabel={`${String(Math.round(effectiveSidebarW))}px`}
+                  onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, 180, 420))}
+                  onReset={() => resetSplitter("sidebar-prompt")}
+                />
+              ) : null}
+            </>
+          ) : null}
+
+          <PaneGroup direction="row" dividers={false}>
+            {hasPrompt ? (
+              <Box
+                data-ui-prompt-container="true"
+                sx={{
+                  width: promptZoomed ? "100%" : `${String(effectivePromptW)}px`,
+                  flexShrink: 0,
+                  display: "flex",
+                }}
+              >
+                <DesktopPromptPane
+                  focused={focusedPaneId === "prompt"}
+                  btwOpen={btwOpen}
+                  onToggleBtw={() => setBtwOpen((v) => !v)}
+                  companionRequest={companionRequest}
+                  zoomed={promptZoomed}
+                  promptTarget={promptTarget}
+                  promptPinned={promptPinned}
+                  targetOptions={targetOptions}
+                  editorRef={promptEditorRef}
+                  runConfigSummary={toRunConfigSummary(runConfigs[promptTarget])}
+                  planSteps={projectPlan(snapshot, sessionId)}
+                  queueItems={queueItems}
+                  draftItems={draftItems}
+                  onChangeQueueItems={setQueueItems}
+                  onChangeDraftItems={setDraftItems}
+                  draftText={drafts[promptTarget]}
+                  stagedCitation={stagedCitation}
+                  contextPct={contextPct}
+                  isRunning={runningByTarget[promptTarget]}
+                  deliveryMode={deliveryByTarget[promptTarget]}
+                  onChangeDeliveryMode={(next) =>
+                    setDeliveryByTarget((prev) => ({ ...prev, [promptTarget]: next }))
+                  }
+                  onVimModeChange={setPromptVimMode}
+                  onActivate={() => setFocusedPaneId("prompt")}
+                  onTogglePinned={() => setPromptPinned((v) => !v)}
+                  targetMenuOpen={targetMenuOpen}
+                  onTargetMenuOpenChange={setTargetMenuOpen}
+                  onToggleZoom={() => setPromptZoomed((v) => !v)}
+                  onChangeTarget={setPromptTarget}
+                  onChangeDraftText={(val) =>
+                    setDrafts((prev) => ({ ...prev, [promptTarget]: val }))
+                  }
+                  onClearCitation={() => setStagedCitation(null)}
+                  onSend={handleSend}
+                  onStopTurn={handleStopTurn}
+                  onCompact={handleCompact}
+                  onClearConversation={handleClearConversation}
+                  onSchedule={handleSchedule}
+                  onReloadSession={handleReloadSession}
+                  onOpenPlanSurface={() => openSurfaceSmart("plan")}
+                  onOpenRunConfig={() => setActiveModal("runconfig")}
+                  onNotify={(msg) => notifyWithUndo(msg)}
+                />
+              </Box>
+            ) : null}
+
+            {hasPrompt && !promptZoomed ? (
+              <PaneSplitter
+                id="prompt-work"
+                orientation="vertical"
+                label="Resize Prompt"
+                active={activeSplitter === "prompt-work"}
+                valueLabel={`${String(Math.round(effectivePromptW))}px`}
+                onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, 260, 620))}
+                onReset={() => resetSplitter("prompt-work")}
+              />
+            ) : null}
+
+            {!promptZoomed ? (
+              <DesktopTilingWorkStage
+                layout={workLayout}
+                panes={panes}
+                focusedPaneId={focusedPaneId}
+                zoomedSlotId={zoomedSlotId}
+                colRatio={workColRatio}
+                rowRatio={workRowRatio}
+                activeSplitter={activeSplitter}
+                onDeltaColRatio={(dr) =>
+                  setWorkColRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
+                }
+                onDeltaRowRatio={(dr) =>
+                  setWorkRowRatio((r) => clampNum(Number((r + dr).toFixed(4)), 0.25, 0.75))
+                }
+                onResetColRatio={() => resetSplitter("work-col")}
+                onResetRowRatio={() => resetSplitter("work-row")}
+                promptTarget={promptTarget}
+                promptPinned={promptPinned}
+                detachedIds={detachedIds}
+                t2Items={t2Items}
+                transcriptCase={transcriptCase}
+                providerId={providerId}
+                emptyKind={emptyKind}
+                annotations={annotations}
+                sentLog={sentLog}
+                runningByTarget={runningByTarget}
+                browserCaptured={browserCaptured}
+                zenMode={zenMode}
+                showApproval={showApproval}
+                approvalSeq={approvalSeq}
+                toast={toast}
+                undoHandler={undoHandler}
+                onFocusPane={(paneId) => focusWorkPane(paneId)}
+                onSelectPaneSurface={selectPaneSurface}
+                onCloseTab={(id) => {
+                  if (id === "reply-doc") {
+                    setReplyDocOpen(false);
+                    setPanes((prev) =>
+                      prev.map((p) => (p.surface === "reply-doc" ? { ...p, surface: "conv" } : p)),
+                    );
+                  }
+                }}
+                onAddSurface={() => setActiveModal("picker")}
+                onToggleZoomPane={(paneId) => {
+                  setPromptZoomed(false);
+                  setZoomedSlotId((z) => (z === paneId ? null : paneId));
+                }}
+                onClosePane={handleClosePane}
+                onSwapWithMaster={handleSwapWithMaster}
+                onDropTabOnPane={handleDropTabOnPane}
+                onDetachSession={(childId) => handleDetachSession(childId, "ws-cardea")}
+                onAddAnnotation={(ann) => setAnnotations((prev) => [ann, ...prev])}
+                onResolveAnnotation={(id) =>
+                  setAnnotations((prev) =>
+                    prev.map((a) => (a.id === id ? { ...a, status: "resolved" } : a)),
+                  )
+                }
+                onRemoveAnnotation={(id) =>
+                  setAnnotations((prev) => prev.filter((a) => a.id !== id))
+                }
+                onToggleCapture={() => setBrowserCaptured((v) => !v)}
+                onToggleZen={() => setZenMode((v) => !v)}
+                onInspect={(payload) => setInspectorPayload(payload)}
+                onOpenReplyDoc={() => {
+                  setReplyDocOpen(true);
+                  openSurfaceSmart("reply-doc");
+                }}
+                onOpenRunConfig={() => setActiveModal("runconfig")}
+                onStageCitation={(c) => {
+                  setStagedCitation(c);
+                  setFocusedPaneId("prompt");
+                }}
+                onDismissApproval={(optionId) => {
+                  if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, optionId);
+                  notifyWithUndo(
+                    optionId === "allow_once" ? "Allowed once (request bound)" : "Approval denied",
+                  );
+                }}
+                onDismissToast={() => {
+                  setToast(null);
+                  setUndoHandler(null);
+                }}
+                onNotify={(msg) => notifyWithUndo(msg)}
+              />
+            ) : null}
+          </PaneGroup>
+        </Box>
+
+        {effectiveBottomBar ? (
+          <ChromeBar
+            edge="bottom"
+            height={quotaPlacement === "bottom-full" ? 36 : 28}
+            leading={
+              <>
+                <StatusSegment
+                  label={activeSplitter ? "RESIZE" : browserCaptured ? "CAPTURE" : promptVimMode}
+                  tone={
+                    activeSplitter || browserCaptured
+                      ? "warning"
+                      : promptVimMode === "INSERT"
+                        ? "success"
+                        : "accent"
+                  }
+                  solid
+                />
+                <StatusSegment
+                  label={
+                    activeSplitter ? activeSplitter.toUpperCase() : focusedPaneId.toUpperCase()
+                  }
+                />
+                <StatusSegment
+                  label={`PROMPT → ${metas[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
+                  tone={promptPinned ? "warning" : "info"}
+                />
+                <StatusSegment
+                  label={
+                    zoomedSlotId
+                      ? `ZOOM:${zoomedSlotId.toUpperCase()}`
+                      : promptZoomed
+                        ? "ZOOM:PROMPT"
+                        : `GRID:${workLayout.toUpperCase()}`
+                  }
+                  tone={zoomedSlotId || promptZoomed ? "warning" : "neutral"}
+                />
+                {zoomedSlotId ? (
+                  <RunConfigStrip
+                    items={toRunConfigSummary(runConfigs[promptTarget])}
+                    density="compact"
+                    icon={<TuneOutlined sx={{ fontSize: "0.85rem" }} />}
+                    shortcut="␣TR"
+                    onOpen={() => setActiveModal("runconfig")}
+                  />
+                ) : null}
+              </>
+            }
+            trailing={
+              <>
+                {quotaPlacement === "bottom-compact" ||
+                (quotaPlacement === "top" && !effectiveTopBar) ? (
+                  <QuotaStrip
+                    accounts={quotaAccounts}
+                    density="compact"
+                    frameless
+                    shortcut="␣TU"
+                    onInspect={() => setActiveModal("usage")}
+                  />
+                ) : quotaPlacement === "bottom-full" ? (
+                  <QuotaStrip
+                    accounts={quotaAccounts}
+                    density="full"
+                    frameless
+                    shortcut="␣TU"
+                    onInspect={() => setActiveModal("usage")}
+                  />
+                ) : null}
+                <StatusSegment
+                  label="LIVE"
+                  tone="success"
+                  icon={<StatusDot tone="success" size={6} />}
+                />
+                <Action
+                  variant="ghost"
+                  shortcut="␣"
+                  onClick={() => setLeaderOpen((v) => !v)}
+                  sx={{ minHeight: "20px", px: "5px", fontSize: "0.7rem" }}
+                >
+                  Leader
+                </Action>
+              </>
+            }
+          />
+        ) : !zenMode ? (
+          <Box sx={{ position: "absolute", bottom: "8px", right: "10px", zIndex: 20 }}>
+            <Action variant="secondary" shortcut="␣S" onClick={() => setShowBottomBar(true)}>
+              Show Status Bar
+            </Action>
+          </Box>
+        ) : null}
+
+        {btwOpen ? (
+          <DesktopBtwOverlay
+            sourceLabel={metas[promptTarget].label}
+            onPromoteToFork={handlePromoteBtwToFork}
+            onClose={() => setBtwOpen(false)}
+          />
+        ) : null}
+
+        {leaderOpen && activeModal === "none" ? (
+          <DesktopLeaderHud onSelect={runLeaderAction} onClose={() => setLeaderOpen(false)} />
+        ) : null}
+
+        {activeModal !== "none" ? (
+          <ModalLayer
+            zIndex={40}
+            onDismiss={activeModal === "runconfig" ? undefined : () => setActiveModal("none")}
+          >
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "center",
+                width: activeModal === "palette" ? "min(740px, 94vw)" : "auto",
+              }}
+            >
+              {activeModal === "runconfig" ? (
+                <DesktopRunConfigModal
+                  key={`${sessionId}:${reviewSeed.provider}:${reviewSeed.preset}`}
+                  targetLabel={metas[promptTarget].label}
+                  sessionId={sessionId}
+                  savedConfig={runConfigs[promptTarget]}
+                  initialFocusFork={initialFocusFork}
+                  onApply={(next) => {
+                    mock.setPreviewConfig(
+                      sessionId,
+                      applyRunConfigToWire(snapshot.configOptions.get(sessionId) ?? [], next),
+                    );
+                    setRunConfigEdits((prev) => ({ ...prev, [sessionId]: next }));
+                  }}
+                  onFork={(summary) => {
+                    if (workLayout === "1") setWorkLayout("1x2");
+                    setPanes((prev) =>
+                      prev.map((p) => (p.id === "pane-2" ? { ...p, surface: "fork1" } : p)),
+                    );
+                    setFocusedPaneId("pane-2");
+                    setPromptTarget("fork1");
+                    setToast(summary);
+                  }}
+                  onClose={() => setActiveModal("none")}
+                  onNotify={setToast}
+                />
+              ) : activeModal === "picker" ? (
+                <FuzzyPicker
+                  items={desktopPickerItems(snapshot)}
+                  now={DEMO_NOW}
+                  onSelect={(item) => handlePickerSelect(item, false)}
+                  onSelectSplit={(item) => handlePickerSelect(item, true)}
+                  onInspectItem={() => setActiveModal("workspace")}
+                  onClose={() => setActiveModal("none")}
+                />
+              ) : activeModal === "workspace" ||
+                activeModal === "usage" ||
+                activeModal === "providers" ? (
+                <DesktopWorkspaceModal
+                  key={`${activeModal}:${reviewSeed.provider}:${reviewSeed.preset}`}
+                  initialSection={
+                    activeModal === "usage"
+                      ? "usage"
+                      : activeModal === "providers"
+                        ? "providers"
+                        : "appearance"
+                  }
+                  navLayout={settingsNavLayout}
+                  selectedThemeId={accentThemeId}
+                  providerUpdateAvailable={providerUpdateAvailable}
+                  onSelectTheme={(id) => onChangeAccentTheme(id)}
+                  onApplyProviderUpdate={handleApplyProviderUpdate}
+                  onReloadRuntime={handleReloadSession}
+                  onClose={() => setActiveModal("none")}
+                  onNotify={setToast}
+                />
+              ) : activeModal === "confirm" ? (
+                <DesktopConfirmModal
+                  onCancel={() => setActiveModal("none")}
+                  onConfirm={() => {
+                    setActiveModal("none");
+                    setToast("Moved session to Trash (30-day atomic retention)");
+                  }}
+                />
+              ) : (
+                <CommandMenu
+                  items={[
+                    {
+                      id: "btw",
+                      group: "Side Questions",
+                      title: "Toggle Ephemeral BTW Quick-Ask Overlay",
+                      subtitle: "Read-only snapshot · no tools · Promote → Fork anytime",
+                      icon: <HelpOutlineOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣?",
+                    },
+                    {
+                      id: "layout-1+2",
+                      group: "Tiling Stage",
+                      title: "Switch Work Stage to 1+2 (Main + 2 Workers)",
+                      subtitle: "Master left + Cardea M1 & M2a stacked right",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣W=",
+                    },
+                    {
+                      id: "layout-2x2",
+                      group: "Tiling Stage",
+                      title: "Switch Work Stage to 2×2 Quad Grid",
+                      subtitle: "4 equal panes · auto-folds Sidebar under 1520px",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                    },
+                    {
+                      id: "split-v",
+                      group: "Tiling Stage",
+                      title: "Toggle 1×2 Left/Right Tiling",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣WV",
+                    },
+                    {
+                      id: "split-h",
+                      group: "Tiling Stage",
+                      title: "Toggle 2×1 Top/Bottom Tiling",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣WS",
+                    },
+                    {
+                      id: "runconfig",
+                      group: "Session",
+                      title: "Session Run Configuration (Access · Model · Tools · Fork)",
+                      subtitle: "Global 3-pane Vim modal · staged Apply + instant Tools",
+                      icon: <TuneOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣TR",
+                    },
+                    {
+                      id: "picker",
+                      group: "Navigation",
+                      title: "Open Global Fuzzy Picker (Recent → Similarity)",
+                      subtitle: "Neovim Telescope 2-pane jump modal",
+                      icon: <SearchOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣␣",
+                    },
+                    {
+                      id: "usage",
+                      group: "Telemetry",
+                      title: "Inspect Account Quotas & Usage",
+                      subtitle: "Husky · Lark · Pika · Finch 5h & Weekly windows",
+                      icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣TU",
+                    },
+                    {
+                      id: "workspace",
+                      group: "Modals",
+                      title: "Open Settings & Workspace Inspector",
+                      subtitle: "Instant-apply Themes · Usage · Keys · Machines",
+                      icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "⌘,",
+                    },
+                    {
+                      id: "plan",
+                      group: "Surfaces",
+                      title: "Open Plan Review · Lasso decision.md",
+                      icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣WP",
+                    },
+                    {
+                      id: "fork1",
+                      group: "Side Sessions",
+                      title: "Open Attached Fork #1 (Writable)",
+                      icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣WB",
+                    },
+                    {
+                      id: "browser",
+                      group: "Remote Runtimes",
+                      title: "Open OVH Remote Browser (Husky)",
+                      icon: <LanguageOutlined sx={{ fontSize: "1rem" }} />,
+                    },
+                    {
+                      id: "zen",
+                      group: "Window",
+                      title: "Toggle Stage Zen Fullscreen",
+                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "␣UZ",
+                    },
+                    {
+                      id: "confirm",
+                      group: "Modals",
+                      title: "Open Keyboard Confirm Dialog (Trash)",
+                      icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />,
+                      shortcut: "d",
+                    },
+                  ]}
+                  onClose={() => setActiveModal("none")}
+                  onRun={(item) => {
+                    if (item.id === "runconfig") {
+                      setActiveModal("runconfig");
+                      return;
+                    }
+                    if (item.id === "picker") {
+                      setActiveModal("picker");
+                      return;
+                    }
+                    if (item.id === "usage") {
+                      setActiveModal("usage");
+                      return;
+                    }
+                    if (item.id === "workspace") {
+                      setActiveModal("workspace");
+                      return;
+                    }
+                    if (item.id === "confirm") {
+                      setActiveModal("confirm");
+                      return;
+                    }
+                    setActiveModal("none");
+                    if (item.id === "btw") setBtwOpen((v) => !v);
+                    else if (item.id === "layout-1+2") applyLayout("1+2");
+                    else if (item.id === "layout-2x2") applyLayout("2x2");
+                    else if (item.id === "split-v") runLeaderAction("split-v");
+                    else if (item.id === "split-h") runLeaderAction("split-h");
+                    else if (item.id === "plan") openSurfaceSmart("plan");
+                    else if (item.id === "fork1") openSurfaceSmart("fork1");
+                    else if (item.id === "browser") openSurfaceSmart("browser");
+                    else if (item.id === "zen") setZenMode((v) => !v);
+                  }}
+                />
+              )}
+            </Box>
+          </ModalLayer>
+        ) : null}
+
+        {inspectorPayload ? (
+          <ModalLayer zIndex={45} onDismiss={() => setInspectorPayload(null)}>
+            <DesktopToolInspectorModal
               payload={inspectorPayload}
               onQuoteToPrompt={(citation) => {
                 setStagedCitation(citation);
@@ -2071,33 +2601,37 @@ function DesktopCockpitInner({
               onClose={() => setInspectorPayload(null)}
               onNotify={(msg) => notifyWithUndo(msg)}
             />
-        </ModalLayer>
-      ) : null}
+          </ModalLayer>
+        ) : null}
 
-      {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}
-      <PrototypeDevWidget
-        desktop
-        transcriptCase={transcriptCase === "short" ? "full" : transcriptCase}
-        onChangeTranscriptCase={(next) => applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: next }))}
-        providerId={providerId}
-        onChangeProviderId={(next) => applyReviewSettings(reduceDesktopSettings(reviewSettings, { provider: next }))}
-        emptyKind={emptyKind}
-        onChangeEmptyKind={(next) => {
-          setEmptyKind(next);
-          applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: "empty" }));
-        }}
-        showApproval={showApproval}
-        onToggleApproval={() => {
-          if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, "reject_once");
-          else applyReviewAction("approval");
-        }}
-        quotaPlacement={quotaPlacement}
-        onChangeQuotaPlacement={setQuotaPlacement}
-        settingsNavLayout={settingsNavLayout}
-        onChangeSettingsNavLayout={setSettingsNavLayout}
-        onOpenModal={(kind) => setActiveModal(kind)}
-      />
-    </Box>
+        {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}
+        <PrototypeDevWidget
+          desktop
+          transcriptCase={transcriptCase === "short" ? "full" : transcriptCase}
+          onChangeTranscriptCase={(next) =>
+            applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: next }))
+          }
+          providerId={providerId}
+          onChangeProviderId={(next) =>
+            applyReviewSettings(reduceDesktopSettings(reviewSettings, { provider: next }))
+          }
+          emptyKind={emptyKind}
+          onChangeEmptyKind={(next) => {
+            setEmptyKind(next);
+            applyReviewSettings(reduceDesktopSettings(reviewSettings, { transcript: "empty" }));
+          }}
+          showApproval={showApproval}
+          onToggleApproval={() => {
+            if (approval) mock.resolvePreviewPermission(rootId, approval.requestId, "reject_once");
+            else applyReviewAction("approval");
+          }}
+          quotaPlacement={quotaPlacement}
+          onChangeQuotaPlacement={setQuotaPlacement}
+          settingsNavLayout={settingsNavLayout}
+          onChangeSettingsNavLayout={setSettingsNavLayout}
+          onOpenModal={(kind) => setActiveModal(kind)}
+        />
+      </Box>
     </DesktopCockpitDataContext.Provider>
   );
 }
@@ -2129,17 +2663,38 @@ const meta = preview.meta({
 
 export const InteractiveCockpit = meta.story({
   name: "Interactive Cockpit (Antigravity)",
-  args: { initialModal: "none", initialLayout: "1", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "antigravity" },
+  args: {
+    initialModal: "none",
+    initialLayout: "1",
+    initialFocusedPane: "pane-1",
+    initialT2: "conv",
+    initialTranscriptCase: "full",
+    initialProvider: "antigravity",
+  },
 });
 
 export const MultiPaneOrchestration = meta.story({
   name: "Multi-Pane Orchestration (1+2 · Main + Workers)",
-  args: { initialModal: "none", initialLayout: "1+2", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "antigravity" },
+  args: {
+    initialModal: "none",
+    initialLayout: "1+2",
+    initialFocusedPane: "pane-1",
+    initialT2: "conv",
+    initialTranscriptCase: "full",
+    initialProvider: "antigravity",
+  },
 });
 
 export const ClaudeCodeSession = meta.story({
   name: "Interactive Cockpit (Claude Code)",
-  args: { initialModal: "none", initialLayout: "1", initialFocusedPane: "pane-1", initialT2: "conv", initialTranscriptCase: "full", initialProvider: "claude-code" },
+  args: {
+    initialModal: "none",
+    initialLayout: "1",
+    initialFocusedPane: "pane-1",
+    initialT2: "conv",
+    initialTranscriptCase: "full",
+    initialProvider: "claude-code",
+  },
 });
 
 export const GlobalFuzzyPicker = meta.story({

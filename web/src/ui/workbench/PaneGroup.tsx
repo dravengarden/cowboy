@@ -49,7 +49,16 @@ export function PaneHeader({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0, flex: 1, overflow: "hidden" }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "7px",
+          minWidth: 0,
+          flex: 1,
+          overflow: "hidden",
+        }}
+      >
         <Box
           component="span"
           aria-hidden="true"
@@ -132,7 +141,16 @@ export function SurfaceHost({
       ]}
     >
       {header}
-      <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "auto", display: "flex", flexDirection: "column" }}>
+      <Box
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "auto",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
         {children}
       </Box>
       {footer}

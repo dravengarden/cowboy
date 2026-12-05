@@ -59,7 +59,12 @@ export function Progress({
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         ]}
       >
-        <svg width={size} height={size} viewBox={`0 0 ${String(size)} ${String(size)}`} aria-hidden="true">
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${String(size)} ${String(size)}`}
+          aria-hidden="true"
+        >
           <circle
             cx={size / 2}
             cy={size / 2}
@@ -89,7 +94,8 @@ export function Progress({
               fontSize: "0.72rem",
               fontWeight: 620,
               fontVariantNumeric: "tabular-nums",
-              color: resolvedTone === "accent" ? tokens.text.secondary : tokens.tones[resolvedTone].fg,
+              color:
+                resolvedTone === "accent" ? tokens.text.secondary : tokens.tones[resolvedTone].fg,
             }}
           >
             {`${String(clamped)}%`}
@@ -112,8 +118,18 @@ export function Progress({
       ]}
     >
       {label || showPercent ? (
-        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-          <Box component="span" sx={{ fontSize: "0.74rem", color: tokens.text.secondary, fontWeight: 520 }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "8px",
+          }}
+        >
+          <Box
+            component="span"
+            sx={{ fontSize: "0.74rem", color: tokens.text.secondary, fontWeight: 520 }}
+          >
             {label}
           </Box>
           {showPercent ? (

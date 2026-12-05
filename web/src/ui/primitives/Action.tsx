@@ -1,11 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import {
-  UI_MOTION,
-  UI_RADIUS,
-  UI_TOUCH_TARGET,
-  type UiDensity,
-} from "../tokens/designTokens";
+import { UI_MOTION, UI_RADIUS, UI_TOUCH_TARGET, type UiDensity } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -161,13 +156,19 @@ export function Action({
       {pending ? (
         <LoadingMark tone={variant === "primary" ? "neutral" : "accent"} size={13} />
       ) : icon ? (
-        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", fontSize: "1.1em" }}>
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", alignItems: "center", fontSize: "1.1em" }}
+        >
           {icon}
         </Box>
       ) : null}
       {children ? <span>{children}</span> : null}
       {trailingIcon ? (
-        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", fontSize: "1em" }}>
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", alignItems: "center", fontSize: "1em" }}
+        >
           {trailingIcon}
         </Box>
       ) : null}
@@ -181,13 +182,9 @@ export function Action({
               ? {
                   color: tokens.accent.contrastText,
                   bgcolor:
-                    tokens.mode === "dark"
-                      ? "rgba(14, 14, 19, 0.16)"
-                      : "rgba(255, 255, 255, 0.22)",
+                    tokens.mode === "dark" ? "rgba(14, 14, 19, 0.16)" : "rgba(255, 255, 255, 0.22)",
                   borderColor:
-                    tokens.mode === "dark"
-                      ? "rgba(14, 14, 19, 0.28)"
-                      : "rgba(255, 255, 255, 0.36)",
+                    tokens.mode === "dark" ? "rgba(14, 14, 19, 0.28)" : "rgba(255, 255, 255, 0.36)",
                   boxShadow: "none",
                 }
               : undefined

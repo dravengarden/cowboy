@@ -27,7 +27,12 @@ import {
   type RunConfigSummaryItem,
 } from "@cowboy/web/ui";
 
-import { DEMO_PROVIDERS, isDemoProvider, modelLabel, presetEffort } from "../../fixtures/providerFacts";
+import {
+  DEMO_PROVIDERS,
+  isDemoProvider,
+  modelLabel,
+  presetEffort,
+} from "../../fixtures/providerFacts";
 import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { sessionAccount, sessionModel } from "./desktopCockpitData";
@@ -61,11 +66,21 @@ export const INITIAL_FORK_RUN_CONFIG: SessionRunConfigState = {
 
 export function toRunConfigSummary(cfg: SessionRunConfigState): RunConfigSummaryItem[] {
   return [
-    { id: "access", label: "Access", value: cfg.access, tone: cfg.access === "Full access" ? "warning" : "neutral" },
+    {
+      id: "access",
+      label: "Access",
+      value: cfg.access,
+      tone: cfg.access === "Full access" ? "warning" : "neutral",
+    },
     { id: "model", label: "Model", value: cfg.model },
     { id: "effort", label: "Effort", value: cfg.effort },
     { id: "collab", label: "Mode", value: cfg.collab },
-    { id: "fast", label: "Fast", value: cfg.fast, tone: cfg.fast === "Fast on" ? "accent" : "neutral" },
+    {
+      id: "fast",
+      label: "Fast",
+      value: cfg.fast,
+      tone: cfg.fast === "Fast on" ? "accent" : "neutral",
+    },
     { id: "suggestions", label: "Suggestions", value: cfg.suggestions },
   ];
 }
@@ -78,12 +93,27 @@ interface OptionRowSpec<K extends keyof SessionRunConfigState = keyof SessionRun
 }
 
 const BASE_AGENT_OPTION_ROWS: readonly OptionRowSpec[] = [
-  { key: "access", shortcut: "A", label: "Access", choices: ["Manual", "Plan only", "Accept edits", "Full access"] },
-  { key: "model", shortcut: "M", label: "Model", choices: ["6.2 Sol", "Gemini 4 Neon", "Opus 4.6", "Astra Max"] },
+  {
+    key: "access",
+    shortcut: "A",
+    label: "Access",
+    choices: ["Manual", "Plan only", "Accept edits", "Full access"],
+  },
+  {
+    key: "model",
+    shortcut: "M",
+    label: "Model",
+    choices: ["6.2 Sol", "Gemini 4 Neon", "Opus 4.6", "Astra Max"],
+  },
   { key: "effort", shortcut: "E", label: "Effort", choices: ["Low", "Medium", "High", "Max"] },
   { key: "collab", shortcut: "C", label: "Behavior", choices: ["Default", "Pair", "Autonomous"] },
   { key: "fast", shortcut: "F", label: "Fast mode", choices: ["Fast off", "Fast on"] },
-  { key: "suggestions", shortcut: "S", label: "Suggestions", choices: ["Suggestions on", "Suggestions off"] },
+  {
+    key: "suggestions",
+    shortcut: "S",
+    label: "Suggestions",
+    choices: ["Suggestions on", "Suggestions off"],
+  },
 ];
 
 type ConfigPaneId = "agent" | "tools" | "context";
@@ -127,21 +157,39 @@ export function DesktopRunConfigModal({
   const provider = isDemoProvider(session?.provider) ? session.provider : "antigravity";
   const account = DEMO_PROVIDERS[provider];
   const options = snapshot.configOptions.get(sessionId) ?? [];
-  const models = options.find((o) => o.category === "model")?.options.map((choice) => choice.name) ?? [savedConfig.model];
-  const efforts = options.find((o) => o.category === "thought_level")?.options.map((choice) => String(choice.value).replace(/^./, (c) => c.toUpperCase())) ?? [savedConfig.effort];
+  const models = options
+    .find((o) => o.category === "model")
+    ?.options.map((choice) => choice.name) ?? [savedConfig.model];
+  const efforts = options
+    .find((o) => o.category === "thought_level")
+    ?.options.map((choice) => String(choice.value).replace(/^./, (c) => c.toUpperCase())) ?? [
+    savedConfig.effort,
+  ];
   const AGENT_OPTION_ROWS = BASE_AGENT_OPTION_ROWS.map((row) =>
-    row.key === "model" ? { ...row, choices: models } : row.key === "effort" ? { ...row, choices: efforts } : row,
+    row.key === "model"
+      ? { ...row, choices: models }
+      : row.key === "effort"
+        ? { ...row, choices: efforts }
+        : row,
   );
   const RECOMMENDED_PRESETS = account.manifest.configuration.presets
-    .slice().sort((a, b) => Number(b.is_default) - Number(a.is_default))
-    .slice(0, 3).map((preset, index) => ({
-      key: String(index + 1), label: preset.name, detail: preset.detail,
+    .slice()
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default))
+    .slice(0, 3)
+    .map((preset, index) => ({
+      key: String(index + 1),
+      label: preset.name,
+      detail: preset.detail,
       patch: { model: modelLabel(provider, preset.values.model), effort: presetEffort(preset) },
     }));
   const accountChoices = [account.accountLabel.split(" · ")[0]!];
-  const machineChoices = snapshot.machines.filter((m) => m.components.some((component) => component.id.slot === provider)).map((m) => m.display_name);
+  const machineChoices = snapshot.machines
+    .filter((m) => m.components.some((component) => component.id.slot === provider))
+    .map((m) => m.display_name);
 
-  const [activePane, setActivePane] = useState<ConfigPaneId>(initialFocusFork ? "context" : "agent");
+  const [activePane, setActivePane] = useState<ConfigPaneId>(
+    initialFocusFork ? "context" : "agent",
+  );
   const [agentRowIdx, setAgentRowIdx] = useState(0);
   const [toolRowIdx, setToolRowIdx] = useState(0);
   const [ctxRowIdx, setCtxRowIdx] = useState(0);
@@ -153,9 +201,24 @@ export function DesktopRunConfigModal({
 
   // Instant-save Tools state
   const [tools, setTools] = useState([
-    { id: "cowboy-mcp", label: "Cowboy MCP (Calls & Sessions)", detail: "On-demand fallback · instant save", enabled: true },
-    { id: "matrix-mem", label: "Matrix Memory Recall", detail: "Evidence-backed session recall", enabled: true },
-    { id: "chrome-bridge", label: "Chrome Debug Bridge (Hawk)", detail: "Anonymous default profile :9222", enabled: true },
+    {
+      id: "cowboy-mcp",
+      label: "Cowboy MCP (Calls & Sessions)",
+      detail: "On-demand fallback · instant save",
+      enabled: true,
+    },
+    {
+      id: "matrix-mem",
+      label: "Matrix Memory Recall",
+      detail: "Evidence-backed session recall",
+      enabled: true,
+    },
+    {
+      id: "chrome-bridge",
+      label: "Chrome Debug Bridge (Hawk)",
+      detail: "Anonymous default profile :9222",
+      enabled: true,
+    },
     { id: "web-search", label: "Web Search", detail: "Read-only research queries", enabled: true },
   ]);
   const [turnLimitIdx, setTurnLimitIdx] = useState(1);
@@ -169,20 +232,35 @@ export function DesktopRunConfigModal({
   const [forkMachine, setForkMachine] = useState(session?.machine_id ?? "hawk");
   const [forkMode, setForkMode] = useState<"Remote (OVH→Exec)" | "Local">("Remote (OVH→Exec)");
   const [forkAccount, setForkAccount] = useState(accountChoices[0]!);
-  const [forkCarry, setForkCarry] = useState<"Full history" | "Handoff digest" | "Clean branch">("Full history");
-  const [forkWorktree, setForkWorktree] = useState<"Isolated worktree" | "Share branch">("Isolated worktree");
+  const [forkCarry, setForkCarry] = useState<"Full history" | "Handoff digest" | "Clean branch">(
+    "Full history",
+  );
+  const [forkWorktree, setForkWorktree] = useState<"Isolated worktree" | "Share branch">(
+    "Isolated worktree",
+  );
 
-  const changedKeys = AGENT_OPTION_ROWS.filter((r) => draft[r.key] !== savedConfig[r.key]).map((r) => r.key);
+  const changedKeys = AGENT_OPTION_ROWS.filter((r) => draft[r.key] !== savedConfig[r.key]).map(
+    (r) => r.key,
+  );
   const unsaved = changedKeys.length > 0;
 
   const treeNodes = [
-    ...snapshot.sessions.filter((s) => s.trashed_at_ms === undefined && !s.system).map((s) => ({
-      id: s.id, depth: s.swarm_coordinator_id || s.forked_from ? 1 : 0,
-      title: s.title + (s.id === sessionId ? " (Current)" : ""),
-      meta: `${s.machine_id} · ${sessionModel(snapshot, s)} · ${sessionAccount(s)}`,
-      isBranch: s.id === COCKPIT_IDS.main,
-    })),
-    { id: "doc-plan", depth: 1, title: "decision.md · Cardea v3 Cutover", meta: "Lasso artifact · 2 comments", isBranch: false },
+    ...snapshot.sessions
+      .filter((s) => s.trashed_at_ms === undefined && !s.system)
+      .map((s) => ({
+        id: s.id,
+        depth: s.swarm_coordinator_id || s.forked_from ? 1 : 0,
+        title: s.title + (s.id === sessionId ? " (Current)" : ""),
+        meta: `${s.machine_id} · ${sessionModel(snapshot, s)} · ${sessionAccount(s)}`,
+        isBranch: s.id === COCKPIT_IDS.main,
+      })),
+    {
+      id: "doc-plan",
+      depth: 1,
+      title: "decision.md · Cardea v3 Cutover",
+      meta: "Lasso artifact · 2 comments",
+      isBranch: false,
+    },
   ].filter((node) => {
     if (treeFolded && node.depth > 0) return false;
     const q = treeSearch.trim().toLowerCase();
@@ -271,7 +349,9 @@ export function DesktopRunConfigModal({
       }
 
       // Direct Agent row jumps (A/M/E/C/F/S)
-      const directIdx = AGENT_OPTION_ROWS.findIndex((r) => r.shortcut.toLowerCase() === event.key.toLowerCase());
+      const directIdx = AGENT_OPTION_ROWS.findIndex(
+        (r) => r.shortcut.toLowerCase() === event.key.toLowerCase(),
+      );
       if (directIdx !== -1 && activePane === "agent" && !event.metaKey && !event.ctrlKey) {
         event.preventDefault();
         setAgentRowIdx(directIdx);
@@ -280,7 +360,8 @@ export function DesktopRunConfigModal({
 
       if (event.key === "j" || event.key === "ArrowDown") {
         event.preventDefault();
-        if (activePane === "agent") setAgentRowIdx((i) => Math.min(AGENT_OPTION_ROWS.length - 1, i + 1));
+        if (activePane === "agent")
+          setAgentRowIdx((i) => Math.min(AGENT_OPTION_ROWS.length - 1, i + 1));
         else if (activePane === "tools") setToolRowIdx((i) => Math.min(tools.length, i + 1));
         else setCtxRowIdx((i) => Math.min(Math.max(0, treeNodes.length - 1), i + 1));
       } else if (event.key === "k" || event.key === "ArrowUp") {
@@ -288,7 +369,12 @@ export function DesktopRunConfigModal({
         if (activePane === "agent") setAgentRowIdx((i) => Math.max(0, i - 1));
         else if (activePane === "tools") setToolRowIdx((i) => Math.max(0, i - 1));
         else setCtxRowIdx((i) => Math.max(0, i - 1));
-      } else if (event.key === "h" || event.key === "ArrowLeft" || event.key === "l" || event.key === "ArrowRight") {
+      } else if (
+        event.key === "h" ||
+        event.key === "ArrowLeft" ||
+        event.key === "l" ||
+        event.key === "ArrowRight"
+      ) {
         event.preventDefault();
         const dir: 1 | -1 = event.key === "l" || event.key === "ArrowRight" ? 1 : -1;
         if (activePane === "agent") {
@@ -297,7 +383,9 @@ export function DesktopRunConfigModal({
           if (toolRowIdx === tools.length) {
             setTurnLimitIdx((i) => (i + dir + turnLimits.length) % turnLimits.length);
           } else {
-            setTools((prev) => prev.map((t, idx) => (idx === toolRowIdx ? { ...t, enabled: dir === 1 } : t)));
+            setTools((prev) =>
+              prev.map((t, idx) => (idx === toolRowIdx ? { ...t, enabled: dir === 1 } : t)),
+            );
           }
         } else {
           setTreeFolded(dir === -1);
@@ -305,7 +393,9 @@ export function DesktopRunConfigModal({
       } else if (event.key === " " || event.key === "Enter") {
         if (activePane === "tools" && toolRowIdx < tools.length) {
           event.preventDefault();
-          setTools((prev) => prev.map((t, idx) => (idx === toolRowIdx ? { ...t, enabled: !t.enabled } : t)));
+          setTools((prev) =>
+            prev.map((t, idx) => (idx === toolRowIdx ? { ...t, enabled: !t.enabled } : t)),
+          );
         } else if (activePane === "context") {
           const target = treeNodes[ctxRowIdx];
           if (target) {
@@ -334,7 +424,12 @@ export function DesktopRunConfigModal({
         <Stack direction="row" gap="xs" align="center">
           <TuneOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />
           {unsaved ? (
-            <StatusBadge label={`${String(changedKeys.length)} staged`} tone="warning" dot size="xs" />
+            <StatusBadge
+              label={`${String(changedKeys.length)} staged`}
+              tone="warning"
+              dot
+              size="xs"
+            />
           ) : (
             <StatusBadge label="Synced" tone="success" dot size="xs" />
           )}
@@ -342,7 +437,10 @@ export function DesktopRunConfigModal({
             variant={forkOpen ? "primary" : "subtle"}
             shortcut="f"
             icon={<CallSplitOutlined sx={{ fontSize: "0.92rem" }} />}
-            onClick={() => { setActivePane("context"); setForkOpen((v) => !v); }}
+            onClick={() => {
+              setActivePane("context");
+              setForkOpen((v) => !v);
+            }}
           >
             Replace / Fork
           </Action>
@@ -356,7 +454,10 @@ export function DesktopRunConfigModal({
         { keys: "A M E C F S", label: "Jump field" },
         { keys: "f", label: "Replace/Fork" },
         { keys: "⌘↵", label: "Apply" },
-        { keys: "Esc", label: unsaved ? (discardArmed ? "Confirm discard" : "Warn / Discard") : "Close" },
+        {
+          keys: "Esc",
+          label: unsaved ? (discardArmed ? "Confirm discard" : "Warn / Discard") : "Close",
+        },
       ]}
     >
       {/* 3-Pane Space-Maximizing Grid: Agent + Tools (Left) | Context & Fork (Right) */}
@@ -369,7 +470,9 @@ export function DesktopRunConfigModal({
           gap: "10px",
           p: "12px",
           bgcolor: tokens.surface.canvas,
-          gridTemplateColumns: forkOpen ? "minmax(0, 0.85fr) minmax(0, 1.35fr)" : "minmax(0, 1.05fr) minmax(0, 0.95fr)",
+          gridTemplateColumns: forkOpen
+            ? "minmax(0, 0.85fr) minmax(0, 1.35fr)"
+            : "minmax(0, 1.05fr) minmax(0, 0.95fr)",
           gridTemplateRows: "minmax(0, max-content) minmax(0, 1fr)",
           gridTemplateAreas: '"agent context" "tools context"',
           overflow: "hidden",
@@ -390,23 +493,53 @@ export function DesktopRunConfigModal({
             overflow: "hidden",
           }}
         >
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: "12px", py: "8px", bgcolor: tokens.surface.subtle, borderBottom: `1px solid ${tokens.border.subtle}` }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              px: "12px",
+              py: "8px",
+              bgcolor: tokens.surface.subtle,
+              borderBottom: `1px solid ${tokens.border.subtle}`,
+            }}
+          >
             <Stack direction="row" gap="xs" align="center">
-              <Text role="overline" tone={activePane === "agent" ? "accent" : "muted"}>1 · Agent</Text>
-              <Text role="micro" tone="muted">Staged until Apply (model first · snapshot verified)</Text>
+              <Text role="overline" tone={activePane === "agent" ? "accent" : "muted"}>
+                1 · Agent
+              </Text>
+              <Text role="micro" tone="muted">
+                Staged until Apply (model first · snapshot verified)
+              </Text>
             </Stack>
             <Keycap keys="[" size="xs" state={activePane === "agent" ? "active" : "available"} />
           </Box>
 
-          <Box sx={{ p: "10px 12px", display: "flex", flexDirection: "column", gap: "8px", overflowY: "auto" }}>
+          <Box
+            sx={{
+              p: "10px 12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              overflowY: "auto",
+            }}
+          >
             {/* One-key recommended presets */}
-            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "6px" }}>
+            <Box
+              sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "6px" }}
+            >
               {RECOMMENDED_PRESETS.map((preset) => {
-                const matched = Object.entries(preset.patch).every(([k, v]) => draft[k as keyof SessionRunConfigState] === v);
+                const matched = Object.entries(preset.patch).every(
+                  ([k, v]) => draft[k as keyof SessionRunConfigState] === v,
+                );
                 return (
                   <ButtonBase
                     key={preset.key}
-                    onClick={() => { setActivePane("agent"); setDraft((prev) => ({ ...prev, ...preset.patch })); setDiscardArmed(false); }}
+                    onClick={() => {
+                      setActivePane("agent");
+                      setDraft((prev) => ({ ...prev, ...preset.patch }));
+                      setDiscardArmed(false);
+                    }}
                     sx={{
                       p: "6px 8px",
                       borderRadius: `${String(UI_RADIUS.control)}px`,
@@ -419,11 +552,24 @@ export function DesktopRunConfigModal({
                       textAlign: "left",
                     }}
                   >
-                    <Stack direction="row" justify="space-between" align="center" sx={{ width: "100%" }}>
-                      <Text role="caption" weight={650} tone={matched ? "accent" : "primary"}>{preset.label}</Text>
-                      <Keycap keys={preset.key} size="xs" state={matched ? "active" : "available"} />
+                    <Stack
+                      direction="row"
+                      justify="space-between"
+                      align="center"
+                      sx={{ width: "100%" }}
+                    >
+                      <Text role="caption" weight={650} tone={matched ? "accent" : "primary"}>
+                        {preset.label}
+                      </Text>
+                      <Keycap
+                        keys={preset.key}
+                        size="xs"
+                        state={matched ? "active" : "available"}
+                      />
                     </Stack>
-                    <Text role="micro" tone="muted" truncate>{preset.detail}</Text>
+                    <Text role="micro" tone="muted" truncate>
+                      {preset.detail}
+                    </Text>
                   </ButtonBase>
                 );
               })}
@@ -443,7 +589,10 @@ export function DesktopRunConfigModal({
                     key={row.key}
                     data-config-row={row.key}
                     data-config-changed={changed ? "true" : undefined}
-                    onClick={() => { setActivePane("agent"); setAgentRowIdx(idx); }}
+                    onClick={() => {
+                      setActivePane("agent");
+                      setAgentRowIdx(idx);
+                    }}
                     sx={{
                       display: "flex",
                       alignItems: "center",
@@ -452,20 +601,50 @@ export function DesktopRunConfigModal({
                       px: "8px",
                       py: "5px",
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      bgcolor: isCursor ? tokens.accent.focusFill : changed ? tokens.tones.warning.bg : "transparent",
+                      bgcolor: isCursor
+                        ? tokens.accent.focusFill
+                        : changed
+                          ? tokens.tones.warning.bg
+                          : "transparent",
                       boxShadow: isCursor ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
                       transition: `background-color ${UI_MOTION.instant}`,
                     }}
                   >
-                    <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: "110px", flexShrink: 0 }}>
-                      <Keycap keys={row.shortcut} size="xs" state={isCursor ? "active" : "available"} />
-                      <Text role="caption" weight={620}>{row.label}</Text>
+                    <Box
+                      sx={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        minWidth: "110px",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Keycap
+                        keys={row.shortcut}
+                        size="xs"
+                        state={isCursor ? "active" : "available"}
+                      />
+                      <Text role="caption" weight={620}>
+                        {row.label}
+                      </Text>
                       {changed ? (
-                        <Text role="mono" tone="warning" sx={{ fontSize: "0.62rem" }}>{`was ${savedVal}`}</Text>
+                        <Text
+                          role="mono"
+                          tone="warning"
+                          sx={{ fontSize: "0.62rem" }}
+                        >{`was ${savedVal}`}</Text>
                       ) : null}
                     </Box>
 
-                    <Box sx={{ display: "inline-flex", alignItems: "center", gap: "3px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    <Box
+                      sx={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "3px",
+                        flexWrap: "wrap",
+                        justifyContent: "flex-end",
+                      }}
+                    >
                       {row.choices.map((choice) => {
                         const selected = val === choice;
                         return (
@@ -486,7 +665,8 @@ export function DesktopRunConfigModal({
                               bgcolor: selected ? tokens.accent.softBg : tokens.surface.subtle,
                               border: `1px solid ${selected ? tokens.accent.softBorder : tokens.border.subtle}`,
                               color: selected ? tokens.accent.main : tokens.text.secondary,
-                              fontFamily: row.key === "model" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
+                              fontFamily:
+                                row.key === "model" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
                               fontSize: "0.72rem",
                               fontWeight: selected ? 680 : 520,
                             }}
@@ -523,7 +703,14 @@ export function DesktopRunConfigModal({
                   : `${String(changedKeys.length)} staged change(s) · live agent untouched until Apply`}
               </Text>
               <Stack direction="row" gap="xs">
-                <Action variant="ghost" shortcut="Esc" onClick={() => { setDraft(savedConfig); setDiscardArmed(false); }}>
+                <Action
+                  variant="ghost"
+                  shortcut="Esc"
+                  onClick={() => {
+                    setDraft(savedConfig);
+                    setDiscardArmed(false);
+                  }}
+                >
                   Discard
                 </Action>
                 <Action variant="primary" shortcut="⌘↵" pending={applying} onClick={handleApply}>
@@ -549,14 +736,40 @@ export function DesktopRunConfigModal({
             overflow: "hidden",
           }}
         >
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: "12px", py: "8px", bgcolor: tokens.surface.subtle, borderBottom: `1px solid ${tokens.border.subtle}` }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              px: "12px",
+              py: "8px",
+              bgcolor: tokens.surface.subtle,
+              borderBottom: `1px solid ${tokens.border.subtle}`,
+            }}
+          >
             <Stack direction="row" gap="xs" align="center">
-              <Text role="overline" tone={activePane === "tools" ? "accent" : "muted"}>2 · Tools &amp; Limits</Text>
-              <Text role="micro" tone="muted">Saves immediately as you toggle</Text>
+              <Text role="overline" tone={activePane === "tools" ? "accent" : "muted"}>
+                2 · Tools &amp; Limits
+              </Text>
+              <Text role="micro" tone="muted">
+                Saves immediately as you toggle
+              </Text>
             </Stack>
-            <Keycap keys="h / l" size="xs" state={activePane === "tools" ? "active" : "available"} />
+            <Keycap
+              keys="h / l"
+              size="xs"
+              state={activePane === "tools" ? "active" : "available"}
+            />
           </Box>
-          <Box sx={{ p: "8px 10px", display: "flex", flexDirection: "column", gap: "3px", overflowY: "auto" }}>
+          <Box
+            sx={{
+              p: "8px 10px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "3px",
+              overflowY: "auto",
+            }}
+          >
             {tools.map((tool, idx) => {
               const isCursor = activePane === "tools" && toolRowIdx === idx;
               return (
@@ -565,7 +778,9 @@ export function DesktopRunConfigModal({
                   onClick={() => {
                     setActivePane("tools");
                     setToolRowIdx(idx);
-                    setTools((prev) => prev.map((t, i) => (i === idx ? { ...t, enabled: !t.enabled } : t)));
+                    setTools((prev) =>
+                      prev.map((t, i) => (i === idx ? { ...t, enabled: !t.enabled } : t)),
+                    );
                   }}
                   sx={{
                     width: "100%",
@@ -582,15 +797,27 @@ export function DesktopRunConfigModal({
                   }}
                 >
                   <Box sx={{ minWidth: 0 }}>
-                    <Text role="caption" weight={600} as="div">{tool.label}</Text>
-                    <Text role="micro" tone="muted">{tool.detail}</Text>
+                    <Text role="caption" weight={600} as="div">
+                      {tool.label}
+                    </Text>
+                    <Text role="micro" tone="muted">
+                      {tool.detail}
+                    </Text>
                   </Box>
-                  <StatusBadge label={tool.enabled ? "On" : "Off"} tone={tool.enabled ? "success" : "neutral"} dot={tool.enabled} size="xs" />
+                  <StatusBadge
+                    label={tool.enabled ? "On" : "Off"}
+                    tone={tool.enabled ? "success" : "neutral"}
+                    dot={tool.enabled}
+                    size="xs"
+                  />
                 </ButtonBase>
               );
             })}
             <Box
-              onClick={() => { setActivePane("tools"); setToolRowIdx(tools.length); }}
+              onClick={() => {
+                setActivePane("tools");
+                setToolRowIdx(tools.length);
+              }}
               sx={{
                 display: "flex",
                 alignItems: "center",
@@ -598,16 +825,28 @@ export function DesktopRunConfigModal({
                 px: "8px",
                 py: "5px",
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
-                bgcolor: activePane === "tools" && toolRowIdx === tools.length ? tokens.accent.focusFill : "transparent",
-                boxShadow: activePane === "tools" && toolRowIdx === tools.length ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
+                bgcolor:
+                  activePane === "tools" && toolRowIdx === tools.length
+                    ? tokens.accent.focusFill
+                    : "transparent",
+                boxShadow:
+                  activePane === "tools" && toolRowIdx === tools.length
+                    ? `inset 0 0 0 1px ${tokens.border.focusItem}`
+                    : "none",
               }}
             >
-              <Text role="caption" weight={600}>Unattended Turn Limit</Text>
+              <Text role="caption" weight={600}>
+                Unattended Turn Limit
+              </Text>
               <Stack direction="row" gap="xxs">
                 {turnLimits.map((lim, idx) => (
                   <ButtonBase
                     key={lim}
-                    onClick={() => { setActivePane("tools"); setToolRowIdx(tools.length); setTurnLimitIdx(idx); }}
+                    onClick={() => {
+                      setActivePane("tools");
+                      setToolRowIdx(tools.length);
+                      setTurnLimitIdx(idx);
+                    }}
                     sx={{
                       height: "22px",
                       px: "7px",
@@ -643,7 +882,17 @@ export function DesktopRunConfigModal({
             overflow: "hidden",
           }}
         >
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: "12px", py: "8px", bgcolor: tokens.surface.subtle, borderBottom: `1px solid ${tokens.border.subtle}` }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              px: "12px",
+              py: "8px",
+              bgcolor: tokens.surface.subtle,
+              borderBottom: `1px solid ${tokens.border.subtle}`,
+            }}
+          >
             <Stack direction="row" gap="xs" align="center">
               <Text role="overline" tone={activePane === "context" ? "accent" : "muted"}>
                 3 · Context &amp; Linked Sessions
@@ -653,7 +902,17 @@ export function DesktopRunConfigModal({
             <Keycap keys="]" size="xs" state={activePane === "context" ? "active" : "available"} />
           </Box>
 
-          <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto", p: "10px 12px", gap: "10px" }}>
+          <Box
+            sx={{
+              flex: 1,
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              overflowY: "auto",
+              p: "10px 12px",
+              gap: "10px",
+            }}
+          >
             <Field
               value={treeSearch}
               onChange={setTreeSearch}
@@ -663,7 +922,11 @@ export function DesktopRunConfigModal({
             />
 
             {/* Inline Linked Sessions Tree (no nested modal!) */}
-            <Box role="tree" aria-label="Linked sessions tree" sx={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+            <Box
+              role="tree"
+              aria-label="Linked sessions tree"
+              sx={{ display: "flex", flexDirection: "column", gap: "2px" }}
+            >
               {treeNodes.map((node, idx) => {
                 const isCursor = activePane === "context" && ctxRowIdx === idx;
                 const linked = linkedIds.includes(node.id);
@@ -676,7 +939,9 @@ export function DesktopRunConfigModal({
                       setActivePane("context");
                       setCtxRowIdx(idx);
                       setLinkedIds((prev) =>
-                        prev.includes(node.id) ? prev.filter((x) => x !== node.id) : [...prev, node.id],
+                        prev.includes(node.id)
+                          ? prev.filter((x) => x !== node.id)
+                          : [...prev, node.id],
                       );
                     }}
                     sx={{
@@ -688,14 +953,29 @@ export function DesktopRunConfigModal({
                       pr: "8px",
                       py: "6px",
                       borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      bgcolor: isCursor ? tokens.accent.focusFill : linked ? tokens.surface.subtle : "transparent",
+                      bgcolor: isCursor
+                        ? tokens.accent.focusFill
+                        : linked
+                          ? tokens.surface.subtle
+                          : "transparent",
                       boxShadow: isCursor ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
                       textAlign: "left",
                     }}
                   >
                     {node.isBranch ? (
-                      <Box component="span" onClick={(e) => { e.stopPropagation(); setTreeFolded((v) => !v); }} sx={{ display: "inline-flex", color: tokens.text.muted }}>
-                        {treeFolded ? <ChevronRightOutlined sx={{ fontSize: "0.95rem" }} /> : <ExpandMoreOutlined sx={{ fontSize: "0.95rem" }} />}
+                      <Box
+                        component="span"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTreeFolded((v) => !v);
+                        }}
+                        sx={{ display: "inline-flex", color: tokens.text.muted }}
+                      >
+                        {treeFolded ? (
+                          <ChevronRightOutlined sx={{ fontSize: "0.95rem" }} />
+                        ) : (
+                          <ExpandMoreOutlined sx={{ fontSize: "0.95rem" }} />
+                        )}
                       </Box>
                     ) : (
                       <Box sx={{ width: "16px" }} />
@@ -703,11 +983,17 @@ export function DesktopRunConfigModal({
                     {linked ? (
                       <CheckBoxOutlined sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
                     ) : (
-                      <CheckBoxOutlineBlankOutlined sx={{ fontSize: "0.95rem", color: tokens.text.muted }} />
+                      <CheckBoxOutlineBlankOutlined
+                        sx={{ fontSize: "0.95rem", color: tokens.text.muted }}
+                      />
                     )}
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Text role="caption" weight={linked ? 640 : 520} as="div" truncate>{node.title}</Text>
-                      <Text role="micro" tone="muted" truncate>{node.meta}</Text>
+                      <Text role="caption" weight={linked ? 640 : 520} as="div" truncate>
+                        {node.title}
+                      </Text>
+                      <Text role="micro" tone="muted" truncate>
+                        {node.meta}
+                      </Text>
                     </Box>
                   </ButtonBase>
                 );
@@ -727,7 +1013,9 @@ export function DesktopRunConfigModal({
                 <Stack direction="row" justify="space-between" align="center">
                   <Stack direction="row" gap="xs" align="center">
                     <CallSplitOutlined sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
-                    <Text role="caption" weight={660}>Replace or Fork Session (All Parameters)</Text>
+                    <Text role="caption" weight={660}>
+                      Replace or Fork Session (All Parameters)
+                    </Text>
                   </Stack>
                   <Action variant="ghost" shortcut="f" onClick={() => setForkOpen((v) => !v)}>
                     {forkOpen ? "Collapse" : "Configure Fork"}
@@ -738,15 +1026,51 @@ export function DesktopRunConfigModal({
                   <Stack gap="xs" data-ui-fork-workbench="open">
                     {(
                       [
-                        { label: "Machine", choices: machineChoices, current: forkMachine, onPick: (v: string) => setForkMachine(v as typeof forkMachine) },
-                        { label: "Placement", choices: ["Remote (OVH→Exec)", "Local"] as const, current: forkMode, onPick: (v: string) => setForkMode(v as typeof forkMode) },
-                        { label: "Account", choices: accountChoices, current: forkAccount, onPick: (v: string) => setForkAccount(v as typeof forkAccount) },
-                        { label: "Carryover", choices: ["Full history", "Handoff digest", "Clean branch"] as const, current: forkCarry, onPick: (v: string) => setForkCarry(v as typeof forkCarry) },
-                        { label: "Worktree", choices: ["Isolated worktree", "Share branch"] as const, current: forkWorktree, onPick: (v: string) => setForkWorktree(v as typeof forkWorktree) },
+                        {
+                          label: "Machine",
+                          choices: machineChoices,
+                          current: forkMachine,
+                          onPick: (v: string) => setForkMachine(v as typeof forkMachine),
+                        },
+                        {
+                          label: "Placement",
+                          choices: ["Remote (OVH→Exec)", "Local"] as const,
+                          current: forkMode,
+                          onPick: (v: string) => setForkMode(v as typeof forkMode),
+                        },
+                        {
+                          label: "Account",
+                          choices: accountChoices,
+                          current: forkAccount,
+                          onPick: (v: string) => setForkAccount(v as typeof forkAccount),
+                        },
+                        {
+                          label: "Carryover",
+                          choices: ["Full history", "Handoff digest", "Clean branch"] as const,
+                          current: forkCarry,
+                          onPick: (v: string) => setForkCarry(v as typeof forkCarry),
+                        },
+                        {
+                          label: "Worktree",
+                          choices: ["Isolated worktree", "Share branch"] as const,
+                          current: forkWorktree,
+                          onPick: (v: string) => setForkWorktree(v as typeof forkWorktree),
+                        },
                       ] as const
                     ).map(({ label, choices, current, onPick }) => (
-                      <Box key={label} sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-                        <Text role="micro" tone="muted" sx={{ minWidth: "72px" }}>{label}</Text>
+                      <Box
+                        key={label}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "8px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <Text role="micro" tone="muted" sx={{ minWidth: "72px" }}>
+                          {label}
+                        </Text>
                         <Stack direction="row" gap="xxs" wrap>
                           {choices.map((c) => {
                             const active = current === c;
@@ -778,7 +1102,9 @@ export function DesktopRunConfigModal({
                         shortcut="⌘⇧↵"
                         icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
                         onClick={() => {
-                          onFork(`Forked onto ${forkMachine} (${forkAccount} · ${forkCarry} · ${forkWorktree})`);
+                          onFork(
+                            `Forked onto ${forkMachine} (${forkAccount} · ${forkCarry} · ${forkWorktree})`,
+                          );
                           onClose();
                         }}
                       >
@@ -788,7 +1114,9 @@ export function DesktopRunConfigModal({
                   </Stack>
                 ) : (
                   <Text role="micro" tone="muted">
-                    Press <Keycap keys="f" size="xs" /> to expand full fork options: Machine, Remote/Local placement, Account, Model/Effort, History carryover, and Worktree isolation.
+                    Press <Keycap keys="f" size="xs" /> to expand full fork options: Machine,
+                    Remote/Local placement, Account, Model/Effort, History carryover, and Worktree
+                    isolation.
                   </Text>
                 )}
               </Stack>

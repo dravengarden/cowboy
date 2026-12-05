@@ -51,9 +51,17 @@ type DropCue =
   | { kind: "copy-to-session"; workspaceId: string; itemId: string; label: string }
   | null;
 
-function itemKindGlyph(kind: WorkspaceItemKind, running?: boolean, tone?: WorkspaceItem["tone"]): React.JSX.Element {
+function itemKindGlyph(
+  kind: WorkspaceItemKind,
+  running?: boolean,
+  tone?: WorkspaceItem["tone"],
+): React.JSX.Element {
   if (kind === "session") {
-    return running ? <LoadingMark tone="accent" size={12} /> : <StatusDot tone={tone ?? "neutral"} size={7} />;
+    return running ? (
+      <LoadingMark tone="accent" size={12} />
+    ) : (
+      <StatusDot tone={tone ?? "neutral"} size={7} />
+    );
   }
   if (kind === "draft") return <DescriptionOutlined sx={{ fontSize: "0.9rem" }} />;
   if (kind === "remote") return <LanguageOutlined sx={{ fontSize: "0.9rem" }} />;
@@ -79,7 +87,9 @@ export interface DesktopWorkspaceSidebarProps {
   onFilterQueryChange: (q: string) => void;
   onSelectItem: (item: WorkspaceItem, workspaceId: string) => void;
   onSelectAttachedChild?: ((child: AttachedChildSession) => void) | undefined;
-  onDetachChildToWorkspace?: ((childId: PromptTarget, targetWorkspaceId: string) => void) | undefined;
+  onDetachChildToWorkspace?:
+    | ((childId: PromptTarget, targetWorkspaceId: string) => void)
+    | undefined;
   onMoveOrReorderItem: (
     sourceWorkspaceId: string,
     itemId: string,
@@ -139,12 +149,17 @@ export function DesktopWorkspaceSidebar({
 
   useEffect(() => {
     if (!focused) return;
-    const el = document.querySelector<HTMLElement>('[data-ui-workspace-item][data-ui-cursor="true"]');
+    const el = document.querySelector<HTMLElement>(
+      '[data-ui-workspace-item][data-ui-cursor="true"]',
+    );
     el?.scrollIntoView({ block: "nearest" });
   }, [effectiveCursorId, focused]);
   const [focusWorkspaceId, setFocusWorkspaceId] = useState<string | null>(null);
   const [dropCue, setDropCue] = useState<DropCue>(null);
-  const [draggingMeta, setDraggingMeta] = useState<{ workspaceId: string; item: WorkspaceItem } | null>(null);
+  const [draggingMeta, setDraggingMeta] = useState<{
+    workspaceId: string;
+    item: WorkspaceItem;
+  } | null>(null);
   const draggingMetaRef = useRef<{ workspaceId: string; item: WorkspaceItem } | null>(null);
   const expandTimerRef = useRef<number | null>(null);
 
@@ -182,7 +197,10 @@ export function DesktopWorkspaceSidebar({
     setDropCue(null);
 
     const t2TabRaw = e.dataTransfer.getData(DND_T2_TAB);
-    if (t2TabRaw && (t2TabRaw === "worker-m1" || t2TabRaw === "worker-m2a" || t2TabRaw === "fork1")) {
+    if (
+      t2TabRaw &&
+      (t2TabRaw === "worker-m1" || t2TabRaw === "worker-m2a" || t2TabRaw === "fork1")
+    ) {
       onDetachChildToWorkspace?.(t2TabRaw, targetWorkspaceId);
       setDraggingMeta(null);
       draggingMetaRef.current = null;
@@ -219,7 +237,12 @@ export function DesktopWorkspaceSidebar({
     targetItem: WorkspaceItem,
   ) => {
     const types = Array.from(e.dataTransfer.types);
-    if (!types.includes(DND_WORKSPACE_ITEM) && !types.includes(DND_SESSION_DRAFT) && !types.includes(DND_T2_TAB)) return;
+    if (
+      !types.includes(DND_WORKSPACE_ITEM) &&
+      !types.includes(DND_SESSION_DRAFT) &&
+      !types.includes(DND_T2_TAB)
+    )
+      return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -274,7 +297,10 @@ export function DesktopWorkspaceSidebar({
     setDropCue(null);
 
     const t2TabRaw = e.dataTransfer.getData(DND_T2_TAB);
-    if (t2TabRaw && (t2TabRaw === "worker-m1" || t2TabRaw === "worker-m2a" || t2TabRaw === "fork1")) {
+    if (
+      t2TabRaw &&
+      (t2TabRaw === "worker-m1" || t2TabRaw === "worker-m2a" || t2TabRaw === "fork1")
+    ) {
       onDetachChildToWorkspace?.(t2TabRaw, targetWorkspaceId);
       setDraggingMeta(null);
       draggingMetaRef.current = null;
@@ -325,7 +351,13 @@ export function DesktopWorkspaceSidebar({
               : ratio < 0.5
                 ? "before"
                 : "after";
-        onMoveOrReorderItem(parsed.workspaceId, parsed.itemId, targetWorkspaceId, targetItem.id, pos);
+        onMoveOrReorderItem(
+          parsed.workspaceId,
+          parsed.itemId,
+          targetWorkspaceId,
+          targetItem.id,
+          pos,
+        );
       }
     } catch {
       // ignore
@@ -339,9 +371,26 @@ export function DesktopWorkspaceSidebar({
       focused={focused}
       onActivate={onActivate}
       views={[
-        { id: "workspaces", label: "Workspace", icon: <FolderOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S1" },
-        { id: "automations", label: "Automations", icon: <ScheduleOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S2", count: automations.length },
-        { id: "trash", label: "Trash", icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S3", count: trashItems.length },
+        {
+          id: "workspaces",
+          label: "Workspace",
+          icon: <FolderOutlined sx={{ fontSize: "1rem" }} />,
+          shortcut: "␣S1",
+        },
+        {
+          id: "automations",
+          label: "Automations",
+          icon: <ScheduleOutlined sx={{ fontSize: "1rem" }} />,
+          shortcut: "␣S2",
+          count: automations.length,
+        },
+        {
+          id: "trash",
+          label: "Trash",
+          icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />,
+          shortcut: "␣S3",
+          count: trashItems.length,
+        },
       ]}
       activeViewId={utilityMode}
       onViewChange={(id) => setUtilityMode(id as SidebarView)}
@@ -411,8 +460,14 @@ export function DesktopWorkspaceSidebar({
               }}
             >
               <Box sx={{ minWidth: 0 }}>
-                <Text role="caption" weight={630} as="div" truncate>{rule.title}</Text>
-                <Text role="micro" tone="muted" truncate>{`${rule.workspaceName} · ${rule.schedule}`}</Text>
+                <Text role="caption" weight={630} as="div" truncate>
+                  {rule.title}
+                </Text>
+                <Text
+                  role="micro"
+                  tone="muted"
+                  truncate
+                >{`${rule.workspaceName} · ${rule.schedule}`}</Text>
               </Box>
               <StatusBadge label={rule.status} tone={rule.tone} size="xs" />
             </ButtonBase>
@@ -424,7 +479,9 @@ export function DesktopWorkspaceSidebar({
             Collapsed by default · Restore places each item back into its original Workspace.
           </Text>
           {trashItems.length === 0 ? (
-            <Text role="caption" tone="muted" sx={{ px: "6px", py: "10px" }}>Trash is empty.</Text>
+            <Text role="caption" tone="muted" sx={{ px: "6px", py: "10px" }}>
+              Trash is empty.
+            </Text>
           ) : (
             trashItems.map((item) => (
               <Box
@@ -443,8 +500,14 @@ export function DesktopWorkspaceSidebar({
                 }}
               >
                 <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Text role="caption" weight={620} as="div" truncate>{item.title}</Text>
-                  <Text role="micro" tone="muted" truncate>{`From ${item.originalWorkspaceName} · ${item.meta}`}</Text>
+                  <Text role="caption" weight={620} as="div" truncate>
+                    {item.title}
+                  </Text>
+                  <Text
+                    role="micro"
+                    tone="muted"
+                    truncate
+                  >{`From ${item.originalWorkspaceName} · ${item.meta}`}</Text>
                 </Box>
                 <Action
                   variant="subtle"
@@ -459,8 +522,20 @@ export function DesktopWorkspaceSidebar({
           )}
         </Stack>
       ) : visibleWorkspaces.length === 0 ? (
-        <Box data-ui-navigator-empty="true" sx={{ px: "10px", py: "14px", display: "flex", flexDirection: "column", gap: "8px", alignItems: "flex-start" }}>
-          <Text role="caption" tone="muted">No matches in Workspaces</Text>
+        <Box
+          data-ui-navigator-empty="true"
+          sx={{
+            px: "10px",
+            py: "14px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            alignItems: "flex-start",
+          }}
+        >
+          <Text role="caption" tone="muted">
+            No matches in Workspaces
+          </Text>
           <Action
             variant="subtle"
             shortcut="␣␣"
@@ -528,7 +603,9 @@ export function DesktopWorkspaceSidebar({
                   gap: "2px",
                   borderRadius: `${String(UI_RADIUS.control)}px`,
                   bgcolor: isWsDropTarget ? tokens.accent.focusFill : "transparent",
-                  boxShadow: isWsDropTarget ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
+                  boxShadow: isWsDropTarget
+                    ? `inset 0 0 0 1px ${tokens.accent.softBorder}`
+                    : "none",
                   transition: `background-color ${UI_MOTION.instant}`,
                 }}
               >
@@ -562,7 +639,9 @@ export function DesktopWorkspaceSidebar({
                     ) : (
                       <ExpandMoreOutlined sx={{ fontSize: "0.9rem", flexShrink: 0 }} />
                     )}
-                    <FolderOutlined sx={{ fontSize: "0.85rem", color: tokens.accent.main, flexShrink: 0 }} />
+                    <FolderOutlined
+                      sx={{ fontSize: "0.85rem", color: tokens.accent.main, flexShrink: 0 }}
+                    />
                     <Box
                       component="span"
                       sx={{
@@ -592,7 +671,12 @@ export function DesktopWorkspaceSidebar({
                   {isWsDropTarget && dropCue?.kind === "workspace" ? (
                     <StatusBadge label={dropCue.label} tone="accent" size="xs" />
                   ) : collapsed && runningCount > 0 ? (
-                    <StatusBadge label={`${String(runningCount)} live`} tone="accent" dot size="xs" />
+                    <StatusBadge
+                      label={`${String(runningCount)} live`}
+                      tone="accent"
+                      dot
+                      size="xs"
+                    />
                   ) : (
                     <ButtonBase
                       title={`Focus ${ws.name} only`}
@@ -619,7 +703,8 @@ export function DesktopWorkspaceSidebar({
                       const isCursor = focused && item.id === effectiveCursorId;
                       const showBefore = dropCue?.kind === "before" && dropCue.itemId === item.id;
                       const showAfter = dropCue?.kind === "after" && dropCue.itemId === item.id;
-                      const showCopy = dropCue?.kind === "copy-to-session" && dropCue.itemId === item.id;
+                      const showCopy =
+                        dropCue?.kind === "copy-to-session" && dropCue.itemId === item.id;
 
                       // FOCUS.md "Visual hierarchy": state is fill only — the open item
                       // is an accent tint, the Vim cursor a neutral raised fill, both a
@@ -633,12 +718,16 @@ export function DesktopWorkspaceSidebar({
                             : isCursor
                               ? tokens.surface.selected
                               : "transparent";
-                      const rowShadow = showCopy ? `inset 0 0 0 1px ${tokens.tones.warning.border}` : "none";
+                      const rowShadow = showCopy
+                        ? `inset 0 0 0 1px ${tokens.tones.warning.border}`
+                        : "none";
                       // Only states that need attention earn words; they lead the
                       // second line in their tone instead of taking a badge column.
                       const attention = item.tone === "warning" && item.badge ? item.badge : null;
-                      const workers = item.attachedChildren?.filter((c) => c.relation === "spawned").length ?? 0;
-                      const forks = item.attachedChildren?.filter((c) => c.relation === "forked").length ?? 0;
+                      const workers =
+                        item.attachedChildren?.filter((c) => c.relation === "spawned").length ?? 0;
+                      const forks =
+                        item.attachedChildren?.filter((c) => c.relation === "forked").length ?? 0;
 
                       return (
                         <Box
@@ -744,19 +833,29 @@ export function DesktopWorkspaceSidebar({
                               {itemKindGlyph(item.kind, item.running, item.tone)}
                             </Box>
                             <Box sx={{ flex: 1, minWidth: 0 }}>
-                              <Text role="caption" weight={isSelected ? 660 : isCursor ? 580 : 520} as="div" truncate>
+                              <Text
+                                role="caption"
+                                weight={isSelected ? 660 : isCursor ? 580 : 520}
+                                as="div"
+                                truncate
+                              >
                                 {item.title}
                               </Text>
                               <Text role="micro" tone="muted" truncate>
                                 {attention ? (
-                                  <Box component="span" sx={{ color: tokens.tones.warning.fg, fontWeight: 620 }}>
+                                  <Box
+                                    component="span"
+                                    sx={{ color: tokens.tones.warning.fg, fontWeight: 620 }}
+                                  >
                                     {`${attention.charAt(0)}${attention.slice(1).toLowerCase()} · `}
                                   </Box>
                                 ) : null}
                                 {item.subtitle}
                               </Text>
                             </Box>
-                            {isCursor && !isSelected ? <Keycap keys="↵" size="xs" state="active" /> : null}
+                            {isCursor && !isSelected ? (
+                              <Keycap keys="↵" size="xs" state="active" />
+                            ) : null}
                             {showCopy && dropCue?.kind === "copy-to-session" ? (
                               <StatusBadge label={dropCue.label} tone="warning" size="xs" />
                             ) : item.attachedChildren && item.attachedChildren.length > 0 ? (
@@ -769,13 +868,19 @@ export function DesktopWorkspaceSidebar({
                                 aria-expanded={Boolean(expandedParents[item.id])}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setExpandedParents((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
+                                  setExpandedParents((prev) => ({
+                                    ...prev,
+                                    [item.id]: !prev[item.id],
+                                  }));
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter" || e.key === " ") {
                                     e.preventDefault();
                                     e.stopPropagation();
-                                    setExpandedParents((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
+                                    setExpandedParents((prev) => ({
+                                      ...prev,
+                                      [item.id]: !prev[item.id],
+                                    }));
                                   }
                                 }}
                                 sx={{
@@ -791,7 +896,10 @@ export function DesktopWorkspaceSidebar({
                                   fontWeight: 620,
                                   flexShrink: 0,
                                   "& svg": { fontSize: "0.72rem" },
-                                  "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
+                                  "&:hover": {
+                                    color: tokens.text.primary,
+                                    bgcolor: tokens.surface.hover,
+                                  },
                                 }}
                               >
                                 {workers > 0 ? (
@@ -806,13 +914,19 @@ export function DesktopWorkspaceSidebar({
                                     <span>{String(forks)}</span>
                                   </>
                                 ) : null}
-                                {expandedParents[item.id] ? <ExpandMoreOutlined /> : <ChevronRightOutlined />}
+                                {expandedParents[item.id] ? (
+                                  <ExpandMoreOutlined />
+                                ) : (
+                                  <ChevronRightOutlined />
+                                )}
                               </Box>
                             ) : null}
                           </ButtonBase>
 
                           {/* Collapsible Attached Children (Spawned Workers & Forks — folded by default!) */}
-                          {item.attachedChildren && item.attachedChildren.length > 0 && expandedParents[item.id] ? (
+                          {item.attachedChildren &&
+                          item.attachedChildren.length > 0 &&
+                          expandedParents[item.id] ? (
                             <Box
                               data-ui-attached-children={item.id}
                               sx={{
@@ -852,17 +966,38 @@ export function DesktopWorkspaceSidebar({
                                     }}
                                   >
                                     {child.relation === "forked" ? (
-                                      <CallSplitOutlined sx={{ fontSize: "0.76rem", color: tokens.tones.warning.fg, flexShrink: 0 }} />
+                                      <CallSplitOutlined
+                                        sx={{
+                                          fontSize: "0.76rem",
+                                          color: tokens.tones.warning.fg,
+                                          flexShrink: 0,
+                                        }}
+                                      />
                                     ) : child.running ? (
                                       <LoadingMark tone="info" size={10} />
                                     ) : (
-                                      <SubdirectoryArrowRightOutlined sx={{ fontSize: "0.76rem", color: tokens.text.muted, flexShrink: 0 }} />
+                                      <SubdirectoryArrowRightOutlined
+                                        sx={{
+                                          fontSize: "0.76rem",
+                                          color: tokens.text.muted,
+                                          flexShrink: 0,
+                                        }}
+                                      />
                                     )}
-                                    <Text role="micro" weight={600} truncate sx={{ flex: 1, color: tokens.text.secondary }}>
+                                    <Text
+                                      role="micro"
+                                      weight={600}
+                                      truncate
+                                      sx={{ flex: 1, color: tokens.text.secondary }}
+                                    >
                                       {child.title}
                                     </Text>
                                     {child.tone === "warning" ? (
-                                      <Text role="micro" weight={620} sx={{ color: tokens.tones.warning.fg, flexShrink: 0 }}>
+                                      <Text
+                                        role="micro"
+                                        weight={620}
+                                        sx={{ color: tokens.tones.warning.fg, flexShrink: 0 }}
+                                      >
                                         {child.badge}
                                       </Text>
                                     ) : null}
@@ -882,7 +1017,10 @@ export function DesktopWorkspaceSidebar({
                                         borderRadius: `${String(UI_RADIUS.tail)}px`,
                                         color: tokens.text.muted,
                                         flexShrink: 0,
-                                        "&:hover": { color: tokens.accent.main, bgcolor: tokens.accent.softBg },
+                                        "&:hover": {
+                                          color: tokens.accent.main,
+                                          bgcolor: tokens.accent.softBg,
+                                        },
                                       }}
                                     >
                                       <OpenInNewOutlined sx={{ fontSize: "0.72rem" }} />

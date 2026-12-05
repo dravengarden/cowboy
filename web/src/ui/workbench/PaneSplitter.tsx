@@ -61,7 +61,10 @@ function SplitterReadoutPill({
             {valueLabel ?? "Resize"}
           </Box>
           <Keycap keys={isVertical ? "L" : "J"} size="xs" state="active" />
-          <Box component="span" sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: "0.62rem" }}>
+          <Box
+            component="span"
+            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: "0.62rem" }}
+          >
             · ⇧Fast · 0 Reset · Tab · Esc
           </Box>
         </>

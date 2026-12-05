@@ -1,10 +1,6 @@
 import React, { useState } from "react";
 import { Box, ButtonBase, Stack as MuiStack } from "@mui/material";
-import {
-  CallSplitOutlined,
-  DescriptionOutlined,
-  TerminalOutlined,
-} from "@mui/icons-material";
+import { CallSplitOutlined, DescriptionOutlined, TerminalOutlined } from "@mui/icons-material";
 import {
   ErrorDetails,
   MessageBubble,
@@ -16,15 +12,7 @@ import {
   TurnFailureRecovery,
   type ConversationEmptyKind,
 } from "@cowboy/web/components";
-import {
-  Action,
-  Divider,
-  Stack,
-  Surface,
-  Text,
-  UI_RADIUS,
-  useUiTokens,
-} from "@cowboy/web/ui";
+import { Action, Divider, Stack, Surface, Text, UI_RADIUS, useUiTokens } from "@cowboy/web/ui";
 import {
   EMPTY_STATE_CONTEXT,
   PENDING_PERMISSION_EXEC,
@@ -74,10 +62,30 @@ export interface RealTranscriptFeedProps {
 }
 
 const WIDGET_CHECKS: readonly WidgetCheckItem[] = [
-  { label: "CBOR Round-Trip", scope: "cardea-proto · 10k vectors", value: "100% pass", tone: "success" },
-  { label: "Downgrade Rejection", scope: "StrictV3 · 0xCA02 guard", value: "fail-closed", tone: "success" },
-  { label: "APNs 410 Pruning", scope: "cardea_apns_badge_sync_outbox", value: "terminal_410", tone: "info" },
-  { label: "D1 Migration Parity", scope: "cardea-prod vs cardea-stg", value: "0 drift", tone: "success" },
+  {
+    label: "CBOR Round-Trip",
+    scope: "cardea-proto · 10k vectors",
+    value: "100% pass",
+    tone: "success",
+  },
+  {
+    label: "Downgrade Rejection",
+    scope: "StrictV3 · 0xCA02 guard",
+    value: "fail-closed",
+    tone: "success",
+  },
+  {
+    label: "APNs 410 Pruning",
+    scope: "cardea_apns_badge_sync_outbox",
+    value: "terminal_410",
+    tone: "info",
+  },
+  {
+    label: "D1 Migration Parity",
+    scope: "cardea-prod vs cardea-stg",
+    value: "0 drift",
+    tone: "success",
+  },
 ];
 
 /**
@@ -106,12 +114,16 @@ export function RealTranscriptFeed({
   const tokens = useUiTokens();
   const [fallbackInspect, setFallbackInspect] = useState<InspectorPayload | null>(null);
 
-  const baseProvider = TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ?? TRANSCRIPT_PROVIDER_PRESETS[0]!;
-  const activeProvider = desktopWire ? {
-    ...baseProvider, model: desktopWire.model,
-    host: desktopWire.session.machine_id ?? "hawk",
-    fullLabel: `${baseProvider.manifest.display.name} · ${desktopWire.model}`,
-  } : baseProvider;
+  const baseProvider =
+    TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ?? TRANSCRIPT_PROVIDER_PRESETS[0]!;
+  const activeProvider = desktopWire
+    ? {
+        ...baseProvider,
+        model: desktopWire.model,
+        host: desktopWire.session.machine_id ?? "hawk",
+        fullLabel: `${baseProvider.manifest.display.name} · ${desktopWire.model}`,
+      }
+    : baseProvider;
 
   const openInspector = (payload: InspectorPayload) => {
     if (onInspect) onInspect(payload);
@@ -127,7 +139,10 @@ export function RealTranscriptFeed({
   ];
 
   const inspectTool = (tools: readonly ToolRenderItem[], key: string) => {
-    const idx = Math.max(0, tools.findIndex((t) => t.key === key));
+    const idx = Math.max(
+      0,
+      tools.findIndex((t) => t.key === key),
+    );
     openInspector({
       kind: "tool",
       tools,
@@ -179,8 +194,15 @@ export function RealTranscriptFeed({
     >
       {/* CASE 1: COMPLETE SINGLE-PROVIDER LIVE SESSION */}
       {desktopWire && desktopWire.timeline.length > 0 ? (
-        <DesktopTranscriptRows data={desktopWire} activeCase={activeCase} onInspect={openInspector}
-          onOpenReplyDoc={onOpenReplyDoc} onOpenSideFork={onOpenSideFork} onOpenSideCall={onOpenDesktopCall} onContinue={onContinue} />
+        <DesktopTranscriptRows
+          data={desktopWire}
+          activeCase={activeCase}
+          onInspect={openInspector}
+          onOpenReplyDoc={onOpenReplyDoc}
+          onOpenSideFork={onOpenSideFork}
+          onOpenSideCall={onOpenDesktopCall}
+          onContinue={onContinue}
+        />
       ) : activeCase === "full" || activeCase === "short" ? (
         <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: 0 }}>
           {/* Calm borderless Continuity / Lineage seam */}
@@ -202,7 +224,12 @@ export function RealTranscriptFeed({
               {onOpenSideFork ? (
                 <ButtonBase
                   onClick={onOpenSideFork}
-                  sx={{ fontSize: "0.68rem", fontWeight: 620, color: tokens.accent.main, px: "4px" }}
+                  sx={{
+                    fontSize: "0.68rem",
+                    fontWeight: 620,
+                    color: tokens.accent.main,
+                    px: "4px",
+                  }}
                 >
                   Open source
                 </ButtonBase>
@@ -336,7 +363,9 @@ export function RealTranscriptFeed({
               sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px" }}
             >
               <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
-              <Text role="micro" tone="muted">Turn stopped · ready for next prompt</Text>
+              <Text role="micro" tone="muted">
+                Turn stopped · ready for next prompt
+              </Text>
               <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
             </Box>
           )}
@@ -355,7 +384,9 @@ export function RealTranscriptFeed({
       ) : activeCase === "tools" ? (
         /* CASE 2: TOOLS, PERMISSIONS & WIDGETS */
         <Stack gap="md">
-          <Text role="overline" tone="muted">Tool Execution Rows (Click to Inspect in Modal)</Text>
+          <Text role="overline" tone="muted">
+            Tool Execution Rows (Click to Inspect in Modal)
+          </Text>
           <MuiStack spacing={0.75} sx={{ minWidth: 0 }}>
             {toolsCaseList.map((item) => (
               <ToolCard
@@ -369,7 +400,9 @@ export function RealTranscriptFeed({
           </MuiStack>
 
           <Divider />
-          <Text role="overline" tone="muted">Permissions &amp; Subagent Questions</Text>
+          <Text role="overline" tone="muted">
+            Permissions &amp; Subagent Questions
+          </Text>
           <MuiStack spacing={0.75}>
             <PermissionCard item={PENDING_PERMISSION_EXEC} />
             <PermissionCard item={PENDING_QUESTION_SUBAGENT} />
@@ -378,7 +411,9 @@ export function RealTranscriptFeed({
           </MuiStack>
 
           <Divider />
-          <Text role="overline" tone="muted">Widget Surface</Text>
+          <Text role="overline" tone="muted">
+            Widget Surface
+          </Text>
           <RedesignedWidgetCard
             title="Cardea v3 Protocol Conformance"
             summary="4/4 checks"
@@ -392,7 +427,9 @@ export function RealTranscriptFeed({
       ) : activeCase === "recovery" ? (
         /* CASE 3: COMPACTING, TURN FAILURE RECOVERY & NON-HUMAN ORIGINS */
         <Stack gap="md">
-          <Text role="overline" tone="muted">Context Compaction &amp; Checkpoint</Text>
+          <Text role="overline" tone="muted">
+            Context Compaction &amp; Checkpoint
+          </Text>
           <MessageBubble
             role="assistant"
             provider={activeProvider.id}
@@ -406,7 +443,9 @@ export function RealTranscriptFeed({
             chunks={[{ type: "text", text: "Context compacted." }]}
           />
           <Divider />
-          <Text role="overline" tone="muted">Turn Failure Recovery &amp; RPC Crash Stack</Text>
+          <Text role="overline" tone="muted">
+            Turn Failure Recovery &amp; RPC Crash Stack
+          </Text>
           <Surface variant="subtle" radius="control" padding="sm">
             <Stack gap="sm">
               <TurnFailureRecovery
@@ -415,7 +454,9 @@ export function RealTranscriptFeed({
                 sessionId="sess-demo-recovery"
                 status="interrupted"
                 provider={activeProvider.id}
-                onContinue={(_sid, prompt) => onNotify?.(`Sent recovery continuation: ${prompt.slice(0, 64)}…`)}
+                onContinue={(_sid, prompt) =>
+                  onNotify?.(`Sent recovery continuation: ${prompt.slice(0, 64)}…`)
+                }
               />
               <ErrorDetails
                 detail={
@@ -425,7 +466,9 @@ export function RealTranscriptFeed({
             </Stack>
           </Surface>
           <Divider />
-          <Text role="overline" tone="muted">Non-Human Prompt Origins</Text>
+          <Text role="overline" tone="muted">
+            Non-Human Prompt Origins
+          </Text>
           <MessageBubble
             role="user"
             provider={activeProvider.id}
@@ -473,7 +516,9 @@ export function RealTranscriptFeed({
       ) : (
         /* CASE 5: INITIAL SKELETON & SCROLLBACK LOADING */
         <Stack gap="md">
-          <Text role="overline" tone="muted">Scrollback Backfill (Loading &amp; Failed Retry)</Text>
+          <Text role="overline" tone="muted">
+            Scrollback Backfill (Loading &amp; Failed Retry)
+          </Text>
           <ScrollbackLoadingSkeleton height={76} loading failed={false} onRetry={() => {}} />
           <ScrollbackLoadingSkeleton
             height={44}
@@ -482,10 +527,14 @@ export function RealTranscriptFeed({
             onRetry={() => onNotify?.("Retrying scrollback history backfill…")}
           />
           <Divider />
-          <Text role="overline" tone="muted">Initial Session Transcript Skeleton</Text>
+          <Text role="overline" tone="muted">
+            Initial Session Transcript Skeleton
+          </Text>
           <TranscriptSkeleton desktop={desktop} provider={activeProvider.id} />
           <Divider />
-          <Text role="overline" tone="muted">Waiting Tail Indicator</Text>
+          <Text role="overline" tone="muted">
+            Waiting Tail Indicator
+          </Text>
           <ProviderThinkingIndicator
             manifest={activeProvider.manifest}
             activityKey="tail-skeleton-wait"

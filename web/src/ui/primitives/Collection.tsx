@@ -83,7 +83,15 @@ export function Collection<T extends CollectionItem>({
 
   if (items.length === 0) {
     return (
-      <Box sx={{ py: "20px", px: "12px", textAlign: "center", color: tokens.text.muted, fontSize: "0.82rem" }}>
+      <Box
+        sx={{
+          py: "20px",
+          px: "12px",
+          textAlign: "center",
+          color: tokens.text.muted,
+          fontSize: "0.82rem",
+        }}
+      >
         {empty ?? "Nothing here yet."}
       </Box>
     );

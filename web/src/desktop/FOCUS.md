@@ -596,6 +596,19 @@ handled by a layer underneath the current modal. Its groups should follow task
 order—Navigate, Page, Jump, Commit/Close—and may scroll horizontally instead of
 wrapping into a second toolbar.
 
+**One chrome button family.** Every icon action in chrome — pane headers
+(Reload `␣TL`, Zoom `␣WZ`, Swap `␣WM`, Detach `␣WD`, Close `␣WX`), top-bar
+utilities (Settings `␣,`) and Prompt side tools (side question `␣?`) — is a
+`ChromeAction`: icon + keycap at one height, ghost at rest, tinted when
+active. Text buttons and icon buttons never mix within one bar. In repeated
+pane headers the keycap is `available` only in the focused pane and
+`inactive` elsewhere. A solid primary button keeps its keycap visible with
+`Keycap surface="onSolid"` (Send `⌘↵`).
+
+**Updates.** A new Cowboy app version is announced by the update banner
+(app scope). A Provider runtime update is not an app update: it never takes a
+top-bar pill; it puts an attention dot on Settings and `␣TN` opens Providers.
+
 ### Sequential chords
 
 A scoped sequence such as `'` then a row label, or `g` then `g` in a list or

@@ -107,15 +107,32 @@ export function MobileNavigatorPane({
         flexDirection: "column",
         bgcolor: docked ? tokens.surface.subtle : tokens.surface.canvas,
         borderRight: docked ? `1px solid ${tokens.border.subtle}` : "none",
-        pt: docked ? "12px" : isPhoneLandscape ? "10px" : "calc(var(--apple-safe-area-top, 16px) + 8px)",
+        pt: docked
+          ? "12px"
+          : isPhoneLandscape
+            ? "10px"
+            : "calc(var(--apple-safe-area-top, 16px) + 8px)",
         pl: docked ? 0 : "var(--apple-safe-area-left, 0px)",
         pr: docked ? 0 : "var(--apple-safe-area-right, 0px)",
       }}
     >
-      <Box sx={{ px: "12px", pb: "8px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+      <Box
+        sx={{
+          px: "12px",
+          pb: "8px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "6px",
+        }}
+      >
         <Box sx={{ minWidth: 0 }}>
           <Text role="section">
-            {drawerView === "workspaces" ? "Workspaces" : drawerView === "auto" ? "Automations" : "Trash"}
+            {drawerView === "workspaces"
+              ? "Workspaces"
+              : drawerView === "auto"
+                ? "Automations"
+                : "Trash"}
           </Text>
           <Text role="micro" tone="muted" as="div" truncate>
             {drawerView === "workspaces"
@@ -126,125 +143,167 @@ export function MobileNavigatorPane({
           </Text>
         </Box>
         {drawerView !== "workspaces" ? (
-          <Action variant="ghost" icon={<ArrowBackOutlined sx={{ fontSize: "0.9rem" }} />} onClick={() => onChangeDrawerView("workspaces")}>
+          <Action
+            variant="ghost"
+            icon={<ArrowBackOutlined sx={{ fontSize: "0.9rem" }} />}
+            onClick={() => onChangeDrawerView("workspaces")}
+          >
             Back
           </Action>
         ) : !docked ? (
-          <Action variant="ghost" onClick={onCloseDrawer}>Done</Action>
+          <Action variant="ghost" onClick={onCloseDrawer}>
+            Done
+          </Action>
         ) : null}
       </Box>
 
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: "8px", pb: "8px", display: "flex", flexDirection: "column", gap: "8px" }}>
-        {drawerView === "workspaces" ? (
-          workspaces.map((ws) => {
-            const isFolded = Boolean(collapsed[ws.id]);
-            const liveCount = ws.items.filter((i) => i.running).length;
-            return (
-              <Box key={ws.id} data-ui-mobile-workspace={ws.id} sx={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                <ButtonBase
-                  onClick={() => setCollapsed((p) => ({ ...p, [ws.id]: !p[ws.id] }))}
-                  sx={{
-                    width: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    px: "6px",
-                    minHeight: "30px",
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    color: tokens.text.secondary,
-                  }}
+      <Box
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          px: "8px",
+          pb: "8px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+        }}
+      >
+        {drawerView === "workspaces"
+          ? workspaces.map((ws) => {
+              const isFolded = Boolean(collapsed[ws.id]);
+              const liveCount = ws.items.filter((i) => i.running).length;
+              return (
+                <Box
+                  key={ws.id}
+                  data-ui-mobile-workspace={ws.id}
+                  sx={{ display: "flex", flexDirection: "column", gap: "2px" }}
                 >
-                  <Stack direction="row" gap="xs" align="center">
-                    {isFolded ? <ChevronRightOutlined sx={{ fontSize: "0.95rem" }} /> : <ExpandMoreOutlined sx={{ fontSize: "0.95rem" }} />}
-                    <FolderOutlined sx={{ fontSize: "0.9rem", color: tokens.accent.main }} />
-                    <Text role="caption" weight={680}>{ws.name}</Text>
-                    <Text role="mono" tone="muted" sx={{ fontSize: "0.66rem" }}>{String(ws.items.length)}</Text>
-                  </Stack>
-                  {isFolded && liveCount > 0 ? <StatusBadge label={`${String(liveCount)} live`} tone="accent" dot size="xs" /> : null}
-                </ButtonBase>
-                {!isFolded ? (
-                  <Box sx={{ pl: "6px", display: "flex", flexDirection: "column", gap: "2px" }}>
-                    {ws.items.map((item) => (
-                      <Row
-                        key={item.id}
-                        density={rowDensity}
-                        selected={
-                          (item.id === "ws-main" && rootKind === "session") ||
-                          (item.id === "doc-spec" && rootKind === "draft") ||
-                          (item.id === "rem-husky" && rootKind === "browser")
-                        }
-                        leading={
-                          item.kind === "session" ? (
-                            item.running ? <LoadingMark tone="accent" size={13} /> : <StatusDot tone={item.tone ?? "neutral"} size={7} />
-                          ) : item.kind === "draft" ? (
-                            <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />
-                          ) : item.kind === "remote" ? (
-                            <LanguageOutlined sx={{ fontSize: "0.95rem" }} />
-                          ) : (
-                            <StorageOutlined sx={{ fontSize: "0.95rem" }} />
-                          )
-                        }
-                        title={item.title}
-                        subtitle={item.subtitle}
-                        trailing={item.badge ? <StatusBadge label={item.badge} tone={item.tone} size="xs" /> : undefined}
-                        onClick={() => handleSelectWorkspaceItem(item)}
+                  <ButtonBase
+                    onClick={() => setCollapsed((p) => ({ ...p, [ws.id]: !p[ws.id] }))}
+                    sx={{
+                      width: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      px: "6px",
+                      minHeight: "30px",
+                      borderRadius: `${String(UI_RADIUS.inset)}px`,
+                      color: tokens.text.secondary,
+                    }}
+                  >
+                    <Stack direction="row" gap="xs" align="center">
+                      {isFolded ? (
+                        <ChevronRightOutlined sx={{ fontSize: "0.95rem" }} />
+                      ) : (
+                        <ExpandMoreOutlined sx={{ fontSize: "0.95rem" }} />
+                      )}
+                      <FolderOutlined sx={{ fontSize: "0.9rem", color: tokens.accent.main }} />
+                      <Text role="caption" weight={680}>
+                        {ws.name}
+                      </Text>
+                      <Text role="mono" tone="muted" sx={{ fontSize: "0.66rem" }}>
+                        {String(ws.items.length)}
+                      </Text>
+                    </Stack>
+                    {isFolded && liveCount > 0 ? (
+                      <StatusBadge
+                        label={`${String(liveCount)} live`}
+                        tone="accent"
+                        dot
+                        size="xs"
                       />
-                    ))}
-                  </Box>
-                ) : null}
-              </Box>
-            );
-          })
-        ) : drawerView === "auto" ? (
-          INITIAL_AUTOMATIONS.map((rule) => (
-            <Row
-              key={rule.id}
-              density={rowDensity}
-              selected={rootKind === "automation"}
-              leading={<ScheduleOutlined sx={{ fontSize: "1rem" }} />}
-              title={rule.title}
-              subtitle={`${rule.workspaceName} · ${rule.schedule}`}
-              trailing={<StatusBadge label={rule.status} tone={rule.tone} size="xs" />}
-              onClick={() => onSelectRootKind("automation")}
-            />
-          ))
-        ) : (
-          trash.map((item) => (
-            <Row
-              key={item.id}
-              data-ui-mobile-trash-item={item.id}
-              density={rowDensity}
-              leading={<RestoreFromTrashOutlined sx={{ fontSize: "1rem" }} />}
-              title={item.title}
-              subtitle={`From ${item.originalWorkspaceName} · ${item.meta}`}
-              trailing={<StatusBadge label="Restore" tone="warning" size="xs" />}
-              onClick={() => {
-                setTrash((prev) => prev.filter((x) => x.id !== item.id));
-                setWorkspaces((prev) =>
-                  prev.map((ws) =>
-                    ws.id === item.originalWorkspaceId
-                      ? {
-                          ...ws,
-                          items: [
-                            ...ws.items,
-                            {
-                              id: `restored-${item.id}`,
-                              kind: item.kind,
-                              title: item.title,
-                              subtitle: `Restored to ${ws.name}`,
-                              badge: "Restored",
-                              tone: "success",
-                            },
-                          ],
-                        }
-                      : ws,
-                  ),
-                );
-                onNotify(`Restored "${item.title}" back to ${item.originalWorkspaceName}`);
-              }}
-            />
-          ))
-        )}
+                    ) : null}
+                  </ButtonBase>
+                  {!isFolded ? (
+                    <Box sx={{ pl: "6px", display: "flex", flexDirection: "column", gap: "2px" }}>
+                      {ws.items.map((item) => (
+                        <Row
+                          key={item.id}
+                          density={rowDensity}
+                          selected={
+                            (item.id === "ws-main" && rootKind === "session") ||
+                            (item.id === "doc-spec" && rootKind === "draft") ||
+                            (item.id === "rem-husky" && rootKind === "browser")
+                          }
+                          leading={
+                            item.kind === "session" ? (
+                              item.running ? (
+                                <LoadingMark tone="accent" size={13} />
+                              ) : (
+                                <StatusDot tone={item.tone ?? "neutral"} size={7} />
+                              )
+                            ) : item.kind === "draft" ? (
+                              <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />
+                            ) : item.kind === "remote" ? (
+                              <LanguageOutlined sx={{ fontSize: "0.95rem" }} />
+                            ) : (
+                              <StorageOutlined sx={{ fontSize: "0.95rem" }} />
+                            )
+                          }
+                          title={item.title}
+                          subtitle={item.subtitle}
+                          trailing={
+                            item.badge ? (
+                              <StatusBadge label={item.badge} tone={item.tone} size="xs" />
+                            ) : undefined
+                          }
+                          onClick={() => handleSelectWorkspaceItem(item)}
+                        />
+                      ))}
+                    </Box>
+                  ) : null}
+                </Box>
+              );
+            })
+          : drawerView === "auto"
+            ? INITIAL_AUTOMATIONS.map((rule) => (
+                <Row
+                  key={rule.id}
+                  density={rowDensity}
+                  selected={rootKind === "automation"}
+                  leading={<ScheduleOutlined sx={{ fontSize: "1rem" }} />}
+                  title={rule.title}
+                  subtitle={`${rule.workspaceName} · ${rule.schedule}`}
+                  trailing={<StatusBadge label={rule.status} tone={rule.tone} size="xs" />}
+                  onClick={() => onSelectRootKind("automation")}
+                />
+              ))
+            : trash.map((item) => (
+                <Row
+                  key={item.id}
+                  data-ui-mobile-trash-item={item.id}
+                  density={rowDensity}
+                  leading={<RestoreFromTrashOutlined sx={{ fontSize: "1rem" }} />}
+                  title={item.title}
+                  subtitle={`From ${item.originalWorkspaceName} · ${item.meta}`}
+                  trailing={<StatusBadge label="Restore" tone="warning" size="xs" />}
+                  onClick={() => {
+                    setTrash((prev) => prev.filter((x) => x.id !== item.id));
+                    setWorkspaces((prev) =>
+                      prev.map((ws) =>
+                        ws.id === item.originalWorkspaceId
+                          ? {
+                              ...ws,
+                              items: [
+                                ...ws.items,
+                                {
+                                  id: `restored-${item.id}`,
+                                  kind: item.kind,
+                                  title: item.title,
+                                  subtitle: `Restored to ${ws.name}`,
+                                  badge: "Restored",
+                                  tone: "success",
+                                },
+                              ],
+                            }
+                          : ws,
+                      ),
+                    );
+                    onNotify(`Restored "${item.title}" back to ${item.originalWorkspaceName}`);
+                  }}
+                />
+              ))}
       </Box>
 
       {/* Bottom Fixed Global Utility Bar (Workspaces · Automations · Trash) */}
@@ -262,9 +321,21 @@ export function MobileNavigatorPane({
       >
         {(
           [
-            ["workspaces", docked ? "Spaces" : "Workspaces", <FolderOutlined key="w" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />],
-            ["auto", `Auto ${String(INITIAL_AUTOMATIONS.length)}`, <ScheduleOutlined key="a" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />],
-            ["trash", `Trash ${String(trash.length)}`, <DeleteOutlineOutlined key="t" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />],
+            [
+              "workspaces",
+              docked ? "Spaces" : "Workspaces",
+              <FolderOutlined key="w" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />,
+            ],
+            [
+              "auto",
+              `Auto ${String(INITIAL_AUTOMATIONS.length)}`,
+              <ScheduleOutlined key="a" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />,
+            ],
+            [
+              "trash",
+              `Trash ${String(trash.length)}`,
+              <DeleteOutlineOutlined key="t" sx={{ fontSize: "0.95rem", flexShrink: 0 }} />,
+            ],
           ] as const
         ).map(([id, label, icon]) => {
           const active = drawerView === id;
@@ -356,22 +427,48 @@ function MobileRunConfigSheet({
       }
     >
       <Stack gap="sm" data-ui-mobile-run-config-sheet="true">
-        <Text role="overline" tone="muted">Presets</Text>
+        <Text role="overline" tone="muted">
+          Presets
+        </Text>
         <Stack direction="row" gap="xs" wrap>
           <Tag
             label="Sol Max (Full)"
             selected={draft.model === "6.2 Sol" && draft.effort === "Max"}
-            onClick={() => setDraft((p) => ({ ...p, access: "Full access", model: "6.2 Sol", effort: "Max", fast: "Fast off" }))}
+            onClick={() =>
+              setDraft((p) => ({
+                ...p,
+                access: "Full access",
+                model: "6.2 Sol",
+                effort: "Max",
+                fast: "Fast off",
+              }))
+            }
           />
           <Tag
             label="Neon Fast"
             selected={draft.model === "Gemini 4 Neon" && draft.fast === "Fast on"}
-            onClick={() => setDraft((p) => ({ ...p, access: "Accept edits", model: "Gemini 4 Neon", effort: "High", fast: "Fast on" }))}
+            onClick={() =>
+              setDraft((p) => ({
+                ...p,
+                access: "Accept edits",
+                model: "Gemini 4 Neon",
+                effort: "High",
+                fast: "Fast on",
+              }))
+            }
           />
           <Tag
             label="Safe Plan"
             selected={draft.access === "Plan only"}
-            onClick={() => setDraft((p) => ({ ...p, access: "Plan only", model: "Opus 4.6", effort: "High", fast: "Fast off" }))}
+            onClick={() =>
+              setDraft((p) => ({
+                ...p,
+                access: "Plan only",
+                model: "Opus 4.6",
+                effort: "High",
+                fast: "Fast off",
+              }))
+            }
           />
         </Stack>
 
@@ -379,9 +476,21 @@ function MobileRunConfigSheet({
 
         {(
           [
-            { key: "access" as const, label: "Access", choices: ["Plan only", "Accept edits", "Full access"] as const },
-            { key: "model" as const, label: "Model", choices: ["6.2 Sol", "Gemini 4 Neon", "Opus 4.6", "Astra Max"] as const },
-            { key: "effort" as const, label: "Effort", choices: ["Low", "Medium", "High", "Max"] as const },
+            {
+              key: "access" as const,
+              label: "Access",
+              choices: ["Plan only", "Accept edits", "Full access"] as const,
+            },
+            {
+              key: "model" as const,
+              label: "Model",
+              choices: ["6.2 Sol", "Gemini 4 Neon", "Opus 4.6", "Astra Max"] as const,
+            },
+            {
+              key: "effort" as const,
+              label: "Effort",
+              choices: ["Low", "Medium", "High", "Max"] as const,
+            },
             { key: "fast" as const, label: "Fast", choices: ["Fast off", "Fast on"] as const },
           ] as const
         ).map((field) => {
@@ -389,7 +498,9 @@ function MobileRunConfigSheet({
           return (
             <Stack key={field.key} gap="xxs">
               <Stack direction="row" justify="space-between" align="center">
-                <Text role="caption" weight={640}>{field.label}</Text>
+                <Text role="caption" weight={640}>
+                  {field.label}
+                </Text>
                 {changed ? (
                   <Text role="micro" tone="warning">{`was ${savedConfig[field.key]}`}</Text>
                 ) : null}
@@ -425,14 +536,20 @@ function MobileRunConfigSheet({
 
         <Divider />
 
-        <Text role="overline" tone="muted">Tools (Instant Save)</Text>
+        <Text role="overline" tone="muted">
+          Tools (Instant Save)
+        </Text>
         <Stack direction="row" gap="xs" wrap>
           {instantTools.map((t, idx) => (
             <Tag
               key={t.id}
               label={`${t.label} · ${t.enabled ? "On" : "Off"}`}
               selected={t.enabled}
-              onClick={() => setInstantTools((prev) => prev.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)))}
+              onClick={() =>
+                setInstantTools((prev) =>
+                  prev.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x)),
+                )
+              }
             />
           ))}
         </Stack>
@@ -442,7 +559,10 @@ function MobileRunConfigSheet({
           leading={<CallSplitOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />}
           title="Replace or Fork Session"
           subtitle="Open isolated side thread with custom machine & carryover"
-          onClick={() => { onOpenFork(); onClose(); }}
+          onClick={() => {
+            onOpenFork();
+            onClose();
+          }}
         />
       </Stack>
     </Overlay>
@@ -495,17 +615,26 @@ export function MobileBottomSheetHost({
         zIndex: 40,
       }}
     >
-      <Box onClick={(e) => e.stopPropagation()} sx={{ width: "100%", maxWidth: isTablet ? "520px" : "100%" }}>
+      <Box
+        onClick={(e) => e.stopPropagation()}
+        sx={{ width: "100%", maxWidth: isTablet ? "520px" : "100%" }}
+      >
         {activeSheet === "tools" ? (
           <Overlay
             intent="picker"
             surface="mobile"
             title="Tools & Bottom Dock Pinning"
             subtitle="Launch a surface or choose which shortcut stays pinned in your bottom bar"
-            footer={<Action variant="secondary" density="touch" fullWidth onClick={onClose}>Close</Action>}
+            footer={
+              <Action variant="secondary" density="touch" fullWidth onClick={onClose}>
+                Close
+              </Action>
+            }
           >
             <Stack gap="sm">
-              <Text role="overline" tone="muted">Pin 3rd Bottom Dock Slot (ChatGPT-style)</Text>
+              <Text role="overline" tone="muted">
+                Pin 3rd Bottom Dock Slot (ChatGPT-style)
+              </Text>
               <Stack direction="row" gap="xs" wrap>
                 {(["side", "plan", "diff", "prod"] as const).map((id) => (
                   <Tag
@@ -525,9 +654,36 @@ export function MobileBottomSheetHost({
                 trailing={<StatusBadge label="Edit" tone="accent" size="xs" />}
                 onClick={onOpenRunConfig}
               />
-              <Row density="touch" leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />} title="Open Plan Review" subtitle="Lasso artifact + inline notes" onClick={() => { onClose(); onOpenWorkbenchTab("plan"); }} />
-              <Row density="touch" leading={<CallSplitOutlined sx={{ fontSize: "1rem" }} />} title="Start Ephemeral Fork (BTW)" subtitle="Isolated side thread" onClick={() => { onClose(); onOpenWorkbenchTab("side"); }} />
-              <Row density="touch" leading={<LanguageOutlined sx={{ fontSize: "1rem" }} />} title="OVH Remote Browser" subtitle="Account-isolated Chromium" onClick={() => { onClose(); onOpenBrowser(); }} />
+              <Row
+                density="touch"
+                leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />}
+                title="Open Plan Review"
+                subtitle="Lasso artifact + inline notes"
+                onClick={() => {
+                  onClose();
+                  onOpenWorkbenchTab("plan");
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<CallSplitOutlined sx={{ fontSize: "1rem" }} />}
+                title="Start Ephemeral Fork (BTW)"
+                subtitle="Isolated side thread"
+                onClick={() => {
+                  onClose();
+                  onOpenWorkbenchTab("side");
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<LanguageOutlined sx={{ fontSize: "1rem" }} />}
+                title="OVH Remote Browser"
+                subtitle="Account-isolated Chromium"
+                onClick={() => {
+                  onClose();
+                  onOpenBrowser();
+                }}
+              />
             </Stack>
           </Overlay>
         ) : activeSheet === "quota" ? (
@@ -536,23 +692,37 @@ export function MobileBottomSheetHost({
             surface="mobile"
             title="Account Quotas · Husky · Lark · Pika"
             subtitle="Always-visible telemetry from floating top pill (5h & Weekly windows)"
-            footer={<Action variant="primary" density="touch" fullWidth onClick={onClose}>Done</Action>}
+            footer={
+              <Action variant="primary" density="touch" fullWidth onClick={onClose}>
+                Done
+              </Action>
+            }
           >
             <Stack gap="sm">
               {QUOTA_ACCOUNT_FIXTURES.map((acc) => (
                 <Surface key={acc.id} variant="subtle" radius="control" padding="sm">
                   <Stack gap="xs">
-                    <Text role="caption" weight={660}>{acc.accountName}</Text>
+                    <Text role="caption" weight={660}>
+                      {acc.accountName}
+                    </Text>
                     {acc.groups ? (
                       acc.groups.map((g) => (
                         <Stack key={g.label} gap="xxs">
-                          <Text role="micro" tone="muted">{g.label}</Text>
+                          <Text role="micro" tone="muted">
+                            {g.label}
+                          </Text>
                           {g.windows.map((w) => (
                             <Progress
                               key={`${g.label}-${w.windowLabel}`}
                               label={`${w.windowLabel}${w.resetIn ? ` · ${w.resetIn}` : ""}`}
                               value={w.remaining}
-                              tone={w.remaining <= 10 ? "error" : w.remaining <= 30 ? "warning" : "success"}
+                              tone={
+                                w.remaining <= 10
+                                  ? "error"
+                                  : w.remaining <= 30
+                                    ? "warning"
+                                    : "success"
+                              }
                               showPercent
                             />
                           ))}
@@ -584,12 +754,51 @@ export function MobileBottomSheetHost({
             surface="mobile"
             title="Tab Deck · 3-Lane Governance"
             subtitle="Pinned · Live Agent Cursor · Open (MRU 12)"
-            footer={<><Action variant="ghost" density="touch" onClick={onClose}>Clean up read</Action><Action variant="primary" density="touch" onClick={onClose}>Done</Action></>}
+            footer={
+              <>
+                <Action variant="ghost" density="touch" onClick={onClose}>
+                  Clean up read
+                </Action>
+                <Action variant="primary" density="touch" onClick={onClose}>
+                  Done
+                </Action>
+              </>
+            }
           >
             <Stack gap="xs">
-              <Row density="touch" leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />} title="Plan · decision.md" subtitle="Pinned · Lasso artifact" trailing={<StatusBadge label="Pinned" tone="accent" size="xs" />} onClick={() => { onOpenWorkbenchTab("plan"); onClose(); }} />
-              <Row density="touch" leading={<CodeOutlined sx={{ fontSize: "1rem" }} />} title="Diff · MobileProductShell.tsx" subtitle="Live cursor · updates in place" trailing={<StatusBadge label="Live" tone="info" size="xs" />} onClick={() => { onOpenWorkbenchTab("diff"); onClose(); }} />
-              <Row density="touch" leading={<StorageOutlined sx={{ fontSize: "1rem" }} />} title="D1 · prod & stg" subtitle="2 independent DB instances" trailing={<StatusBadge label="Open" tone="neutral" size="xs" />} onClick={() => { onOpenWorkbenchTab("prod"); onClose(); }} />
+              <Row
+                density="touch"
+                leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />}
+                title="Plan · decision.md"
+                subtitle="Pinned · Lasso artifact"
+                trailing={<StatusBadge label="Pinned" tone="accent" size="xs" />}
+                onClick={() => {
+                  onOpenWorkbenchTab("plan");
+                  onClose();
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<CodeOutlined sx={{ fontSize: "1rem" }} />}
+                title="Diff · MobileProductShell.tsx"
+                subtitle="Live cursor · updates in place"
+                trailing={<StatusBadge label="Live" tone="info" size="xs" />}
+                onClick={() => {
+                  onOpenWorkbenchTab("diff");
+                  onClose();
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<StorageOutlined sx={{ fontSize: "1rem" }} />}
+                title="D1 · prod & stg"
+                subtitle="2 independent DB instances"
+                trailing={<StatusBadge label="Open" tone="neutral" size="xs" />}
+                onClick={() => {
+                  onOpenWorkbenchTab("prod");
+                  onClose();
+                }}
+              />
             </Stack>
           </Overlay>
         ) : (
@@ -598,13 +807,53 @@ export function MobileBottomSheetHost({
             surface="mobile"
             title="Add Workbench Tab"
             subtitle="Compose any built-in surface, signed plugin, or sandboxed app"
-            footer={<Action variant="secondary" density="touch" fullWidth onClick={onClose}>Close</Action>}
+            footer={
+              <Action variant="secondary" density="touch" fullWidth onClick={onClose}>
+                Close
+              </Action>
+            }
           >
             <Stack gap="xs">
-              <Row density="touch" leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />} title="Plan / Lasso Artifact Review" subtitle="Google Docs comments + v1↔v2 diff" onClick={() => { onOpenWorkbenchTab("plan"); onClose(); }} />
-              <Row density="touch" leading={<CallSplitOutlined sx={{ fontSize: "1rem" }} />} title="New Ephemeral Side Thread (Fork)" subtitle="Isolated scratch thread" onClick={() => { onOpenWorkbenchTab("side"); onClose(); }} />
-              <Row density="touch" leading={<StorageOutlined sx={{ fontSize: "1rem" }} />} title="New DB Explorer Tab" subtitle="Open additional environment instance" onClick={() => { onOpenWorkbenchTab("stg"); onClose(); }} />
-              <Row density="touch" leading={<LanguageOutlined sx={{ fontSize: "1rem" }} />} title="Remote Browser · Husky" subtitle="Account-isolated OVH Chromium" onClick={() => { onOpenBrowser(); onClose(); }} />
+              <Row
+                density="touch"
+                leading={<DescriptionOutlined sx={{ fontSize: "1rem" }} />}
+                title="Plan / Lasso Artifact Review"
+                subtitle="Google Docs comments + v1↔v2 diff"
+                onClick={() => {
+                  onOpenWorkbenchTab("plan");
+                  onClose();
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<CallSplitOutlined sx={{ fontSize: "1rem" }} />}
+                title="New Ephemeral Side Thread (Fork)"
+                subtitle="Isolated scratch thread"
+                onClick={() => {
+                  onOpenWorkbenchTab("side");
+                  onClose();
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<StorageOutlined sx={{ fontSize: "1rem" }} />}
+                title="New DB Explorer Tab"
+                subtitle="Open additional environment instance"
+                onClick={() => {
+                  onOpenWorkbenchTab("stg");
+                  onClose();
+                }}
+              />
+              <Row
+                density="touch"
+                leading={<LanguageOutlined sx={{ fontSize: "1rem" }} />}
+                title="Remote Browser · Husky"
+                subtitle="Account-isolated OVH Chromium"
+                onClick={() => {
+                  onOpenBrowser();
+                  onClose();
+                }}
+              />
             </Stack>
           </Overlay>
         )}

@@ -135,13 +135,7 @@ function MicroSegmentedControl<T extends string>({
   );
 }
 
-function MicroCopyButton({
-  text,
-  label,
-}: {
-  text: string;
-  label: string;
-}): React.JSX.Element {
+function MicroCopyButton({ text, label }: { text: string; label: string }): React.JSX.Element {
   const tokens = useUiTokens();
   const [copied, setCopied] = useState(false);
   return (
@@ -171,7 +165,11 @@ function MicroCopyButton({
         },
       }}
     >
-      {copied ? <CheckOutlined sx={{ fontSize: "0.78rem" }} /> : <ContentCopyOutlined sx={{ fontSize: "0.74rem" }} />}
+      {copied ? (
+        <CheckOutlined sx={{ fontSize: "0.78rem" }} />
+      ) : (
+        <ContentCopyOutlined sx={{ fontSize: "0.74rem" }} />
+      )}
     </ButtonBase>
   );
 }
@@ -180,7 +178,11 @@ function highlightShellLine(line: string, dark: boolean): React.ReactNode {
   const trimmed = line.trim();
   if (!trimmed) return "\u00a0";
   if (trimmed.startsWith("#")) {
-    return <Box component="span" sx={{ color: dark ? "#7e8596" : "#6c7382", fontStyle: "italic" }}>{line}</Box>;
+    return (
+      <Box component="span" sx={{ color: dark ? "#7e8596" : "#6c7382", fontStyle: "italic" }}>
+        {line}
+      </Box>
+    );
   }
   const tokens = line.split(/(\s+)/);
   let seenCmd = false;
@@ -188,17 +190,33 @@ function highlightShellLine(line: string, dark: boolean): React.ReactNode {
     if (/^\s+$/.test(tok)) return tok;
     if (!seenCmd) {
       seenCmd = true;
-      return <Box key={i} component="span" sx={{ color: dark ? "#8cc4ff" : "#1d4ed8", fontWeight: 620 }}>{tok}</Box>;
+      return (
+        <Box key={i} component="span" sx={{ color: dark ? "#8cc4ff" : "#1d4ed8", fontWeight: 620 }}>
+          {tok}
+        </Box>
+      );
     }
     if (tok.startsWith("-")) {
-      return <Box key={i} component="span" sx={{ color: dark ? "#e5b567" : "#9a5b13" }}>{tok}</Box>;
+      return (
+        <Box key={i} component="span" sx={{ color: dark ? "#e5b567" : "#9a5b13" }}>
+          {tok}
+        </Box>
+      );
     }
     if (tok.includes("/") || tok.endsWith(".ts") || tok.endsWith(".tsx") || tok.endsWith(".md")) {
-      return <Box key={i} component="span" sx={{ color: dark ? "#86d3c1" : "#1d6f5f" }}>{tok}</Box>;
+      return (
+        <Box key={i} component="span" sx={{ color: dark ? "#86d3c1" : "#1d6f5f" }}>
+          {tok}
+        </Box>
+      );
     }
     if (tok === "&&" || tok === "||" || tok === "|") {
       seenCmd = false;
-      return <Box key={i} component="span" sx={{ color: dark ? "#c792ea" : "#7e22ce", fontWeight: 600 }}>{tok}</Box>;
+      return (
+        <Box key={i} component="span" sx={{ color: dark ? "#c792ea" : "#7e22ce", fontWeight: 600 }}>
+          {tok}
+        </Box>
+      );
     }
     return <React.Fragment key={i}>{tok}</React.Fragment>;
   });
@@ -341,34 +359,57 @@ export function RedesignedToolDetailPanel({
         : null;
   // Native tool results can contain stdout/stderr, a structured MCP
   // result or an ACP diff. Keep Raw byte-faithful; format the actual payload.
-  const outputText = toolResult(item.content).blocks.map((block) => {
-    if (block.kind === "data" && block.value && typeof block.value === "object" && !Array.isArray(block.value)) {
-      const result = block.value as Record<string, unknown>;
-      if (typeof result.stdout === "string" || typeof result.stderr === "string") {
-        return [result.stdout, result.stderr,
-          typeof result.exitCode === "number" ? `Exit code: ${result.exitCode}` : "",
-          typeof result.duration_ms === "number" ? `Duration: ${(result.duration_ms / 1000).toFixed(2)}s` : "",
-        ].filter(Boolean).join("\n");
+  const outputText = toolResult(item.content)
+    .blocks.map((block) => {
+      if (
+        block.kind === "data" &&
+        block.value &&
+        typeof block.value === "object" &&
+        !Array.isArray(block.value)
+      ) {
+        const result = block.value as Record<string, unknown>;
+        if (typeof result.stdout === "string" || typeof result.stderr === "string") {
+          return [
+            result.stdout,
+            result.stderr,
+            typeof result.exitCode === "number" ? `Exit code: ${result.exitCode}` : "",
+            typeof result.duration_ms === "number"
+              ? `Duration: ${(result.duration_ms / 1000).toFixed(2)}s`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+        }
       }
-    }
-    if (block.kind === "text") return block.text;
-    if (block.kind === "data") return JSON.stringify(block.value, null, 2);
-    if (block.kind === "diff") return [block.value.path, "--- before", block.value.oldText, "+++ after", block.value.newText].filter(Boolean).join("\n");
-    return JSON.stringify(block.value, null, 2);
-  }).join("\n").trim();
+      if (block.kind === "text") return block.text;
+      if (block.kind === "data") return JSON.stringify(block.value, null, 2);
+      if (block.kind === "diff")
+        return [
+          block.value.path,
+          "--- before",
+          block.value.oldText,
+          "+++ after",
+          block.value.newText,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      return JSON.stringify(block.value, null, 2);
+    })
+    .join("\n")
+    .trim();
   const isError = item.status === "failed";
   const statusLabel =
     item.status === "completed"
       ? "Done"
       : item.status === "failed"
         ? "Failed"
-        : item.status === "interrupted" ? "Interrupted" : item.status === "pending" ? "Pending" : "Doing";
+        : item.status === "interrupted"
+          ? "Interrupted"
+          : item.status === "pending"
+            ? "Pending"
+            : "Doing";
   const statusTone =
-    item.status === "completed"
-      ? "success"
-      : item.status === "failed"
-        ? "error"
-        : "accent";
+    item.status === "completed" ? "success" : item.status === "failed" ? "error" : "accent";
 
   const rawJson = JSON.stringify(
     { tool: item.toolName, status: item.status, input: item.rawInput, output: item.content },
@@ -418,12 +459,17 @@ export function RedesignedToolDetailPanel({
               { value: "raw", label: "Raw" },
             ]}
           />
-          <MicroCopyButton text={viewMode === "raw" ? rawJson : (commandStr ?? outputText)} label="tool payload" />
+          <MicroCopyButton
+            text={viewMode === "raw" ? rawJson : (commandStr ?? outputText)}
+            label="tool payload"
+          />
         </Stack>
       </Box>
 
       {/* Compact Content Area */}
-      <Box sx={{ p: "8px 10px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }}>
+      <Box
+        sx={{ p: "8px 10px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }}
+      >
         {viewMode === "raw" ? (
           <CodeSectionFrame label="Raw JSON" code={rawJson} />
         ) : (
@@ -479,7 +525,9 @@ export function RedesignedEmptyState({
         }
       : kind === "blocked"
         ? {
-            icon: <ErrorOutlineOutlined sx={{ fontSize: "1.1rem", color: tokens.tones.error.fg }} />,
+            icon: (
+              <ErrorOutlineOutlined sx={{ fontSize: "1.1rem", color: tokens.tones.error.fg }} />
+            ),
             title: "Session blocked before bootstrap",
             subtitle: crashDetail ?? "Provider credentials expired on the target machine.",
             tone: "error" as const,
@@ -487,9 +535,14 @@ export function RedesignedEmptyState({
           }
         : kind === "cleared"
           ? {
-              icon: <CleaningServicesOutlined sx={{ fontSize: "1.05rem", color: tokens.tones.info.fg }} />,
+              icon: (
+                <CleaningServicesOutlined
+                  sx={{ fontSize: "1.05rem", color: tokens.tones.info.fg }}
+                />
+              ),
               title: "Conversation cleared",
-              subtitle: "Fresh context window ready — workspace files, Run Config, and memory remain intact.",
+              subtitle:
+                "Fresh context window ready — workspace files, Run Config, and memory remain intact.",
               tone: "info" as const,
               badge: "Clean context",
             }
@@ -502,9 +555,21 @@ export function RedesignedEmptyState({
             };
 
   const capabilities = [
-    { label: "Cowboy MCP", detail: "16 tools · active", icon: <ExtensionOutlined sx={{ fontSize: "0.82rem" }} /> },
-    { label: "Matrix Memory", detail: "Auto-recall enabled", icon: <MemoryOutlined sx={{ fontSize: "0.82rem" }} /> },
-    { label: "Target Shell", detail: `${context.machine ?? "hawk"} · isolated worktree`, icon: <TerminalOutlined sx={{ fontSize: "0.82rem" }} /> },
+    {
+      label: "Cowboy MCP",
+      detail: "16 tools · active",
+      icon: <ExtensionOutlined sx={{ fontSize: "0.82rem" }} />,
+    },
+    {
+      label: "Matrix Memory",
+      detail: "Auto-recall enabled",
+      icon: <MemoryOutlined sx={{ fontSize: "0.82rem" }} />,
+    },
+    {
+      label: "Target Shell",
+      detail: `${context.machine ?? "hawk"} · isolated worktree`,
+      icon: <TerminalOutlined sx={{ fontSize: "0.82rem" }} />,
+    },
   ];
 
   return (
@@ -544,10 +609,7 @@ export function RedesignedEmptyState({
                 ? tokens.tones.info.border
                 : tokens.accent.softBorder
           }`,
-          boxShadow:
-            meta.tone === "accent"
-              ? `0 0 28px ${tokens.accent.focusFill}`
-              : "none",
+          boxShadow: meta.tone === "accent" ? `0 0 28px ${tokens.accent.focusFill}` : "none",
         }}
       >
         {meta.icon}
@@ -586,7 +648,9 @@ export function RedesignedEmptyState({
         </Text>
         <Box sx={{ width: "1px", height: "12px", bgcolor: tokens.border.subtle, mx: "2px" }} />
         <ButtonBase
-          onClick={() => (onOpenRunConfig ? onOpenRunConfig() : onNotify?.("Opened Run Configuration (␣TR)"))}
+          onClick={() =>
+            onOpenRunConfig ? onOpenRunConfig() : onNotify?.("Opened Run Configuration (␣TR)")
+          }
           sx={{
             display: "inline-flex",
             alignItems: "center",
@@ -644,7 +708,10 @@ export function RedesignedEmptyState({
           }}
         >
           <span>Tools &amp; memory</span>
-          <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.64rem", opacity: 0.75 }}>
+          <Box
+            component="span"
+            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.64rem", opacity: 0.75 }}
+          >
             3 active
           </Box>
           {toolsExpanded ? (
@@ -682,9 +749,13 @@ export function RedesignedEmptyState({
                   <Box component="span" sx={{ color: tokens.accent.main, display: "inline-flex" }}>
                     {cap.icon}
                   </Box>
-                  <Text role="caption" weight={640}>{cap.label}</Text>
+                  <Text role="caption" weight={640}>
+                    {cap.label}
+                  </Text>
                 </Stack>
-                <Text role="micro" tone="muted">{cap.detail}</Text>
+                <Text role="micro" tone="muted">
+                  {cap.detail}
+                </Text>
               </Box>
             ))}
           </Box>
@@ -714,7 +785,12 @@ export function RedesignedWidgetCard({
   age: string;
   open?: boolean | undefined;
   onToggleOpen: () => void;
-  checks: readonly { label: string; scope: string; value: string; tone: "success" | "info" | "warning" | "error" }[];
+  checks: readonly {
+    label: string;
+    scope: string;
+    value: string;
+    tone: "success" | "info" | "warning" | "error";
+  }[];
 }): React.JSX.Element {
   const tokens = useUiTokens();
 
@@ -762,7 +838,9 @@ export function RedesignedWidgetCard({
           </Box>
           <Box sx={{ minWidth: 0 }}>
             <Stack direction="row" gap="xs" align="center">
-              <Text role="caption" weight={660} truncate>{title}</Text>
+              <Text role="caption" weight={660} truncate>
+                {title}
+              </Text>
               <StatusBadge label={summary} tone="success" size="xs" />
             </Stack>
           </Box>
@@ -772,7 +850,9 @@ export function RedesignedWidgetCard({
           <Text role="mono" tone="muted" sx={{ fontSize: "0.66rem" }}>
             {`#${handle}`}
           </Text>
-          <Text role="micro" tone="muted">{age}</Text>
+          <Text role="micro" tone="muted">
+            {age}
+          </Text>
           <ButtonBase
             aria-expanded={open}
             onClick={onToggleOpen}
@@ -823,11 +903,19 @@ export function RedesignedWidgetCard({
               <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
                 <StatusDot tone={c.tone} size={6} />
                 <Box sx={{ minWidth: 0 }}>
-                  <Text role="caption" weight={600} as="div" truncate>{c.label}</Text>
-                  <Text role="micro" tone="muted" truncate>{c.scope}</Text>
+                  <Text role="caption" weight={600} as="div" truncate>
+                    {c.label}
+                  </Text>
+                  <Text role="micro" tone="muted" truncate>
+                    {c.scope}
+                  </Text>
                 </Box>
               </Stack>
-              <Text role="mono" tone={c.tone === "success" ? "secondary" : "muted"} sx={{ fontSize: "0.68rem", fontWeight: 650, flexShrink: 0 }}>
+              <Text
+                role="mono"
+                tone={c.tone === "success" ? "secondary" : "muted"}
+                sx={{ fontSize: "0.68rem", fontWeight: 650, flexShrink: 0 }}
+              >
                 {c.value}
               </Text>
             </Box>
@@ -850,7 +938,8 @@ export function RedesignedWidgetCard({
             }}
           >
             <Text role="micro" tone="secondary">
-              Sandboxed host widget · inherits Curlseal theme tokens via SerializableGuestTheme · zero guest JS leakage
+              Sandboxed host widget · inherits Curlseal theme tokens via SerializableGuestTheme ·
+              zero guest JS leakage
             </Text>
             <StatusBadge label="Verified Guest IR" tone="accent" size="xs" />
           </Box>

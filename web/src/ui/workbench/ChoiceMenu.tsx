@@ -137,10 +137,23 @@ export function ChoiceMenu<T extends string>({
   }, [open, cursor, rowCount, options, actions, onChange, onOpenChange, onAction]);
 
   const triggerBg =
-    tone === "warning" ? tokens.tones.warning.bg : tone === "accent" || open ? tokens.accent.softBg : tokens.surface.panel;
+    tone === "warning"
+      ? tokens.tones.warning.bg
+      : tone === "accent" || open
+        ? tokens.accent.softBg
+        : tokens.surface.panel;
   const triggerBorder =
-    tone === "warning" ? tokens.tones.warning.border : tone === "accent" || open ? tokens.accent.softBorder : tokens.border.subtle;
-  const triggerFg = tone === "warning" ? tokens.tones.warning.fg : tone === "accent" ? tokens.accent.main : tokens.text.secondary;
+    tone === "warning"
+      ? tokens.tones.warning.border
+      : tone === "accent" || open
+        ? tokens.accent.softBorder
+        : tokens.border.subtle;
+  const triggerFg =
+    tone === "warning"
+      ? tokens.tones.warning.fg
+      : tone === "accent"
+        ? tokens.accent.main
+        : tokens.text.secondary;
 
   const rowSx = (focused: boolean) => ({
     display: "flex",
@@ -174,7 +187,10 @@ export function ChoiceMenu<T extends string>({
           border: `1px solid ${triggerBorder}`,
           bgcolor: triggerBg,
           color: triggerFg,
-          "&:hover": { borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder, filter: tone === "neutral" ? undefined : "brightness(1.06)" },
+          "&:hover": {
+            borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
+            filter: tone === "neutral" ? undefined : "brightness(1.06)",
+          },
         }}
       >
         {current?.icon}
@@ -195,10 +211,17 @@ export function ChoiceMenu<T extends string>({
           </Box>
         ) : null}
         {status}
-        <KeyboardArrowDownRounded sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }} />
+        <KeyboardArrowDownRounded
+          sx={{ fontSize: "0.9rem", color: tokens.text.muted, ml: "-2px" }}
+        />
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
       </ButtonBase>
-      <Popper open={open} anchorEl={anchorRef.current} placement={align === "start" ? "bottom-start" : "bottom-end"} sx={{ zIndex: 60 }}>
+      <Popper
+        open={open}
+        anchorEl={anchorRef.current}
+        placement={align === "start" ? "bottom-start" : "bottom-end"}
+        sx={{ zIndex: 60 }}
+      >
         <ClickAwayListener
           onClickAway={(event) => {
             if (anchorRef.current?.contains(event.target as Node)) return;
@@ -206,72 +229,111 @@ export function ChoiceMenu<T extends string>({
           }}
         >
           <Box role="menu" aria-label={label} sx={{ mt: "6px" }}>
-          <Surface variant="elevated" radius="panel" sx={{ width: "300px", p: "6px", boxShadow: tokens.shadow.overlay }}>
-            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: "8px", pt: "2px", pb: "6px" }}>
-              <Text role="overline" tone="muted">
-                {label}
-              </Text>
-              <Keycap keys="1–9" size="xs" state="inactive" />
-            </Box>
-            {options.map((option, index) => {
-              const focused = cursor === index;
-              const selected = option.id === value;
-              return (
-                <ButtonBase
-                  key={option.id}
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  onMouseEnter={() => setCursor(index)}
-                  onClick={() => {
-                    onChange(option.id);
-                    onOpenChange(false);
-                  }}
-                  sx={rowSx(focused)}
-                >
-                  <Box sx={{ display: "inline-flex", color: selected ? tokens.accent.main : tokens.text.secondary }}>{option.icon}</Box>
-                  <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                    <Text role="body" weight={selected ? 640 : 520}>
-                      {option.title}
-                    </Text>
-                    {option.detail ? (
-                      <Text role="micro" tone="muted">
-                        {option.detail}
+            <Surface
+              variant="elevated"
+              radius="panel"
+              sx={{ width: "300px", p: "6px", boxShadow: tokens.shadow.overlay }}
+            >
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  px: "8px",
+                  pt: "2px",
+                  pb: "6px",
+                }}
+              >
+                <Text role="overline" tone="muted">
+                  {label}
+                </Text>
+                <Keycap keys="1–9" size="xs" state="inactive" />
+              </Box>
+              {options.map((option, index) => {
+                const focused = cursor === index;
+                const selected = option.id === value;
+                return (
+                  <ButtonBase
+                    key={option.id}
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    onMouseEnter={() => setCursor(index)}
+                    onClick={() => {
+                      onChange(option.id);
+                      onOpenChange(false);
+                    }}
+                    sx={rowSx(focused)}
+                  >
+                    <Box
+                      sx={{
+                        display: "inline-flex",
+                        color: selected ? tokens.accent.main : tokens.text.secondary,
+                      }}
+                    >
+                      {option.icon}
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                      <Text role="body" weight={selected ? 640 : 520}>
+                        {option.title}
                       </Text>
+                      {option.detail ? (
+                        <Text role="micro" tone="muted">
+                          {option.detail}
+                        </Text>
+                      ) : null}
+                    </Box>
+                    {option.trailing}
+                    {selected ? (
+                      <CheckRounded sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
                     ) : null}
-                  </Box>
-                  {option.trailing}
-                  {selected ? <CheckRounded sx={{ fontSize: "0.95rem", color: tokens.accent.main }} /> : null}
-                  <Keycap keys={String(index + 1)} size="xs" state={focused ? "active" : "available"} />
-                </ButtonBase>
-              );
-            })}
-            {actions.length > 0 ? <Divider sx={{ my: "4px" }} /> : null}
-            {actions.map((action, actionIndex) => {
-              const index = options.length + actionIndex;
-              const focused = cursor === index;
-              return (
-                <ButtonBase
-                  key={action.id}
-                  role="menuitem"
-                  onMouseEnter={() => setCursor(index)}
-                  onClick={() => {
-                    onAction?.(action.id);
-                    onOpenChange(false);
-                  }}
-                  sx={rowSx(focused)}
-                >
-                  <Box sx={{ display: "inline-flex", color: action.active ? tokens.accent.main : tokens.text.secondary }}>{action.icon}</Box>
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Text role="body" weight={520}>
-                      {action.title}
-                    </Text>
-                  </Box>
-                  {action.chord ? <Keycap keys={action.chord} size="xs" state="inactive" /> : null}
-                  <Keycap keys={action.key.toUpperCase()} size="xs" state={focused ? "active" : "available"} />
-                </ButtonBase>
-              );
-            })}
-          </Surface>
+                    <Keycap
+                      keys={String(index + 1)}
+                      size="xs"
+                      state={focused ? "active" : "available"}
+                    />
+                  </ButtonBase>
+                );
+              })}
+              {actions.length > 0 ? <Divider sx={{ my: "4px" }} /> : null}
+              {actions.map((action, actionIndex) => {
+                const index = options.length + actionIndex;
+                const focused = cursor === index;
+                return (
+                  <ButtonBase
+                    key={action.id}
+                    role="menuitem"
+                    onMouseEnter={() => setCursor(index)}
+                    onClick={() => {
+                      onAction?.(action.id);
+                      onOpenChange(false);
+                    }}
+                    sx={rowSx(focused)}
+                  >
+                    <Box
+                      sx={{
+                        display: "inline-flex",
+                        color: action.active ? tokens.accent.main : tokens.text.secondary,
+                      }}
+                    >
+                      {action.icon}
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Text role="body" weight={520}>
+                        {action.title}
+                      </Text>
+                    </Box>
+                    {action.chord ? (
+                      <Keycap keys={action.chord} size="xs" state="inactive" />
+                    ) : null}
+                    <Keycap
+                      keys={action.key.toUpperCase()}
+                      size="xs"
+                      state={focused ? "active" : "available"}
+                    />
+                  </ButtonBase>
+                );
+              })}
+            </Surface>
           </Box>
         </ClickAwayListener>
       </Popper>

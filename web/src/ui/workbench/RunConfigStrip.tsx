@@ -1,11 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import {
-  UI_FONT_FAMILY,
-  UI_MOTION,
-  UI_RADIUS,
-  type UiTone,
-} from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, type UiTone } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -135,7 +130,14 @@ function RunConfigCompact({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {icon ? <Box component="span" sx={{ display: "inline-flex", fontSize: "0.85rem", color: tokens.accent.main }}>{icon}</Box> : null}
+      {icon ? (
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", fontSize: "0.85rem", color: tokens.accent.main }}
+        >
+          {icon}
+        </Box>
+      ) : null}
       <span>{brief.map((i) => i.value).join(" · ")}</span>
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
@@ -204,9 +206,21 @@ export function RunConfigStrip({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1, overflow: "hidden" }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          minWidth: 0,
+          flex: 1,
+          overflow: "hidden",
+        }}
+      >
         {icon ? (
-          <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}>
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
+          >
             {icon}
           </Box>
         ) : null}
@@ -226,7 +240,9 @@ export function RunConfigStrip({
           {items.map((item, idx) => (
             <Box key={item.id} component="span">
               {idx > 0 ? (
-                <Box component="span" sx={{ color: tokens.text.muted, opacity: 0.55, mx: "4px" }}>·</Box>
+                <Box component="span" sx={{ color: tokens.text.muted, opacity: 0.55, mx: "4px" }}>
+                  ·
+                </Box>
               ) : null}
               <Box
                 component="span"
@@ -250,8 +266,12 @@ export function RunConfigStrip({
       </Box>
 
       <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", flexShrink: 0 }}>
-        {shortcut ? <Keycap keys={shortcut} size="xs" state={dirty ? "active" : "available"} /> : null}
-        <Box component="span" sx={{ fontSize: "0.72rem", color: tokens.text.muted }}>▾</Box>
+        {shortcut ? (
+          <Keycap keys={shortcut} size="xs" state={dirty ? "active" : "available"} />
+        ) : null}
+        <Box component="span" sx={{ fontSize: "0.72rem", color: tokens.text.muted }}>
+          ▾
+        </Box>
       </Box>
     </ButtonBase>
   );

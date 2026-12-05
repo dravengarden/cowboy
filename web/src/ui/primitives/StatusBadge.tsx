@@ -150,7 +150,10 @@ export function StatusBadge({
       {loading ? <LoadingMark tone={tone} size={10} label={label} /> : null}
       {!loading && dot ? <StatusDot tone={tone} size={6} /> : null}
       {!loading && icon ? (
-        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", fontSize: "0.85em" }}>
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", alignItems: "center", fontSize: "0.85em" }}
+        >
           {icon}
         </Box>
       ) : null}
@@ -232,10 +235,7 @@ export function Tag({
   }
 
   return (
-    <Box
-      component="span"
-      sx={[baseSx, ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}
-    >
+    <Box component="span" sx={[baseSx, ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}>
       {leading}
       {onClick ? (
         <ButtonBase onClick={onClick} sx={{ font: "inherit", color: "inherit" }}>

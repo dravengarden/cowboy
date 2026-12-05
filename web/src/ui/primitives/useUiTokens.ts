@@ -1,9 +1,6 @@
 import { useTheme } from "@mui/material";
 import { useMemo } from "react";
-import {
-  resolveCowboyUiTokens,
-  type CowboyUiTokens,
-} from "../tokens/designTokens";
+import { resolveCowboyUiTokens, type CowboyUiTokens } from "../tokens/designTokens";
 
 /**
  * Memoized L1 bridge turning Cowboy's live MUI theme (any of the 50 Curlseal

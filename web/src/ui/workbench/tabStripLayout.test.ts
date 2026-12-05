@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { computeAdaptiveTabLayout, estimateTabPreferredWidth, type TabWidthSpec } from "./tabStripLayout";
+import {
+  computeAdaptiveTabLayout,
+  estimateTabPreferredWidth,
+  type TabWidthSpec,
+} from "./tabStripLayout";
 
 function makeTab(id: string, label: string, overrides: Partial<TabWidthSpec> = {}): TabWidthSpec {
   return {
@@ -42,7 +46,8 @@ describe("web/src/ui/workbench/tabStripLayout", () => {
     const budget = 640;
     const layout = computeAdaptiveTabLayout({ items, availableWidth: budget, level: "t1", gap: 3 });
     expect(layout.hiddenIds).toEqual([]);
-    const totalW = layout.visible.reduce((s, v) => s + v.width, 0) + (layout.visible.length - 1) * 3;
+    const totalW =
+      layout.visible.reduce((s, v) => s + v.width, 0) + (layout.visible.length - 1) * 3;
     expect(totalW).toBeLessThanOrEqual(budget);
     expect(layout.visible[0]!.width).toBeGreaterThanOrEqual(132);
     expect(layout.visible.some((v) => v.compressed)).toBe(true);
@@ -66,13 +71,22 @@ describe("web/src/ui/workbench/tabStripLayout", () => {
     });
     expect(layout.hiddenIds.length).toBeGreaterThan(0);
     expect(layout.visible.some((v) => v.id === "t6")).toBe(true);
-    const totalW = layout.visible.reduce((s, v) => s + v.width, 0) + (layout.visible.length - 1) * 3;
+    const totalW =
+      layout.visible.reduce((s, v) => s + v.width, 0) + (layout.visible.length - 1) * 3;
     expect(totalW).toBeLessThanOrEqual(420 - 64 - 3);
   });
 
   it("reserves close-button width strictly for active closable tabs", () => {
-    const activeW = estimateTabPreferredWidth(makeTab("x", "Plan · Lasso", { active: true, showClose: true }), "t2", false);
-    const inactiveW = estimateTabPreferredWidth(makeTab("x", "Plan · Lasso", { active: false, showClose: false }), "t2", false);
+    const activeW = estimateTabPreferredWidth(
+      makeTab("x", "Plan · Lasso", { active: true, showClose: true }),
+      "t2",
+      false,
+    );
+    const inactiveW = estimateTabPreferredWidth(
+      makeTab("x", "Plan · Lasso", { active: false, showClose: false }),
+      "t2",
+      false,
+    );
     expect(activeW - inactiveW).toBeGreaterThanOrEqual(18);
   });
 });

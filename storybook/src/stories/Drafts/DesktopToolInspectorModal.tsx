@@ -87,7 +87,9 @@ export function DesktopToolInspectorModal({
 }: DesktopToolInspectorModalProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [toolIdx, setToolIdx] = useState(
-    payload.kind === "tool" ? Math.max(0, Math.min(payload.tools.length - 1, payload.initialIndex)) : 0,
+    payload.kind === "tool"
+      ? Math.max(0, Math.min(payload.tools.length - 1, payload.initialIndex))
+      : 0,
   );
   const [widgetView, setWidgetView] = useState<"formatted" | "raw">("formatted");
 
@@ -97,7 +99,8 @@ export function DesktopToolInspectorModal({
     }
   }, [payload]);
 
-  const activeTool = payload.kind === "tool" ? payload.tools[toolIdx] ?? payload.tools[0] : undefined;
+  const activeTool =
+    payload.kind === "tool" ? (payload.tools[toolIdx] ?? payload.tools[0]) : undefined;
 
   const quoteActive = () => {
     if (!onQuoteToPrompt) return;
@@ -106,7 +109,9 @@ export function DesktopToolInspectorModal({
       onNotify?.(`Quoted ${activeTool.toolName} output into Prompt`);
       onClose();
     } else if (payload.kind === "widget") {
-      const summaryLines = payload.checks.map((c) => `- ${c.label} (${c.scope}): ${c.value}`).join("\n");
+      const summaryLines = payload.checks
+        .map((c) => `- ${c.label} (${c.scope}): ${c.value}`)
+        .join("\n");
       onQuoteToPrompt(`[Widget · #${payload.handle} · ${payload.title}]\n${summaryLines}`);
       onNotify?.(`Quoted #${payload.handle} summary into Prompt`);
       onClose();
@@ -183,7 +188,15 @@ export function DesktopToolInspectorModal({
               ]
         }
         footer={
-          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: "8px" }}>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              width: "100%",
+              gap: "8px",
+            }}
+          >
             <Stack direction="row" gap="xs" align="center">
               {payload.kind === "tool" && payload.tools.length > 1 ? (
                 <>
@@ -191,7 +204,9 @@ export function DesktopToolInspectorModal({
                     variant="secondary"
                     shortcut="k"
                     icon={<KeyboardArrowUpOutlined sx={{ fontSize: "0.9rem" }} />}
-                    onClick={() => setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length)}
+                    onClick={() =>
+                      setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length)
+                    }
                   >
                     Prev
                   </Action>
@@ -231,7 +246,8 @@ export function DesktopToolInspectorModal({
           <Box
             sx={{
               display: "grid",
-              gridTemplateColumns: payload.tools.length > 1 ? "236px minmax(0, 1fr)" : "minmax(0, 1fr)",
+              gridTemplateColumns:
+                payload.tools.length > 1 ? "236px minmax(0, 1fr)" : "minmax(0, 1fr)",
               gap: "12px",
               minHeight: "min(52vh, 440px)",
               maxHeight: "min(56vh, 480px)",
@@ -280,26 +296,48 @@ export function DesktopToolInspectorModal({
                         bgcolor: selected ? tokens.accent.softBg : "transparent",
                         border: `1px solid ${selected ? tokens.accent.softBorder : "transparent"}`,
                         transition: `background-color ${UI_MOTION.instant}`,
-                        "&:hover": { bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover },
+                        "&:hover": {
+                          bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover,
+                        },
                       }}
                     >
                       <Box sx={{ mt: "2px", flexShrink: 0, display: "inline-flex" }}>
                         {item.status === "failed" ? (
-                          <ErrorOutlineOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.error.fg }} />
+                          <ErrorOutlineOutlined
+                            sx={{ fontSize: "0.86rem", color: tokens.tones.error.fg }}
+                          />
                         ) : item.status === "in_progress" ? (
-                          <HourglassEmptyOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.info.fg }} />
+                          <HourglassEmptyOutlined
+                            sx={{ fontSize: "0.86rem", color: tokens.tones.info.fg }}
+                          />
                         ) : (
-                          <CheckCircleOutlineOutlined sx={{ fontSize: "0.86rem", color: tokens.tones.success.fg }} />
+                          <CheckCircleOutlineOutlined
+                            sx={{ fontSize: "0.86rem", color: tokens.tones.success.fg }}
+                          />
                         )}
                       </Box>
                       <Box sx={{ minWidth: 0, flex: 1 }}>
                         <Stack direction="row" justify="space-between" align="center" gap="xs">
-                          <Text role="caption" weight={selected ? 680 : 580} tone={selected ? "accent" : "primary"} truncate>
+                          <Text
+                            role="caption"
+                            weight={selected ? 680 : 580}
+                            tone={selected ? "accent" : "primary"}
+                            truncate
+                          >
                             {item.toolName}
                           </Text>
                           <StatusDot tone={statusTone} size={5} />
                         </Stack>
-                        <Text role="micro" tone="muted" truncate sx={{ display: "block", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.66rem" }}>
+                        <Text
+                          role="micro"
+                          tone="muted"
+                          truncate
+                          sx={{
+                            display: "block",
+                            fontFamily: UI_FONT_FAMILY.mono,
+                            fontSize: "0.66rem",
+                          }}
+                        >
                           {item.title}
                         </Text>
                       </Box>
@@ -314,12 +352,33 @@ export function DesktopToolInspectorModal({
             </Box>
           </Box>
         ) : payload.kind === "widget" ? (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: "12px", minHeight: "280px", maxHeight: "min(56vh, 480px)", overflowY: "auto" }}>
-            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+          <Box
+            sx={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              minHeight: "280px",
+              maxHeight: "min(56vh, 480px)",
+              overflowY: "auto",
+            }}
+          >
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                flexWrap: "wrap",
+              }}
+            >
               <Stack direction="row" gap="xs" align="center">
                 <WidgetsOutlined sx={{ fontSize: "1rem", color: tokens.accent.main }} />
                 <StatusBadge label={payload.summary} tone="success" size="xs" />
-                <Text role="mono" tone="muted" sx={{ fontSize: "0.72rem" }}>{`#${payload.handle}`}</Text>
+                <Text
+                  role="mono"
+                  tone="muted"
+                  sx={{ fontSize: "0.72rem" }}
+                >{`#${payload.handle}`}</Text>
               </Stack>
               <Box
                 sx={{
@@ -351,7 +410,13 @@ export function DesktopToolInspectorModal({
             </Box>
 
             {widgetView === "formatted" ? (
-              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "8px" }}>
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                  gap: "8px",
+                }}
+              >
                 {payload.checks.map((c) => (
                   <Box
                     key={c.label}
@@ -369,8 +434,12 @@ export function DesktopToolInspectorModal({
                     <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
                       <StatusDot tone={c.tone} size={7} />
                       <Box sx={{ minWidth: 0 }}>
-                        <Text role="caption" weight={640} as="div">{c.label}</Text>
-                        <Text role="micro" tone="muted">{c.scope}</Text>
+                        <Text role="caption" weight={640} as="div">
+                          {c.label}
+                        </Text>
+                        <Text role="micro" tone="muted">
+                          {c.scope}
+                        </Text>
                       </Box>
                     </Stack>
                     <StatusBadge label={c.value} tone={c.tone} mono size="xs" />
@@ -393,7 +462,16 @@ export function DesktopToolInspectorModal({
                   overflow: "auto",
                 }}
               >
-                {JSON.stringify({ handle: payload.handle, title: payload.title, summary: payload.summary, checks: payload.checks }, null, 2)}
+                {JSON.stringify(
+                  {
+                    handle: payload.handle,
+                    title: payload.title,
+                    summary: payload.summary,
+                    checks: payload.checks,
+                  },
+                  null,
+                  2,
+                )}
               </Box>
             )}
 
@@ -413,7 +491,9 @@ export function DesktopToolInspectorModal({
               >
                 <Stack direction="row" gap="xs" align="center">
                   <TerminalOutlined sx={{ fontSize: "0.86rem", color: tokens.text.muted }} />
-                  <Text role="micro" tone="secondary">{payload.detailNote}</Text>
+                  <Text role="micro" tone="secondary">
+                    {payload.detailNote}
+                  </Text>
                 </Stack>
                 <Keycap keys="q" size="xs" />
               </Box>

@@ -80,16 +80,40 @@ export function MobileWorkbenchPane({
 
   const triggerConfig =
     selectedSnippet && wbTab === "plan"
-      ? { label: "Comment", icon: <CommentOutlined sx={{ fontSize: "1.05rem" }} />, tone: "accent" as const }
+      ? {
+          label: "Comment",
+          icon: <CommentOutlined sx={{ fontSize: "1.05rem" }} />,
+          tone: "accent" as const,
+        }
       : selectedSnippet
-        ? { label: "Quote", icon: <FormatQuoteOutlined sx={{ fontSize: "1.05rem" }} />, tone: "accent" as const }
+        ? {
+            label: "Quote",
+            icon: <FormatQuoteOutlined sx={{ fontSize: "1.05rem" }} />,
+            tone: "accent" as const,
+          }
         : wbTab === "plan"
-          ? { label: "Appr", icon: <CheckOutlined sx={{ fontSize: "1.05rem" }} />, tone: "success" as const }
+          ? {
+              label: "Appr",
+              icon: <CheckOutlined sx={{ fontSize: "1.05rem" }} />,
+              tone: "success" as const,
+            }
           : wbTab === "diff"
-            ? { label: "Next", icon: <NavigateNextOutlined sx={{ fontSize: "1.1rem" }} />, tone: "accent" as const }
+            ? {
+                label: "Next",
+                icon: <NavigateNextOutlined sx={{ fontSize: "1.1rem" }} />,
+                tone: "accent" as const,
+              }
             : wbTab === "prod"
-              ? { label: "ARM", icon: <PlayArrowOutlined sx={{ fontSize: "1.05rem" }} />, tone: "error" as const }
-              : { label: "Run", icon: <PlayArrowOutlined sx={{ fontSize: "1.05rem" }} />, tone: "accent" as const };
+              ? {
+                  label: "ARM",
+                  icon: <PlayArrowOutlined sx={{ fontSize: "1.05rem" }} />,
+                  tone: "error" as const,
+                }
+              : {
+                  label: "Run",
+                  icon: <PlayArrowOutlined sx={{ fontSize: "1.05rem" }} />,
+                  tone: "accent" as const,
+                };
 
   return (
     <Box
@@ -126,7 +150,9 @@ export function MobileWorkbenchPane({
             <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: "1.18rem" }}>
               Cowboy Extensible Engine Decision
             </Text>
-            <Text role="micro" tone="muted">Tap a paragraph — bottom-right Trigger morphs to Comment</Text>
+            <Text role="micro" tone="muted">
+              Tap a paragraph — bottom-right Trigger morphs to Comment
+            </Text>
             {[
               "Unify Fork, ephemeral BTW, Call, Subagent, and Swarm under Side Session.",
               "Remote Mode splits 80% Core (Keeper, ledger, fail-closed, anti-geo-leak) + 20% thin Provider bridge.",
@@ -149,10 +175,10 @@ export function MobileWorkbenchPane({
                     border: `1px solid ${picked ? tokens.accent.softBorder : tokens.border.subtle}`,
                   }}
                 >
-                  {i === 0 ? (
-                    <StatusBadge label="+ v2" tone="success" size="xs" />
-                  ) : null}
-                  <Text role="reading" sx={{ fontSize: "0.94rem" }}>{line}</Text>
+                  {i === 0 ? <StatusBadge label="+ v2" tone="success" size="xs" /> : null}
+                  <Text role="reading" sx={{ fontSize: "0.94rem" }}>
+                    {line}
+                  </Text>
                 </ButtonBase>
               );
             })}
@@ -163,10 +189,14 @@ export function MobileWorkbenchPane({
         ) : wbTab === "diff" ? (
           <>
             <Stack direction="row" justify="space-between" align="center">
-              <Text role="mono" weight={650}>MobileProductShell.tsx</Text>
+              <Text role="mono" weight={650}>
+                MobileProductShell.tsx
+              </Text>
               <StatusBadge label="+18 -14" tone="success" mono size="xs" />
             </Stack>
-            <Text role="micro" tone="muted">Tap any code line — Trigger morphs from Next → Quote</Text>
+            <Text role="micro" tone="muted">
+              Tap any code line — Trigger morphs from Next → Quote
+            </Text>
             {[
               "+ const wb = resolveWorkbenchSurface(activeSlot);",
               "+ return <MobileWorkbenchDock slots={slots} />;",
@@ -186,7 +216,11 @@ export function MobileWorkbenchPane({
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     fontFamily: UI_FONT_FAMILY.mono,
                     fontSize: "0.76rem",
-                    bgcolor: picked ? tokens.accent.softBg : isDel ? tokens.tones.error.bg : tokens.tones.success.bg,
+                    bgcolor: picked
+                      ? tokens.accent.softBg
+                      : isDel
+                        ? tokens.tones.error.bg
+                        : tokens.tones.success.bg,
                     color: isDel ? tokens.tones.error.fg : tokens.tones.success.fg,
                     border: `1px solid ${picked ? tokens.accent.main : "transparent"}`,
                   }}
@@ -198,16 +232,40 @@ export function MobileWorkbenchPane({
           </>
         ) : wbTab === "side" ? (
           <>
-            <Text role="overline" tone="muted">Side Sessions · Unified Roster</Text>
-            <Row density="touch" leading={<CallSplitOutlined sx={{ fontSize: "1.1rem" }} />} title="Fork #1 · db-audit" subtitle="Writable · Open in Center to compose" trailing={<StatusBadge label="Writable" tone="accent" size="xs" />} onClick={onBackToAgent} />
-            <Row density="touch" leading={<TerminalOutlined sx={{ fontSize: "1.1rem" }} />} title="Call · Codex Astra Max" subtitle="Observed · Approved · 0 blocking" trailing={<StatusBadge label="Done" tone="success" size="xs" />} onClick={() => onNotify("Inspecting Astra Max observed transcript")} />
-            <Row density="touch" leading={<LoadingMark tone="accent" size={14} />} title="Worker · Fable Max" subtitle="Running · 1m 24s · auditing touch math" trailing={<StatusBadge label="Live" tone="info" size="xs" />} onClick={() => onNotify("Promoted Fable worker to dedicated tab")} />
+            <Text role="overline" tone="muted">
+              Side Sessions · Unified Roster
+            </Text>
+            <Row
+              density="touch"
+              leading={<CallSplitOutlined sx={{ fontSize: "1.1rem" }} />}
+              title="Fork #1 · db-audit"
+              subtitle="Writable · Open in Center to compose"
+              trailing={<StatusBadge label="Writable" tone="accent" size="xs" />}
+              onClick={onBackToAgent}
+            />
+            <Row
+              density="touch"
+              leading={<TerminalOutlined sx={{ fontSize: "1.1rem" }} />}
+              title="Call · Codex Astra Max"
+              subtitle="Observed · Approved · 0 blocking"
+              trailing={<StatusBadge label="Done" tone="success" size="xs" />}
+              onClick={() => onNotify("Inspecting Astra Max observed transcript")}
+            />
+            <Row
+              density="touch"
+              leading={<LoadingMark tone="accent" size={14} />}
+              title="Worker · Fable Max"
+              subtitle="Running · 1m 24s · auditing touch math"
+              trailing={<StatusBadge label="Live" tone="info" size="xs" />}
+              onClick={() => onNotify("Promoted Fable worker to dedicated tab")}
+            />
           </>
         ) : (
           <>
             {isProd ? (
               <Notice tone="error" compact title="ARMED · D1 Production (Crimson Rail Active)">
-                Distinct tab from <code>stg</code>. Write statements require ARM → FIRE confirmation.
+                Distinct tab from <code>stg</code>. Write statements require ARM → FIRE
+                confirmation.
               </Notice>
             ) : (
               <Notice tone="success" compact title="Read-Only · D1 Staging">
@@ -215,9 +273,30 @@ export function MobileWorkbenchPane({
               </Notice>
             )}
             <Surface variant="panel" radius="control">
-              <Row kind="kv" divided title="sessions" trailing={<Text role="mono">{isProd ? "142 rows" : "18 rows"}</Text>} />
-              <Row kind="kv" divided title="annotations" trailing={<Text role="mono">{isProd ? "39 rows" : "6 rows"}</Text>} />
-              <Row kind="kv" title="latency" trailing={<StatusBadge label={isProd ? "14ms · OVH" : "3ms · Hawk"} tone="info" mono size="xs" />} />
+              <Row
+                kind="kv"
+                divided
+                title="sessions"
+                trailing={<Text role="mono">{isProd ? "142 rows" : "18 rows"}</Text>}
+              />
+              <Row
+                kind="kv"
+                divided
+                title="annotations"
+                trailing={<Text role="mono">{isProd ? "39 rows" : "6 rows"}</Text>}
+              />
+              <Row
+                kind="kv"
+                title="latency"
+                trailing={
+                  <StatusBadge
+                    label={isProd ? "14ms · OVH" : "3ms · Hawk"}
+                    tone="info"
+                    mono
+                    size="xs"
+                  />
+                }
+              />
             </Surface>
           </>
         )}
@@ -227,10 +306,19 @@ export function MobileWorkbenchPane({
         <Box sx={{ px: "10px", pb: "6px" }}>
           <Surface variant="elevated" radius="panel" padding="sm">
             <Stack gap="xs">
-              <Text role="micro" tone="accent" weight={650}>Add inline comment (local Review Tray)</Text>
-              <Field density="touch" value={commentDraft} onChange={setCommentDraft} placeholder="Write comment for Agent…" />
+              <Text role="micro" tone="accent" weight={650}>
+                Add inline comment (local Review Tray)
+              </Text>
+              <Field
+                density="touch"
+                value={commentDraft}
+                onChange={setCommentDraft}
+                placeholder="Write comment for Agent…"
+              />
               <Stack direction="row" justify="flex-end" gap="xs">
-                <Action variant="ghost" density="touch" onClick={() => setCommentOpen(false)}>Cancel</Action>
+                <Action variant="ghost" density="touch" onClick={() => setCommentOpen(false)}>
+                  Cancel
+                </Action>
                 <Action
                   variant="primary"
                   density="touch"
@@ -261,7 +349,11 @@ export function MobileWorkbenchPane({
           density="touch"
           pendingCount={pendingNotes.length}
           targetLabel="Main"
-          onSendComments={() => onSendToComposer(`[Plan Review · ${String(pendingNotes.length)} notes] Apply comments on decision.md.`)}
+          onSendComments={() =>
+            onSendToComposer(
+              `[Plan Review · ${String(pendingNotes.length)} notes] Apply comments on decision.md.`,
+            )
+          }
         />
       ) : null}
 
@@ -282,7 +374,10 @@ export function MobileWorkbenchPane({
         compact={compact}
         docked={docked}
         activeSlotId={wbTab}
-        onSelectSlot={(id) => { setSelectedSnippet(null); onSelectTab(id as MobileWorkbenchTab); }}
+        onSelectSlot={(id) => {
+          setSelectedSnippet(null);
+          onSelectTab(id as MobileWorkbenchTab);
+        }}
         overflowCount={4}
         onOpenDeck={onOpenDeck}
         onAddSlot={onOpenLauncher}
@@ -290,12 +385,23 @@ export function MobileWorkbenchPane({
         agentIcon={<AutoAwesomeOutlined sx={{ fontSize: "1.15rem", color: tokens.accent.main }} />}
         agentRunning
         identTitle={
-          wbTab === "plan" ? "decision.md · Plan v2"
-            : wbTab === "diff" ? "MobileProductShell.tsx"
-              : wbTab === "side" ? "Side Sessions · 3"
-                : wbTab === "prod" ? "D1 · prod (ARMED)" : "D1 · stg"
+          wbTab === "plan"
+            ? "decision.md · Plan v2"
+            : wbTab === "diff"
+              ? "MobileProductShell.tsx"
+              : wbTab === "side"
+                ? "Side Sessions · 3"
+                : wbTab === "prod"
+                  ? "D1 · prod (ARMED)"
+                  : "D1 · stg"
         }
-        identBinding={wbTab === "prod" ? "ovh-prod · write guard" : wbTab === "plan" ? "lasso/work-items · 38% ctx" : "columbus/cowboy · hawk"}
+        identBinding={
+          wbTab === "prod"
+            ? "ovh-prod · write guard"
+            : wbTab === "plan"
+              ? "lasso/work-items · 38% ctx"
+              : "columbus/cowboy · hawk"
+        }
         externalContext={isProd}
         armedWrite={isProd}
         onOpenNavigator={onOpenDeck}
@@ -312,11 +418,38 @@ export function MobileWorkbenchPane({
           }
         }}
         slots={[
-          { id: "plan", label: "Plan", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, lane: "pinned", statusTone: "accent" },
-          { id: "diff", label: "Diff", icon: <CodeOutlined sx={{ fontSize: "1rem" }} />, lane: "live", dirty: true },
-          { id: "side", label: "Side", icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />, running: true },
-          { id: "prod", label: "prod", icon: <StorageOutlined sx={{ fontSize: "1rem" }} />, statusTone: "error" },
-          { id: "stg", label: "stg", icon: <StorageOutlined sx={{ fontSize: "1rem" }} />, statusTone: "success" },
+          {
+            id: "plan",
+            label: "Plan",
+            icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />,
+            lane: "pinned",
+            statusTone: "accent",
+          },
+          {
+            id: "diff",
+            label: "Diff",
+            icon: <CodeOutlined sx={{ fontSize: "1rem" }} />,
+            lane: "live",
+            dirty: true,
+          },
+          {
+            id: "side",
+            label: "Side",
+            icon: <CallSplitOutlined sx={{ fontSize: "1rem" }} />,
+            running: true,
+          },
+          {
+            id: "prod",
+            label: "prod",
+            icon: <StorageOutlined sx={{ fontSize: "1rem" }} />,
+            statusTone: "error",
+          },
+          {
+            id: "stg",
+            label: "stg",
+            icon: <StorageOutlined sx={{ fontSize: "1rem" }} />,
+            statusTone: "success",
+          },
         ]}
       />
     </Box>

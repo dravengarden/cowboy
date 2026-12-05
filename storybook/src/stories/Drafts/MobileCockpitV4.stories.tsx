@@ -121,7 +121,9 @@ function MobileCockpitPrototype({
   const [tabletPortraitSplit, setTabletPortraitSplit] = useState(false);
 
   const [pinnedSlot, setPinnedSlot] = useState<MobilePinnedSlotId>("side");
-  const [activeSheet, setActiveSheet] = useState<"none" | "tools" | "runconfig" | "quota" | "deck" | "launcher">("none");
+  const [activeSheet, setActiveSheet] = useState<
+    "none" | "tools" | "runconfig" | "quota" | "deck" | "launcher"
+  >("none");
   const [runConfig, setRunConfig] = useState<SessionRunConfigState>(INITIAL_MAIN_RUN_CONFIG);
 
   const [expandedCapsule, setExpandedCapsule] = useState<"plan" | "queue" | null>(null);
@@ -160,8 +162,17 @@ function MobileCockpitPrototype({
     MobilePinnedSlotId,
     { label: string; icon: React.ReactNode; tab: MobileWorkbenchTab; running?: boolean }
   > = {
-    side: { label: "Side · 2", icon: <CallSplitOutlined sx={{ fontSize: "1.05rem" }} />, tab: "side", running: true },
-    plan: { label: "Plan", icon: <DescriptionOutlined sx={{ fontSize: "1.05rem" }} />, tab: "plan" },
+    side: {
+      label: "Side · 2",
+      icon: <CallSplitOutlined sx={{ fontSize: "1.05rem" }} />,
+      tab: "side",
+      running: true,
+    },
+    plan: {
+      label: "Plan",
+      icon: <DescriptionOutlined sx={{ fontSize: "1.05rem" }} />,
+      tab: "plan",
+    },
     diff: { label: "Diff", icon: <CodeOutlined sx={{ fontSize: "1.05rem" }} />, tab: "diff" },
     prod: { label: "D1 prod", icon: <StorageOutlined sx={{ fontSize: "1.05rem" }} />, tab: "prod" },
   };
@@ -234,7 +245,9 @@ function MobileCockpitPrototype({
           sx={{ pointerEvents: "auto" }}
         />
 
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}>
+        <Box
+          sx={{ display: "inline-flex", alignItems: "center", gap: "6px", pointerEvents: "auto" }}
+        >
           {isTabletPortrait ? (
             <ButtonBase
               aria-label="Toggle Split Workbench"
@@ -301,13 +314,28 @@ function MobileCockpitPrototype({
   const renderCenterStage = () => {
     if (rootKind === "browser") {
       return (
-        <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", bgcolor: tokens.surface.canvas }}>
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            bgcolor: tokens.surface.canvas,
+          }}
+        >
           <Box sx={{ flex: 1, display: "grid", placeItems: "center", p: "16px" }}>
-            <Surface variant="subtle" radius="panel" padding="lg" sx={{ textAlign: "center", maxWidth: "420px" }}>
+            <Surface
+              variant="subtle"
+              radius="panel"
+              padding="lg"
+              sx={{ textAlign: "center", maxWidth: "420px" }}
+            >
               <Stack align="center" gap="sm">
                 <LanguageOutlined sx={{ fontSize: "2rem", color: tokens.accent.main }} />
                 <Text role="section">OVH Remote Chromium · Husky</Text>
-                <Text role="caption" tone="muted">Edge-to-edge stream with bottom-only trusted release controls.</Text>
+                <Text role="caption" tone="muted">
+                  Edge-to-edge stream with bottom-only trusted release controls.
+                </Text>
               </Stack>
             </Surface>
           </Box>
@@ -324,9 +352,17 @@ function MobileCockpitPrototype({
               gap: "8px",
             }}
           >
-            <Action variant="secondary" density="touch" onClick={() => setRootKind("session")}>Back to Session</Action>
+            <Action variant="secondary" density="touch" onClick={() => setRootKind("session")}>
+              Back to Session
+            </Action>
             <StatusBadge label="OVH · Husky" tone="success" dot />
-            <Action variant="danger" density="touch" onClick={() => setToast("Released remote input")}>Release</Action>
+            <Action
+              variant="danger"
+              density="touch"
+              onClick={() => setToast("Released remote input")}
+            >
+              Release
+            </Action>
           </Box>
         </Box>
       );
@@ -367,7 +403,9 @@ function MobileCockpitPrototype({
           type="text"
           value={composerText}
           onChange={(e) => setComposerText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") handleSendCenter(); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") handleSendCenter();
+          }}
           placeholder="Message cowboy-ui-redesign…"
           style={{
             flex: 1,
@@ -385,7 +423,13 @@ function MobileCockpitPrototype({
           <ButtonBase
             aria-label="Expand fullscreen composer"
             onClick={() => setToast("Fullscreen composer keeps ⤡ at bottom thumb reach")}
-            sx={{ width: "36px", height: "36px", borderRadius: `${String(UI_RADIUS.control)}px`, color: tokens.text.secondary, flexShrink: 0 }}
+            sx={{
+              width: "36px",
+              height: "36px",
+              borderRadius: `${String(UI_RADIUS.control)}px`,
+              color: tokens.text.secondary,
+              flexShrink: 0,
+            }}
           >
             <OpenInFullOutlined sx={{ fontSize: "1.05rem" }} />
           </ButtonBase>
@@ -436,7 +480,8 @@ function MobileCockpitPrototype({
         id: "workbench",
         label: "Workbench",
         icon: <DashboardCustomizeOutlined sx={{ fontSize: "1.05rem" }} />,
-        active: (isTabletLandscape && tabletWorkbenchOpen) || (isTabletPortrait && tabletPortraitSplit),
+        active:
+          (isTabletLandscape && tabletWorkbenchOpen) || (isTabletPortrait && tabletPortraitSplit),
         onClick: () => {
           if (isTabletLandscape) setTabletWorkbenchOpen((v) => !v);
           else if (isTabletPortrait) setTabletPortraitSplit((v) => !v);
@@ -446,7 +491,16 @@ function MobileCockpitPrototype({
     ];
 
     return (
-      <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", position: "relative" }}>
+      <Box
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          display: "flex",
+          flexDirection: "column",
+          position: "relative",
+        }}
+      >
         {renderFloatingTopChrome()}
 
         <Box
@@ -470,7 +524,15 @@ function MobileCockpitPrototype({
         >
           <Box sx={{ ...columnMeasureSx, display: "flex", flexDirection: "column", gap: "10px" }}>
             {toast ? (
-              <Notice tone="info" compact action={<Action variant="ghost" onClick={() => setToast(null)}>OK</Action>}>
+              <Notice
+                tone="info"
+                compact
+                action={
+                  <Action variant="ghost" onClick={() => setToast(null)}>
+                    OK
+                  </Action>
+                }
+              >
                 {toast}
               </Notice>
             ) : null}
@@ -505,8 +567,14 @@ function MobileCockpitPrototype({
                 requestId={`mob-req-${String(approvalEpoch)}`}
                 sourceLabel="Side Session · Codex Worker"
                 summary="nix develop -c bun run typecheck"
-                onDeny={() => { setShowApproval(false); setToast("Denied (one-shot)"); }}
-                onAllowOnce={() => { setShowApproval(false); setToast("Allowed once"); }}
+                onDeny={() => {
+                  setShowApproval(false);
+                  setToast("Denied (one-shot)");
+                }}
+                onAllowOnce={() => {
+                  setShowApproval(false);
+                  setToast("Allowed once");
+                }}
               />
             ) : null}
 
@@ -514,16 +582,34 @@ function MobileCockpitPrototype({
               <Surface variant="elevated" radius="panel" padding="sm">
                 <Stack gap="xs">
                   <Stack direction="row" justify="space-between" align="center">
-                    <Text role="overline" tone="accent">{expandedCapsule === "plan" ? "Plan · 3 / 5 Steps" : "Queue · 2 Pending (Steer)"}</Text>
-                    <Action variant="ghost" onClick={() => setExpandedCapsule(null)}>Hide</Action>
+                    <Text role="overline" tone="accent">
+                      {expandedCapsule === "plan"
+                        ? "Plan · 3 / 5 Steps"
+                        : "Queue · 2 Pending (Steer)"}
+                    </Text>
+                    <Action variant="ghost" onClick={() => setExpandedCapsule(null)}>
+                      Hide
+                    </Action>
                   </Stack>
                   {expandedCapsule === "plan" ? (
                     <>
-                      <Row kind="kv" title="✓ Tightened 0–12px Radii + 12 Themes" trailing={<StatusBadge label="Done" tone="success" size="xs" />} />
-                      <Row kind="kv" title="● Adaptive iPhone/iPad Portrait & Landscape" trailing={<StatusBadge label="Active" tone="accent" size="xs" />} />
+                      <Row
+                        kind="kv"
+                        title="✓ Tightened 0–12px Radii + 12 Themes"
+                        trailing={<StatusBadge label="Done" tone="success" size="xs" />}
+                      />
+                      <Row
+                        kind="kv"
+                        title="● Adaptive iPhone/iPad Portrait & Landscape"
+                        trailing={<StatusBadge label="Active" tone="accent" size="xs" />}
+                      />
                     </>
                   ) : (
-                    <Row kind="kv" title="1. Review iPad Portrait composer measure" trailing={<StatusBadge label="Steer" tone="info" size="xs" />} />
+                    <Row
+                      kind="kv"
+                      title="1. Review iPad Portrait composer measure"
+                      trailing={<StatusBadge label="Steer" tone="info" size="xs" />}
+                    />
                   )}
                 </Stack>
               </Surface>
@@ -531,25 +617,66 @@ function MobileCockpitPrototype({
 
             {isPhoneLandscape ? (
               <Box sx={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                <Action variant="secondary" density="touch" iconOnly ariaLabel="Sessions" icon={<MenuOutlined sx={{ fontSize: "1.1rem" }} />} onClick={() => setStage("drawer")} />
+                <Action
+                  variant="secondary"
+                  density="touch"
+                  iconOnly
+                  ariaLabel="Sessions"
+                  icon={<MenuOutlined sx={{ fontSize: "1.1rem" }} />}
+                  onClick={() => setStage("drawer")}
+                />
                 {composerCard}
-                <Action variant="subtle" density="touch" icon={<LoadingMark tone="accent" size={12} />} onClick={() => openWorkbenchTab("side")}>
+                <Action
+                  variant="subtle"
+                  density="touch"
+                  icon={<LoadingMark tone="accent" size={12} />}
+                  onClick={() => openWorkbenchTab("side")}
+                >
                   Side·2
                 </Action>
-                <Action variant="secondary" density="touch" iconOnly ariaLabel="Workbench" icon={<DashboardCustomizeOutlined sx={{ fontSize: "1.1rem", color: tokens.accent.main }} />} onClick={() => setStage("workbench")} />
+                <Action
+                  variant="secondary"
+                  density="touch"
+                  iconOnly
+                  ariaLabel="Workbench"
+                  icon={
+                    <DashboardCustomizeOutlined
+                      sx={{ fontSize: "1.1rem", color: tokens.accent.main }}
+                    />
+                  }
+                  onClick={() => setStage("workbench")}
+                />
               </Box>
             ) : (
               <>
                 <MobileAgentCapsuleRail
                   sx={{ px: 0 }}
                   capsules={[
-                    { id: "plan", label: "Plan 3/5", kind: "in_place", active: expandedCapsule === "plan" },
-                    { id: "queue", label: "Q:2", kind: "in_place", tone: "info", active: expandedCapsule === "queue" },
-                    { id: "swarm", label: "Side · 2", kind: "workbench", tone: "accent", running: true },
+                    {
+                      id: "plan",
+                      label: "Plan 3/5",
+                      kind: "in_place",
+                      active: expandedCapsule === "plan",
+                    },
+                    {
+                      id: "queue",
+                      label: "Q:2",
+                      kind: "in_place",
+                      tone: "info",
+                      active: expandedCapsule === "queue",
+                    },
+                    {
+                      id: "swarm",
+                      label: "Side · 2",
+                      kind: "workbench",
+                      tone: "accent",
+                      running: true,
+                    },
                   ]}
                   onPress={(id) => {
                     if (id === "swarm") openWorkbenchTab("side");
-                    else if (id === "plan" || id === "queue") setExpandedCapsule((prev) => (prev === id ? null : id));
+                    else if (id === "plan" || id === "queue")
+                      setExpandedCapsule((prev) => (prev === id ? null : id));
                   }}
                 />
                 {composerCard}
@@ -562,7 +689,9 @@ function MobileCockpitPrototype({
                     alignItems: "center",
                     gap: "4px",
                     p: "4px",
-                    ...(isTablet ? { width: "100%", maxWidth: "480px", mx: "auto" } : { width: "100%" }),
+                    ...(isTablet
+                      ? { width: "100%", maxWidth: "480px", mx: "auto" }
+                      : { width: "100%" }),
                   }}
                 >
                   {dockItems.map((item) => (
@@ -639,9 +768,20 @@ function MobileCockpitPrototype({
       rootKind={rootKind}
       drawerView={drawerView}
       onChangeDrawerView={setDrawerView}
-      onSelectSession={() => { setRootKind("session"); if (!docked) setStage("center"); }}
-      onSelectApproval={() => { setRootKind("session"); setShowApproval(true); setApprovalEpoch((e) => e + 1); if (!docked) setStage("center"); }}
-      onSelectRootKind={(kind) => { setRootKind(kind); if (!docked) setStage("center"); }}
+      onSelectSession={() => {
+        setRootKind("session");
+        if (!docked) setStage("center");
+      }}
+      onSelectApproval={() => {
+        setRootKind("session");
+        setShowApproval(true);
+        setApprovalEpoch((e) => e + 1);
+        if (!docked) setStage("center");
+      }}
+      onSelectRootKind={(kind) => {
+        setRootKind(kind);
+        if (!docked) setStage("center");
+      }}
       onCloseDrawer={() => setStage("center")}
       onNotify={setToast}
     />
@@ -696,7 +836,10 @@ function MobileCockpitPrototype({
           setToast(`Applied Run Config: ${next.access} · ${next.model} · ${next.effort}`);
         }}
         onOpenWorkbenchTab={openWorkbenchTab}
-        onOpenBrowser={() => { setRootKind("browser"); setStage("center"); }}
+        onOpenBrowser={() => {
+          setRootKind("browser");
+          setStage("center");
+        }}
       />
 
       <PrototypeDevWidget
@@ -732,7 +875,12 @@ function MobileCockpitPrototype({
 
 /** Story Bar arg edits remount the prototype from the new initial state. */
 function MobileCockpitStory(props: MobileCockpitProps) {
-  return <MobileCockpitPrototype key={`${String(props.initialTopFloat)}|${props.initialStage ?? ""}`} {...props} />;
+  return (
+    <MobileCockpitPrototype
+      key={`${String(props.initialTopFloat)}|${props.initialStage ?? ""}`}
+      {...props}
+    />
+  );
 }
 
 const meta = preview.meta({
@@ -748,7 +896,13 @@ const meta = preview.meta({
       bar: [
         { id: "bar", type: "Bar", children: ["stage", "topFloat"] },
         { id: "stage", type: "Segmented", label: "Stage", bind: "args.initialStage", priority: 1 },
-        { id: "topFloat", type: "Toggle", label: "Floating top bar", bind: "args.initialTopFloat", priority: 2 },
+        {
+          id: "topFloat",
+          type: "Toggle",
+          label: "Floating top bar",
+          bind: "args.initialTopFloat",
+          priority: 2,
+        },
       ],
     },
   },

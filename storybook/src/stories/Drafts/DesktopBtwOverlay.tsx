@@ -29,7 +29,8 @@ export interface DesktopBtwOverlayProps {
 }
 
 const DEFAULT_EXCHANGE: BtwExchange = {
-  question: "Does `cardea_apns_badge_sync_outbox` drop HTTP 410 Unregistered tokens or keep retrying?",
+  question:
+    "Does `cardea_apns_badge_sync_outbox` drop HTTP 410 Unregistered tokens or keep retrying?",
   answer:
     "With the v3 worker change, HTTP `410 Unregistered` transitions the outbox row straight to `terminal_410` and marks the device token inactive, while transient `503` responses stay on bounded exponential backoff. This side question is ephemeral and will not enter the main transcript.",
 };
@@ -115,8 +116,12 @@ export function DesktopBtwOverlay({
         }}
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-          <HelpOutlineOutlined sx={{ fontSize: "0.95rem", color: tokens.accent.main, flexShrink: 0 }} />
-          <Text role="caption" weight={700}>BTW · Side Question</Text>
+          <HelpOutlineOutlined
+            sx={{ fontSize: "0.95rem", color: tokens.accent.main, flexShrink: 0 }}
+          />
+          <Text role="caption" weight={700}>
+            BTW · Side Question
+          </Text>
           <StatusBadge label="Ephemeral · No tools" tone="info" size="xs" />
         </Stack>
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
@@ -194,7 +199,9 @@ export function DesktopBtwOverlay({
                 border: `1px solid ${tokens.accent.softBorder}`,
               }}
             >
-              <Text role="caption" weight={560}>{ex.question}</Text>
+              <Text role="caption" weight={560}>
+                {ex.question}
+              </Text>
             </Box>
             <Box
               sx={{

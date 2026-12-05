@@ -49,7 +49,12 @@ function DefaultSearchGlyph(): React.JSX.Element {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="7" cy="7" r="4.6" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M10.5 10.5L13.8 13.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path
+        d="M10.5 10.5L13.8 13.8"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -102,7 +107,10 @@ function NavigatorHeaderRow({
           bgcolor: tokens.accent.focusFill,
         }}
       >
-        <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}>
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
+        >
           {filterIcon ?? <DefaultSearchGlyph />}
         </Box>
         <input
@@ -242,90 +250,99 @@ export function Navigator({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box data-ui-navigator={focused ? "focused" : "idle"} sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}>
-      {/* Optional activity switcher rail (omitted in Workspace-First sidebars) */}
-      {views && views.length > 0 && onViewChange ? (
-        <Box
-          role="tablist"
-          aria-label="Sidebar views"
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: "2px",
-            px: "6px",
-            height: "34px",
-            borderBottom: `1px solid ${tokens.border.subtle}`,
-            flexShrink: 0,
-            overflowX: "auto",
-            overflowY: "hidden",
-            scrollbarWidth: "none",
-            "&::-webkit-scrollbar": { display: "none" },
-          }}
-        >
-          {views.map((view) => {
-            const active = view.id === activeViewId;
-            // Activity bar (VS Code style): icon + its leader slot, nothing else.
-            // The current view is a tinted fill — never an outline or edge stripe.
-            return (
-              <ButtonBase
-                key={view.id}
-                role="tab"
-                aria-selected={active}
-                aria-label={view.count ? `${view.label} (${String(view.count)})` : view.label}
-                title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
-                onClick={() => onViewChange(view.id)}
-                sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  flexShrink: 0,
-                  gap: "5px",
-                  height: "26px",
-                  px: "6px",
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: active ? tokens.accent.softBg : "transparent",
-                  color: active ? tokens.accent.main : tokens.text.muted,
-                  transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-                  "&:hover": {
-                    bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
-                    color: active ? tokens.accent.main : tokens.text.primary,
-                  },
-                }}
-              >
-                <Box component="span" sx={{ display: "inline-flex", fontSize: "0.95rem" }}>
-                  {view.icon}
-                </Box>
-                {view.shortcut ? <Keycap keys={view.shortcut} size="xs" state={active ? "active" : "available"} /> : null}
-              </ButtonBase>
-            );
-          })}
+      <Box
+        data-ui-navigator={focused ? "focused" : "idle"}
+        sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}
+      >
+        {/* Optional activity switcher rail (omitted in Workspace-First sidebars) */}
+        {views && views.length > 0 && onViewChange ? (
+          <Box
+            role="tablist"
+            aria-label="Sidebar views"
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: "2px",
+              px: "6px",
+              height: "34px",
+              borderBottom: `1px solid ${tokens.border.subtle}`,
+              flexShrink: 0,
+              overflowX: "auto",
+              overflowY: "hidden",
+              scrollbarWidth: "none",
+              "&::-webkit-scrollbar": { display: "none" },
+            }}
+          >
+            {views.map((view) => {
+              const active = view.id === activeViewId;
+              // Activity bar (VS Code style): icon + its leader slot, nothing else.
+              // The current view is a tinted fill — never an outline or edge stripe.
+              return (
+                <ButtonBase
+                  key={view.id}
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={view.count ? `${view.label} (${String(view.count)})` : view.label}
+                  title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
+                  onClick={() => onViewChange(view.id)}
+                  sx={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    flexShrink: 0,
+                    gap: "5px",
+                    height: "26px",
+                    px: "6px",
+                    borderRadius: `${String(UI_RADIUS.inset)}px`,
+                    bgcolor: active ? tokens.accent.softBg : "transparent",
+                    color: active ? tokens.accent.main : tokens.text.muted,
+                    transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
+                    "&:hover": {
+                      bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+                      color: active ? tokens.accent.main : tokens.text.primary,
+                    },
+                  }}
+                >
+                  <Box component="span" sx={{ display: "inline-flex", fontSize: "0.95rem" }}>
+                    {view.icon}
+                  </Box>
+                  {view.shortcut ? (
+                    <Keycap
+                      keys={view.shortcut}
+                      size="xs"
+                      state={active ? "active" : "available"}
+                    />
+                  ) : null}
+                </ButtonBase>
+              );
+            })}
+          </Box>
+        ) : null}
+
+        {/* Section title + inline zero-height filter */}
+        <NavigatorHeaderRow
+          title={title}
+          headerActions={headerActions}
+          filterOpen={filterOpen}
+          filterQuery={filterQuery}
+          filterPlaceholder={filterPlaceholder}
+          filterShortcut={filterShortcut}
+          filterIcon={filterIcon}
+          onFilterOpenChange={onFilterOpenChange}
+          onFilterQueryChange={onFilterQueryChange}
+        />
+
+        {search ? <Box sx={{ px: "8px", pb: "8px", flexShrink: 0 }}>{search}</Box> : null}
+
+        <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: "6px", pb: "10px" }}>
+          {children}
         </Box>
-      ) : null}
 
-      {/* Section title + inline zero-height filter */}
-      <NavigatorHeaderRow
-        title={title}
-        headerActions={headerActions}
-        filterOpen={filterOpen}
-        filterQuery={filterQuery}
-        filterPlaceholder={filterPlaceholder}
-        filterShortcut={filterShortcut}
-        filterIcon={filterIcon}
-        onFilterOpenChange={onFilterOpenChange}
-        onFilterQueryChange={onFilterQueryChange}
-      />
-
-      {search ? <Box sx={{ px: "8px", pb: "8px", flexShrink: 0 }}>{search}</Box> : null}
-
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: "6px", pb: "10px" }}>
-        {children}
-      </Box>
-
-      {footer ? (
-        <>
-          <Divider />
-          <Box sx={{ px: "8px", py: "6px", flexShrink: 0 }}>{footer}</Box>
-        </>
-      ) : null}
+        {footer ? (
+          <>
+            <Divider />
+            <Box sx={{ px: "8px", py: "6px", flexShrink: 0 }}>{footer}</Box>
+          </>
+        ) : null}
       </Box>
     </FocusFrame>
   );

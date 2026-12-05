@@ -1,3 +1,4 @@
+export { ChromeAction, type ChromeActionProps } from "./ChromeAction";
 export {
   ChoiceMenu,
   type ChoiceMenuAction,

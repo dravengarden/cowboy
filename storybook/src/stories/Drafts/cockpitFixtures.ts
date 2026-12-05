@@ -85,8 +85,17 @@ export interface PlanStepItem {
 export const INITIAL_PLAN_STEPS: readonly PlanStepItem[] = [
   { id: "s1", label: "Define canonical v3 CBOR envelope framing in cardea-proto", done: true },
   { id: "s2", label: "Reject legacy v2 downgrade frames when strict mode is enabled", done: true },
-  { id: "s3", label: "Prune HTTP 410 Unregistered tokens in APNs badge sync outbox", done: false, active: true },
-  { id: "s4", label: "Verify Passkey step-up & Mac isolated pending-registration quota", done: false },
+  {
+    id: "s3",
+    label: "Prune HTTP 410 Unregistered tokens in APNs badge sync outbox",
+    done: false,
+    active: true,
+  },
+  {
+    id: "s4",
+    label: "Verify Passkey step-up & Mac isolated pending-registration quota",
+    done: false,
+  },
   { id: "s5", label: "Dry-run staging deploy & verify D1 prod/stg migration parity", done: false },
 ];
 
@@ -96,18 +105,40 @@ export const INITIAL_PLANS_BY_TARGET: Record<PromptTarget, readonly PlanStepItem
     { id: "m1-1", label: "Audit ApprovalInboxView.swift row density & badge spacing", done: true },
     { id: "m1-2", label: "Build Passkey step-up confirmation sheet for iOS 26", done: true },
     { id: "m1-3", label: "Align pending device registration counters with Mac quota", done: true },
-    { id: "m1-4", label: "Pass xcodebuild snapshot tests on iPhone & iPad simulators", done: false, active: true },
+    {
+      id: "m1-4",
+      label: "Pass xcodebuild snapshot tests on iPhone & iPad simulators",
+      done: false,
+      active: true,
+    },
   ],
   "worker-m2a": [
-    { id: "m2-1", label: "Define canonical builtin_v1 CBOR map ordering in cardea-proto", done: true },
-    { id: "m2-2", label: "Implement strict 0xCA03 header validation & trailing-byte check", done: true },
+    {
+      id: "m2-1",
+      label: "Define canonical builtin_v1 CBOR map ordering in cardea-proto",
+      done: true,
+    },
+    {
+      id: "m2-2",
+      label: "Implement strict 0xCA03 header validation & trailing-byte check",
+      done: true,
+    },
     { id: "m2-3", label: "Reject 0xCA02 legacy downgrade frames under StrictV3", done: true },
     { id: "m2-4", label: "Run 128 fuzz round-trip vectors across v2/v3 decoders", done: true },
-    { id: "m2-5", label: "Verify backward-compatibility matrix for legacy iOS clients", done: false, active: true },
+    {
+      id: "m2-5",
+      label: "Verify backward-compatibility matrix for legacy iOS clients",
+      done: false,
+      active: true,
+    },
   ],
   fork1: [
     { id: "f1-1", label: "Compare cardea-prod vs cardea-stg D1 schema_version", done: true },
-    { id: "f1-2", label: "Verify cardea_apns_badge_sync_outbox row state distribution", done: true },
+    {
+      id: "f1-2",
+      label: "Verify cardea_apns_badge_sync_outbox row state distribution",
+      done: true,
+    },
   ],
 };
 
@@ -279,15 +310,19 @@ export const INITIAL_PLAN_ANNOTATIONS: readonly DocAnnotation[] = [
   {
     id: "a1",
     section: "§2.1 Strict v3 Downgrade Guard",
-    quote: "Reject legacy 0xCA02 magic headers and v2 JSON frames whenever CodecPolicy::StrictV3 is active.",
-    comment: "Confirm iOS 26 build 412 and macOS build 98 both advertise v3 capability before flipping prod policy.",
+    quote:
+      "Reject legacy 0xCA02 magic headers and v2 JSON frames whenever CodecPolicy::StrictV3 is active.",
+    comment:
+      "Confirm iOS 26 build 412 and macOS build 98 both advertise v3 capability before flipping prod policy.",
     status: "draft",
   },
   {
     id: "a2",
     section: "§3.4 APNs 410 Outbox Pruning",
-    quote: "Transition HTTP 410 Unregistered push responses directly to terminal_410 without scheduling backoff retries.",
-    comment: "Keep an audit metric counter `cardea_apns_token_pruned_total` so revoked test devices remain observable in VictoriaMetrics.",
+    quote:
+      "Transition HTTP 410 Unregistered push responses directly to terminal_410 without scheduling backoff retries.",
+    comment:
+      "Keep an audit metric counter `cardea_apns_token_pruned_total` so revoked test devices remain observable in VictoriaMetrics.",
     status: "draft",
   },
 ];
@@ -330,26 +365,100 @@ export interface NavItemFixture {
 
 export const NAV_ITEMS_BY_VIEW: Record<string, readonly NavItemFixture[]> = {
   sessions: [
-    { id: "ws-main", title: "cardea-v3-cutover", subtitle: "columbus/cardea · OVH → Hawk · Husky", badge: "2w · 1f", tone: "accent", running: true },
-    { id: "ws-auth", title: "passkey-stepup-policy", subtitle: "columbus/cardea · OVH → Hawk · Lark", badge: "Ready", tone: "success" },
-    { id: "ws-sched", title: "apns-cert-monitor", subtitle: "columbus/cardea · OVH → Hawk · Husky", badge: "1 call", tone: "info", running: true },
-    { id: "ws-storm", title: "stormbird-ebpf-tuning", subtitle: "columbus · hawk · Pika", badge: "Idle", tone: "neutral" },
+    {
+      id: "ws-main",
+      title: "cardea-v3-cutover",
+      subtitle: "columbus/cardea · OVH → Hawk · Husky",
+      badge: "2w · 1f",
+      tone: "accent",
+      running: true,
+    },
+    {
+      id: "ws-auth",
+      title: "passkey-stepup-policy",
+      subtitle: "columbus/cardea · OVH → Hawk · Lark",
+      badge: "Ready",
+      tone: "success",
+    },
+    {
+      id: "ws-sched",
+      title: "apns-cert-monitor",
+      subtitle: "columbus/cardea · OVH → Hawk · Husky",
+      badge: "1 call",
+      tone: "info",
+      running: true,
+    },
+    {
+      id: "ws-storm",
+      title: "stormbird-ebpf-tuning",
+      subtitle: "columbus · hawk · Pika",
+      badge: "Idle",
+      tone: "neutral",
+    },
   ],
   drafts: [
-    { id: "doc-spec", title: "v3-envelope-spec.md", subtitle: "Canvas · 4 annotations · synced", badge: "Canvas", tone: "accent" },
-    { id: "doc-notes", title: "ovh-tailnet-notes.md", subtitle: "Draft · offline-ready · no Machine", badge: "Draft", tone: "neutral" },
+    {
+      id: "doc-spec",
+      title: "v3-envelope-spec.md",
+      subtitle: "Canvas · 4 annotations · synced",
+      badge: "Canvas",
+      tone: "accent",
+    },
+    {
+      id: "doc-notes",
+      title: "ovh-tailnet-notes.md",
+      subtitle: "Draft · offline-ready · no Machine",
+      badge: "Draft",
+      tone: "neutral",
+    },
   ],
   automations: [
-    { id: "auto-news", title: "Daily Tech Brief → LiveView", subtitle: "08:00 UTC · last run succeeded", badge: "Active", tone: "success" },
-    { id: "auto-hermes", title: "Hermes Alert Triage", subtitle: "Event trigger · 0 failing", badge: "Trigger", tone: "info" },
+    {
+      id: "auto-news",
+      title: "Daily Tech Brief → LiveView",
+      subtitle: "08:00 UTC · last run succeeded",
+      badge: "Active",
+      tone: "success",
+    },
+    {
+      id: "auto-hermes",
+      title: "Hermes Alert Triage",
+      subtitle: "Event trigger · 0 failing",
+      badge: "Trigger",
+      tone: "info",
+    },
   ],
   remote: [
-    { id: "rem-husky", title: "OVH Chromium · Husky", subtitle: "Isolated profile · idle hibernate 10m", badge: "Live", tone: "success" },
-    { id: "rem-hawk", title: "Hawk Remote Desktop", subtitle: "Wayland VNC · future runtime port", badge: "Ready", tone: "neutral" },
+    {
+      id: "rem-husky",
+      title: "OVH Chromium · Husky",
+      subtitle: "Isolated profile · idle hibernate 10m",
+      badge: "Live",
+      tone: "success",
+    },
+    {
+      id: "rem-hawk",
+      title: "Hawk Remote Desktop",
+      subtitle: "Wayland VNC · future runtime port",
+      badge: "Ready",
+      tone: "neutral",
+    },
   ],
   trash: [
-    { id: "tr-1", title: "legacy-v2-json-shim", subtitle: "Session · 27d left · atomic restore", badge: "Restore", tone: "warning" },
-    { id: "tr-2", title: "old-apns-sandbox-notes.md", subtitle: "Draft · 29d left · offline tombstone", badge: "Restore", tone: "neutral" },
+    {
+      id: "tr-1",
+      title: "legacy-v2-json-shim",
+      subtitle: "Session · 27d left · atomic restore",
+      badge: "Restore",
+      tone: "warning",
+    },
+    {
+      id: "tr-2",
+      title: "old-apns-sandbox-notes.md",
+      subtitle: "Draft · 29d left · offline tombstone",
+      badge: "Restore",
+      tone: "neutral",
+    },
   ],
 };
 
@@ -450,10 +559,40 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
           },
         ],
       },
-      { id: "ws-auth", kind: "session", title: "passkey-stepup-policy", subtitle: "OVH → Hawk · Lark", badge: "Ready", tone: "success" },
-      { id: "doc-spec", kind: "draft", title: "v3-envelope-spec.md", subtitle: "Canvas · 3 notes · synced", badge: "Doc", tone: "accent", draftBody: "Verify Cardea v3 CBOR header magic 0xCA03, downgrade rejection error codes, and APNs 410 outbox terminal states." },
-      { id: "rem-husky", kind: "remote", title: "OVH Chromium · Husky", subtitle: "Isolated browser · live", badge: "Live", tone: "success" },
-      { id: "db-cowboy-prod", kind: "db", title: "D1 · cardea-prod", subtitle: "14 tables · write-guarded", badge: "ARMED", tone: "warning" },
+      {
+        id: "ws-auth",
+        kind: "session",
+        title: "passkey-stepup-policy",
+        subtitle: "OVH → Hawk · Lark",
+        badge: "Ready",
+        tone: "success",
+      },
+      {
+        id: "doc-spec",
+        kind: "draft",
+        title: "v3-envelope-spec.md",
+        subtitle: "Canvas · 3 notes · synced",
+        badge: "Doc",
+        tone: "accent",
+        draftBody:
+          "Verify Cardea v3 CBOR header magic 0xCA03, downgrade rejection error codes, and APNs 410 outbox terminal states.",
+      },
+      {
+        id: "rem-husky",
+        kind: "remote",
+        title: "OVH Chromium · Husky",
+        subtitle: "Isolated browser · live",
+        badge: "Live",
+        tone: "success",
+      },
+      {
+        id: "db-cowboy-prod",
+        kind: "db",
+        title: "D1 · cardea-prod",
+        subtitle: "14 tables · write-guarded",
+        badge: "ARMED",
+        tone: "warning",
+      },
     ],
   },
   {
@@ -461,8 +600,23 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
     name: "Garden",
     binding: "draven-garden · hawk",
     items: [
-      { id: "ws-garden-ui", kind: "session", title: "garden-typography-redesign", subtitle: "OVH → Hawk · Husky", badge: "Idle", tone: "neutral" },
-      { id: "doc-book-spec", kind: "draft", title: "book-cover-spec.md", subtitle: "Draft · offline-ready", badge: "Doc", tone: "neutral", draftBody: "Unified book cover visual spec and multi-book shelf layout for Draven Garden." },
+      {
+        id: "ws-garden-ui",
+        kind: "session",
+        title: "garden-typography-redesign",
+        subtitle: "OVH → Hawk · Husky",
+        badge: "Idle",
+        tone: "neutral",
+      },
+      {
+        id: "doc-book-spec",
+        kind: "draft",
+        title: "book-cover-spec.md",
+        subtitle: "Draft · offline-ready",
+        badge: "Doc",
+        tone: "neutral",
+        draftBody: "Unified book cover visual spec and multi-book shelf layout for Draven Garden.",
+      },
     ],
   },
   {
@@ -470,8 +624,23 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
     name: "Stormbird",
     binding: "stormbird · hawk",
     items: [
-      { id: "ws-storm", kind: "session", title: "stormbird-ebpf-tuning", subtitle: "hawk · Pika", badge: "1 call", tone: "info", running: true },
-      { id: "rem-hawk", kind: "remote", title: "Hawk Remote Desktop", subtitle: "Wayland VNC · standby", badge: "Ready", tone: "neutral" },
+      {
+        id: "ws-storm",
+        kind: "session",
+        title: "stormbird-ebpf-tuning",
+        subtitle: "hawk · Pika",
+        badge: "1 call",
+        tone: "info",
+        running: true,
+      },
+      {
+        id: "rem-hawk",
+        kind: "remote",
+        title: "Hawk Remote Desktop",
+        subtitle: "Wayland VNC · standby",
+        badge: "Ready",
+        tone: "neutral",
+      },
     ],
   },
   {
@@ -479,28 +648,85 @@ export const INITIAL_WORKSPACES: readonly WorkspaceGroup[] = [
     name: "Inbox",
     binding: "Unassigned · quick capture",
     items: [
-      { id: "doc-notes", kind: "draft", title: "ovh-tailnet-notes.md", subtitle: "Draft · no Machine", badge: "Doc", tone: "neutral", draftBody: "Notes on Stormbird MagicDNS routing and OVH runtime-only deployment hygiene." },
+      {
+        id: "doc-notes",
+        kind: "draft",
+        title: "ovh-tailnet-notes.md",
+        subtitle: "Draft · no Machine",
+        badge: "Doc",
+        tone: "neutral",
+        draftBody: "Notes on Stormbird MagicDNS routing and OVH runtime-only deployment hygiene.",
+      },
     ],
   },
 ];
 
 export const INITIAL_AUTOMATIONS: readonly AutomationFixture[] = [
-  { id: "auto-news", workspaceId: "ws-garden", workspaceName: "Garden", title: "Daily Tech Brief → LiveView", schedule: "08:00 UTC · last run ok", status: "Active", tone: "success" },
-  { id: "auto-hermes", workspaceId: "ws-cowboy", workspaceName: "Cardea", title: "APNs Outbox Drift Check", schedule: "Event trigger · 0 failing", status: "Trigger", tone: "info" },
+  {
+    id: "auto-news",
+    workspaceId: "ws-garden",
+    workspaceName: "Garden",
+    title: "Daily Tech Brief → LiveView",
+    schedule: "08:00 UTC · last run ok",
+    status: "Active",
+    tone: "success",
+  },
+  {
+    id: "auto-hermes",
+    workspaceId: "ws-cowboy",
+    workspaceName: "Cardea",
+    title: "APNs Outbox Drift Check",
+    schedule: "Event trigger · 0 failing",
+    status: "Trigger",
+    tone: "info",
+  },
 ];
 
 export const INITIAL_TRASH_ITEMS: readonly TrashItemFixture[] = [
-  { id: "tr-1", kind: "session", originalWorkspaceId: "ws-cowboy", originalWorkspaceName: "Cardea", title: "legacy-v2-json-shim", meta: "Session · 27d left · atomic" },
-  { id: "tr-2", kind: "draft", originalWorkspaceId: "ws-inbox", originalWorkspaceName: "Inbox", title: "old-apns-sandbox-notes.md", meta: "Draft · 29d left · tombstone" },
-  { id: "tr-3", kind: "session", originalWorkspaceId: "ws-stormbird", originalWorkspaceName: "Stormbird", title: "mtu-probe-experiment", meta: "Session · 24d left · atomic" },
+  {
+    id: "tr-1",
+    kind: "session",
+    originalWorkspaceId: "ws-cowboy",
+    originalWorkspaceName: "Cardea",
+    title: "legacy-v2-json-shim",
+    meta: "Session · 27d left · atomic",
+  },
+  {
+    id: "tr-2",
+    kind: "draft",
+    originalWorkspaceId: "ws-inbox",
+    originalWorkspaceName: "Inbox",
+    title: "old-apns-sandbox-notes.md",
+    meta: "Draft · 29d left · tombstone",
+  },
+  {
+    id: "tr-3",
+    kind: "session",
+    originalWorkspaceId: "ws-stormbird",
+    originalWorkspaceName: "Stormbird",
+    title: "mtu-probe-experiment",
+    meta: "Session · 24d left · atomic",
+  },
 ];
 
 export const REVIEW_DIFF_LINES = [
-  { n: 121, kind: "ctx" as const, text: "pub fn decode_envelope_v3(bytes: &[u8], policy: CodecPolicy) -> Result<Envelope, CodecError> {" },
+  {
+    n: 121,
+    kind: "ctx" as const,
+    text: "pub fn decode_envelope_v3(bytes: &[u8], policy: CodecPolicy) -> Result<Envelope, CodecError> {",
+  },
   { n: 122, kind: "ctx" as const, text: "    let header = EnvelopeHeader::parse(bytes)?;" },
-  { n: 123, kind: "del" as const, text: "-   if header.version == 2 { return decode_legacy_v2(bytes); }" },
+  {
+    n: 123,
+    kind: "del" as const,
+    text: "-   if header.version == 2 { return decode_legacy_v2(bytes); }",
+  },
   { n: 124, kind: "add" as const, text: "+   if header.magic != MAGIC_V3 || header.version < 3 {" },
-  { n: 125, kind: "add" as const, text: "+       if policy.require_v3_cbor { return Err(CodecError::DowngradeRejected(header.version)); }" },
+  {
+    n: 125,
+    kind: "add" as const,
+    text: "+       if policy.require_v3_cbor { return Err(CodecError::DowngradeRejected(header.version)); }",
+  },
   { n: 126, kind: "add" as const, text: "+       return decode_legacy_v2(bytes);" },
   { n: 127, kind: "add" as const, text: "+   }" },
   { n: 128, kind: "ctx" as const, text: "    decode_canonical_cbor(&bytes[HEADER_LEN..])" },

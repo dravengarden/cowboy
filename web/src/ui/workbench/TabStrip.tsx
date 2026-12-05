@@ -226,11 +226,16 @@ function TabStripTab({
           {item.label}
         </Box>
         {item.dirty ? (
-          <Box component="span" sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: "0.75rem", flexShrink: 0 }}>
+          <Box
+            component="span"
+            sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: "0.75rem", flexShrink: 0 }}
+          >
             •
           </Box>
         ) : null}
-        {item.badge ? <TabInlineBadge badge={item.badge} tone={item.badgeTone} tokens={tokens} /> : null}
+        {item.badge ? (
+          <TabInlineBadge badge={item.badge} tone={item.badgeTone} tokens={tokens} />
+        ) : null}
         {item.shortcut && (!compact || active) ? (
           <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
         ) : null}
@@ -338,7 +343,12 @@ function TabOverflowMenu({
                 ) : item.statusTone ? (
                   <StatusDot tone={item.statusTone} size={6} />
                 ) : item.icon ? (
-                  <Box component="span" sx={{ display: "inline-flex", fontSize: "0.9rem", flexShrink: 0 }}>{item.icon}</Box>
+                  <Box
+                    component="span"
+                    sx={{ display: "inline-flex", fontSize: "0.9rem", flexShrink: 0 }}
+                  >
+                    {item.icon}
+                  </Box>
                 ) : null}
                 <Box
                   component="span"
@@ -355,11 +365,21 @@ function TabOverflowMenu({
                   {item.label}
                 </Box>
                 {item.badge ? (
-                  <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.66rem", color: tokens.text.muted, flexShrink: 0 }}>
+                  <Box
+                    component="span"
+                    sx={{
+                      fontFamily: UI_FONT_FAMILY.mono,
+                      fontSize: "0.66rem",
+                      color: tokens.text.muted,
+                      flexShrink: 0,
+                    }}
+                  >
                     {item.badge}
                   </Box>
                 ) : null}
-                {item.shortcut ? <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} /> : null}
+                {item.shortcut ? (
+                  <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
+                ) : null}
               </ButtonBase>
               {item.closable && onCloseTab ? (
                 <ButtonBase
@@ -426,7 +446,9 @@ function TabOverflowButton({
         "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
       }}
     >
-      <span>{hasExternalHandler ? `+${String(totalOverflow)}` : `▾ +${String(totalOverflow)}`}</span>
+      <span>
+        {hasExternalHandler ? `+${String(totalOverflow)}` : `▾ +${String(totalOverflow)}`}
+      </span>
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
   );
@@ -504,7 +526,14 @@ export function TabStrip({
       data-ui-tab-strip={level}
       data-ui-tab-compact={layout.compact ? "true" : undefined}
       sx={[
-        { display: "flex", alignItems: "center", gap: "4px", minWidth: 0, flex: 1, overflow: "hidden" },
+        {
+          display: "flex",
+          alignItems: "center",
+          gap: "4px",
+          minWidth: 0,
+          flex: 1,
+          overflow: "hidden",
+        },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
@@ -574,7 +603,16 @@ export function TabStrip({
       ) : null}
 
       {trailing ? (
-        <Box ref={trailingRef} sx={{ ml: "auto", display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+        <Box
+          ref={trailingRef}
+          sx={{
+            ml: "auto",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
+            flexShrink: 0,
+          }}
+        >
           {trailing}
         </Box>
       ) : null}

@@ -43,15 +43,21 @@ function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
           <Keycap keys="j/k" size="xs" />
           <Keycap keys="↑↓" size="xs" />
-          <Text role="micro" tone="muted">Move</Text>
+          <Text role="micro" tone="muted">
+            Move
+          </Text>
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
           <Keycap keys="l / ↵" size="xs" />
-          <Text role="micro" tone="muted">Run</Text>
+          <Text role="micro" tone="muted">
+            Run
+          </Text>
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
           <Keycap keys="Esc" size="xs" />
-          <Text role="micro" tone="muted">Close</Text>
+          <Text role="micro" tone="muted">
+            Close
+          </Text>
         </Box>
       </Box>
       <Text role="micro" tone="muted" tabular>
@@ -92,7 +98,9 @@ export function CommandMenu({
     setActiveIndex(0);
   }, [query]);
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
+  const handleKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ): void => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -101,10 +109,18 @@ export function CommandMenu({
     }
     if (filtered.length === 0) return;
     const emptyQuery = query.length === 0 && !event.metaKey && !event.altKey;
-    if (event.key === "ArrowDown" || (event.ctrlKey && event.key === "j") || (emptyQuery && event.key === "j")) {
+    if (
+      event.key === "ArrowDown" ||
+      (event.ctrlKey && event.key === "j") ||
+      (emptyQuery && event.key === "j")
+    ) {
       event.preventDefault();
       setActiveIndex((prev) => Math.min(filtered.length - 1, prev + 1));
-    } else if (event.key === "ArrowUp" || (event.ctrlKey && event.key === "k") || (emptyQuery && event.key === "k")) {
+    } else if (
+      event.key === "ArrowUp" ||
+      (event.ctrlKey && event.key === "k") ||
+      (emptyQuery && event.key === "k")
+    ) {
       event.preventDefault();
       setActiveIndex((prev) => Math.max(0, prev - 1));
     } else if (emptyQuery && event.key === "G") {
@@ -175,7 +191,15 @@ export function CommandMenu({
                   focused={focused}
                   selected={focused}
                   disabled={Boolean(item.disabledReason)}
-                  trailing={item.shortcut ? <Keycap keys={item.shortcut} size="xs" state={focused ? "active" : "available"} /> : undefined}
+                  trailing={
+                    item.shortcut ? (
+                      <Keycap
+                        keys={item.shortcut}
+                        size="xs"
+                        state={focused ? "active" : "available"}
+                      />
+                    ) : undefined
+                  }
                   onClick={() => {
                     if (!item.disabledReason) onRun(item);
                   }}

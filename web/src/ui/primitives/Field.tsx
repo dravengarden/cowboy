@@ -23,7 +23,9 @@ export interface FieldProps {
   multiline?: boolean | undefined;
   rows?: number | undefined;
   disabled?: boolean | undefined;
-  onKeyDown?: ((event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => void) | undefined;
+  onKeyDown?:
+    | ((event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => void)
+    | undefined;
   sx?: SxProps<Theme> | undefined;
 }
 
@@ -96,7 +98,15 @@ export function Field({
       ]}
     >
       {leading ? (
-        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", flexShrink: 0, pt: multiline ? "7px" : 0 }}>
+        <Box
+          component="span"
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            flexShrink: 0,
+            pt: multiline ? "7px" : 0,
+          }}
+        >
           {leading}
         </Box>
       ) : null}

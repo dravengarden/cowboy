@@ -4,11 +4,41 @@ import { formatRecentAge, rankFuzzyItems, type FuzzyRankableItem } from "./fuzzy
 const NOW = 1_800_000_000_000;
 
 const ITEMS: readonly FuzzyRankableItem[] = [
-  { id: "auth", title: "cowboy-better-auth", subtitle: "columbus · Lark", category: "Sessions", lastUsedAt: NOW - 15 * 60_000 },
-  { id: "ui", title: "cowboy-ui-redesign", subtitle: "columbus · Husky", category: "Sessions", lastUsedAt: NOW - 2 * 60_000 },
-  { id: "plan", title: "decision.md · Plan v2", subtitle: "work-items/active", category: "Docs", lastUsedAt: NOW - 45 * 60_000 },
-  { id: "db", title: "D1 · prod", subtitle: "Cloudflare D1 · ARMED", category: "Surfaces", lastUsedAt: NOW - 4 * 60_000 },
-  { id: "ebpf", title: "stormbird-ebpf-tuning", subtitle: "columbus · Pika", category: "Sessions", lastUsedAt: NOW - 5 * 3600_000 },
+  {
+    id: "auth",
+    title: "cowboy-better-auth",
+    subtitle: "columbus · Lark",
+    category: "Sessions",
+    lastUsedAt: NOW - 15 * 60_000,
+  },
+  {
+    id: "ui",
+    title: "cowboy-ui-redesign",
+    subtitle: "columbus · Husky",
+    category: "Sessions",
+    lastUsedAt: NOW - 2 * 60_000,
+  },
+  {
+    id: "plan",
+    title: "decision.md · Plan v2",
+    subtitle: "work-items/active",
+    category: "Docs",
+    lastUsedAt: NOW - 45 * 60_000,
+  },
+  {
+    id: "db",
+    title: "D1 · prod",
+    subtitle: "Cloudflare D1 · ARMED",
+    category: "Surfaces",
+    lastUsedAt: NOW - 4 * 60_000,
+  },
+  {
+    id: "ebpf",
+    title: "stormbird-ebpf-tuning",
+    subtitle: "columbus · Pika",
+    category: "Sessions",
+    lastUsedAt: NOW - 5 * 3600_000,
+  },
 ];
 
 describe("web/src/ui/workbench/fuzzyScore", () => {

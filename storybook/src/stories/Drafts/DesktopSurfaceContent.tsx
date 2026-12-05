@@ -44,13 +44,15 @@ import { ProviderThinkingIndicator } from "./RedesignedTranscriptParts";
 import { RealTranscriptFeed } from "./RealTranscriptFeed";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { targetSessionId, sessionModel, latestAssistantReply } from "./desktopCockpitData";
-import { COCKPIT_IDS, CODEC_FILE, type CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
+import {
+  COCKPIT_IDS,
+  CODEC_FILE,
+  type CockpitTranscriptCase,
+} from "../../runtime/cockpitWireFixtures";
 import { derive, type RenderItem } from "@cowboy/web/derive";
 import { reviewFindings } from "@cowboy/web/managedCalls";
 import { isDemoProvider } from "../../fixtures/providerFacts";
-import {
-  type TranscriptProviderId,
-} from "./transcriptRichFixtures";
+import { type TranscriptProviderId } from "./transcriptRichFixtures";
 
 export interface DesktopSurfaceContentProps {
   activeT2: DesktopSurfaceId;
@@ -125,20 +127,37 @@ export function DesktopSurfaceContent({
                 selected={showPlanDiff}
                 onClick={() => setShowPlanDiff((v) => !v)}
               />
-              <Text role="micro" tone="muted">Click any paragraph to comment</Text>
+              <Text role="micro" tone="muted">
+                Click any paragraph to comment
+              </Text>
             </Stack>
           </Stack>
         }
         marginRail={
           <>
-            <Text role="overline" tone="muted">{`Annotations (${String(annotations.length)})`}</Text>
+            <Text
+              role="overline"
+              tone="muted"
+            >{`Annotations (${String(annotations.length)})`}</Text>
             {draftTarget ? (
               <Surface variant="elevated" radius="control" padding="sm">
                 <Stack gap="xs">
-                  <Text role="micro" tone="accent" weight={650}>{`Comment on ${draftTarget.section}`}</Text>
-                  <Field value={draftComment} onChange={setDraftComment} placeholder="Write Google-Docs style comment…" multiline rows={2} />
+                  <Text
+                    role="micro"
+                    tone="accent"
+                    weight={650}
+                  >{`Comment on ${draftTarget.section}`}</Text>
+                  <Field
+                    value={draftComment}
+                    onChange={setDraftComment}
+                    placeholder="Write Google-Docs style comment…"
+                    multiline
+                    rows={2}
+                  />
                   <Stack direction="row" justify="flex-end" gap="xs">
-                    <Action variant="ghost" onClick={() => setDraftTarget(null)}>Cancel</Action>
+                    <Action variant="ghost" onClick={() => setDraftTarget(null)}>
+                      Cancel
+                    </Action>
                     <Action
                       variant="primary"
                       onClick={() => {
@@ -183,9 +202,13 @@ export function DesktopSurfaceContent({
             onSendComments={() => {
               onStageCitation(
                 `[Plan Review · decision.md · ${String(pendingAnnotations.length)} comments]\n` +
-                  pendingAnnotations.map((a, i) => `${String(i + 1)}. (${a.section}) ${a.comment}`).join("\n"),
+                  pendingAnnotations
+                    .map((a, i) => `${String(i + 1)}. (${a.section}) ${a.comment}`)
+                    .join("\n"),
               );
-              onNotify(`Staged ${String(pendingAnnotations.length)} comments into ${recipientName}`);
+              onNotify(
+                `Staged ${String(pendingAnnotations.length)} comments into ${recipientName}`,
+              );
             }}
             onApprove={() => onNotify("Approved Lasso artifact decision.md @ sha256:a8f3c1")}
           />
@@ -197,7 +220,8 @@ export function DesktopSurfaceContent({
               Cardea v3 CBOR Protocol &amp; APNs Outbox Cutover
             </Text>
             <Text role="caption" tone="muted">
-              Lasso Work Item · Updated 3m ago by Codex Astra Max · Independent of streaming transcript
+              Lasso Work Item · Updated 3m ago by Codex Astra Max · Independent of streaming
+              transcript
             </Text>
           </Stack>
           {PLAN_PARAGRAPHS.map((p) => {
@@ -240,9 +264,15 @@ export function DesktopSurfaceContent({
               >
                 <Stack gap="xs">
                   <Stack direction="row" gap="xs" align="center">
-                    <Text role="overline" tone={hasNote ? "accent" : "muted"}>{p.section}</Text>
+                    <Text role="overline" tone={hasNote ? "accent" : "muted"}>
+                      {p.section}
+                    </Text>
                     {showPlanDiff && p.diff !== "unchanged" ? (
-                      <StatusBadge size="xs" label={p.diff === "added" ? "+ v2" : "~ edited"} tone={p.diff === "added" ? "success" : "warning"} />
+                      <StatusBadge
+                        size="xs"
+                        label={p.diff === "added" ? "+ v2" : "~ edited"}
+                        tone={p.diff === "added" ? "success" : "warning"}
+                      />
                     ) : null}
                   </Stack>
                   <Text role="reading">{p.text}</Text>
@@ -258,16 +288,26 @@ export function DesktopSurfaceContent({
   if (activeT2 === "reply-doc") {
     const reply = latestAssistantReply(snapshot, rootId);
     const seq = reply?.key ?? "—";
-    const text = reply?.chunks.map((chunk) => chunk.type === "text" ? chunk.text : "").filter(Boolean).join("\n\n") ?? "No assistant reply has been recorded.";
+    const text =
+      reply?.chunks
+        .map((chunk) => (chunk.type === "text" ? chunk.text : ""))
+        .filter(Boolean)
+        .join("\n\n") ?? "No assistant reply has been recorded.";
     return (
       <ReaderViewport
         header={
           <Stack direction="row" justify="space-between" align="center">
             <Stack direction="row" gap="sm" align="center">
               <StatusBadge label="Pop-out Reply Doc" tone="accent" />
-              <Text role="mono" tone="secondary">{`message_ref(${rootId}#${seq}) · Live transcript decoupled`}</Text>
+              <Text
+                role="mono"
+                tone="secondary"
+              >{`message_ref(${rootId}#${seq}) · Live transcript decoupled`}</Text>
             </Stack>
-            <Action variant="secondary" onClick={() => onNotify(`Promoted reply #${seq} to persistent Draft / Canvas`)}>
+            <Action
+              variant="secondary"
+              onClick={() => onNotify(`Promoted reply #${seq} to persistent Draft / Canvas`)}
+            >
               Save to Drafts
             </Action>
           </Stack>
@@ -285,9 +325,7 @@ export function DesktopSurfaceContent({
           <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: "1.22rem" }}>
             {`Reply #${seq} · ${metas.conv.label}`}
           </Text>
-          <Text role="reading">
-            {text}
-          </Text>
+          <Text role="reading">{text}</Text>
         </Stack>
       </ReaderViewport>
     );
@@ -299,19 +337,26 @@ export function DesktopSurfaceContent({
     return (
       <RealTranscriptFeed
         desktop
-        activeCase={timeline.length ? transcriptCase : transcriptCase === "loading" ? "loading" : "empty"}
+        activeCase={
+          timeline.length ? transcriptCase : transcriptCase === "loading" ? "loading" : "empty"
+        }
         providerId={isDemoProvider(session.provider) ? session.provider : providerId}
         emptyKind={emptyKind}
         isRunning={session.status === "busy"}
         desktopWire={{
-          session, timeline, model: sessionModel(snapshot, session),
+          session,
+          timeline,
+          model: sessionModel(snapshot, session),
           calls: snapshot.managedCalls?.filter((c) => c.placement.parent_session_id === rootId),
         }}
         onContinue={(id, prompt) => mock.submitPreviewPrompt(id, prompt, false)}
         onInspect={onInspect}
         onOpenReplyDoc={onOpenReplyDoc}
         onOpenSideFork={() => onSelectT2("fork1")}
-        onOpenDesktopCall={(id) => { selectCall(id); onSelectT2("call-astra"); }}
+        onOpenDesktopCall={(id) => {
+          selectCall(id);
+          onSelectT2("call-astra");
+        }}
         onOpenRunConfig={onOpenRunConfig}
         onNotify={onNotify}
       />
@@ -324,7 +369,12 @@ export function DesktopSurfaceContent({
     },
   };
 
-  const renderProvenanceSeam = (icon: React.ReactNode, label: string, actionLabel?: string, onAction?: () => void) => (
+  const renderProvenanceSeam = (
+    icon: React.ReactNode,
+    label: string,
+    actionLabel?: string,
+    onAction?: () => void,
+  ) => (
     <Box
       data-ui-provenance-seam="true"
       sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px", minWidth: 0 }}
@@ -332,7 +382,9 @@ export function DesktopSurfaceContent({
       <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
       <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
         {icon}
-        <Text role="micro" tone="muted">{label}</Text>
+        <Text role="micro" tone="muted">
+          {label}
+        </Text>
         {actionLabel && onAction ? (
           <ButtonBase
             onClick={onAction}
@@ -352,12 +404,23 @@ export function DesktopSurfaceContent({
     const sessionId = targetSessionId(activeT2, rootId);
     const session = snapshot.sessions.find((s) => s.id === sessionId);
     const workerRows = derive(snapshot.timelines.get(sessionId) ?? []);
-    const workerMessages = workerRows.filter((row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message");
+    const workerMessages = workerRows.filter(
+      (row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message",
+    );
     const firstUser = workerMessages.find((row) => row.role === "user");
     const firstReply = workerMessages.find((row) => row.role === "assistant");
     const workerThought = workerRows.find((row) => row.kind === "thought");
     const workerTools = workerRows.filter((row): row is ToolRenderItem => row.kind === "tool");
-    if (!session) return <RealTranscriptFeed desktop activeCase="empty" providerId="codex" isRunning={false} onOpenRunConfig={onOpenRunConfig} />;
+    if (!session)
+      return (
+        <RealTranscriptFeed
+          desktop
+          activeCase="empty"
+          providerId="codex"
+          isRunning={false}
+          onOpenRunConfig={onOpenRunConfig}
+        />
+      );
     const workerSent = workerMessages.filter((row) => row !== firstUser && row !== firstReply);
     return (
       <Box
@@ -432,7 +495,10 @@ export function DesktopSurfaceContent({
             sx={{ display: "flex", alignItems: "center", gap: "10px", py: "2px" }}
           >
             <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
-            <Text role="micro" tone="muted">{`${meta.shortLabel} stopped · ready for next prompt`}</Text>
+            <Text
+              role="micro"
+              tone="muted"
+            >{`${meta.shortLabel} stopped · ready for next prompt`}</Text>
             <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
           </Box>
         )}
@@ -453,13 +519,24 @@ export function DesktopSurfaceContent({
   if (activeT2 === "fork1") {
     const forkMeta = metas.fork1;
     const rows = derive(snapshot.timelines.get(targetSessionId("fork1", rootId)) ?? []);
-    const forkMessages = rows.filter((row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message");
+    const forkMessages = rows.filter(
+      (row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message",
+    );
     const firstUser = forkMessages.find((row) => row.role === "user");
     const firstReply = forkMessages.find((row) => row.role === "assistant");
     const forkThought = rows.find((row) => row.kind === "thought");
     const forkTools = rows.filter((row): row is ToolRenderItem => row.kind === "tool");
     const forkTool = forkTools.at(-1);
-    if (!snapshot.sessions.some((s) => s.id === targetSessionId("fork1", rootId))) return <RealTranscriptFeed desktop activeCase="empty" providerId="claude-code" isRunning={false} onOpenRunConfig={onOpenRunConfig} />;
+    if (!snapshot.sessions.some((s) => s.id === targetSessionId("fork1", rootId)))
+      return (
+        <RealTranscriptFeed
+          desktop
+          activeCase="empty"
+          providerId="claude-code"
+          isRunning={false}
+          onOpenRunConfig={onOpenRunConfig}
+        />
+      );
     return (
       <Box
         data-ui-fork-session="fork1"
@@ -490,52 +567,73 @@ export function DesktopSurfaceContent({
           manifest={PROVIDER_MANIFESTS.claudeCode}
           desktop
           streaming={false}
-          sections={forkThought?.kind === "thought" ? forkThought.sections : ["Read-only local fixture database comparison."]}
-        />
-        {forkTool ? <ToolCard
-          item={forkTool}
-          desktop
-          selected={false}
-          onOpen={() =>
-            onInspect
-              ? onInspect({
-                  kind: "tool",
-                  tools: forkTools,
-                  initialIndex: Math.max(0, forkTools.length - 1),
-                  provider: "claude-code",
-                  sessionLabel: forkMeta.label,
-                })
-              : onNotify("Inspected D1 outbox query output")
+          sections={
+            forkThought?.kind === "thought"
+              ? forkThought.sections
+              : ["Read-only local fixture database comparison."]
           }
-        /> : null}
+        />
+        {forkTool ? (
+          <ToolCard
+            item={forkTool}
+            desktop
+            selected={false}
+            onOpen={() =>
+              onInspect
+                ? onInspect({
+                    kind: "tool",
+                    tools: forkTools,
+                    initialIndex: Math.max(0, forkTools.length - 1),
+                    provider: "claude-code",
+                    sessionLabel: forkMeta.label,
+                  })
+                : onNotify("Inspected D1 outbox query output")
+            }
+          />
+        ) : null}
         <MessageBubble
           role="assistant"
           provider="claude-code"
           desktop
           chunks={firstReply?.chunks ?? []}
         />
-        {forkMessages.filter((m) => m !== firstUser && m !== firstReply).map((m) => (
-          <MessageBubble
-            key={m.key}
-            role={m.role}
-            provider="claude-code"
-            desktop
-            origin={m.origin}
-            chunks={m.chunks}
-          />
-        ))}
+        {forkMessages
+          .filter((m) => m !== firstUser && m !== firstReply)
+          .map((m) => (
+            <MessageBubble
+              key={m.key}
+              role={m.role}
+              provider="claude-code"
+              desktop
+              origin={m.origin}
+              chunks={m.chunks}
+            />
+          ))}
       </Box>
     );
   }
 
   if (activeT2 === "call-astra") {
-    const call = snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
+    const call =
+      snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ??
+      snapshot.managedCalls?.[0];
     const findings = reviewFindings(call?.result?.structured) ?? [];
     return (
-      <Box sx={{ p: "14px", display: "flex", flexDirection: "column", gap: "12px", width: "100%", boxSizing: "border-box" }}>
+      <Box
+        sx={{
+          p: "14px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "12px",
+          width: "100%",
+          boxSizing: "border-box",
+        }}
+      >
         {renderProvenanceSeam(
           <TerminalOutlined sx={{ fontSize: "0.84rem", color: tokens.text.muted }} />,
-          call ? `Managed Call (Read-Only) · ${call.provider} · ${call.preset} · ${call.state}` : "No managed call in this scenario",
+          call
+            ? `Managed Call (Read-Only) · ${call.provider} · ${call.preset} · ${call.state}`
+            : "No managed call in this scenario",
           "Back to Main",
           () => onSelectT2("conv"),
         )}
@@ -543,10 +641,25 @@ export function DesktopSurfaceContent({
           <Stack gap="sm">
             <Stack direction="row" justify="space-between" align="center">
               <Text role="section">{call?.labels.task ?? "No managed review"}</Text>
-              <StatusBadge label={call?.state === "completed" ? `Approved · ${findings.length} finding` : call?.state ?? "Not started"} tone={call?.state === "failed" ? "error" : "success"} dot />
+              <StatusBadge
+                label={
+                  call?.state === "completed"
+                    ? `Approved · ${findings.length} finding`
+                    : (call?.state ?? "Not started")
+                }
+                tone={call?.state === "failed" ? "error" : "success"}
+                dot
+              />
             </Stack>
             <Text role="mono" tone="secondary" sx={{ whiteSpace: "pre-wrap" }}>
-              {[call?.result?.text, ...findings.map((f) => `[${f.severity}] ${f.title} · ${f.location}\n${f.body}`)].filter(Boolean).join("\n\n") || call?.error?.detail || "No review result yet."}
+              {[
+                call?.result?.text,
+                ...findings.map((f) => `[${f.severity}] ${f.title} · ${f.location}\n${f.body}`),
+              ]
+                .filter(Boolean)
+                .join("\n\n") ||
+                call?.error?.detail ||
+                "No review result yet."}
             </Text>
           </Stack>
         </Surface>
@@ -556,24 +669,50 @@ export function DesktopSurfaceContent({
 
   if (activeT2 === "review") {
     const file = snapshot.codeFiles.get(CODEC_FILE);
-    const diffLines = file ? file.diff.split("\n").slice(4).map((text, index) => ({
-      n: 121 + index, kind: text.startsWith("+") ? "add" as const : text.startsWith("-") ? "del" as const : "ctx" as const, text,
-    })) : [];
+    const diffLines = file
+      ? file.diff
+          .split("\n")
+          .slice(4)
+          .map((text, index) => ({
+            n: 121 + index,
+            kind: text.startsWith("+")
+              ? ("add" as const)
+              : text.startsWith("-")
+                ? ("del" as const)
+                : ("ctx" as const),
+            text,
+          }))
+      : [];
     return (
       <Box sx={{ p: "16px", display: "flex", flexDirection: "column", gap: "10px" }}>
         <Stack direction="row" justify="space-between" align="center">
           <Stack direction="row" gap="sm" align="center">
-            <Text role="mono" weight={650}>crates/cardea-proto/src/v3.rs</Text>
-            <StatusBadge label={file ? `+${file.additions} -${file.deletions}` : "No changes"} tone="success" mono size="xs" />
+            <Text role="mono" weight={650}>
+              crates/cardea-proto/src/v3.rs
+            </Text>
+            <StatusBadge
+              label={file ? `+${file.additions} -${file.deletions}` : "No changes"}
+              tone="success"
+              mono
+              size="xs"
+            />
           </Stack>
-          <Text role="micro" tone="muted">Click any diff line to quote into bound Prompt</Text>
+          <Text role="micro" tone="muted">
+            Click any diff line to quote into bound Prompt
+          </Text>
         </Stack>
-        <Surface variant="subtle" radius="control" sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.78rem" }}>
+        <Surface
+          variant="subtle"
+          radius="control"
+          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.78rem" }}
+        >
           {diffLines.map((line) => (
             <ButtonBase
               key={line.n}
               onClick={() => {
-                onStageCitation(`[Code Review · crates/cardea-proto/src/v3.rs:L${String(line.n)}] ${line.text}`);
+                onStageCitation(
+                  `[Code Review · crates/cardea-proto/src/v3.rs:L${String(line.n)}] ${line.text}`,
+                );
                 onNotify(`Quoted L${String(line.n)} into ${recipientName}`);
               }}
               sx={{
@@ -583,12 +722,24 @@ export function DesktopSurfaceContent({
                 gap: "12px",
                 px: "12px",
                 py: "5px",
-                bgcolor: line.kind === "add" ? tokens.tones.success.bg : line.kind === "del" ? tokens.tones.error.bg : "transparent",
-                color: line.kind === "add" ? tokens.tones.success.fg : line.kind === "del" ? tokens.tones.error.fg : tokens.text.secondary,
+                bgcolor:
+                  line.kind === "add"
+                    ? tokens.tones.success.bg
+                    : line.kind === "del"
+                      ? tokens.tones.error.bg
+                      : "transparent",
+                color:
+                  line.kind === "add"
+                    ? tokens.tones.success.fg
+                    : line.kind === "del"
+                      ? tokens.tones.error.fg
+                      : tokens.text.secondary,
                 "&:hover": { filter: "brightness(1.1)" },
               }}
             >
-              <Box component="span" sx={{ width: "28px", opacity: 0.6, textAlign: "right" }}>{String(line.n)}</Box>
+              <Box component="span" sx={{ width: "28px", opacity: 0.6, textAlign: "right" }}>
+                {String(line.n)}
+              </Box>
               <Box component="span">{line.text}</Box>
             </ButtonBase>
           ))}
@@ -614,9 +765,23 @@ export function DesktopSurfaceContent({
           <Text role="mono">{`SELECT device_id, platform, state FROM cardea_device_registrations WHERE env = '${isProd ? "prod" : "stg"}' ORDER BY updated_at DESC LIMIT 4;`}</Text>
         </Surface>
         <Surface variant="panel" radius="control">
-          <Row kind="kv" divided title="dev-iphone16pro-9a2f · iOS 26 (v3 CBOR)" trailing={<StatusBadge label="active · apns ok" tone="success" size="xs" />} />
-          <Row kind="kv" divided title="dev-mba-m4-4c18 · macOS (Passkey step-up)" trailing={<StatusBadge label="active · v3" tone="accent" size="xs" />} />
-          <Row kind="kv" title="dev-ipad-sim-03e1 · iOS Sim" trailing={<StatusBadge label="terminal_410" tone="warning" size="xs" />} />
+          <Row
+            kind="kv"
+            divided
+            title="dev-iphone16pro-9a2f · iOS 26 (v3 CBOR)"
+            trailing={<StatusBadge label="active · apns ok" tone="success" size="xs" />}
+          />
+          <Row
+            kind="kv"
+            divided
+            title="dev-mba-m4-4c18 · macOS (Passkey step-up)"
+            trailing={<StatusBadge label="active · v3" tone="accent" size="xs" />}
+          />
+          <Row
+            kind="kv"
+            title="dev-ipad-sim-03e1 · iOS Sim"
+            trailing={<StatusBadge label="terminal_410" tone="warning" size="xs" />}
+          />
         </Surface>
       </Box>
     );
@@ -637,16 +802,38 @@ export function DesktopSurfaceContent({
         }}
       >
         <Stack direction="row" gap="sm" align="center">
-          <StatusBadge label={browserCaptured ? "INPUT CAPTURED · OVH Chromium" : "LOCAL FOCUS · OVH Chromium"} tone={browserCaptured ? "warning" : "success"} dot />
+          <StatusBadge
+            label={browserCaptured ? "INPUT CAPTURED · OVH Chromium" : "LOCAL FOCUS · OVH Chromium"}
+            tone={browserCaptured ? "warning" : "success"}
+            dot
+          />
           <Text role="caption" tone="muted">
-            {browserCaptured ? "Space, j/k, Esc route straight to remote OS" : "Click Capture to type directly into remote browser"}
+            {browserCaptured
+              ? "Space, j/k, Esc route straight to remote OS"
+              : "Click Capture to type directly into remote browser"}
           </Text>
         </Stack>
         <Stack direction="row" gap="xs">
-          <Action variant={browserCaptured ? "danger" : "primary"} shortcut={browserCaptured ? "⌘⇧Esc" : undefined} icon={<KeyboardOutlined sx={{ fontSize: "0.95rem" }} />} onClick={onToggleCapture}>
+          <Action
+            variant={browserCaptured ? "danger" : "primary"}
+            shortcut={browserCaptured ? "⌘⇧Esc" : undefined}
+            icon={<KeyboardOutlined sx={{ fontSize: "0.95rem" }} />}
+            onClick={onToggleCapture}
+          >
             {browserCaptured ? "Release input" : "Capture input"}
           </Action>
-          <Action variant="secondary" shortcut="␣UZ" icon={zenMode ? <FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} /> : <FullscreenOutlined sx={{ fontSize: "0.95rem" }} />} onClick={onToggleZen}>
+          <Action
+            variant="secondary"
+            shortcut="␣UZ"
+            icon={
+              zenMode ? (
+                <FullscreenExitOutlined sx={{ fontSize: "0.95rem" }} />
+              ) : (
+                <FullscreenOutlined sx={{ fontSize: "0.95rem" }} />
+              )
+            }
+            onClick={onToggleZen}
+          >
             {zenMode ? "Exit Zen" : "Stage Zen"}
           </Action>
         </Stack>
@@ -666,7 +853,9 @@ export function DesktopSurfaceContent({
         <Stack align="center" gap="sm">
           <LanguageOutlined sx={{ fontSize: "2.2rem", color: tokens.accent.main }} />
           <Text role="section">Isolated Remote Chromium Stream (OVH · Husky)</Text>
-          <Text role="caption" tone="muted">Trusted host release bar always remains outside remote pixels — even in Stage Zen.</Text>
+          <Text role="caption" tone="muted">
+            Trusted host release bar always remains outside remote pixels — even in Stage Zen.
+          </Text>
         </Stack>
       </Surface>
     </Box>

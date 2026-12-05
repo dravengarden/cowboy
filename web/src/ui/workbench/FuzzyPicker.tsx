@@ -66,7 +66,12 @@ function HighlightedTitle({
           <Box
             key={idx}
             component="span"
-            sx={{ color: accentColor, fontWeight: 750, textDecoration: "underline", textUnderlineOffset: "2px" }}
+            sx={{
+              color: accentColor,
+              fontWeight: 750,
+              textDecoration: "underline",
+              textUnderlineOffset: "2px",
+            }}
           >
             {ch}
           </Box>
@@ -96,7 +101,9 @@ function FuzzyPickerPreview({
   if (!result) {
     return (
       <Box sx={{ flex: 1, display: "grid", placeItems: "center", p: "20px" }}>
-        <Text role="caption" tone="muted">No matching items to preview</Text>
+        <Text role="caption" tone="muted">
+          No matching items to preview
+        </Text>
       </Box>
     );
   }
@@ -115,14 +122,18 @@ function FuzzyPickerPreview({
         overflowY: "auto",
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+      <Box
+        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}
+      >
         <Box sx={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
           {item.running ? (
             <LoadingMark tone="accent" size={14} />
           ) : item.statusTone ? (
             <StatusDot tone={item.statusTone} size={7} />
           ) : null}
-          <Text role="section" truncate>{item.title}</Text>
+          <Text role="section" truncate>
+            {item.title}
+          </Text>
         </Box>
         {item.badge ? (
           <StatusBadge label={item.badge} tone={item.badgeTone ?? "neutral"} size="xs" />
@@ -130,15 +141,34 @@ function FuzzyPickerPreview({
       </Box>
 
       <Surface variant="subtle" radius="control" padding="sm">
-        <Box sx={{ display: "grid", gridTemplateColumns: "auto 1fr", rowGap: "5px", columnGap: "12px" }}>
-          <Text role="micro" tone="muted">Scope</Text>
-          <Text role="mono" sx={{ fontSize: "0.72rem" }}>{item.category ?? item.scope}</Text>
-          <Text role="micro" tone="muted">Last used</Text>
-          <Text role="mono" sx={{ fontSize: "0.72rem" }}>{formatRecentAge(item.lastUsedAt, now)}</Text>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "auto 1fr",
+            rowGap: "5px",
+            columnGap: "12px",
+          }}
+        >
+          <Text role="micro" tone="muted">
+            Scope
+          </Text>
+          <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+            {item.category ?? item.scope}
+          </Text>
+          <Text role="micro" tone="muted">
+            Last used
+          </Text>
+          <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+            {formatRecentAge(item.lastUsedAt, now)}
+          </Text>
           {item.previewMeta?.map((meta) => (
             <Box key={meta.label} sx={{ display: "contents" }}>
-              <Text role="micro" tone="muted">{meta.label}</Text>
-              <Text role="mono" sx={{ fontSize: "0.72rem" }}>{meta.value}</Text>
+              <Text role="micro" tone="muted">
+                {meta.label}
+              </Text>
+              <Text role="mono" sx={{ fontSize: "0.72rem" }}>
+                {meta.value}
+              </Text>
             </Box>
           ))}
         </Box>
@@ -149,7 +179,11 @@ function FuzzyPickerPreview({
           <Text role="overline" tone="muted" as="div" sx={{ mb: "6px" }}>
             Live Context Preview
           </Text>
-          <Text role="reading" tone="secondary" sx={{ fontSize: "0.88rem", whiteSpace: "pre-wrap" }}>
+          <Text
+            role="reading"
+            tone="secondary"
+            sx={{ fontSize: "0.88rem", whiteSpace: "pre-wrap" }}
+          >
             {item.previewBody}
           </Text>
         </Surface>
@@ -219,7 +253,9 @@ function FuzzyPickerFooter({
         {hints.map((h) => (
           <Box key={h.keys} sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
             <Keycap keys={h.keys} size="xs" />
-            <Text role="micro" tone="muted">{h.label}</Text>
+            <Text role="micro" tone="muted">
+              {h.label}
+            </Text>
           </Box>
         ))}
       </Box>
@@ -292,23 +328,69 @@ function FuzzyPickerResultsList({
                 transition: `background-color ${UI_MOTION.instant}`,
               }}
             >
-              <Box sx={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: "16px", flexShrink: 0, color: selected ? tokens.accent.main : tokens.text.muted }}>
-                {item.running ? <LoadingMark tone="accent" size={12} /> : item.icon ?? (item.statusTone ? <StatusDot tone={item.statusTone} size={6} /> : null)}
+              <Box
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: "16px",
+                  flexShrink: 0,
+                  color: selected ? tokens.accent.main : tokens.text.muted,
+                }}
+              >
+                {item.running ? (
+                  <LoadingMark tone="accent" size={12} />
+                ) : (
+                  (item.icon ??
+                  (item.statusTone ? <StatusDot tone={item.statusTone} size={6} /> : null))
+                )}
               </Box>
-              <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" }}>
-                <Box component="span" sx={{ fontSize: "0.82rem", fontWeight: selected ? 640 : 520, color: tokens.text.primary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  <HighlightedTitle text={item.title} matches={entry.titleMatches} accentColor={tokens.accent.main} />
+              <Box
+                sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "1px" }}
+              >
+                <Box
+                  component="span"
+                  sx={{
+                    fontSize: "0.82rem",
+                    fontWeight: selected ? 640 : 520,
+                    color: tokens.text.primary,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <HighlightedTitle
+                    text={item.title}
+                    matches={entry.titleMatches}
+                    accentColor={tokens.accent.main}
+                  />
                 </Box>
                 {item.subtitle ? (
-                  <Text role="micro" tone="muted" truncate>{item.subtitle}</Text>
+                  <Text role="micro" tone="muted" truncate>
+                    {item.subtitle}
+                  </Text>
                 ) : null}
               </Box>
               <Box sx={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
-                {item.badge ? <StatusBadge label={item.badge} tone={item.badgeTone ?? "neutral"} size="xs" /> : null}
-                <Text role="mono" tone={entry.mode === "fuzzy" ? "accent" : "muted"} sx={{ fontSize: "0.68rem", minWidth: "28px", textAlign: "right" }}>
-                  {entry.mode === "recent" ? formatRecentAge(item.lastUsedAt, now) : `${String(entry.confidence)}%`}
+                {item.badge ? (
+                  <StatusBadge label={item.badge} tone={item.badgeTone ?? "neutral"} size="xs" />
+                ) : null}
+                <Text
+                  role="mono"
+                  tone={entry.mode === "fuzzy" ? "accent" : "muted"}
+                  sx={{ fontSize: "0.68rem", minWidth: "28px", textAlign: "right" }}
+                >
+                  {entry.mode === "recent"
+                    ? formatRecentAge(item.lastUsedAt, now)
+                    : `${String(entry.confidence)}%`}
                 </Text>
-                {idx < 9 ? <Keycap keys={String(idx + 1)} size="xs" state={selected ? "active" : "available"} /> : null}
+                {idx < 9 ? (
+                  <Keycap
+                    keys={String(idx + 1)}
+                    size="xs"
+                    state={selected ? "active" : "available"}
+                  />
+                ) : null}
               </Box>
             </ButtonBase>
           );
@@ -344,9 +426,32 @@ function FuzzyPickerHeader({
   const tokens = useUiTokens();
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", gap: "8px", px: "14px", height: "46px", bgcolor: tokens.surface.panel, flexShrink: 0 }}>
-        <StatusBadge label={vimMode === "insert" ? "INSERT" : "NORMAL"} tone={vimMode === "insert" ? "accent" : "info"} mono size="xs" />
-        <Box component="span" sx={{ color: tokens.accent.main, fontFamily: UI_FONT_FAMILY.mono, fontWeight: 700, fontSize: "0.95rem" }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          px: "14px",
+          height: "46px",
+          bgcolor: tokens.surface.panel,
+          flexShrink: 0,
+        }}
+      >
+        <StatusBadge
+          label={vimMode === "insert" ? "INSERT" : "NORMAL"}
+          tone={vimMode === "insert" ? "accent" : "info"}
+          mono
+          size="xs"
+        />
+        <Box
+          component="span"
+          sx={{
+            color: tokens.accent.main,
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontWeight: 700,
+            fontSize: "0.95rem",
+          }}
+        >
           ❯
         </Box>
         <input
@@ -376,7 +481,18 @@ function FuzzyPickerHeader({
         />
       </Box>
       <Divider />
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", px: "12px", py: "6px", bgcolor: tokens.surface.subtle, flexShrink: 0 }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "8px",
+          px: "12px",
+          py: "6px",
+          bgcolor: tokens.surface.subtle,
+          flexShrink: 0,
+        }}
+      >
         <Box sx={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
           {scopes.map((s) => {
             const active = s.id === scope;
@@ -403,7 +519,9 @@ function FuzzyPickerHeader({
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
           <Keycap keys="Tab" size="xs" />
-          <Text role="micro" tone="muted">Cycle scope</Text>
+          <Text role="micro" tone="muted">
+            Cycle scope
+          </Text>
         </Box>
       </Box>
     </>
@@ -461,16 +579,33 @@ function handleFuzzyPickerKeyDown(
     return;
   }
   if (ctx.vimMode !== "normal") return;
-  if (event.key === "j") { event.preventDefault(); ctx.setActiveIndex((i) => Math.min(Math.max(0, ctx.ranked.length - 1), i + 1)); }
-  else if (event.key === "k") { event.preventDefault(); ctx.setActiveIndex((i) => Math.max(0, i - 1)); }
-  else if (event.key === "g") { event.preventDefault(); ctx.setActiveIndex(0); }
-  else if (event.key === "G") { event.preventDefault(); ctx.setActiveIndex(Math.max(0, ctx.ranked.length - 1)); }
-  else if (event.key === "/" || event.key === "i") { event.preventDefault(); ctx.setVimMode("insert"); }
-  else if (event.key === "l" && current) { event.preventDefault(); ctx.onSelect(current); }
-  else if (event.key === "s" && current && ctx.onInspectItem) { event.preventDefault(); ctx.onInspectItem(current); }
-  else if (event.key >= "1" && event.key <= "9") {
+  if (event.key === "j") {
+    event.preventDefault();
+    ctx.setActiveIndex((i) => Math.min(Math.max(0, ctx.ranked.length - 1), i + 1));
+  } else if (event.key === "k") {
+    event.preventDefault();
+    ctx.setActiveIndex((i) => Math.max(0, i - 1));
+  } else if (event.key === "g") {
+    event.preventDefault();
+    ctx.setActiveIndex(0);
+  } else if (event.key === "G") {
+    event.preventDefault();
+    ctx.setActiveIndex(Math.max(0, ctx.ranked.length - 1));
+  } else if (event.key === "/" || event.key === "i") {
+    event.preventDefault();
+    ctx.setVimMode("insert");
+  } else if (event.key === "l" && current) {
+    event.preventDefault();
+    ctx.onSelect(current);
+  } else if (event.key === "s" && current && ctx.onInspectItem) {
+    event.preventDefault();
+    ctx.onInspectItem(current);
+  } else if (event.key >= "1" && event.key <= "9") {
     const picked = ctx.ranked[Number(event.key) - 1]?.item;
-    if (picked) { event.preventDefault(); ctx.onSelect(picked); }
+    if (picked) {
+      event.preventDefault();
+      ctx.onSelect(picked);
+    }
   }
 }
 
@@ -523,7 +658,10 @@ export function FuzzyPicker({
   }, [vimMode]);
 
   const cycleScope = (dir: 1 | -1): void => {
-    const idx = Math.max(0, scopes.findIndex((s) => s.id === scope));
+    const idx = Math.max(
+      0,
+      scopes.findIndex((s) => s.id === scope),
+    );
     const next = scopes[(idx + dir + scopes.length) % scopes.length];
     if (next) setScope(next.id);
   };
@@ -608,7 +746,12 @@ export function FuzzyPicker({
       </Box>
 
       <Divider />
-      <FuzzyPickerFooter vimMode={vimMode} sortMode={sortMode} count={ranked.length} total={scopedItems.length} />
+      <FuzzyPickerFooter
+        vimMode={vimMode}
+        sortMode={sortMode}
+        count={ranked.length}
+        total={scopedItems.length}
+      />
     </Box>
   );
 }
