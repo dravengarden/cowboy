@@ -327,8 +327,8 @@ pub fn extract_prompt_text(chunks: &[Envelope]) -> String {
 
 /// Strip `<system-reminder>...</system-reminder>` and
 /// `<cowboy_memory_context>...</cowboy_memory_context>` blocks so injected
-/// guidance or memory recall can never spoof a human Fable request.
-fn strip_injected_wrappers(input: &str) -> String {
+/// guidance or memory recall can never spoof a human request.
+pub(super) fn strip_injected_wrappers(input: &str) -> String {
     let mut text = strip_xml_block(input, "system-reminder");
     text = strip_xml_block(&text, "cowboy_memory_context");
     text
@@ -363,9 +363,13 @@ pub fn classify_fable_intent(text: &str) -> FableIntent {
     let cleaned = strip_injected_wrappers(text);
     let mut last_intent = FableIntent::None;
     for clause in split_clauses(&cleaned) {
-        for pos in find_fable_mentions(clause) {
-            let prefix = &clause[..pos];
-            if has_local_negation(prefix) {
+        for (start, end) in find_fable_mentions(clause) {
+            let prefix = &clause[..start];
+            let suffix = &clause[end..];
+            if has_local_negation(prefix)
+                || has_conditional_rule_prefix(prefix)
+                || has_postfix_negation(suffix)
+            {
                 last_intent = FableIntent::Negated;
             } else {
                 last_intent = FableIntent::Requested;
@@ -377,7 +381,7 @@ pub fn classify_fable_intent(text: &str) -> FableIntent {
 
 /// Split human text into clauses on newlines and punctuation while preserving
 /// decimal version numbers such as `5.2`.
-fn split_clauses(text: &str) -> Vec<&str> {
+pub(super) fn split_clauses(text: &str) -> Vec<&str> {
     let bytes = text.as_bytes();
     let mut clauses = Vec::new();
     let mut start = 0usize;
@@ -404,10 +408,10 @@ fn split_clauses(text: &str) -> Vec<&str> {
     clauses
 }
 
-/// Return byte offsets of standalone `fable` (and common typos `fabal`,
+/// Return byte spans of standalone `fable` (and common typos `fabal`,
 /// `fabel`) mentions within `clause`, case-insensitively. Tokens must not be
 /// embedded inside a longer ASCII alphabetic word (e.g. `ineffable`).
-fn find_fable_mentions(clause: &str) -> Vec<usize> {
+fn find_fable_mentions(clause: &str) -> Vec<(usize, usize)> {
     const TOKENS: [&str; 3] = ["fable", "fabal", "fabel"];
     let bytes = clause.as_bytes();
     let mut hits = Vec::new();
@@ -426,7 +430,7 @@ fn find_fable_mentions(clause: &str) -> Vec<usize> {
             }
         }
         if let Some(len) = matched_len {
-            hits.push(i);
+            hits.push((i, i + len));
             i += len;
         } else {
             i += 1;
@@ -435,9 +439,10 @@ fn find_fable_mentions(clause: &str) -> Vec<usize> {
     hits
 }
 
-/// Whether the clause prefix immediately before a Fable mention expresses
-/// negation/avoidance (e.g. "不要用 fable", "尽可能少 call fable", "don't use fable").
-fn has_local_negation(prefix: &str) -> bool {
+/// Whether the clause prefix immediately before a model mention expresses
+/// negation/avoidance (e.g. "不要用 fable", "尽可能少 call fable", "don't use fable",
+/// "instead of astra max").
+pub(super) fn has_local_negation(prefix: &str) -> bool {
     const ZH_NEGATIONS: &[&str] = &[
         "不要",
         "别",
@@ -465,6 +470,8 @@ fn has_local_negation(prefix: &str) -> bool {
         "尽可能少",
         "尽可能不",
         "最好不",
+        "而非",
+        "而不是",
     ];
     let lower = prefix.to_ascii_lowercase();
     if ZH_NEGATIONS.iter().any(|cue| lower.contains(cue)) {
@@ -487,13 +494,95 @@ fn has_local_negation(prefix: &str) -> bool {
         "forbid",
         "skip",
         "rarely",
+        "instead of",
+        "rather than",
     ];
     EN_NEGATIONS
         .iter()
         .any(|cue| contains_ascii_word(&lower, cue))
 }
 
-fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+/// Whether the clause prefix introduces a conditional policy rule rather than
+/// an imperative request (e.g. "除非人特意说要用 astra max", "unless user asks").
+pub(super) fn has_conditional_rule_prefix(prefix: &str) -> bool {
+    const ZH_COND: &[&str] = &["除非", "只有", "仅在", "仅当", "只有在"];
+    let lower = prefix.to_ascii_lowercase();
+    if ZH_COND.iter().any(|cue| lower.contains(cue)) {
+        return true;
+    }
+    const EN_COND: &[&str] = &["unless", "only if", "only when", "except when", "except if"];
+    EN_COND.iter().any(|cue| contains_ascii_word(&lower, cue))
+}
+
+/// Whether the immediate predicate after a model mention in the same clause
+/// negates it (e.g. "astra max 也不要随便 call 了", "fable 不要用了",
+/// "astra max should not be used"), ignoring trailing coordinated clauses
+/// like "use astra max and don't skip tests".
+pub(super) fn has_postfix_negation(suffix: &str) -> bool {
+    if suffix.trim().is_empty() {
+        return false;
+    }
+    let lower = suffix.to_ascii_lowercase();
+    let cut = [
+        " and ", " but ", " or ", "但", "并且", "而且", "然后", "否则",
+    ]
+    .iter()
+    .filter_map(|sep| lower.find(sep))
+    .min()
+    .unwrap_or(lower.len());
+    let head: String = lower[..cut].trim_start().chars().take(32).collect();
+    const ZH_POST: &[&str] = &[
+        "不要",
+        "别",
+        "不用",
+        "不需要",
+        "没必要",
+        "无需",
+        "不必",
+        "不建议",
+        "少用",
+        "尽量少",
+        "少call",
+        "少 call",
+        "不call",
+        "不 call",
+        "少调",
+        "不调",
+        "禁用",
+        "禁止",
+        "避免",
+        "停用",
+        "不再",
+        "尽量不",
+        "尽可能少",
+        "尽可能不",
+        "最好不",
+    ];
+    if ZH_POST.iter().any(|cue| head.contains(cue)) {
+        return true;
+    }
+    const EN_POST: &[&str] = &[
+        "don't",
+        "dont",
+        "do not",
+        "shouldn't",
+        "should not",
+        "must not",
+        "cannot",
+        "can't",
+        "never",
+        "avoid",
+        "not needed",
+        "not required",
+        "unneeded",
+        "disabled",
+        "banned",
+        "forbidden",
+    ];
+    EN_POST.iter().any(|cue| contains_ascii_word(&head, cue))
+}
+
+pub(super) fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
     if n.is_empty() || h.len() < n.len() {
@@ -563,6 +652,7 @@ mod tests {
             "Avoid fable-max; use opus-max",
             "刚才说用 fable，算了不要用 fable 了",
             "别用 fable 审了",
+            "fable 也不要随便 call 了，除非人特意说要用 fable",
         ] {
             assert_eq!(
                 classify_fable_intent(prompt),

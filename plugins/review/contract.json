@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "review",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "display_name": "Review",
   "description": "Read-only code reviews, design reviews and analyses by another agent family through Cowboy managed calls.",
   "supported_platforms": [
@@ -24,5 +24,5 @@
       "label": "Analysis"
     }
   ],
-  "guidance": "Prefer Cowboy MCP for state/control; CLI fallback. Review is optional: skip small/mechanical/UI-copy/docs/test-only/exploratory work. Review non-trivial plans first (review.start design:true). Routine runs at most once per task (no loops); only critical work (data loss, auth/isolation, billing, routing/deploy/protocol/concurrency) may iterate <=3 rounds (risk:'high'+reason) while critical/high remain. Claude high uses opus-max (routine: opus-high); never call Fable unless user asks. Honor user reviews (CLI: `cowboy review --ask`). Read calls.capabilities/review_selection; pass notify:true, end turn, inspect calls.result on notice. Fix valid findings; keep skips/missing commands silent. Other delegation: MCP calls.start; fallback `cowboy {{peer_command}} --help`. Never run hidden `codex exec`/`codex review`/`claude -p`."
+  "guidance": "Prefer Cowboy MCP for state/control; CLI fallback. Review is optional: skip small/mechanical/UI-copy/docs/test-only/exploratory work. Review non-trivial plans first (review.start design:true). Routine runs at most once per task; critical work (data loss, auth/isolation, billing, routing/deploy/protocol/concurrency) iterates <=3 rounds (risk:'high'+reason) while critical/high remain. Codex: sol-6-2-max (Astra Max only if user asks/approves); Claude: opus-max high / opus-high routine (Fable only if user asks). Honor user reviews (CLI: `cowboy review --ask`). Read calls.capabilities/review_selection; pass notify:true, end turn, inspect calls.result on notice. Fix valid findings; keep skips/missing commands silent. Other delegation: MCP calls.start; fallback `cowboy {{peer_command}} --help`. Never run hidden `codex exec`/`codex review`/`claude -p`."
 }

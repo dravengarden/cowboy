@@ -38,7 +38,7 @@ export interface ReviewPreferences {
 }
 export const DEFAULT_REVIEW_PREFERENCES: ReviewPreferences = {
   claude: ["opus", "fable"],
-  gpt: ["astra", "sol"],
+  gpt: ["sol", "astra"],
   claude_effort: "max",
   gpt_effort: "max",
 };
