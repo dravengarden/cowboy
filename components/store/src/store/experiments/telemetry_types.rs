@@ -220,6 +220,25 @@ pub fn normalize_inner_op(raw: &str) -> &'static str {
         "memory.put" => "memory.put",
         "memory.forget" => "memory.forget",
         "tools.list" => "tools.list",
+        "code.search" => "code.search",
+        "code.outline" => "code.outline",
+        "code.symbols" => "code.symbols",
+        "code.diagnostics" => "code.diagnostics",
+        "code.hover" => "code.hover",
+        "code.summary" => "code.summary",
+        "code.checks" => "code.checks",
+        "code.check" => "code.check",
+        "code.post_edit" => "code.post_edit",
+        "commands.start" => "commands.start",
+        "commands.read" => "commands.read",
+        "commands.list" => "commands.list",
+        "commands.stop" => "commands.stop",
+        "subagents.start" => "subagents.start",
+        "subagents.read" => "subagents.read",
+        "subagents.list" => "subagents.list",
+        "sessions.delegate" => "sessions.delegate",
+        "calls.wait" => "calls.wait",
+        "calls.inspect" => "calls.inspect",
         _ => "other",
     }
 }
@@ -246,6 +265,11 @@ pub fn normalize_help_topic(raw: Option<&str>) -> Option<&'static str> {
         "all" => "all",
         "batch" => "batch",
         "exact" => "exact",
+        "code" => "code",
+        "commands" => "commands",
+        "subagents" => "subagents",
+        "swarm" => "swarm",
+        "workflows" => "workflows",
         _ if raw.contains(',') => "batch",
         _ if raw.contains('.') => "exact",
         _ => "other",
@@ -276,6 +300,14 @@ pub fn normalize_error_code(raw: Option<&str>) -> Option<&'static str> {
         "method_not_found" => "method_not_found",
         "evidence_invalid" => "evidence_invalid",
         "sandbox_error" => "sandbox_error",
+        "refusal" => "refusal",
+        "native_background_preferred" => "native_background_preferred",
+        "native_subagents_preferred" => "native_subagents_preferred",
+        "native_search_preferred" => "native_search_preferred",
+        "capability_disabled"
+        | "capability_disabled: Cowboy code checks are disabled for this session." => {
+            "capability_disabled"
+        }
         _ => "unclassified",
     })
 }

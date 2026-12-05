@@ -64,6 +64,7 @@ pub enum Capability {
     Workflows,
     CodeReads,
     CodeExtras,
+    CodeChecks,
 }
 
 impl Capability {
@@ -75,6 +76,7 @@ impl Capability {
             Self::Workflows => "workflows",
             Self::CodeReads => "code_reads",
             Self::CodeExtras => "code_extras",
+            Self::CodeChecks => "code_checks",
         }
     }
 }
@@ -214,6 +216,10 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
         Capability::CodeReads => (
             "capability_disabled",
             "Cowboy code reads are disabled for this session.",
+        ),
+        Capability::CodeChecks => (
+            "capability_disabled",
+            "Cowboy code checks are disabled for this session.",
         ),
         Capability::CodeExtras => (
             "native_search_preferred",
@@ -525,3 +531,17 @@ pub mod test_support;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn capability_exposure_code_checks_refusal() {
+    let hub = Hub::new();
+    let meta = test_support::register(&hub, "code-checks", "codex", false);
+    assert_eq!(
+        refusal(Capability::CodeChecks, &meta),
+        (
+            "capability_disabled",
+            "Cowboy code checks are disabled for this session."
+        )
+    );
+}
