@@ -449,7 +449,7 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
         Ok(())
     );
     assert!(web::mcp_bindings::defaults::requires_bound_execution(hub, &parent).unwrap());
-    assert_eq!(delegation["contract"], "v2");
+    assert_eq!(delegation["contract"], "v3");
     assert!(
         product_request(
             "POST",

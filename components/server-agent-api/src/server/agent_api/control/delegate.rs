@@ -2,12 +2,12 @@ use super::*;
 
 /// Version 2 (2026-12-05): executors wait for background commands they started
 /// with their own tools; version 1 pointed them at Cowboy's commands.read.
-pub(super) const EXECUTOR_CONTRACT_V2: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+pub(super) const EXECUTOR_CONTRACT_V3: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
 End EVERY turn with these lines:
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
-Stop with needs_context only for the cases the brief lists. Decide everything else yourself. Do not ask the human in chat.
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
 #[derive(Deserialize)]
@@ -123,7 +123,7 @@ impl Delegate {
             request.owns.join(", ")
         };
         let mut prompt = format!(
-            "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
+            "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
             parent.id,
             json!(parent.title)
         );
@@ -148,7 +148,7 @@ impl Delegate {
         Ok((
             create,
             json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v2"}),
+            "base":request.base,"contract":"v3"}),
         ))
     }
 }
@@ -444,10 +444,10 @@ mod tests {
     }
 
     #[test]
-    fn delegate_contract_v2_is_pinned() {
+    fn delegate_contract_v3_is_pinned() {
         assert_eq!(
-            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V2.as_bytes()),
-            "5fcff1347d0bacae1dda1656d2df024b80802c4c7de867a32938092898d79627"
+            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V3.as_bytes()),
+            "ce6312b559e6eeaf67ce16b57db145c988fd1aab113f5e00a6d10ecc640f6023"
         );
     }
 
@@ -502,13 +502,13 @@ mod tests {
         );
         assert_eq!(
             setting,
-            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v2","base":null})
+            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null})
         );
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
             )
         );
         input["base"] = json!({"branch":"main"});
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
             )
         );
         input["task_id"] = json!("a/b");

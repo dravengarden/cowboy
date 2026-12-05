@@ -2,7 +2,7 @@
 
 Status: decided design, 2026-12-04, revised after the high-risk design review
 (see 'v1 scope'). Thin wrapper over `sessions.create`; no new state machine. Strategy (planning, choosing executors, verification) stays in
-the `deep-plan` / `dispatch-plan` skills.
+the `prepare-delegation` / `dispatch-plan` skills.
 
 ## Why
 
@@ -41,11 +41,13 @@ own output tokens). This action makes those steps deterministic.
    `sessions.create`); `task_id` and `base` formats; `share_calls` ownership
    and terminal state (`call_not_shareable`).
 2. **Compose `initial_prompt`** deterministically:
-   - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V2`
+   - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V3`
      since 2026-12-05) with the contract block of the `dispatch-plan` skill
      (STATUS / QUESTION / EVIDENCE lines, stop only for listed cases, finish
      within the turn, no reviews, integrate latest default branch and
-     re-verify, commit, report once). Version 2 tells executors to wait for
+     re-verify, commit, report once). Version 3 adds that executors talk only
+     to the planner: they never ask the human or start a login, authorization
+     or approval flow, and report `needs_context` instead. Version 2 tells executors to wait for
      background commands they started with their own tools; version 1 named
      Cowboy's `commands.read`, which native-first defaults no longer offer to
      Codex and Claude executors. The constant comes first so executors on
@@ -76,7 +78,7 @@ own output tokens). This action makes those steps deterministic.
    The chosen executor preset stays intact and paid cache keepalive consent
    is never inherited.
 4. **Record** a session setting `delegation_task:<child>` =
-   `{task_id, owns, planner, base, contract: "v2", shared_calls}` written with
+   `{task_id, owns, planner, base, contract: "v3", shared_calls}` written with
    the creator link, readable through `sessions.info` (`delegation` field) and
    shown as the task id in the Tasks pane watch row.
 5. **Shared call reads.** `calls.result` / `calls.inspect` from the child
