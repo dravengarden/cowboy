@@ -87,7 +87,7 @@ export interface DesktopTilingWorkStageProps {
   onFocusPane: (paneId: WorkPaneSlot["id"]) => void;
   onSelectPaneSurface: (paneId: WorkPaneSlot["id"], surface: DesktopSurfaceId) => void;
   onCloseTab: (id: string) => void;
-  onAddSurface: () => void;
+  onAddSurface?: (() => void) | undefined;
   onToggleZoomPane: (paneId: WorkPaneSlot["id"]) => void;
   onClosePane: (paneId: WorkPaneSlot["id"]) => void;
   onSwapWithMaster: (paneId: WorkPaneSlot["id"]) => void;

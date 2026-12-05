@@ -738,7 +738,23 @@ function DesktopCockpitInner({
   const effectiveSidebar = showSidebar && !zenMode && !promptZoomed && zoomedSlotId === null;
   const effectiveTopBar = showTopBar && !zenMode;
   const effectiveBottomBar = showBottomBar && !zenMode;
-  const hasPrompt = zoomedSlotId === null;
+  // Standalone mode (FOCUS.md "Standalone items"): a workspace item that is not
+  // a session and not attached to one (a draft document, remote browser or
+  // desktop, a database) has no agent to talk to — it takes the whole work
+  // stage with no Prompt and no session tab strip. Attached to a session, the
+  // same surface is just one of that session's work-pane tabs.
+  const activeWorkspaceItem = workspaces.flatMap((ws) => ws.items).find((i) => i.id === activeT1);
+  const standaloneSurface: DesktopSurfaceId | null =
+    activeWorkspaceItem &&
+    activeWorkspaceItem.kind !== "session" &&
+    !activeWorkspaceItem.id.startsWith("detached-")
+      ? activeWorkspaceItem.kind === "remote"
+        ? "browser"
+        : activeWorkspaceItem.kind === "db"
+          ? "db-prod"
+          : "plan"
+      : null;
+  const hasPrompt = zoomedSlotId === null && standaloneSurface === null;
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
   // Minimum widths: below these the pane's bars would wrap or truncate row
   // metadata, so the work stage shrinks instead (FOCUS.md "Pane minimums").
@@ -2199,8 +2215,12 @@ function DesktopCockpitInner({
 
             {!promptZoomed ? (
               <DesktopTilingWorkStage
-                layout={workLayout}
-                panes={panes}
+                layout={standaloneSurface ? "1" : workLayout}
+                panes={
+                  standaloneSurface
+                    ? panes.map((p, i) => (i === 0 ? { ...p, surface: standaloneSurface } : p))
+                    : panes
+                }
                 focusedPaneId={focusedPaneId}
                 zoomedSlotId={zoomedSlotId}
                 colRatio={workColRatio}
@@ -2217,7 +2237,9 @@ function DesktopCockpitInner({
                 promptTarget={promptTarget}
                 promptPinned={promptPinned}
                 detachedIds={detachedIds}
-                t2Items={t2Items}
+                t2Items={
+                  standaloneSurface ? t2Items.filter((t) => t.id === standaloneSurface) : t2Items
+                }
                 transcriptCase={transcriptCase}
                 providerId={providerId}
                 emptyKind={emptyKind}
@@ -2240,7 +2262,7 @@ function DesktopCockpitInner({
                     );
                   }
                 }}
-                onAddSurface={() => setActiveModal("picker")}
+                onAddSurface={standaloneSurface ? undefined : () => setActiveModal("picker")}
                 onToggleZoomPane={(paneId) => {
                   setPromptZoomed(false);
                   setZoomedSlotId((z) => (z === paneId ? null : paneId));
@@ -2308,10 +2330,14 @@ function DesktopCockpitInner({
                     activeSplitter ? activeSplitter.toUpperCase() : focusedPaneId.toUpperCase()
                   }
                 />
-                <StatusSegment
-                  label={`PROMPT → ${metas[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
-                  tone={promptPinned ? "warning" : "info"}
-                />
+                {standaloneSurface ? (
+                  <StatusSegment label="STANDALONE" />
+                ) : (
+                  <StatusSegment
+                    label={`PROMPT → ${metas[promptTarget].shortLabel.toUpperCase()}${promptPinned ? " (PIN)" : ""}`}
+                    tone={promptPinned ? "warning" : "info"}
+                  />
+                )}
                 <StatusSegment
                   label={
                     zoomedSlotId

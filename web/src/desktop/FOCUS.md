@@ -656,6 +656,14 @@ tall (MUI dense list) and the whole row is the target, not just its text;
 icon-only buttons are at least 28×28px. Disclosure uses the dropdown
 chevron (⌄ collapsed, ⌃ expanded).
 
+**Standalone items.** The Prompt exists only for sessions. A workspace item
+that is not a session and not attached to one — a draft document, a remote
+browser or desktop, a database — opens standalone: it takes the whole work
+stage, with no Prompt pane, no session tab strip and no `+` tab; the status
+line says `STANDALONE` instead of `PROMPT → …`. Moving the item under a
+session (attach) turns it into one of that session's work-pane tabs, next to
+its Prompt.
+
 **Sidebar rows.** Rows spend no width on chrome: no drag grip column (the
 whole row drags), the leading glyph sits in the folder chevron's column and
 the title aligns with the folder icon.

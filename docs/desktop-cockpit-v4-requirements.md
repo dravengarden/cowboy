@@ -73,11 +73,13 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L33 | Work-pane `+` (new tab) carries its key: `[+ ␣WN]`. | Decided | 2026-12-05 |
 | L34 | Config summaries are always high-density: access · model · effort only; model drops the provider family and reads "variant version" (`Neon 4`); non-default switches only. Applies to the run-config strip and sidebar rows. | Decided | 2026-12-05 |
 
-| L35 | Prompt utility row adds Slash commands `[/ ␣/]` and Fork `[⑂ ␣TF]`; Steer uses a merge glyph so it cannot be confused with Fork. | Decided | 2026-12-05 |
+| L35 | Prompt utility row adds Fork `[⑂ ␣TF]`; Steer uses a merge glyph so it cannot be confused with Fork. (Slash `␣/` was tried and removed — skills don't belong there.) | Decided | 2026-12-05 |
 
 | L36 | Hit targets: rows/headers ≥ 32px with the whole row clickable; icon buttons ≥ 28px (folder header, Focus). Disclosure uses the dropdown chevron. | Decided | 2026-12-05 |
 
 | L37 | Sidebar row layout: line 1 = title + right-aligned quiet meta (meta truncates first); line 2 = glyph badges only when there are facts; quiet rows are one line. | Decided | 2026-12-05 |
+
+| L38 | Standalone items: a draft / remote browser / remote desktop / DB that is not under a session opens full-stage with no Prompt and no session tabs; attached under a session it is a work-pane tab next to that session's Prompt. | Decided | 2026-12-05 |
 
 ## 3. Navigation and focus
 

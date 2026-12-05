@@ -720,19 +720,7 @@ export function DesktopPromptPane({
                     : onNotify("Cleared active turn context")
                 }
               />
-              <ChromeAction
-                label="Slash commands — skills, /review, /compact…"
-                icon={
-                  <span style={{ fontWeight: 800, fontSize: "0.85rem", lineHeight: 1 }}>/</span>
-                }
-                shortcut="␣/"
-                onClick={() => {
-                  setEditorValue(
-                    `${editorValue}${editorValue && !editorValue.endsWith(" ") ? " " : ""}/`,
-                  );
-                  requestAnimationFrame(() => textareaRef.current?.focus());
-                }}
-              />
+
               <ChromeAction
                 label={`Fork ${targetMeta.shortLabel} into a side session`}
                 icon={<CallSplitOutlined sx={{ fontSize: "0.9rem" }} />}
