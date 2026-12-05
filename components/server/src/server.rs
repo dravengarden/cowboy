@@ -385,6 +385,7 @@ async fn serve_axum(
     )?);
     execution::sessions::start_recovery(&state);
     workspace_preparation::start_recovery(&state);
+    colocated_preparation::start_recovery(&state);
     managed_calls::Coordinator::start(&state);
     if let Some(store) = state.store.clone() {
         let hub = state.hub.clone();

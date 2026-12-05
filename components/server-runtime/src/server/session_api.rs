@@ -93,6 +93,26 @@ pub async fn api_session_reload(
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
+    if info.meta.trashed_at_ms.is_some() {
+        return (StatusCode::CONFLICT, session_trash::TRASHED_REFUSAL).into_response();
+    }
+    if super::colocated_preparation::is_colocated(&state.hub, &session_id) {
+        if let Some(refusal) = provider_fence_key_for_session(&state.hub, &session_id)
+            .as_ref()
+            .and_then(|key| state.plugin_lifecycle_fences.read().get(key).copied())
+            .and_then(provider_fence_refusal)
+        {
+            return (StatusCode::CONFLICT, refusal).into_response();
+        }
+        let result = super::colocated_preparation::retry(&state, &session_id).await;
+        return (
+            StatusCode::CONFLICT,
+            result.err().unwrap_or_else(|| {
+                crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE.into()
+            }),
+        )
+            .into_response();
+    }
     let maintenance = match session_maintenance::reload_lease(&state, &session_id) {
         Ok(lease) => lease,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
@@ -488,7 +508,11 @@ pub async fn api_session_prompt(
         return (StatusCode::BAD_REQUEST, "empty prompt: no text or content").into_response();
     };
     if delivery == SendDelivery::WrapUp {
-        return submit_wrap_up_prompt(&state, &session_id, &caller, req, &built_blocks);
+        let response = submit_wrap_up_prompt(&state, &session_id, &caller, req, &built_blocks);
+        if response.status() == StatusCode::ACCEPTED {
+            super::colocated_preparation::retry_admitted(&state, &session_id);
+        }
+        return response;
     }
     // API and UI prompts share one durable queue and cold-admission boundary.
     // Resource pressure must not turn an accepted backend wake into a 404.
@@ -504,6 +528,7 @@ pub async fn api_session_prompt(
         {
             return (StatusCode::CONFLICT, refusal).into_response();
         }
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         let Some(queued) =
             state
                 .hub
@@ -524,10 +549,12 @@ pub async fn api_session_prompt(
             state.hub.drain_now(&session_id, &caller);
         }
     } else if req.front {
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         let _ = state
             .hub
             .force_submit(&session_id, req.text, req.content, cmid, false, &caller);
     } else {
+        super::colocated_preparation::retry_admitted(&state, &session_id);
         state
             .hub
             .submit(&session_id, req.text, req.content, cmid, &caller);

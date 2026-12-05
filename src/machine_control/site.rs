@@ -68,6 +68,7 @@ fn claimed_site(command: &MachineCommand) -> Option<ClaimedSite<'_>> {
         | MachineCommand::QueryWorkerExit { .. }
         | MachineCommand::AccountSandboxFence { .. }
         | MachineCommand::AccountSandboxRemove { .. }
+        | MachineCommand::PrepareColocatedWorkspace { .. }
         | MachineCommand::PurgeNativeConversation { .. }
         | MachineCommand::BackgroundCommand { .. }
         | MachineCommand::Workflow { .. }

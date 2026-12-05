@@ -672,6 +672,10 @@ impl SessionMeta {
     #[must_use]
     pub fn awaits_workspace_preparation(&self) -> bool {
         self.on_workspace_source_root()
+            && !self
+                .execution_binding
+                .as_ref()
+                .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
             && self.agent_session_id.is_none()
             && matches!(
                 self.status,
@@ -700,6 +704,19 @@ impl SessionMeta {
             return Err("Named account requires a complete enrolled native binding".into());
         }
         self.require_runtime_environment()
+    }
+
+    pub const COLOCATED_ADMISSION_UNAVAILABLE: &str = "colocated_admission_unavailable";
+
+    pub fn require_colocated_admission(&self) -> Result<(), String> {
+        if self
+            .execution_binding
+            .as_ref()
+            .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
+        {
+            return Err(Self::COLOCATED_ADMISSION_UNAVAILABLE.into());
+        }
+        Ok(())
     }
 
     /// Structural check only. The caller must separately hold current native

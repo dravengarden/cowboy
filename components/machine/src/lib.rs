@@ -7,6 +7,8 @@
 pub use cowboy::logs;
 #[cfg(feature = "machine-host")]
 pub use cowboy::session_workspace;
+#[cfg(feature = "machine-host")]
+pub mod colocated_workspace;
 #[cfg(all(
     any(test, feature = "test-support"),
     any(feature = "full", feature = "machine-host")

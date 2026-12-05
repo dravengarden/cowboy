@@ -27,6 +27,7 @@ use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
 mod code_scope;
+mod colocated_publication;
 mod context_rollover;
 mod experiments;
 mod mcp_launch;

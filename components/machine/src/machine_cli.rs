@@ -2557,6 +2557,20 @@ fn handle_machine_command(
     // Each family owns its arms verbatim; this match only routes, so the
     // compiler still proves every command reaches exactly one family.
     match command {
+        MachineCommand::PrepareColocatedWorkspace {
+            request_id,
+            pending,
+        } => {
+            tokio::spawn(crate::colocated_workspace::prepare(
+                context.protocol,
+                context.machine_id,
+                request_id,
+                pending,
+                context.worktree_roots,
+                context.workspaces.snapshot().workspaces,
+                context.events,
+            ));
+        }
         command @ (MachineCommand::Execution { .. }
         | MachineCommand::CodeBufferNavigation { .. }
         | MachineCommand::CodeBufferSync { .. }

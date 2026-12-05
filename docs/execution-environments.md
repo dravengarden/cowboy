@@ -685,3 +685,24 @@ the executable for a disposable target probe.
 - [Pinned Claude SDK types](https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.284/sdk.d.ts)
 - [Claude prompt and reminder controls](https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts)
 - [Claude Code subscription hosting conditions](https://code.claude.com/docs/en/legal-and-compliance)
+
+## Colocated workspace preparation
+
+Colocated session records have a pending intent and a finalized binding.
+Production registration does not create either phase, and launch and native
+readmission refuse both with `colocated_admission_unavailable`.
+
+A Controller that finds a pending intent on startup or Machine reconnect asks
+its owning Machine to attest an isolated session worktree. This requires Machine
+protocol 65. The Machine holds the normal per-session worktree lock and records
+the preparation ID and worktree incarnation in `cowboy-colocated.json` in the
+worktree's private Git directory. A replay can reuse that attestation. Worktrees
+with conflicting preparation IDs are retained.
+
+Finalization compares the durable intent and Provider and account generations
+before committing the working directory and binding together. The Controller
+publishes the committed directory, binding and a fresh Code incarnation together.
+Trash pauses preparation until Restore. Known failures persist until Retry,
+Reload or Send. Explicit retries durably record a fresh request ID so recovery
+can replay an unconfirmed request after reconnect or restart. Prompts
+remain queued during pending preparation.

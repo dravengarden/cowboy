@@ -57,6 +57,7 @@ pub use in_flight_prompts::{
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
 pub mod colocated_binding;
+pub mod colocated_recovery;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;

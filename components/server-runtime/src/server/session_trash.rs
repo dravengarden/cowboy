@@ -149,6 +149,23 @@ pub fn restore(
         notes = ?restored.notes,
         "restored items from Trash"
     );
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if let Some(barrier) = state.hub.store_barrier()
+            && !matches!(barrier.await, Ok(Ok(true)))
+        {
+            return;
+        }
+        let state = &state;
+        futures::future::join_all(restored.sessions.into_iter().map(|session_id| async move {
+            if let Err(error) =
+                super::colocated_preparation::resume_restored(state, &session_id).await
+            {
+                tracing::warn!(%session_id, %error, "cannot resume restored colocated workspace");
+            }
+        }))
+        .await;
+    });
     Ok(())
 }
 

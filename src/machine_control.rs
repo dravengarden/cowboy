@@ -24,6 +24,7 @@ pub mod background_command;
 mod browser;
 mod code_buffer_navigation;
 mod code_buffer_sync;
+pub mod colocated;
 mod execution;
 mod hibernation;
 mod installation;
