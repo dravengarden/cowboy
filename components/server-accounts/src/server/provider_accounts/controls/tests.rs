@@ -15,6 +15,7 @@ struct Fake {
     connected: parking_lot::Mutex<HashSet<String>>,
     conn_epochs: parking_lot::Mutex<HashMap<String, u64>>,
     admitted: parking_lot::Mutex<HashSet<String>>,
+    portable_machines: parking_lot::Mutex<Vec<String>>,
     settings: parking_lot::Mutex<HashMap<String, Value>>,
     /// Every fence command a Machine received, in order.
     fences: parking_lot::Mutex<Vec<(String, AccountFenceRequest)>>,
@@ -37,6 +38,10 @@ struct Fake {
 }
 
 impl Env for Fake {
+    fn portable_machines(&self, _account: &str) -> Result<Vec<String>, &'static str> {
+        Ok(self.portable_machines.lock().clone())
+    }
+
     fn session(&self, id: &str) -> Option<(SessionMeta, bool)> {
         self.sessions.lock().get(id).cloned()
     }
@@ -640,11 +645,17 @@ async fn a_fence_without_its_originating_revision_is_never_sent() {
 
 #[tokio::test]
 async fn fences_go_only_to_machines_holding_the_account_sandbox() {
-    let (_fake, controls, _root) = fixture().await;
-    // The sessions' runtime Machine; execution targets are never fenced.
+    let (fake, controls, _root) = fixture().await;
+    // The session runtime Machine and a vault replica on a Machine that
+    // has never started a native profile or worker. No execution targets.
     assert_eq!(
         controls.account_machines(ACCOUNT).await.unwrap(),
         vec!["ovh".to_owned()]
+    );
+    *fake.portable_machines.lock() = vec!["hawk".into(), "ovh".into()];
+    assert_eq!(
+        controls.account_machines(ACCOUNT).await.unwrap(),
+        vec!["hawk".to_owned(), "ovh".to_owned()]
     );
 }
 

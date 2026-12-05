@@ -669,6 +669,37 @@ impl MachinePluginStore {
         })
     }
 
+    /// A vault generation advance must not recycle a native-bound session.
+    /// In the mixed-placement Antigravity account, require positive evidence
+    /// of the session's own vault generation, not just a current replica.
+    pub(crate) fn vault_roll_affects(&self, session: &crate::runtime_wire::StartSession) -> bool {
+        if session.provider_account_id.is_default() {
+            return true;
+        }
+        let Some(generation) = session.provider_auth_generation else {
+            return false;
+        };
+        let provider = &session.provider;
+        let Ok(scoped) = self.for_account(&session.provider_account_id) else {
+            return false;
+        };
+        if crate::provider_account::native_only(provider)
+            || scoped
+                .read_native_profile_for_cleanup(provider, generation)
+                .is_ok()
+        {
+            return false;
+        }
+        provider != "antigravity"
+            || super::read_materialization_metadata(
+                &scoped
+                    .auth_provider_root(provider)
+                    .join("materialized/generations")
+                    .join(generation.to_string()),
+            )
+            .is_ok_and(|metadata| metadata.auth_generation == generation)
+    }
+
     /// Whether `generation` names a live (not revoked) native profile.
     pub(super) fn native_profile_bound(&self, provider: &str, generation: u64) -> bool {
         self.read_native_profile_metadata(provider, generation)
@@ -2253,7 +2284,7 @@ pub(in crate::machine_plugins) mod tests {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn install_test_antigravity_generation(
+    pub(in crate::machine_plugins) fn install_test_antigravity_generation(
         store: &MachinePluginStore,
         package: &ProviderPackage,
         make_active: bool,
@@ -2410,6 +2441,193 @@ pub(in crate::machine_plugins) mod tests {
             symlink(Path::new("generations").join(&gen_name), &active).unwrap();
         }
         digest
+    }
+
+    struct PromotionFixture {
+        root: tempfile::TempDir,
+        store: std::sync::Arc<MachinePluginStore>,
+        request: crate::machine_protocol::native_promotion::Request,
+        token: PathBuf,
+    }
+
+    fn promotion_fixture() -> PromotionFixture {
+        let root = tempfile::tempdir().unwrap();
+        let store =
+            std::sync::Arc::new(MachinePluginStore::new_for_account_fence_test(root.path()));
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let digest = install_test_antigravity_generation(&store, &package, true);
+        let spec = crate::provider_account::NativeLoginSpec {
+            generation: 1,
+            method: "google-subscription".into(),
+            provider_version: package.manifest.version.clone(),
+            generation_digest: digest.clone(),
+        };
+        let prepared = scoped
+            .prepare_native_profile("antigravity", "login-export", &spec)
+            .unwrap();
+        let token = prepared
+            .home
+            .join(".gemini/antigravity-cli/antigravity-oauth-token");
+        fs::create_dir_all(token.parent().unwrap()).unwrap();
+        fs::write(&token, br#"{"token":{"refresh_token":"synthetic"}} "#).unwrap();
+        scoped
+            .record_native_login_tree_exit("antigravity", 1, "login-export", true)
+            .unwrap();
+        let profile = scoped
+            .complete_native_profile("antigravity", 1, "login-export")
+            .unwrap();
+        PromotionFixture {
+            root,
+            store,
+            token,
+            request: crate::machine_protocol::native_promotion::Request {
+                profile,
+                provider_version: package.manifest.version,
+                generation_digest: digest,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_export_native_login_keeps_source_and_refuses_missing_or_failed_probe() {
+        use base64::Engine as _;
+        let fixture = promotion_fixture();
+        let before = fs::read(&fixture.token).unwrap();
+        let history = fixture.token.parent().unwrap().join("history-fixture");
+        fs::write(&history, b"retain history").unwrap();
+        // This retained release intentionally has no signed host probe: a
+        // valid native receipt and token are not sufficient proof.
+        let refused = fixture
+            .store
+            .export_native_login(fixture.request.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("Antigravity requires a signed authentication probe")
+        );
+        let rejected = fixture
+            .store
+            .export_native_login_with_probe(fixture.request.clone(), |_, _| async {
+                anyhow::bail!("test probe rejected")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.to_string(), "test probe rejected");
+        let account = fixture.request.profile.account_id.clone();
+        let identity = fixture.request.profile.identity.clone();
+        let forwarded = fixture
+            .store
+            .export_native_login_with_probe(
+                fixture.request.clone(),
+                move |scoped, candidate| async move {
+                    assert_eq!(scoped.account_id(), &account);
+                    assert_eq!(candidate.bundle.method_id, "google-account");
+                    Ok(Some(identity))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&forwarded.credential.values["oauth_token"])
+                .unwrap(),
+            before
+        );
+        assert_eq!(fs::read(&fixture.token).unwrap(), before);
+        assert_eq!(fs::read(history).unwrap(), b"retain history");
+        let profile = &fixture.request.profile;
+        assert_eq!(
+            fixture
+                .store
+                .for_account(&profile.account_id)
+                .unwrap()
+                .native_profile_receipt("antigravity", 1, "login-export")
+                .unwrap(),
+            *profile
+        );
+    }
+
+    #[tokio::test]
+    async fn antigravity_export_native_login_refuses_mid_probe_mutation_and_fence() {
+        let fixture = promotion_fixture();
+        let identity = fixture.request.profile.identity.clone();
+        let changed = br#"{"token":{"refresh_token":"different-fixture"}}"#;
+        let path = fixture.token.clone();
+        let refused = fixture
+            .store
+            .export_native_login_with_probe(fixture.request.clone(), move |_, _| async move {
+                fs::write(path, changed).unwrap();
+                Ok(Some(identity))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "native_promotion_profile_changed");
+        assert_eq!(fs::read(&fixture.token).unwrap(), changed);
+        fixture
+            .store
+            .account_sandbox_fence(&crate::provider_account::AccountFenceRequest {
+                operation_id: "stop-fixture".into(),
+                provider_id: "antigravity".into(),
+                account_id: fixture.request.profile.account_id.clone(),
+                action: crate::provider_account::AccountFenceAction::Stop,
+                revision: Some(1),
+            })
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .export_native_login_with_probe(fixture.request, |_, _| async {
+                    panic!("fenced source must not reach the probe")
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&fixture.token).unwrap(), changed);
+    }
+
+    #[tokio::test]
+    async fn antigravity_vault_roll_keeps_native_profiles_out_of_promotion_and_refresh_rolls() {
+        use base64::Engine as _;
+        let fixture = promotion_fixture();
+        let profile = &fixture.request.profile;
+        let scope = fixture.store.for_account(&profile.account_id).unwrap();
+        let session = |generation| {
+            serde_json::from_value::<crate::runtime_wire::StartSession>(serde_json::json!({
+            "session_id":"roll-fixture", "provider":"antigravity", "provider_account_id": profile.account_id,
+            "provider_version":profile.provider_version, "provider_generation_digest":profile.generation_digest,
+            "provider_auth_generation":generation, "cwd":"/tmp", "generation":"worker",
+        })).unwrap()
+        };
+        assert!(!fixture.store.vault_roll_affects(&session(1)));
+        for generation in [2, 3] {
+            let (package, _) = scope.active_package("antigravity").unwrap().unwrap();
+            let bundle = PortableCredentialBundle {
+                portable_schema: package.manifest.authentication.portable_schema.clone(),
+                method_id: "google-account".into(),
+                values: BTreeMap::from([(
+                    "oauth_token".into(),
+                    base64::engine::general_purpose::STANDARD
+                        .encode(format!("fixture-{generation}")),
+                )]),
+            };
+            let signer = crate::machine_auth::MachineIdentity::load_or_create(
+                &fixture.root.path().join("signer"),
+            )
+            .unwrap();
+            let envelope = super::super::tests::seal_auth_for_test(
+                &scope, &package, &signer, generation, &bundle,
+            );
+            fixture.store.apply_auth(&envelope).await.unwrap();
+            assert!(!fixture.store.vault_roll_affects(&session(1)));
+            assert!(fixture.store.vault_roll_affects(&session(generation)));
+            assert!(!fixture.store.vault_roll_affects(&session(99)));
+        }
     }
 
     #[test]

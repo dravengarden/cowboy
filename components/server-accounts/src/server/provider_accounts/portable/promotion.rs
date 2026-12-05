@@ -1,8 +1,12 @@
 //! Owner-only promotion of a retained native login. The source remains
 //! untouched; only the account vault acquires new authentication authority.
 use super::*;
-use crate::store::provider_accounts::logins::{NativeCompletion, Receipt, Request as LoginRequest};
+use crate::machine_protocol::PortableCredentialBundle;
+use crate::store::provider_accounts::logins::{
+    Claim, DispatchRejection, NativeCompletion, Receipt, Request as LoginRequest,
+};
 use crate::store::provider_accounts::portable::SignInLogin;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PROVIDER: &str = "antigravity";
 
@@ -31,13 +35,24 @@ fn key(operation: &str) -> Result<String, &'static str> {
 }
 
 fn result(receipt: &Receipt) -> Value {
-    json!({
-        "status": if receipt.vault_generation.is_some() { "committed" } else { "unknown" },
+    let status = if receipt.vault_generation.is_some() {
+        "committed"
+    } else if receipt.dispatch_rejection.is_some() {
+        "not_started"
+    } else {
+        "unknown"
+    };
+    let mut value = json!({
+        "status": status,
         "account_id": receipt.input.account_id,
         "machine_id": receipt.input.machine_id,
         "provider_id": receipt.provider_id,
         "vault_generation": receipt.vault_generation,
-    })
+    });
+    if status == "not_started" {
+        value["error"] = json!({"code":"native_promotion_not_admitted"});
+    }
+    value
 }
 
 fn replay(receipt: &Receipt, input: &Request) -> Result<Value, &'static str> {
@@ -63,9 +78,11 @@ pub async fn receipt(
         .provider_login_receipt(owner, &operation)
         .await
         .map_err(|_| "unavailable")?;
-    Ok(stored
-        .as_ref()
-        .map_or_else(|| json!({"status":"unknown"}), result))
+    match stored {
+        Some(receipt) if receipt.is_native_promotion() => Ok(result(&receipt)),
+        Some(_) => Err("operation_reused"),
+        None => Ok(json!({"status":"unknown"})),
+    }
 }
 
 pub async fn http_promote(
@@ -117,7 +134,6 @@ struct Source {
     digest: String,
     connection: crate::machine_control::ConnectionToken,
     public_key: String,
-    revision: i64,
 }
 
 async fn source(
@@ -202,7 +218,6 @@ async fn source(
         digest: installed.generation_digest,
         connection,
         public_key,
-        revision: registry.revision,
     })
 }
 
@@ -281,7 +296,48 @@ pub async fn start(
         Some(&source.completion.profile.identity),
         bundle,
     )?;
+    commit_export(state, owner, &operation, &input, &source, &vault, bundle).await
+}
+
+async fn reject_unstarted(
+    store: &Store,
+    owner: &str,
+    operation: &str,
+    claim: &Claim,
+) -> Result<Value, &'static str> {
+    // There was no vault write attempt. Persist a definite refusal under
+    // the original operation (and only its fresh claim), not a lost-effect
+    // receipt that can never be replayed.
+    let receipt = store
+        .reject_provider_login(owner, operation, claim, DispatchRejection::StartRejected)
+        .await
+        .map_err(|_| "outcome_unknown")?;
+    Ok(result(&receipt))
+}
+
+async fn commit_export(
+    state: &Arc<AppState>,
+    owner: &str,
+    operation: &str,
+    input: &Request,
+    source: &Source,
+    vault: &Arc<ProviderAuthService>,
+    bundle: PortableCredentialBundle,
+) -> Result<Value, &'static str> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let controls = super::super::controls::observation_guard(state, PROVIDER).await;
+    // Serialize same-operation contenders after the read-only export. A
+    // committed or definitely refused receipt replays even if admission or
+    // the installed release has since changed.
+    if let Some(old) = store
+        .provider_login_receipt(owner, operation)
+        .await
+        .map_err(|_| "unavailable")?
+    {
+        return replay(&old, input);
+    }
     super::super::named_only_admitted(state, PROVIDER, &input.account_id).await?;
+    vault_empty(vault).map_err(|_| "portable_credentials_already_present")?;
 
     // Claim only after the read-only probe completed. A lost credential
     // commit reply never grants a second writer the same operation ID.
@@ -292,23 +348,40 @@ pub async fn start(
         generation_digest: source.digest.clone(),
         method: "google-account".into(),
     };
-    let claim = store
-        .claim_native_promotion(owner, &operation, &login_input)
+    let claim = match store
+        .claim_native_promotion(owner, operation, &login_input)
         .await
-        .map_err(|_| "outcome_unknown")?;
+    {
+        Ok(claim) => claim,
+        Err(_) => match store.provider_login_receipt(owner, operation).await {
+            Ok(Some(old)) => return replay(&old, input),
+            Ok(None) => return Err("native_promotion_not_admitted"),
+            Err(_) => return Err("unavailable"),
+        },
+    };
     if !claim.fresh {
-        return replay(&claim.receipt, &input);
+        return replay(&claim.receipt, input);
     }
+    // The probe may have taken seconds; unrelated owner registry edits
+    // during it do not invalidate this operation's new admission.
+    let registry = match store.provider_accounts(owner).await {
+        Ok(registry) => registry,
+        Err(_) => return reject_unstarted(store, owner, operation, &claim).await,
+    };
     let dispatch = crate::store::provider_accounts::logins::DispatchScope {
-        registry_revision: source.revision,
+        registry_revision: registry.revision,
         recipient_fingerprint: crate::admin::hex_sha256(source.public_key.as_bytes()),
     };
-    store
-        .with_provider_login_dispatch(owner, &operation, &claim, &dispatch, || {
-            still_admitted(state, &input, &source)
+    if store
+        .with_provider_login_dispatch(owner, operation, &claim, &dispatch, || {
+            still_admitted(state, input, source)
         })
         .await
-        .map_err(|_| "outcome_unknown")?;
+        .is_err()
+    {
+        return reject_unstarted(store, owner, operation, &claim).await;
+    }
+    let attempted = AtomicBool::new(false);
     let statuses = store
         .commit_native_promotion(
             owner,
@@ -321,12 +394,13 @@ pub async fn start(
                 &source.completion,
             ),
             || {
-                still_admitted(state, &input, &source)?;
-                vault_empty(&vault)
+                still_admitted(state, input, source)?;
+                vault_empty(vault)
             },
             |floor| {
-                still_admitted(state, &input, &source)?;
-                vault_empty(&vault)?;
+                still_admitted(state, input, source)?;
+                vault_empty(vault)?;
+                attempted.store(true, Ordering::Release);
                 let statuses = vault.commit_account(
                     std::slice::from_ref(&source.package),
                     &bundle,
@@ -340,11 +414,20 @@ pub async fn start(
                 Ok((statuses, generation))
             },
         )
-        .await
-        .map_err(|_| "outcome_unknown")?;
-    let _ = distribute_and_mark_scope(state, &vault, &input.account_id, statuses).await;
+        .await;
+    let statuses = match statuses {
+        Ok(statuses) => statuses,
+        Err(_) if !attempted.load(Ordering::Acquire) => {
+            return reject_unstarted(store, owner, operation, &claim).await;
+        }
+        Err(_) => return Err("outcome_unknown"),
+    };
+    // Delivery is independently reconciled, so no control-writer lock is
+    // held during network delivery.
+    drop(controls);
+    let _ = distribute_and_mark_scope(state, vault, &input.account_id, statuses).await;
     let committed = store
-        .provider_login_receipt(owner, &operation)
+        .provider_login_receipt(owner, operation)
         .await
         .map_err(|_| "outcome_unknown")?
         .ok_or("outcome_unknown")?;
@@ -385,6 +468,14 @@ mod tests {
             json!({
                 "status":"committed","account_id":account,"machine_id":"ovh","provider_id":"antigravity","vault_generation":9,
             })
+        );
+        let mut refused = receipt.clone();
+        refused.vault_generation = None;
+        refused.dispatch_rejection = Some(DispatchRejection::StartRejected);
+        assert_eq!(replay(&refused, &request).unwrap()["status"], "not_started");
+        assert_eq!(
+            replay(&refused, &request).unwrap()["error"]["code"],
+            "native_promotion_not_admitted"
         );
         let mut different = request;
         different.machine_id = "hawk".into();

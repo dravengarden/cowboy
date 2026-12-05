@@ -481,6 +481,7 @@ mod tests {
             auth_generation: Some(1),
             named_carry: None,
             service_lineage: false,
+            retention_minimum: 0,
             behavior: crate::provider::legacy_behavior("antigravity"),
         };
         let split_selection = NextAgent {

@@ -42,6 +42,7 @@ mod liveness_counters;
 pub(crate) mod mcp_launch;
 mod namespace;
 mod post_edit;
+mod provider_roll;
 mod readmission;
 mod recycle;
 mod systemd_exit;
@@ -2911,44 +2912,6 @@ impl Broker {
         }
     }
 
-    fn roll_provider(
-        &self,
-        provider: &str,
-        account_id: Option<&crate::provider_account::ProviderAccountId>,
-    ) {
-        let sessions: Vec<(String, StartSession)> = self
-            .sessions
-            .lock()
-            .iter()
-            .filter(|(_, session)| {
-                session.provider == provider
-                    && account_id.is_none_or(|id| &session.provider_account_id == id)
-            })
-            .map(|(session_id, session)| (session_id.clone(), session.clone()))
-            .collect();
-        tracing::info!(
-            provider,
-            sessions = sessions.len(),
-            "rolling Provider workers"
-        );
-        for (session_id, session) in sessions {
-            self.revoke_cache_protection(&session, &session_id, "provider_roll");
-            let snapshot = if let Some(worker) = self.workers.lock().get_mut(&session_id) {
-                worker.snapshot.drain_requested = true;
-                Some(worker.snapshot.clone())
-            } else {
-                None
-            };
-            if let Some(snapshot) = snapshot {
-                self.send_controller(Frame::Snapshot {
-                    worker: Box::new(snapshot),
-                });
-                self.route_worker(&session_id, WorkerCommand::Drain);
-                self.maybe_cutover(&session_id);
-            }
-        }
-    }
-
     fn update_from_event(
         &self,
         session_id: &str,
@@ -4533,7 +4496,8 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
         CoreCommand::RollProvider {
             provider,
             account_id,
-        } => broker.roll_provider(&provider, account_id.as_ref()),
+            vault_only,
+        } => broker.roll_provider(&provider, account_id.as_ref(), vault_only),
     }
 }
 
@@ -5481,18 +5445,19 @@ mod tests {
         broker.roll_provider(
             "codex",
             Some(&crate::provider_account::ProviderAccountId::default()),
+            false,
         );
         assert!(
             rx.try_recv().is_err(),
             "legacy login must not recycle a named account"
         );
         let other = uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        broker.roll_provider("codex", Some(&other));
+        broker.roll_provider("codex", Some(&other), false);
         assert!(
             rx.try_recv().is_err(),
             "another account must not recycle this worker"
         );
-        broker.roll_provider("codex", Some(&account));
+        broker.roll_provider("codex", Some(&account), false);
 
         assert!(matches!(
             rx.try_recv(),
@@ -5579,7 +5544,7 @@ mod tests {
             snapshot.background_tasks = Some(0);
         }
 
-        broker.roll_provider("claude-code", None);
+        broker.roll_provider("claude-code", None, false);
         let peer = broker.workers.lock().remove("sess-1").expect("worker");
         broker
             .worker_disconnected("sess-1".to_owned(), peer, None)

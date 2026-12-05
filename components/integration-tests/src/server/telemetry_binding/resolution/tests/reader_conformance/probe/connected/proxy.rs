@@ -492,6 +492,7 @@ fn relay_admits_only_one_exact_empty_broker_generation_without_an_executable() {
         CoreCommand::RollProvider {
             provider: "forbidden".into(),
             account_id: None,
+            vault_only: false,
         },
     ] {
         let frame = Message::Text(

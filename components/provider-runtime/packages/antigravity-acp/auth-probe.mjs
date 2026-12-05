@@ -1,12 +1,13 @@
 // Signed Antigravity authentication observation. No vendor CLI starts here:
 // it could redeem a refresh token. Neither this probe nor the portable quota
 // read writes to the projected home or follows a redirect.
-import { constants } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { get } from "node:https";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  cloudFailure,
   fetchModels,
   fetchQuota,
   geminiGroup,
@@ -83,8 +84,10 @@ function tokenInfo(access) {
       const chunks = [];
       response.on("data", (chunk) => {
         length += chunk.length;
-        if (length > TOKEN_LIMIT) response.destroy();
-        else chunks.push(chunk);
+        if (length > TOKEN_LIMIT) {
+          response.destroy();
+          resolve(false);
+        } else chunks.push(chunk);
       });
       response.on("error", () => resolve(false));
       response.on("aborted", () => resolve(false));
@@ -119,11 +122,14 @@ export async function portableUsage(
   if (!token?.access || (token.expires !== undefined && token.expires <= now)) {
     return { status: "ERROR", error: "Authentication required" };
   }
-  const client = { userAgent: userAgent(version) };
+  const statuses = [];
+  const client = { userAgent: userAgent(version), onStatus: (status) => statuses.push(status) };
   const [summary, catalogue] = await Promise.all([
     quota(token.access, client),
     models(token.access, client),
   ]);
+  const failure = cloudFailure(statuses);
+  if (failure) return { status: "ERROR", error: failure };
   const document = quotaDocument(summary);
   if (!document) return { status: "ERROR", error: "Quota unavailable" };
   return {
@@ -133,17 +139,30 @@ export async function portableUsage(
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function invokedDirectly() {
+  try {
+    return (
+      !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   try {
     if (
+      process.argv.length === 4 &&
       process.argv[2] === "--cowboy-portable-usage" &&
       /^[0-9]+(?:\.[0-9]+){1,3}$/.test(process.argv[3] ?? "")
     ) {
       const report = await portableUsage(process.env.HOME, process.argv[3]);
       await new Promise((done) => process.stdout.write(JSON.stringify(report) + "\n", done));
       process.exitCode = report.status === "SUCCESS" ? 0 : 1;
-    } else {
+    } else if (process.argv.length === 3 && process.argv[2] === "--cowboy-auth-probe") {
       process.exitCode = (await probe(process.env.HOME)) ? 0 : 1;
+    } else {
+      process.exitCode = 1;
     }
   } catch {
     process.exitCode = 1;

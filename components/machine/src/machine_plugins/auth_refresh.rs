@@ -191,10 +191,7 @@ impl MachinePluginStore {
         let Some(recipe) = portable_contract::native_method_for(auth, &candidate.bundle.method_id)
             .and_then(|method| method.native_identity.as_ref())
             .filter(|recipe| {
-                portable_contract::identity_in_credentials(auth, recipe)
-                    || (candidate.provider_id == "antigravity"
-                        && !candidate.account_id.is_default()
-                        && recipe.is_owner_declared())
+                refresh_identity_recipe(auth, recipe, &candidate.provider_id, &candidate.account_id)
             })
         else {
             return Ok(None);
@@ -208,6 +205,16 @@ impl MachinePluginStore {
         restore_projected_bundle(auth, &staged.0, &candidate.bundle)?;
         native_identity::read(&staged.0.join("home"), recipe, &candidate.account_id).map(Some)
     }
+}
+
+fn refresh_identity_recipe(
+    auth: &cowboy_provider_sdk::AuthenticationContract,
+    recipe: &cowboy_provider_sdk::NativeIdentityRecipe,
+    provider: &str,
+    account: &crate::provider_account::ProviderAccountId,
+) -> bool {
+    portable_contract::identity_in_credentials(auth, recipe)
+        || (provider == "antigravity" && !account.is_default() && recipe.is_owner_declared())
 }
 
 impl RefreshProbe {
@@ -309,7 +316,13 @@ impl MachinePluginStore {
                 "Antigravity signed authentication probe is unavailable"
             );
             let (node, script) = antigravity_probe_command(&path)?;
-            (node, vec![script.to_string_lossy().into_owned()])
+            (
+                node,
+                vec![
+                    script.to_string_lossy().into_owned(),
+                    "--cowboy-auth-probe".into(),
+                ],
+            )
         } else {
             (runtime_command(&path, &native.command)?, spec.cli_auth_argv)
         };
@@ -364,6 +377,37 @@ pub(super) fn antigravity_probe_command(package_path: &Path) -> Result<(PathBuf,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_refresh_owner_declared_only_names_antigravity_accounts() {
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let auth = source.compile().unwrap().authentication;
+        let recipe = auth
+            .methods
+            .iter()
+            .find_map(|method| method.native_identity.as_ref())
+            .unwrap();
+        assert!(recipe.is_owner_declared());
+        let named = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        assert!(refresh_identity_recipe(
+            &auth,
+            recipe,
+            "antigravity",
+            &named
+        ));
+        assert!(!refresh_identity_recipe(
+            &auth,
+            recipe,
+            "antigravity",
+            &crate::provider_account::ProviderAccountId::default()
+        ));
+        for provider in ["claude-code", "codex", "grok"] {
+            assert!(!refresh_identity_recipe(&auth, recipe, provider, &named));
+        }
+    }
 
     #[test]
     fn failed_probe_backs_off_per_exact_candidate_and_stays_bounded() {

@@ -1024,8 +1024,9 @@ HTTP: `POST /api/provider-accounts/{account_id}/promote-native-login` with
 MCP: `cowboy_execute({action:"accounts.promote_native_login",operation,arguments:{account_id,machine_id}})`
 and `cowboy_receipt({domain:"promotions",operation})`. A committed receipt
 includes the vault generation, not the credential. Reusing the operation with
-another account or Machine is refused. An unknown receipt is not a new
-dispatch grant. Delivery reconciles through the existing account vault path.
+another account or Machine is refused. A definite pre-vault refusal is
+recorded as `not_started`; reusing its operation ID returns the same refusal.
+An unknown receipt is not a new dispatch grant. Delivery reconciles through the existing account vault path.
 The legacy history-preserving native logout control refuses a vault-backed
 Antigravity account instead of falsely reporting its vault signed out or
 performing the destructive account-revocation wipe. Block/unblock and explicit

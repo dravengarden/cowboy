@@ -300,6 +300,7 @@ impl MachinePluginStore {
             launcher_containment.as_ref(),
             &cancel_rx,
         )?;
+        invocation.process_started();
         if release_lifecycle_on_spawn {
             drop(lifecycle.take());
         }
@@ -366,6 +367,9 @@ impl MachinePluginStore {
         match interpret_antigravity_usage(status.code(), &output)? {
             DirectUsageOutcome::AuthenticationRequired => {
                 bail!("native_usage_authentication_required");
+            }
+            DirectUsageOutcome::Throttled => {
+                bail!("native_usage_throttled");
             }
             DirectUsageOutcome::LocationUnsupported => {
                 bail!("native_usage_location_unsupported");
@@ -506,10 +510,12 @@ fn direct_named_native_usage_command(
 enum DirectUsageOutcome {
     Available(Value),
     AuthenticationRequired,
+    Throttled,
     LocationUnsupported,
 }
 
 fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<DirectUsageOutcome> {
+    use crate::machine_protocol::portable_usage::{contains_http_status, provider_throttled};
     let text = String::from_utf8_lossy(output);
     let envelope = text
         .lines()
@@ -518,7 +524,14 @@ fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<Direc
         .filter(|line| line.starts_with('{'))
         .find_map(|line| serde_json::from_str::<serde_json::Map<String, Value>>(line).ok());
     let Some(envelope) = envelope else {
-        if text.contains("Authentication required") || text.contains("not logged in") {
+        if provider_throttled(&text) {
+            return Ok(DirectUsageOutcome::Throttled);
+        }
+        if text.contains("Authentication required")
+            || text.contains("not logged in")
+            || contains_http_status(&text, 401)
+            || contains_http_status(&text, 403)
+        {
             return Ok(DirectUsageOutcome::AuthenticationRequired);
         }
         bail!("native_usage_collector_failed");
@@ -533,15 +546,20 @@ fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<Direc
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if [
-            "log in",
-            "logged in",
-            "authenticat",
-            "sign in",
-            "credential",
-        ]
-        .iter()
-        .any(|needle| error.contains(needle))
+        if provider_throttled(&error) {
+            return Ok(DirectUsageOutcome::Throttled);
+        }
+        if contains_http_status(&error, 401)
+            || contains_http_status(&error, 403)
+            || [
+                "log in",
+                "logged in",
+                "authenticat",
+                "sign in",
+                "credential",
+            ]
+            .iter()
+            .any(|needle| error.contains(needle))
         {
             return Ok(DirectUsageOutcome::AuthenticationRequired);
         }
@@ -845,6 +863,7 @@ impl MachinePluginStore {
             );
             self.ensure_named_account_not_fenced(account_id, invocation.provider_id())
                 .context("native_usage_busy")?;
+            invocation.remaining()?;
             if let Some((unit, cgroup)) = unit_guard.unit_binding() {
                 self.record_direct_usage_unit_locked(
                     account_id,
@@ -1047,6 +1066,18 @@ mod tests {
             interpret_antigravity_usage(Some(1), loc.to_string().as_bytes()).unwrap(),
             DirectUsageOutcome::LocationUnsupported
         );
+        for (error, outcome) in [
+            ("HTTP 401", DirectUsageOutcome::AuthenticationRequired),
+            ("HTTP 403", DirectUsageOutcome::AuthenticationRequired),
+            ("HTTP 429", DirectUsageOutcome::Throttled),
+            ("Rate limited", DirectUsageOutcome::Throttled),
+        ] {
+            let raw = serde_json::json!({"status":"ERROR","error":error}).to_string();
+            assert_eq!(
+                interpret_antigravity_usage(Some(1), raw.as_bytes()).unwrap(),
+                outcome
+            );
+        }
         assert!(interpret_antigravity_usage(Some(0), b"{}").is_err());
     }
 

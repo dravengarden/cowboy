@@ -494,27 +494,63 @@ pub(super) fn login_account_store(
     Ok(Arc::new(providers.for_account(account)?))
 }
 
-pub(super) fn spawn_portable_login_process(
-    mut process: tokio::process::Command,
+pub(super) fn refuse_portable_login(
+    login: &LoginIo,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request_id: String,
+    detail: String,
+) {
+    login.sessions.lock().remove(&request_id);
+    let _ = events.send(MachineEvent::CommandResult {
+        busy: None,
+        request_id,
+        accepted: false,
+        detail: Some(detail),
+    });
+}
+
+pub(super) async fn spawn_portable_login_process(
+    (mut process, mut unit_guard): (tokio::process::Command, network_policy::TransientUnitGuard),
+    network_required: bool,
     providers: &MachinePluginStore,
     login: &LoginIo,
     request: &str,
     deadline: tokio::time::Instant,
-) -> Result<(tokio::process::Child, Option<login_process::Containment>), String> {
+) -> Result<
+    (
+        tokio::process::Child,
+        Option<login_process::Containment>,
+        network_policy::TransientUnitGuard,
+    ),
+    String,
+> {
+    if network_required && unit_guard.unit_binding().is_none() {
+        return Err("signed login network policy unavailable".into());
+    }
+    // The wrapper's systemd-run process and its service unit are separate
+    // trees. Pin the unit before spawn, and give the admission lease both.
+    if unit_guard.bind_cgroup(providers).await.is_err() {
+        unit_guard.disarm();
+        return Err("login unit cgroup unavailable".into());
+    }
     process
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let admission = crate::account_admission::current();
-    let containment = if providers.account_id().is_default() && admission.is_none() {
-        None
-    } else {
-        Some(
-            login_process::Containment::prepare(&mut process)
-                .map_err(|_| "named login process containment unavailable".to_owned())?,
-        )
-    };
+    let containment =
+        if providers.account_id().is_default() && admission.is_none() && !network_required {
+            None
+        } else {
+            match login_process::Containment::prepare(&mut process) {
+                Ok(containment) => Some(containment),
+                Err(_) => {
+                    unit_guard.disarm();
+                    return Err("named login process containment unavailable".into());
+                }
+            }
+        };
     let child = if let Some(lease) = admission.as_ref() {
         lease
             .spawn_bound(
@@ -522,7 +558,7 @@ pub(super) fn spawn_portable_login_process(
                     .as_ref()
                     .expect("serialized containment")
                     .identity(),
-                None,
+                unit_guard.unit_binding(),
                 None,
                 || {
                     login
@@ -530,11 +566,43 @@ pub(super) fn spawn_portable_login_process(
                         .map_err(anyhow::Error::msg)
                 },
             )
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
     } else {
-        login.spawn(request, deadline, &mut process)?
+        login.spawn(request, deadline, &mut process)
     };
-    Ok((child, containment))
+    match child {
+        Ok(child) => Ok((child, containment, unit_guard)),
+        Err(error) => {
+            unit_guard.disarm();
+            Err(error)
+        }
+    }
+}
+
+pub(super) async fn finish_portable_login_process(
+    status: &mut Result<std::process::ExitStatus, login_process::Failure>,
+    mut unit_guard: network_policy::TransientUnitGuard,
+    providers: &MachinePluginStore,
+    contained: bool,
+    (provider, request): (&str, &str),
+    candidate_cleanup: &mut crate::machine_plugins::AuthCandidateCleanup,
+) {
+    // As for native login, a completed systemd-run leader is not enough:
+    // never release or export the candidate until its unit is also gone.
+    if unit_guard.finish(providers, status.is_err()).await.is_err() {
+        *status = Err(login_process::Failure::Cleanup);
+    }
+    if !matches!(status, Err(login_process::Failure::Cleanup)) {
+        if contained
+            && providers
+                .mark_auth_candidate_tree_exited(provider, request)
+                .is_err()
+        {
+            *status = Err(login_process::Failure::Cleanup);
+        } else {
+            candidate_cleanup.process_exited();
+        }
+    }
 }
 
 fn cancel_admitted_login(
@@ -560,4 +628,75 @@ fn cancel_admitted_login(
         });
     }
     accepted
+}
+
+#[cfg(test)]
+mod confinement_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn antigravity_portable_login_requires_signed_network_confinement() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(root.path());
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        // The manifest carries this exact host-enforced policy, including
+        // for its portable sign-in command.
+        let network = package.manifest.runtime.network;
+        assert_eq!(
+            network,
+            Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1)
+        );
+        let (wrapped, mut unit) = network_policy::authentication_process_with_network(
+            Path::new("/fixture/agy"),
+            &[],
+            &BTreeMap::new(),
+            &cowboy_provider_sdk::AuthTerminal::Pipes,
+            root.path(),
+            network,
+        );
+        assert_eq!(wrapped.as_std().get_program(), "systemd-run");
+        assert!(
+            wrapped
+                .as_std()
+                .get_args()
+                .any(|arg| arg == "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK")
+        );
+        assert!(unit.unit_binding().is_some());
+        // No test ever starts or stops a real systemd unit.
+        unit.disarm();
+        let (_cancel, cancel) = tokio::sync::watch::channel(false);
+        let (_sender, input) = tokio::sync::mpsc::channel(1);
+        let login = LoginIo {
+            cancel,
+            input,
+            sessions: Default::default(),
+        };
+        let unconfined = network_policy::authentication_process_with_network(
+            Path::new("/fixture/agy"),
+            &[],
+            &BTreeMap::new(),
+            &cowboy_provider_sdk::AuthTerminal::Pipes,
+            root.path(),
+            None,
+        );
+        let result = spawn_portable_login_process(
+            unconfined,
+            true,
+            &scoped,
+            &login,
+            "fixture",
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(message) if message == "signed login network policy unavailable")
+        );
+    }
 }

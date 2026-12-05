@@ -23,6 +23,7 @@ fn roll_owed_workers(
         command: crate::runtime_wire::CoreCommand::RollProvider {
             provider: provider.clone(),
             account_id: Some(envelope.account_id.clone()),
+            vault_only: envelope.action == crate::machine_protocol::ProviderAuthAction::Apply,
         },
     });
     if taken.is_ok()
@@ -802,5 +803,35 @@ mod tests {
             named_auth_refusal(&envelope("claude-code", Default::default()), 0),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    #[test]
+    fn named_auth_refusal_antigravity_requires_protocol_68() {
+        let mut envelope: crate::machine_protocol::SealedProviderAuth =
+            serde_json::from_value(serde_json::json!({
+                "envelope_schema":2, "provider_id":"antigravity",
+                "account_id":uuid::Uuid::new_v4().to_string(), "auth_generation":1,
+                "auth_contract_fingerprint":"fixture", "projection_schema":"fixture",
+                "action":"apply", "ephemeral_public_key":"", "nonce":"", "ciphertext":"",
+                "service_public_key":"", "signature":"",
+            }))
+            .unwrap();
+        for action in [
+            crate::machine_protocol::ProviderAuthAction::Apply,
+            crate::machine_protocol::ProviderAuthAction::Wipe,
+        ] {
+            envelope.action = action;
+            assert!(named_auth_refusal(&envelope, 67).is_some());
+            assert!(named_auth_refusal(&envelope, 68).is_none());
+        }
+        envelope.provider_id = "claude-code".into();
+        assert!(named_auth_refusal(&envelope, 68).is_some());
+        envelope.provider_id = "codex".into();
+        assert!(named_auth_refusal(&envelope, 67).is_none());
     }
 }

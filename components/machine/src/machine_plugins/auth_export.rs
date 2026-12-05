@@ -109,21 +109,32 @@ impl MachinePluginStore {
         &self,
         provider_id: &str,
         method_id: &str,
-    ) -> Result<cowboy_provider_sdk::AuthMethod> {
-        let (package, _) = self
+    ) -> Result<(
+        cowboy_provider_sdk::AuthMethod,
+        Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+        String,
+    )> {
+        let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
-        sign_in_method(&self.account_id, &package, method_id).map(|(method, _)| method)
+        sign_in_method(&self.account_id, &package, method_id)
+            .map(|(method, _)| (method, package.manifest.runtime.network, digest))
     }
 
     pub fn authentication_component_command(
         &self,
         provider_id: &str,
         component: &cowboy_provider_sdk::AuthComponent,
+        expected_generation: &str,
     ) -> Result<PathBuf> {
         let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        ensure!(
+            digest == expected_generation,
+            "Provider release changed before authentication"
+        );
+
         let payload = matching_payload(&package, &self.platform, &self.architecture)?;
         let requirement = payload
             .private_components
@@ -249,6 +260,21 @@ impl MachinePluginStore {
         self: &std::sync::Arc<Self>,
         request: crate::machine_protocol::native_promotion::Request,
     ) -> Result<crate::machine_protocol::native_promotion::Bundle> {
+        self.export_native_login_with_probe(request, |scoped, candidate| async move {
+            scoped.validate_auth_refresh_candidate(&candidate).await
+        })
+        .await
+    }
+
+    pub(super) async fn export_native_login_with_probe<F, Fut>(
+        self: &std::sync::Arc<Self>,
+        request: crate::machine_protocol::native_promotion::Request,
+        probe: F,
+    ) -> Result<crate::machine_protocol::native_promotion::Bundle>
+    where
+        F: FnOnce(std::sync::Arc<Self>, ProviderAuthRefreshCandidate) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<crate::provider_account::NativeIdentity>>>,
+    {
         let profile = &request.profile;
         ensure!(
             profile.provider_id == "antigravity" && !profile.account_id.is_default(),
@@ -260,7 +286,7 @@ impl MachinePluginStore {
         let snapshot = request.clone();
         let candidate =
             tokio::task::spawn_blocking(move || reader.native_login_snapshot(&snapshot)).await??;
-        let identity = scoped.validate_auth_refresh_candidate(&candidate).await?;
+        let identity = probe(scoped.clone(), candidate.clone()).await?;
         ensure!(
             identity.as_ref() == Some(&profile.identity),
             "native_promotion_identity_mismatch"

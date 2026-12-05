@@ -378,3 +378,247 @@ async fn sqlite_turn_scoped_stop_entrypoints() {
 async fn postgres_turn_scoped_stop_entrypoints() {
     turn_scoped_stop_entrypoints(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }
+
+mod promotion_tests {
+    use super::*;
+    use crate::admin::AdminRole;
+    use crate::provider_account::{NativeIdentity, NativeProfileReceipt, ProviderAccountId};
+    use crate::store::provider_accounts::{
+        Change, Mutation, MutationResult,
+        logins::{DispatchScope, NativeCompletion, Request as LoginRequest},
+        portable::SignInLogin,
+    };
+
+    async fn seed_promotion(store: &Store, operation: &str) -> ProviderAccountId {
+        let MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER,
+                "create-promotion",
+                &Mutation {
+                    expected_revision: 0,
+                    change: Change::Create {
+                        provider_id: "antigravity".into(),
+                        label: "fixture".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create")
+        };
+        let id = created.account_id;
+        // Synthetic enrollment, login receipt, and vault commit evidence.
+        // The replay tests have no connected Machine or live credential.
+        let public = "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=";
+        let token = store
+            .create_machine_enrollment(MACHINE, MACHINE, 60)
+            .await
+            .unwrap();
+        store
+            .consume_machine_enrollment(&token, &format!("ssh-ed25519 {public}"), public)
+            .await
+            .unwrap();
+        let input = |method: &str| LoginRequest {
+            account_id: id.clone(),
+            machine_id: MACHINE.into(),
+            method: method.into(),
+            provider_version: "1".into(),
+            generation_digest: "fixture".into(),
+        };
+        let claim = store
+            .claim_native_provider_login(OWNER, "native", &input("google-subscription"))
+            .await
+            .unwrap();
+        let fingerprint = crate::admin::hex_sha256(public.as_bytes());
+        let scope = DispatchScope {
+            registry_revision: created.registry.revision,
+            recipient_fingerprint: fingerprint.clone(),
+        };
+        store
+            .with_provider_login_dispatch(OWNER, "native", &claim, &scope, || Ok(()))
+            .await
+            .unwrap();
+        let source = NativeCompletion {
+            machine_id: MACHINE.into(),
+            recipient_fingerprint: fingerprint,
+            profile: NativeProfileReceipt {
+                account_id: id.clone(),
+                provider_id: "antigravity".into(),
+                request_id: claim.receipt.request_id,
+                generation: 1,
+                provider_version: "1".into(),
+                generation_digest: "fixture".into(),
+                method: "google-subscription".into(),
+                auth_contract_fingerprint: "fixture".into(),
+                identity: NativeIdentity {
+                    authority: "google".into(),
+                    subject: id.as_str().into(),
+                    tenant: None,
+                },
+            },
+        };
+        store
+            .record_native_login_completion(OWNER, "native", &source)
+            .await
+            .unwrap();
+        store
+            .bind_native_login_identity(OWNER, "native", &source, created.registry.revision)
+            .await
+            .unwrap();
+        let operation = format!(
+            "promote-native-{}",
+            crate::admin::hex_sha256(operation.as_bytes())
+        );
+        let claim = store
+            .claim_native_promotion(OWNER, &operation, &input("google-account"))
+            .await
+            .unwrap();
+        let scope = DispatchScope {
+            registry_revision: store.provider_accounts(OWNER).await.unwrap().revision,
+            ..scope
+        };
+        store
+            .with_provider_login_dispatch(OWNER, &operation, &claim, &scope, || Ok(()))
+            .await
+            .unwrap();
+        store
+            .commit_native_promotion(
+                OWNER,
+                &id,
+                (
+                    SignInLogin {
+                        request_id: &claim.receipt.request_id,
+                        machine_id: MACHINE,
+                    },
+                    &source,
+                ),
+                || Ok(()),
+                |floor| Ok(((), floor + 1)),
+            )
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn http_promote(
+        state: &Arc<AppState>,
+        account: &ProviderAccountId,
+        operation: &str,
+        role: AdminRole,
+        machine: &str,
+    ) -> (StatusCode, Value) {
+        use axum::Json;
+        use axum::extract::{Path, State};
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: OWNER.into(),
+                username: "stop-test-owner".into(),
+                role,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let reply = provider_accounts::portable::promotion::http_promote(
+            State(Arc::clone(&state.accounts)),
+            Extension(auth),
+            Path(account.clone()),
+            Json(
+                serde_json::from_value(json!({"operation":operation,"machine_id":machine}))
+                    .unwrap(),
+            ),
+        )
+        .await;
+        let status = reply.status();
+        let bytes = axum::body::to_bytes(reply.into_body(), 16384)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn antigravity_http_promote_and_accounts_promote_native_login_are_owner_only_and_replay()
+    {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", scratch.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let state = app_state(store.clone(), scratch.path()).await;
+        register_sessions(&state.hub, &store).await;
+        let operation = "promote-once";
+        // MCP names its operation by parent session. Replay that same
+        // durable operation over HTTP as well.
+        let scoped = format!(
+            "agent-{}",
+            crate::admin::hex_sha256(&serde_json::to_vec(&(PARENT, operation)).unwrap())
+        );
+        let account = seed_promotion(&store, &scoped).await;
+        let parent = state.hub.session_info(PARENT).unwrap().meta;
+        let ledger = crate::managed_calls::service::Ledger::for_parent(
+            store.clone(),
+            &state.service_id,
+            &parent,
+        )
+        .unwrap();
+        let call = |action: &'static str, args: Value| {
+            state.agent_api.invoke(
+                &state,
+                &parent,
+                &ledger,
+                action,
+                args,
+                (action != "receipts.get").then_some(operation),
+                Invocation {
+                    clear_epoch: None,
+                    grant_id: "promotion-fixture-grant".into(),
+                    worker_epoch: None,
+                    peer_wait_ms: 0,
+                    peer_wait_supported: false,
+                },
+            )
+        };
+        let args = json!({"account_id":account,"machine_id":MACHINE});
+        let expected = json!({"status":"committed","account_id":account,"machine_id":MACHINE,"provider_id":"antigravity","vault_generation":2});
+        for role in [
+            AdminRole::Operator,
+            AdminRole::Viewer,
+            AdminRole::Owner,
+            AdminRole::Owner,
+            AdminRole::Operator,
+        ] {
+            state.hub.load_settings(vec![(
+                crate::admin::PERMISSIONS_SETTING.into(),
+                json!({"default_role":role}),
+            )]);
+            let (status, body) = http_promote(&state, &account, &scoped, role, MACHINE).await;
+            let result = call("accounts.promote_native_login", args.clone()).await;
+            let receipt = call(
+                "receipts.get",
+                json!({"domain":"promotions","operation":operation}),
+            )
+            .await;
+            if role == AdminRole::Owner {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(body, expected);
+                assert_eq!(result["value"], expected, "{result}");
+                assert_eq!(receipt["value"], expected, "{receipt}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN);
+                assert_eq!(body["error"]["code"], "permission_denied");
+                assert_eq!(result["error"]["code"], "permission_denied", "{result}");
+                assert_eq!(receipt["error"]["code"], "permission_denied", "{receipt}");
+            }
+        }
+        let (status, body) =
+            http_promote(&state, &account, &scoped, AdminRole::Owner, "different").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "operation_reused");
+        assert_eq!(
+            store.first_vault_sign_in(OWNER, &account).await.unwrap(),
+            Some(2)
+        );
+    }
+}

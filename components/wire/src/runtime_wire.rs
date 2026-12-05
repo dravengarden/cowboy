@@ -840,6 +840,9 @@ pub enum CoreCommand {
         /// None rolls the installed Provider; Some rolls only this credential scope.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_id: Option<crate::provider_account::ProviderAccountId>,
+        /// Applying Service credentials must not recycle native-profile workers.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vault_only: bool,
     },
 }
 

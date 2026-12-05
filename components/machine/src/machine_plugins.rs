@@ -6195,7 +6195,7 @@ mod tests {
         server.abort();
     }
 
-    fn seal_auth_for_test(
+    pub(super) fn seal_auth_for_test(
         store: &MachinePluginStore,
         package: &ProviderPackage,
         signer: &crate::machine_auth::MachineIdentity,
@@ -7125,6 +7125,7 @@ mod tests {
                     kind: cowboy_provider_sdk::PrivateComponentKind::ProviderCli,
                     slot: "grok".to_owned(),
                 },
+                &release.artifact_digest,
             )
             .unwrap();
         assert!(command.starts_with(root.join("machine/plugins/grok/generations")));

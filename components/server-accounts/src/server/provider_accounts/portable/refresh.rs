@@ -7,17 +7,19 @@ use super::*;
 /// Whether a Machine can hold this account credential. A subscription's
 /// account-scope replica needs a Machine that runs vault-bound sessions.
 pub fn machine_ready(state: &AppState, machine_id: &str, provider: &str) -> bool {
+    minimum_protocol(provider, subscription(state, provider))
+        .is_none_or(|minimum| state.machine_control.machine_supports(machine_id, minimum))
+}
+
+/// The same capability boundary governs delivery and acknowledgement by absence.
+pub(super) fn minimum_protocol(provider: &str, subscription: bool) -> Option<u16> {
     if provider == "antigravity" {
-        return state.machine_control.machine_supports(
-            machine_id,
-            crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION,
-        );
+        Some(crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION)
+    } else if subscription {
+        Some(crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION)
+    } else {
+        None
     }
-    !subscription(state, provider)
-        || state.machine_control.machine_supports(
-            machine_id,
-            crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION,
-        )
 }
 
 pub fn subscription(state: &AppState, provider: &str) -> bool {

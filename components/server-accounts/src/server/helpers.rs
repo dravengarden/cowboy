@@ -13,6 +13,9 @@ pub struct ResolvedProviderGeneration {
     pub named_carry: Option<NamedReleaseMove>,
     /// The Service vault owns this credential lineage (no native sign-in).
     pub service_lineage: bool,
+    /// Lowest admissible retained generation of this vault lineage, never
+    /// a native profile generation from before promotion.
+    pub retention_minimum: u64,
 }
 
 /// A verified move of one named session to another release: the Hub proof
@@ -329,6 +332,7 @@ pub fn resolve_provider_generation_with_auth(
         behavior: package.manifest.runtime.behavior,
         named_carry: None,
         service_lineage,
+        retention_minimum: 0,
     })
 }
 

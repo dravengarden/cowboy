@@ -387,6 +387,14 @@ pub async fn under_account_lock<T: Send>(
     let Some(store) = state.store.as_ref() else {
         return (None, "unavailable");
     };
+    // Match prompt dispatch's control-writer ordering. The durable kill
+    // switch is checked inside Observe's transaction; the live Service
+    // admission is checked there just before the dispatch as well.
+    let provider = &target.scope.portable_provider;
+    let _controls = super::super::controls::observation_guard(state, provider).await;
+    if let Err(code) = super::super::named_only_admitted(state, provider, id).await {
+        return (None, code);
+    }
     let (mut sent, mut refused) = (None, None);
     let current = || {
         let generation = |plugin: &str| {
@@ -409,7 +417,11 @@ pub async fn under_account_lock<T: Send>(
                     && account.identity_fingerprint == target.scope.identity_fingerprint
             },
             || {
-                if current() {
+                if crate::provider_account::requires_service_admission(provider)
+                    && !super::super::controls::admitted(state, id)
+                {
+                    refused = Some("antigravity_account_not_admitted");
+                } else if current() {
                     match enqueue() {
                         Ok(pending) => sent = Some(pending),
                         Err(code) => refused = Some(code),
@@ -421,10 +433,13 @@ pub async fn under_account_lock<T: Send>(
             },
         )
         .await;
-    let code = refused.unwrap_or(if locked.is_ok() {
-        "portable_usage_dispatch_failed"
-    } else {
-        "account_binding_changed"
+    let code = refused.unwrap_or_else(|| match locked {
+        Ok(()) => "portable_usage_dispatch_failed",
+        Err(error) => match error.to_string().as_str() {
+            "antigravity_account_blocked" => "antigravity_account_blocked",
+            "account_blocked" => "account_blocked",
+            _ => "account_binding_changed",
+        },
     });
     (sent, code)
 }

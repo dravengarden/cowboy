@@ -217,7 +217,7 @@ impl Store {
             anyhow::ensure!(receipt.request_id == claim.receipt.request_id && receipt.provider_id == claim.receipt.provider_id &&
                 receipt.input == claim.receipt.input, "login_claim_mismatch");
             anyhow::ensure!(receipt.dispatch_rejection.is_none_or(|old| old == reason), "login_rejection_mismatch");
-            anyhow::ensure!(receipt.native_completion.is_none(), "login_already_completed");
+            anyhow::ensure!(receipt.native_completion.is_none() && receipt.vault_generation.is_none(), "login_already_completed");
             receipt.dispatch_rejection = Some(reason);
             sqlx::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
@@ -267,6 +267,32 @@ impl Store {
         owner: &str,
         account: &ProviderAccountId,
     ) -> Result<Option<u64>> {
+        Ok(self
+            .vault_sign_in_generations(owner, account)
+            .await?
+            .into_iter()
+            .max())
+    }
+
+    /// Lower bound of the committed vault lineage. Never use a native
+    /// generation as the retained generation of a vault-bound session.
+    pub async fn first_vault_sign_in(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+    ) -> Result<Option<u64>> {
+        Ok(self
+            .vault_sign_in_generations(owner, account)
+            .await?
+            .into_iter()
+            .min())
+    }
+
+    async fn vault_sign_in_generations(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+    ) -> Result<Vec<u64>> {
         let query = "SELECT value FROM provider_login_operations WHERE owner_user_id=$1";
         let values: Vec<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
@@ -287,7 +313,7 @@ impl Store {
             .filter_map(|value| serde_json::from_str::<Receipt>(value).ok())
             .filter(|receipt| &receipt.input.account_id == account)
             .filter_map(|receipt| receipt.vault_generation)
-            .max())
+            .collect())
     }
 
     pub async fn provider_login_receipt(

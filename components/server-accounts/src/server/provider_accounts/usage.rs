@@ -136,6 +136,7 @@ async fn target_for(
     // A vault account's sessions run from its Service replica on any
     // Machine, whatever native login it may also have.
     if super::portable::provider(state, &account.provider_id) {
+        super::named_only_admitted(state, &account.provider_id, id).await?;
         let sign_in = store
             .latest_vault_sign_in(owner, id)
             .await
@@ -469,6 +470,12 @@ fn error_message(code: &str) -> &str {
         "native_usage_authentication_required" => {
             "This Machine's native login needs renewal. Sign in again to refresh usage."
         }
+        "antigravity_account_not_admitted" => {
+            "The Service has not admitted this Antigravity account."
+        }
+        "antigravity_account_blocked" | "account_blocked" => {
+            "The account is blocked; unblock it before querying usage."
+        }
         "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Cowboy will retry the usage query automatically."
         }
@@ -505,7 +512,7 @@ fn error_message(code: &str) -> &str {
         "portable_usage_busy" => {
             "This account's credentials are being updated. Cowboy will retry the usage query automatically."
         }
-        "portable_usage_throttled" => {
+        "native_usage_throttled" | "portable_usage_throttled" => {
             "The Provider asked Cowboy to slow down. Usage will refresh later."
         }
         "portable_usage_refresh_unsupported" => {
@@ -826,7 +833,7 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
         Some("native_usage_authentication_required" | "portable_usage_authentication_required") => {
             Outcome::Authentication
         }
-        Some("portable_usage_throttled") => Outcome::Throttled,
+        Some("portable_usage_throttled" | "native_usage_throttled") => Outcome::Throttled,
         // A vendor refusal for the account: never retry quickly.
         Some("native_usage_location_unsupported") => Outcome::Throttled,
         Some(
@@ -851,7 +858,10 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             | "portable_usage_account_required"
             | "portable_usage_collector_unavailable"
             | "portable_usage_refresh_unsupported"
-            | "portable_usage_dispatch_failed",
+            | "portable_usage_dispatch_failed"
+            | "antigravity_account_not_admitted"
+            | "antigravity_account_blocked"
+            | "account_blocked",
         ) => Outcome::LocalFailure,
         Some(_) => Outcome::Failure,
     }

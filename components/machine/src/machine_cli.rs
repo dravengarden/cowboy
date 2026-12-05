@@ -3266,35 +3266,23 @@ async fn run_login(
     let deadline = tokio::time::Instant::now() + login_process::TIMEOUT;
     let expires_at_ms = unix_ms().saturating_add(login_process::TIMEOUT.as_millis() as i64);
     if let Err(error) = login_process::check(&login.cancel, deadline) {
-        login.sessions.lock().remove(&request_id);
-        let _ = events.send(MachineEvent::CommandResult {
-            busy: None,
-            request_id,
-            accepted: false,
-            detail: Some(error.detail().into()),
-        });
+        command_login::refuse_portable_login(&login, &events, request_id, error.detail().into());
         return;
     }
     let Some(method_id) = auth_method.filter(|value| !value.trim().is_empty()) else {
-        login.sessions.lock().remove(&request_id);
-        let _ = events.send(MachineEvent::CommandResult {
-            busy: None,
+        command_login::refuse_portable_login(
+            &login,
+            &events,
             request_id,
-            accepted: false,
-            detail: Some("Provider authentication method is required".to_owned()),
-        });
+            "Provider authentication method is required".to_owned(),
+        );
         return;
     };
-    let method = match providers.authentication_method(&provider, &method_id) {
+    let (method, network, generation) = match providers.authentication_method(&provider, &method_id)
+    {
         Ok(method) => method,
         Err(error) => {
-            login.sessions.lock().remove(&request_id);
-            let _ = events.send(MachineEvent::CommandResult {
-                busy: None,
-                request_id,
-                accepted: false,
-                detail: Some(format!("{error:#}")),
-            });
+            command_login::refuse_portable_login(&login, &events, request_id, format!("{error:#}"));
             return;
         }
     };
@@ -3332,15 +3320,12 @@ async fn run_login(
     let home = match providers.prepare_auth_candidate_home(&provider, &request_id) {
         Ok(home) => home,
         Err(error) => {
-            login.sessions.lock().remove(&request_id);
-            let _ = events.send(MachineEvent::CommandResult {
-                busy: None,
+            command_login::refuse_portable_login(
+                &login,
+                &events,
                 request_id,
-                accepted: false,
-                detail: Some(format!(
-                    "preparing isolated authentication home failed: {error:#}"
-                )),
-            });
+                format!("preparing isolated authentication home failed: {error:#}"),
+            );
             return;
         }
     };
@@ -3350,30 +3335,27 @@ async fn run_login(
         &request_id,
     );
     if let Err(error) = apply_auth_preflight(&home, &preflight) {
-        login.sessions.lock().remove(&request_id);
-        let _ = events.send(MachineEvent::CommandResult {
-            busy: None,
+        command_login::refuse_portable_login(
+            &login,
+            &events,
             request_id,
-            accepted: false,
-            detail: Some(format!(
-                "preparing Provider authentication failed: {error:#}"
-            )),
-        });
+            format!("preparing Provider authentication failed: {error:#}"),
+        );
         return;
     }
-    let command = match providers.authentication_component_command(&provider, &component) {
-        Ok(command) => command,
-        Err(error) => {
-            login.sessions.lock().remove(&request_id);
-            let _ = events.send(MachineEvent::CommandResult {
-                busy: None,
-                request_id,
-                accepted: false,
-                detail: Some(format!("{error:#}")),
-            });
-            return;
-        }
-    };
+    let command =
+        match providers.authentication_component_command(&provider, &component, &generation) {
+            Ok(command) => command,
+            Err(error) => {
+                command_login::refuse_portable_login(
+                    &login,
+                    &events,
+                    request_id,
+                    format!("{error:#}"),
+                );
+                return;
+            }
+        };
     // Only configuration explicitly requested by the signed login contract may
     // cross the environment boundary (for example a Cloud project selection).
     for step in &preflight {
@@ -3383,23 +3365,27 @@ async fn run_login(
             environment.entry(key.clone()).or_insert(value);
         }
     }
-    let process = authentication_process(&command, &arguments, &environment, &terminal, &home);
-    let (child, containment) = match command_login::spawn_portable_login_process(
+    let process = network_policy::authentication_process_with_network(
+        &command,
+        &arguments,
+        &environment,
+        &terminal,
+        &home,
+        network,
+    );
+    let (child, containment, unit_guard) = match command_login::spawn_portable_login_process(
         process,
+        network.is_some(),
         &providers,
         &login,
         &request_id,
         deadline,
-    ) {
+    )
+    .await
+    {
         Ok(result) => result,
         Err(error) => {
-            login.sessions.lock().remove(&request_id);
-            let _ = events.send(MachineEvent::CommandResult {
-                busy: None,
-                request_id,
-                accepted: false,
-                detail: Some(error),
-            });
+            command_login::refuse_portable_login(&login, &events, request_id, error);
             return;
         }
     };
@@ -3451,17 +3437,15 @@ async fn run_login(
         containment,
     )
     .await;
-    if !matches!(status, Err(login_process::Failure::Cleanup)) {
-        if contained
-            && providers
-                .mark_auth_candidate_tree_exited(&provider, &request_id)
-                .is_err()
-        {
-            status = Err(login_process::Failure::Cleanup);
-        } else {
-            candidate_cleanup.process_exited();
-        }
-    }
+    command_login::finish_portable_login_process(
+        &mut status,
+        unit_guard,
+        &providers,
+        contained,
+        (&provider, &request_id),
+        &mut candidate_cleanup,
+    )
+    .await;
     let (status, candidate, service_ready) = {
         let mut sessions = login.sessions.lock();
         let status = login_process::reconcile(

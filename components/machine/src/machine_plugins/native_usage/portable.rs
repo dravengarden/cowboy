@@ -60,7 +60,7 @@ impl HostAdmission {
         admission
     }
 
-    pub(in crate::machine_plugins) fn remaining(&self) -> Result<Duration> {
+    fn check_connected(&self) -> Result<()> {
         if let Some(lease) = crate::account_admission::current() {
             lease.check()?;
         }
@@ -68,6 +68,11 @@ impl HostAdmission {
             self.connected.load(Ordering::Acquire),
             "machine_connection_changed"
         );
+        Ok(())
+    }
+
+    pub(in crate::machine_plugins) fn remaining(&self) -> Result<Duration> {
+        self.check_connected()?;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "portable_usage_busy");
         if let Some(expires) = self.expires_at_unix_ms {
@@ -682,11 +687,7 @@ impl MachinePluginStore {
             let result = scoped
                 .collect_antigravity_portable(&usage, &admission, &guard, true)
                 .await
-                .map(|_| serde_json::json!({"renewal":"attempted"}))
-                .map_err(|error| PluginHostInvocationFailure {
-                    started: true,
-                    error,
-                });
+                .map(|_| serde_json::json!({"renewal":"attempted"}));
             (result, Some(guard))
         } else {
             scoped
@@ -800,8 +801,8 @@ impl MachinePluginStore {
             return scoped
                 .collect_antigravity_portable(&request, &admission, &guard, false)
                 .await
-                .map_err(|error| {
-                    anyhow::anyhow!(portable_usage_error_code(&format!("{error:#}")))
+                .map_err(|failure| {
+                    anyhow::anyhow!(portable_usage_error_code(&format!("{:#}", failure.error)))
                 });
         }
         admission.sidecars = Some(

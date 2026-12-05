@@ -409,3 +409,24 @@ test("cleanUsageEnvironment strips proxy jemalloc preload before spawning agy", 
   assert.equal("MALLOC_CONF" in cleaned, false);
   assert.equal("COWBOY_NODE_ALLOCATOR" in cleaned, false);
 });
+
+test("renewing usage preserves quota endpoint authentication and rate-limit refusals", async (t) => {
+  for (const [status, error] of [
+    [401, "Authentication required"],
+    [403, "Authentication required"],
+    [429, "Rate limited"],
+  ]) {
+    const reply = await usageReport({
+      agy: "agy",
+      home: home(t),
+      run: native(1, REFUSED),
+      quota: async (_token, { onStatus }) => {
+        onStatus(status);
+        return undefined;
+      },
+      models: async () => undefined,
+    });
+    assert.equal(reply.code, 1);
+    assert.deepEqual(envelope(reply.output), { status: "ERROR", error });
+  }
+});

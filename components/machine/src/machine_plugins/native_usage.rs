@@ -85,6 +85,8 @@ trait DirectUsageAdmission {
     fn account_id(&self) -> &ProviderAccountId;
     fn provider_id(&self) -> &str;
     fn remaining(&self) -> Result<Duration>;
+    /// Mark actual process start (not preparation or admission).
+    fn process_started(&self) {}
 }
 
 impl DirectUsageAdmission for Invocation {

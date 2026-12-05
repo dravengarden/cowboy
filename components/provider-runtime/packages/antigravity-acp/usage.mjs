@@ -187,7 +187,7 @@ export async function accessToken(home) {
 export function postCloudCode(
   token,
   url,
-  { timeoutMs = REQUEST_TIMEOUT_MS, maxBytes = MAX_OUTPUT, userAgent = USER_AGENT } = {},
+  { timeoutMs = REQUEST_TIMEOUT_MS, maxBytes = MAX_OUTPUT, userAgent = USER_AGENT, onStatus } = {},
 ) {
   return new Promise((done) => {
     const body = "{}";
@@ -206,17 +206,23 @@ export function postCloudCode(
         },
       },
       (response) => {
+        onStatus?.(response.statusCode);
+        if (response.statusCode !== 200) {
+          response.destroy();
+          done(undefined);
+          return;
+        }
         const chunks = [];
         let size = 0;
         response.on("data", (chunk) => {
           size += chunk.length;
-          if (size > maxBytes) response.destroy();
-          else chunks.push(chunk);
+          if (size > maxBytes) {
+            response.destroy();
+            done(undefined);
+          } else chunks.push(chunk);
         });
         response.on("error", () => done(undefined));
-        response.on("close", () => {
-          if (size > maxBytes) done(undefined);
-        });
+        response.on("aborted", () => done(undefined));
         response.on("end", () => {
           if (response.statusCode !== 200 || size > maxBytes) return done(undefined);
           try {
@@ -231,6 +237,13 @@ export function postCloudCode(
     req.on("error", () => done(undefined));
     req.end(body);
   });
+}
+
+/** Closed refusal messages; neither a response body nor the token is exposed. */
+export function cloudFailure(statuses) {
+  if (statuses.includes(429)) return "Rate limited";
+  if (statuses.includes(401) || statuses.includes(403)) return "Authentication required";
+  return undefined;
 }
 
 /** Cloud Code's quota summary (third-party model groups). */
@@ -338,7 +351,14 @@ export async function usageReport({
   // The version probe takes well under a second; it runs beside print mode
   // so the fallback's requests still fit the daemon's bound.
   const [native, agyRelease] = await Promise.all([run(agy), version(agy)]);
-  const client = { userAgent: userAgent(agyRelease) };
+  const statuses = [];
+  const client = { userAgent: userAgent(agyRelease), onStatus: (status) => statuses.push(status) };
+  const refused = () => {
+    const error = cloudFailure(statuses);
+    return error
+      ? { code: 1, output: Buffer.from(`${JSON.stringify({ status: "ERROR", error })}\n`) }
+      : undefined;
+  };
   const report = envelope(native.output);
   if (!refusedEligibility(native.code, report)) {
     // Print mode's own report: add Gemini when it lacks it, else unchanged.
@@ -347,12 +367,14 @@ export async function usageReport({
     if (!succeeded || !Array.isArray(data?.groups) || hasGemini(data)) return native;
     const token = await accessToken(home);
     const gemini = token ? geminiGroup(await models(token, client)) : undefined;
-    if (!gemini) return native;
+    if (!gemini) return refused() ?? native;
     return printed({ ...report, command: { ...report.command, data: withGemini(data, gemini) } });
   }
   const token = await accessToken(home);
   if (!token) return native;
   const [summary, catalogue] = await Promise.all([quota(token, client), models(token, client)]);
+  const refusal = refused();
+  if (refusal) return refusal;
   const document = quotaDocument(summary);
   if (!document) return native;
   return printed({

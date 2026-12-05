@@ -1,6 +1,9 @@
 //! A subscription sign-in binds the account identity under the owner lock.
 use super::*;
-use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+use crate::store::provider_accounts::{
+    Change, Mutation, MutationResult, logins::DispatchRejection,
+};
+use crate::{account_controls::AccountState, store::account_controls::StateChange};
 
 const OWNER: &str = "0123456789abcdef0123456789abcdef";
 
@@ -466,6 +469,61 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
         .await
         .unwrap();
 
+    // A stale source must fail before the revocation marker, even though
+    // the synthetic login itself was freshly dispatched.
+    let mut stale = source.clone();
+    stale.profile.generation = 999;
+    let refused = store
+        .claim_native_promotion(OWNER, "refused-promotion", &request)
+        .await
+        .unwrap();
+    store
+        .with_provider_login_dispatch(OWNER, "refused-promotion", &refused, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let err = store
+        .commit_native_promotion::<()>(
+            OWNER,
+            &account,
+            (
+                SignInLogin {
+                    request_id: &refused.receipt.request_id,
+                    machine_id: "ovh",
+                },
+                &stale,
+            ),
+            || panic!("unadmitted source reached the precheck"),
+            |_| panic!("unadmitted source reached the vault"),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("native_promotion_profile_changed"));
+    let registry = store.provider_accounts(OWNER).await.unwrap();
+    assert!(
+        !registry
+            .accounts
+            .iter()
+            .find(|a| a.id == account)
+            .unwrap()
+            .portable_credentials
+    );
+    let refusal = store
+        .reject_provider_login(
+            OWNER,
+            "refused-promotion",
+            &refused,
+            DispatchRejection::StartRejected,
+        )
+        .await
+        .unwrap();
+    let replay = store
+        .claim_native_promotion(OWNER, "refused-promotion", &request)
+        .await
+        .unwrap();
+    assert!(!replay.fresh);
+    assert_eq!(replay.receipt, refusal);
+    assert!(refusal.vault_generation.is_none());
+
     let package: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
         "../../../../../../plugins/antigravity/provider.json"
     ))
@@ -503,6 +561,10 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
         .unwrap();
     assert_eq!(
         store.latest_vault_sign_in(OWNER, &account).await.unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        store.first_vault_sign_in(OWNER, &account).await.unwrap(),
         Some(4)
     );
     assert_eq!(
@@ -580,4 +642,64 @@ async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_na
             .iter()
             .any(|target| target.operation_id == "promote")
     );
+}
+
+#[tokio::test]
+async fn portable_observation_rechecks_antigravity_kill_switch_under_owner_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path()).await;
+    let MutationResult::Applied(created) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "create-observe",
+            &Mutation {
+                expected_revision: 0,
+                change: Change::Create {
+                    provider_id: "antigravity".into(),
+                    label: "Fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("create")
+    };
+    let id = created.account_id;
+    let observe =
+        || store.with_portable_account(OWNER, &id, Use::Observe, |_| true, || async { Ok(7) });
+    assert_eq!(observe().await.unwrap(), 7);
+    let state = |state, revision| StateChange {
+        account_id: id.as_str(),
+        owner_user_id: OWNER,
+        provider_id: "antigravity",
+        state,
+        reason: "fixture",
+        until_ms: None,
+        expected_revision: Some(revision),
+        fence: None,
+        now_ms: 1,
+    };
+    store
+        .set_account_state(&state(AccountState::Blocked, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    let refused = store
+        .with_portable_account::<(), _>(
+            OWNER,
+            &id,
+            Use::Observe,
+            |_| true,
+            || async { panic!("blocked observation reached dispatch") },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "antigravity_account_blocked");
+    store
+        .set_account_state(&state(AccountState::Ok, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(observe().await.unwrap(), 7);
 }

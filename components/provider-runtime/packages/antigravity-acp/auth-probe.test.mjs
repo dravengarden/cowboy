@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { portableUsage, probe } from "./auth-probe.mjs";
 
 async function fixture(t, token) {
@@ -101,5 +103,79 @@ test("portable quota reads the projected access token without invoking a refresh
   assert.equal(report.status, "SUCCESS");
   assert.equal(report.command.data.groups[0].buckets[0].remaining_fraction, 0.5);
   assert.equal(reads, 1);
+  assert.deepEqual(await readFile(file), before);
+});
+
+test("the signed probe subprocess executes through a symlink and refuses unknown modes", async (t) => {
+  const { home, file } = await fixture(t, {
+    token: {
+      refresh_token: "fixture-refresh",
+      access_token: "fixture-access",
+      expiry: "2000-01-01T00:00:00Z",
+    },
+  });
+  const original = fileURLToPath(new URL("./auth-probe.mjs", import.meta.url));
+  const link = join(home, "auth-probe-link.mjs");
+  await symlink(original, link);
+  const run = (path, ...args) => {
+    const reply = spawnSync(process.execPath, [path, ...args], {
+      env: { HOME: home },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.stderr, "");
+    return reply;
+  };
+  const before = await readFile(file);
+  for (const path of [original, link]) {
+    assert.equal(run(path, "--cowboy-auth-probe").status, 0);
+    for (const args of [
+      [],
+      ["--wrong"],
+      ["--cowboy-auth-probe", "extra"],
+      ["--cowboy-portable-usage"],
+      ["--cowboy-portable-usage", "bad"],
+    ]) {
+      assert.equal(run(path, ...args).status, 1);
+    }
+    const usage = run(path, "--cowboy-portable-usage", "1.5.22");
+    assert.equal(usage.status, 1);
+    assert.equal(JSON.parse(usage.stdout).error, "Authentication required");
+  }
+  assert.deepEqual(await readFile(file), before);
+  await writeFile(file, "{}");
+  assert.equal(run(link, "--cowboy-auth-probe").status, 1);
+  await rm(file);
+  assert.equal(run(link, "--cowboy-auth-probe").status, 1);
+});
+
+test("HTTP authentication and throttling failures retain their closed meanings", async (t) => {
+  const { home, file } = await fixture(t, {
+    token: {
+      refresh_token: "fixture-refresh",
+      access_token: "fixture-access",
+      expiry: "2099-01-01T00:00:00Z",
+    },
+  });
+  const before = await readFile(file);
+  for (const [status, error] of [
+    [401, "Authentication required"],
+    [403, "Authentication required"],
+    [429, "Rate limited"],
+  ]) {
+    for (const failing of ["quota", "models"]) {
+      const call = async (_token, { onStatus }) => {
+        onStatus(status);
+        return undefined;
+      };
+      const options = {
+        quota: async () => ({ groups: [] }),
+        models: async () => undefined,
+        [failing]: call,
+      };
+      assert.deepEqual(await portableUsage(home, "1.5.22", options), { status: "ERROR", error });
+    }
+  }
   assert.deepEqual(await readFile(file), before);
 });

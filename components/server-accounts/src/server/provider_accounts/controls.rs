@@ -63,6 +63,11 @@ pub trait Env: Send + Sync + 'static {
         self.machine_connected(machine).then_some(1)
     }
     fn admitted(&self, account: &ProviderAccountId) -> bool;
+    /// Machines with acknowledged portable Antigravity replicas, including
+    /// ones that have never launched a session on this account.
+    fn portable_machines(&self, _account: &str) -> Result<Vec<String>, &'static str> {
+        Ok(Vec::new())
+    }
     /// Every model value the Controller holds for a session: its durable
     /// selection and the agent's last advertised value.
     fn models(&self, session: &str) -> Vec<String>;
@@ -165,6 +170,19 @@ impl Env for AppEnv {
 
     fn admitted(&self, account: &ProviderAccountId) -> bool {
         admitted(&self.0, account)
+    }
+
+    fn portable_machines(&self, account: &str) -> Result<Vec<String>, &'static str> {
+        let id =
+            ProviderAccountId::try_from(account.to_owned()).map_err(|_| "account_unavailable")?;
+        self.0
+            .provider_auth
+            .existing_account(&id)
+            .map_or(Ok(Vec::new()), |vault| {
+                vault
+                    .delivery_machines("antigravity")
+                    .map_err(|_| "unavailable")
+            })
     }
 
     fn models(&self, session: &str) -> Vec<String> {
@@ -415,6 +433,18 @@ pub fn admitted(state: &AppState, account: &ProviderAccountId) -> bool {
             .get(&crate::config::schema::ACCOUNT_ANTIGRAVITY_ADMITTED)
             .iter()
             .any(|id| id == account.as_str())
+}
+
+/// Serialize the last portable observation admission with control writers.
+pub(super) async fn observation_guard<'a>(
+    state: &'a AppState,
+    provider: &str,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    if crate::provider_account::supports_account_controls(provider) {
+        Some(state.account_controls.writes.lock().await)
+    } else {
+        None
+    }
 }
 
 /// The kill switch, checked wherever admission is (login, session creation),
@@ -709,8 +739,8 @@ impl Controls {
     }
 
     /// The Machines that may run units of `account`: those holding its
-    /// sandbox (its native generations' credential Machines) and its
-    /// sessions' runtime Machines. Execution targets never run account units
+    /// sandbox (its native generations' credential Machines), portable
+    /// replicas, and its sessions' runtime Machines. Execution targets never run account units
     /// and are not fenced. A failed lookup is an error, never an empty
     /// (unfenced) set.
     async fn account_machines(&self, account: &str) -> Result<Vec<String>, &'static str> {
@@ -721,6 +751,7 @@ impl Controls {
             .map_err(|_| "unavailable")?
             .into_iter()
             .collect();
+        machines.extend(self.env.portable_machines(account)?);
         machines.extend(
             self.env
                 .sessions()
