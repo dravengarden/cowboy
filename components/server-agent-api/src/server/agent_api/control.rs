@@ -450,6 +450,7 @@ fn write_gate(
     parent: &SessionMeta,
     name: &str,
     input: &Value,
+    is_delegation: bool,
 ) -> Result<(), &'static str> {
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
     experiments_control::check_ai_write_policy(state, parent, name, input)?;
@@ -461,6 +462,11 @@ fn write_gate(
         let update =
             serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
         return web::capability_exposure::ensure_narrowing(state, &target, update);
+    }
+    // Only the internal delegation path initializes the child with the
+    // planner's effective Tools instead of the destination Provider defaults.
+    if is_delegation && name == "sessions.create" {
+        return Ok(());
     }
     tools_widening(&state.hub, parent, name, input)
 }
@@ -646,9 +652,11 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/folders/{folder}/defaults",
             patch(web::folder_defaults::update),
         ),
-        "sessions.create" | "sessions.delegate" => {
-            ("POST", "/api/sessions", post(web::api_new_session))
-        }
+        "sessions.create" | "sessions.delegate" => (
+            "POST",
+            "/api/sessions",
+            post(web::api_new_session_with_inheritance),
+        ),
         "sessions.reload_plan" => (
             "GET",
             "/api/sessions/{session_id}/reload",
@@ -927,7 +935,7 @@ async fn dispatch(
     }
     scoped_targets(&state.hub, parent, name, &input)?;
     if spec.write {
-        write_gate(state, parent, name, &input)?;
+        write_gate(state, parent, name, &input, delegation.is_some())?;
     }
     if input.get("to_session").is_some() {
         target(
@@ -1216,20 +1224,14 @@ async fn dispatch(
         &method.parse().map_err(|_| "unavailable")?,
         path.split('?').next().unwrap_or(&path),
     )?;
-    let body = input.get("body").cloned().unwrap_or(json!({}));
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("content-type", "application/json")
-        .extension({
-            let mut scoped = auth.clone();
-            if name.starts_with("folders.") {
-                scoped.principal.role = AdminRole::Operator;
-            }
-            scoped
-        })
-        .body(Body::from(body.to_string()))
-        .map_err(|_| "invalid_argument")?;
+    let request = product_request(
+        method,
+        &path,
+        name,
+        &input,
+        auth,
+        delegation.is_some().then_some(parent),
+    )?;
     let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
     let mut result = response_value(response, spec.write).await?;
     if let Some(spawn) = spawn {
@@ -1240,6 +1242,35 @@ async fn dispatch(
         return Ok(web::peer_notices::after_create(state, notify, &parent.id, result, wait).await);
     }
     Ok(result)
+}
+
+fn product_request(
+    method: &str,
+    path: &str,
+    name: &str,
+    input: &Value,
+    auth: &web::AuthenticatedProductRequest,
+    delegation_source: Option<&SessionMeta>,
+) -> Result<Request<Body>, &'static str> {
+    let mut scoped = auth.clone();
+    if name.starts_with("folders.") {
+        scoped.principal.role = AdminRole::Operator;
+    }
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .extension(scoped);
+    if let Some(parent) = delegation_source {
+        request = request.extension(web::SessionCreationInheritance {
+            source_session_id: parent.id.clone(),
+            delegated: true,
+        });
+    }
+    let body = input.get("body").cloned().unwrap_or(json!({}));
+    request
+        .body(Body::from(body.to_string()))
+        .map_err(|_| "invalid_argument")
 }
 
 async fn response_value(response: axum::response::Response, write: bool) -> Result<Value, String> {
@@ -1470,7 +1501,7 @@ mod tests {
         for id in [&parent.id, &target.id] {
             let input = json!({"session_id":id,"body":{"revision":0,"values":{"commands":true}}});
             assert_eq!(
-                write_gate(state, &parent, write, &input),
+                write_gate(state, &parent, write, &input, false),
                 Err("tools_widening_denied")
             );
         }
@@ -1481,7 +1512,8 @@ mod tests {
                 "configuration.service_set",
                 &json!({
                     "changes":{"capabilities.commands":["*:*"]},
-                })
+                }),
+                false,
             ),
             Err("tools_widening_denied")
         );
@@ -1515,7 +1547,8 @@ mod tests {
                 state,
                 &parent,
                 write,
-                &json!({"session_id":target.id,"body":null_widens})
+                &json!({"session_id":target.id,"body":null_widens}),
+                false,
             ),
             Err("tools_widening_denied")
         );
@@ -1525,7 +1558,8 @@ mod tests {
                 state,
                 &parent,
                 write,
-                &json!({"session_id":target.id,"body":narrow})
+                &json!({"session_id":target.id,"body":narrow}),
+                false,
             ),
             Ok(())
         );

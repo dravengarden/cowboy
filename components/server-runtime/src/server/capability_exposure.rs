@@ -236,7 +236,7 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
     (code, message)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Override {
     schema: u16,
@@ -295,23 +295,65 @@ fn revision(current: Option<&Override>) -> u64 {
 
 pub(super) fn inherit(hub: &Hub, source: &str, target: &str) {
     if let Some(mut document) = decode(hub.setting(&key(source))) {
-        let _projection = PROJECTION.lock();
         document.revision = 0;
-        let key = key(target);
-        let value = json!(document);
-        let snapshot = hub.with_settings_mut(|settings| {
-            if settings.contains_key(&key) {
-                return None;
-            }
-            Some(Hub::commit_setting_locked(
-                settings,
-                key.clone(),
-                value.clone(),
-            ))
-        });
-        if let Some(snapshot) = snapshot {
-            hub.publish_setting(key, value, snapshot);
+        write_inherited(hub, target, document);
+    }
+}
+
+/// Delegation snapshots the planner's effective capability flags across
+/// Provider and run-mode defaults, while keeping any explicit override.
+pub(super) fn inherit_effective(state: &AppState, source: &SessionMeta, target: &SessionMeta) {
+    let config = state.service_config.current();
+    let explicit = decode(state.hub.setting(&key(&source.id)));
+    let effective = CapabilityPolicy::defaults(&config, source)
+        .effective(explicit.as_ref(), fenced(&state.hub, source));
+    let defaults = CapabilityPolicy::defaults(&config, target);
+    let mut document = explicit.unwrap_or_default();
+    document.schema = SCHEMA;
+    document.revision = 0;
+    // Use the effective value even for an explicit field, so a fenced
+    // source cannot pass on a capability it does not actually hold.
+    document.commands = inherited_flag(document.commands, effective.commands, defaults.commands);
+    document.subagents =
+        inherited_flag(document.subagents, effective.subagents, defaults.subagents);
+    document.swarm = inherited_flag(document.swarm, effective.swarm, defaults.swarm);
+    document.workflows =
+        inherited_flag(document.workflows, effective.workflows, defaults.workflows);
+    document.code_reads = inherited_flag(
+        document.code_reads,
+        effective.code_reads,
+        defaults.code_reads,
+    );
+    document.code_extras = inherited_flag(
+        document.code_extras,
+        effective.code_extras,
+        defaults.code_extras,
+    );
+    document.post_edit =
+        inherited_flag(document.post_edit, effective.post_edit, defaults.post_edit);
+    write_inherited(&state.hub, &target.id, document);
+}
+
+fn inherited_flag<T: PartialEq>(explicit: Option<T>, effective: T, default: T) -> Option<T> {
+    (explicit.is_some() || effective != default).then_some(effective)
+}
+
+fn write_inherited(hub: &Hub, target: &str, document: Override) {
+    let _projection = PROJECTION.lock();
+    let key = key(target);
+    let value = json!(document);
+    let snapshot = hub.with_settings_mut(|settings| {
+        if settings.contains_key(&key) {
+            return None;
         }
+        Some(Hub::commit_setting_locked(
+            settings,
+            key.clone(),
+            value.clone(),
+        ))
+    });
+    if let Some(snapshot) = snapshot {
+        hub.publish_setting(key, value, snapshot);
     }
 }
 

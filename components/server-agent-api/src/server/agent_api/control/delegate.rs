@@ -74,6 +74,8 @@ fn base_command(base: &Value) -> Result<String, &'static str> {
 
 impl Delegate {
     pub(super) fn prepare(
+        hub: &crate::core::Hub,
+        actor: &crate::session_folders::FolderActor,
         parent: &SessionMeta,
         input: Value,
     ) -> Result<(Value, Value), &'static str> {
@@ -121,7 +123,7 @@ impl Delegate {
             request.owns.join(", ")
         };
         let mut prompt = format!(
-            "[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
+            "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
             parent.id,
             json!(parent.title)
         );
@@ -129,18 +131,24 @@ impl Delegate {
             prompt.push_str(&format!("First, before anything else: {command}\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\n"));
         }
         prompt.push_str(&request.brief);
-        prompt.push_str("\n\n");
-        prompt.push_str(EXECUTOR_CONTRACT_V2);
         let mut create = json!({"body":{"provider":provider,"preset":preset,"title":request.title,
             "machine_id":machine,"runtime_machine_id":machine,"cwd":cwd,"initial_prompt":prompt},
             "notify":true});
+        // Use the same effective folder (including an implicit project
+        // placement) as ordinary spawn/continuation placement.
+        if let Some(folder) = hub
+            .continuation_folder(&parent.id, actor)
+            .map_err(|_| "folder_unavailable")?
+        {
+            create["body"]["folder_id"] = json!(folder.unwrap_or_default());
+        }
         if let Some(wait) = request.wait_ms_before_async {
             create["wait_ms_before_async"] = json!(wait);
         }
         Ok((
             create,
             json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v1"}),
+            "base":request.base,"contract":"v2"}),
         ))
     }
 }
@@ -202,10 +210,16 @@ pub(super) async fn resolve_runtime(
     );
     let executor = tokio::sync::OnceCell::new();
     let (policy, machines, account, executor) = (&policy, &machines, &account, &executor);
+    let requires_bound_execution =
+        web::mcp_bindings::defaults::requires_bound_execution(&state.hub, parent)
+            .map_err(refuse)?;
     select_runtime(
         candidates,
         body["preset"].as_str(),
         move |runtime| async move {
+            if requires_bound_execution && runtime == target {
+                return Err("mcp_bindings_require_bound_execution");
+            }
             if !policy.allows(runtime, target)
                 || !state.supervisor.runtime_allowed(provider, runtime)
             {
@@ -462,46 +476,112 @@ mod tests {
 
     #[test]
     fn delegate_composes_a_watched_create_with_the_verbatim_contract() {
+        let hub = crate::core::Hub::new();
         let mut parent: SessionMeta = serde_json::from_value(json!({
             "id":"planner","provider":"codex","cwd":"/worktrees/planner",
             "title":"Plan","status":"running","machine_id":"hawk","workspace_id":"cowboy"
         }))
         .unwrap();
         parent.workspace_id = Some("cowboy".into());
+        assert!(hub.project_persisted_session(parent.clone()));
+        let actor = crate::session_folders::FolderActor::local();
         let mut input = json!({"preset":"codex/sol-max","title":"Execute","task_id":"t3",
             "brief":"The brief.","owns":["src/core.rs"],"wait_ms_before_async":500});
-        let (create, setting) = Delegate::prepare(&parent, input.clone()).unwrap();
+        let (create, setting) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
         assert_eq!(create["notify"], true);
         assert_eq!(create["wait_ms_before_async"], 500);
         assert_eq!(create["body"]["cwd"], "cowboy");
         assert_eq!(create["body"]["machine_id"], "hawk");
         let mut explicit = input.clone();
         explicit["machine_id"] = json!("hawk");
-        assert_eq!(Delegate::prepare(&parent, explicit).unwrap().0, create);
+        assert_eq!(
+            Delegate::prepare(&hub, &actor, &parent, explicit)
+                .unwrap()
+                .0,
+            create
+        );
         assert_eq!(
             setting,
-            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v1","base":null})
+            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v2","base":null})
         );
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
         assert_eq!(
             prompt,
             format!(
-                "[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief.\n\n{EXECUTOR_CONTRACT_V2}"
+                "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
             )
         );
         input["base"] = json!({"branch":"main"});
-        let (create, _) = Delegate::prepare(&parent, input.clone()).unwrap();
+        let (create, _) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
-        assert!(prompt.contains(
-            "First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n"
-        ));
-        assert!(prompt.ends_with(EXECUTOR_CONTRACT_V2));
+        assert_eq!(
+            prompt,
+            format!(
+                "{EXECUTOR_CONTRACT_V2}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
+            )
+        );
         input["task_id"] = json!("a/b");
         assert_eq!(
-            Delegate::prepare(&parent, input.clone()),
+            Delegate::prepare(&hub, &actor, &parent, input.clone()),
             Err("invalid_task_id")
         );
         input["preset"] = json!("sol-max");
-        assert_eq!(Delegate::prepare(&parent, input), Err("invalid_preset"));
+        assert_eq!(
+            Delegate::prepare(&hub, &actor, &parent, input),
+            Err("invalid_preset")
+        );
+    }
+
+    #[test]
+    fn delegate_names_the_planners_folder_before_creation() {
+        let hub = crate::core::Hub::new();
+        let parent =
+            web::capability_exposure::test_support::register(&hub, "planner", "codex", false);
+        let actor = crate::session_folders::FolderActor {
+            user_id: parent.owner_user_id.clone(),
+            sees_all: false,
+        };
+        let input =
+            json!({"preset":"codex/sol-max","title":"Executor","task_id":"t","brief":"Work."});
+        let (create, _) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert!(create["body"].get("folder_id").is_none());
+        hub.sync_apply_as(
+            &actor,
+            "folders",
+            "create-project".into(),
+            "create",
+            &json!({"id":"project","name":"Cowboy","project":"cowboy"}),
+        )
+        .unwrap();
+        let (create, _) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert_eq!(create["body"]["folder_id"], "project");
+        hub.sync_apply_as(
+            &actor,
+            "folders",
+            "create-f".into(),
+            "create",
+            &json!({"id":"work","name":"Work"}),
+        )
+        .unwrap();
+        hub.sync_apply_as(
+            &actor,
+            "folders",
+            "place-f".into(),
+            "place",
+            &json!({"session_ids":[parent.id],"folder":"work"}),
+        )
+        .unwrap();
+        let (create, _) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert_eq!(create["body"]["folder_id"], "work");
+        hub.sync_apply_as(
+            &actor,
+            "folders",
+            "place-global".into(),
+            "place",
+            &json!({"session_ids":[parent.id],"folder":null}),
+        )
+        .unwrap();
+        let (create, _) = Delegate::prepare(&hub, &actor, &parent, input).unwrap();
+        assert_eq!(create["body"]["folder_id"], "");
     }
 }

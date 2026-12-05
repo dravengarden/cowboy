@@ -2,8 +2,9 @@
 //! preparation and a storage compare-and-set. Recovery reuses the same identity.
 
 use super::super::{
-    AppState, AuthenticatedProductRequest, SchedulingAuthentication, product_session_owner,
-    provider_accounts, resolve_machine_workspace, resolve_provider_generation_with_auth,
+    AppState, AuthenticatedProductRequest, SchedulingAuthentication, SessionCreationInheritance,
+    product_session_owner, provider_accounts, resolve_machine_workspace,
+    resolve_provider_generation_with_auth,
 };
 use crate::core::Status;
 use crate::execution_environment::{BindingV1, ExecutionBinding, PreparationV1};
@@ -157,6 +158,7 @@ pub struct CreateRequest {
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
+    inheritance: Option<Extension<SessionCreationInheritance>>,
     Json(request): Json<CreateRequest>,
 ) -> axum::response::Response {
     if !authenticated
@@ -166,11 +168,18 @@ pub async fn create(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if let Err(error) = super::super::session_api::validate_creation_inheritance(
+        &state,
+        &authenticated,
+        inheritance.as_deref(),
+    ) {
+        return (StatusCode::FORBIDDEN, error).into_response();
+    }
     let has_initial_prompt = request
         .initial_prompt
         .as_ref()
         .is_some_and(|text| !text.trim().is_empty());
-    match create_checked(&state, &authenticated, request).await {
+    match create_checked(&state, &authenticated, request, inheritance.as_deref()).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
             "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
@@ -187,6 +196,7 @@ async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
     mut request: CreateRequest,
+    inheritance: Option<&SessionCreationInheritance>,
 ) -> Result<crate::core::SessionMeta, String> {
     use super::super::folder_defaults;
     let provider_account_id =
@@ -340,14 +350,18 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
+    use super::super::session_api::{InheritancePreparation, apply_creation_settings};
+    let preparing =
+        InheritancePreparation::hold(&state.execution_preparations, &session_id, inheritance)?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
-    folder_defaults::apply_created(
+    apply_creation_settings(
         state,
         &authenticated.principal,
         &session_id,
         request.folder_id.as_deref(),
         configuration,
+        inheritance,
     )
     .await?;
     crate::server::session_maintenance::queue_initial_prompt(
@@ -358,6 +372,7 @@ async fn create_checked(
         &authenticated.caller,
     );
     super::super::session_context::initialized(state, &session_id).await?;
+    drop(preparing);
     schedule(state, &session_id);
     state
         .hub

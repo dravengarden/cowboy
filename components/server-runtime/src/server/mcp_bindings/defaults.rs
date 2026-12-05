@@ -1,7 +1,9 @@
 //! Directory MCP defaults. Creation pins the Plugin generation active on the
 //! session's execution Machine; the policy is committed and prepared once the
 //! execution binding is final and before the first worker launch. A failure
-//! never blocks the session: it runs without the binding and keeps the reason.
+//! never blocks an ordinary directory session: it runs without the binding
+//! and keeps the reason. A delegated session with inherited bindings waits
+//! for the selected policy instead of silently losing it.
 use super::*;
 use crate::core::settings_keys::SESSION_MCP_DEFAULT_PREFIX;
 use crate::execution_environment::ExecutionBinding;
@@ -15,6 +17,10 @@ const PREPARE_ATTEMPTS: usize = 5;
 enum Outcome {
     Pending {
         bindings: Vec<Binding>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        required: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Applied {
         epoch: String,
@@ -60,10 +66,94 @@ pub async fn resolve_at_creation(
         return;
     };
     let outcome = match pin(state, session, value).await {
-        Ok(bindings) => Outcome::Pending { bindings },
+        Ok(bindings) => Outcome::Pending {
+            bindings,
+            required: false,
+            reason: None,
+        },
         Err(reason) => Outcome::Skipped { reason },
     };
     record(&state.hub, session, &outcome);
+}
+
+/// An explicit current policy takes precedence over the recorded directory
+/// outcome. In particular, an empty policy must not resurrect an old binding.
+fn bindings_from_session(hub: &Hub, source: &SessionMeta) -> Result<Vec<Binding>, &'static str> {
+    if let Some(raw) = hub
+        .setting(&super::key(&source.id))
+        .filter(|raw| !raw.is_null())
+    {
+        let policy = Stored::decode(raw).ok_or("invalid_stored_policy")?;
+        if !policy.bindings.is_empty()
+            && (Placement::from_meta(source).ok().as_ref() != Some(&policy.placement)
+                || hub.is_managed_child(&source.id))
+        {
+            return Err("placement_changed");
+        }
+        return Ok(policy.bindings);
+    }
+    if let Some(Outcome::Pending { bindings, .. }) = load(hub, &source.id) {
+        crate::mcp_binding::validate_bindings(&bindings).map_err(|_| "invalid_bindings")?;
+        return Ok(bindings);
+    }
+    // Applied outcomes describe a Stored policy; they are not independent
+    // grants. A skipped or removed policy has nothing to inherit.
+    Ok(Vec::new())
+}
+
+/// Native MCP bindings use the existing split-execution preparation path.
+pub fn requires_bound_execution(hub: &Hub, source: &SessionMeta) -> Result<bool, &'static str> {
+    Ok(!bindings_from_session(hub, source)?.is_empty())
+}
+
+/// Recreate the planner's bindings in the executor's own execution scope.
+/// Keep any binding selected by the target's folder, and never copy the
+/// source's policy epoch, placement, or per-session app view grants.
+pub(in crate::server) fn inherit_from_session(
+    hub: &Hub,
+    source: &SessionMeta,
+    target: &SessionMeta,
+) -> Result<(), String> {
+    let bindings = bindings_from_session(hub, source)?;
+    if bindings.is_empty() || hub.setting(&super::key(&target.id)).is_some() {
+        return Ok(());
+    }
+    let bindings = match load(hub, &target.id) {
+        Some(Outcome::Pending { bindings, .. }) => bindings,
+        Some(Outcome::Applied { .. }) => return Ok(()),
+        _ => bindings,
+    };
+    let placement = execution_machine(hub, &target.id);
+    record(
+        hub,
+        &target.id,
+        &Outcome::Pending {
+            bindings,
+            required: true,
+            reason: placement.as_ref().err().cloned(),
+        },
+    );
+    placement.map(drop)
+}
+
+/// The Controller's ordinary launch hook must also hold direct opens and
+/// reloads while the executor's inherited MCP policy is being prepared.
+pub fn launch_mcp(
+    hub: &Hub,
+    session: &SessionMeta,
+) -> anyhow::Result<Option<Box<crate::mcp_binding::NativeLaunchPlan>>> {
+    if let Some(Outcome::Pending {
+        required: true,
+        reason,
+        ..
+    }) = load(hub, &session.id)
+    {
+        anyhow::bail!(
+            "Inherited MCP bindings are not ready: {}",
+            reason.as_deref().unwrap_or("preparing the session policy")
+        );
+    }
+    super::launch_mcp(hub, session)
 }
 
 async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding>, String> {
@@ -164,7 +254,10 @@ pub async fn apply(state: &AppState, session: &str) {
         return;
     }
     let _serial = state.extensions.bindings.defaults.lock().await;
-    let Some(Outcome::Pending { bindings }) = load(&state.hub, session) else {
+    let Some(Outcome::Pending {
+        bindings, required, ..
+    }) = load(&state.hub, session)
+    else {
         return;
     };
     let Some(meta) = state.hub.session_info(session).map(|info| info.meta) else {
@@ -177,11 +270,19 @@ pub async fn apply(state: &AppState, session: &str) {
     {
         return;
     }
-    let outcome = match commit(state, &meta, bindings).await {
+    let outcome = match commit(state, &meta, bindings.clone(), required).await {
         Ok(stored) => Outcome::Applied {
             epoch: stored.epoch,
             bindings: stored.bindings,
         },
+        Err(reason) if required => {
+            tracing::warn!(session, %reason, "inherited MCP policy remains pending");
+            Outcome::Pending {
+                bindings,
+                required,
+                reason: Some(reason),
+            }
+        }
         Err(reason) => Outcome::Skipped { reason },
     };
     record(&state.hub, session, &outcome);
@@ -191,27 +292,47 @@ async fn commit(
     state: &AppState,
     meta: &SessionMeta,
     bindings: Vec<Binding>,
+    required: bool,
 ) -> Result<Stored, String> {
-    if state.supervisor.has_live_worker(&meta.id) {
+    let current = if required {
+        Stored::load(&state.hub, &meta.id)
+    } else {
+        None
+    };
+    // A surviving worker can only resume an already committed required
+    // policy, never receive a new policy during its lifetime.
+    if state.supervisor.has_live_worker(&meta.id) && current.is_none() {
         return Err("the agent started before the directory MCP default was applied".into());
     }
     let store = state.store.as_ref().ok_or("storage unavailable")?;
     let policies = &state.extensions.bindings;
-    let stored = policies
-        .replace(
-            &state.hub,
-            store,
-            meta,
-            // View grants are per session and never inherited from a
-            // directory default (docs/widget-apps-mcp.md §11).
-            Update {
-                expected_epoch: None,
-                bindings,
-                apps: std::collections::BTreeMap::new(),
-            },
-        )
-        .await
-        .map_err(|code| format!("MCP policy refused: {code}"))?;
+    let stored = if let Some(current) = current {
+        // The previous preparation may have committed its policy before
+        // failing to obtain a launch plan. Reuse that policy (or an explicit
+        // owner edit) rather than replacing it under a new epoch.
+        if Placement::from_meta(meta).ok().as_ref() != Some(&current.placement) {
+            return Err("MCP policy placement changed".into());
+        }
+        current
+    } else {
+        policies
+            .replace(
+                &state.hub,
+                store,
+                meta,
+                // View grants are per session and never inherited.
+                Update {
+                    expected_epoch: None,
+                    bindings,
+                    apps: std::collections::BTreeMap::new(),
+                },
+            )
+            .await
+            .map_err(|code| format!("MCP policy refused: {code}"))?
+    };
+    if stored.bindings.is_empty() {
+        return Ok(stored);
+    }
     let mut last = String::new();
     for attempt in 0..PREPARE_ATTEMPTS {
         if attempt > 0 {
@@ -226,6 +347,9 @@ async fn commit(
             Ok(()) => return Ok(stored),
             Err(error) => last = format!("{error:#}"),
         }
+    }
+    if required {
+        return Err(format!("MCP launch preparation failed: {last}"));
     }
     // A policy that cannot be prepared would refuse every launch.
     let cleared = policies
@@ -339,5 +463,103 @@ mod tests {
         );
         assert!(matches!(load(&hub, "s"), Some(Outcome::Skipped { .. })));
         assert_eq!(observation(&hub, "none"), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn delegate_inherits_pending_bindings_unless_the_folder_already_selected_them() {
+        let hub = Hub::new();
+        let source = super::super::super::capability_exposure::test_support::register(
+            &hub,
+            "source",
+            "claude-code",
+            true,
+        );
+        let bindings = resolve(
+            &suger(),
+            &[installed("suger", "mcp_server", "active")],
+            "hawk",
+        )
+        .unwrap();
+        let pending = Outcome::Pending {
+            bindings: bindings.clone(),
+            required: false,
+            reason: None,
+        };
+        record(&hub, &source.id, &pending);
+        let target = |id: &str| {
+            let mut target = source.clone();
+            target.id = id.into();
+            target.provider = "codex".into();
+            target.execution_binding = Some(ExecutionBinding::from_record(json!({
+                "schema":1,"phase":"preparing",
+                "runtime":{"machine_id":"ovh","cwd":format!("/runtime/{id}")},
+                "machine_id":"hawk","workspace_id":"cowboy","source_path":"/sources/cowboy",
+                "executor_digest":format!("sha256:{}", "ab".repeat(32))
+            })));
+            assert!(hub.project_persisted_session(target.clone()));
+            target
+        };
+        let inherited = target("inherited");
+        assert!(requires_bound_execution(&hub, &source).unwrap());
+        inherit_from_session(&hub, &source, &inherited).unwrap();
+        assert_eq!(
+            load(&hub, &inherited.id),
+            Some(Outcome::Pending {
+                bindings: bindings.clone(),
+                required: true,
+                reason: None
+            })
+        );
+        assert!(
+            launch_mcp(&hub, &inherited)
+                .unwrap_err()
+                .to_string()
+                .contains("Inherited MCP bindings are not ready")
+        );
+        let folder_target = target("folder");
+        let mut folder_bindings = bindings;
+        folder_bindings[0].tools.truncate(1);
+        let folder = Outcome::Pending {
+            bindings: folder_bindings.clone(),
+            required: false,
+            reason: None,
+        };
+        record(&hub, &folder_target.id, &folder);
+        assert!(launch_mcp(&hub, &folder_target).unwrap().is_none());
+        inherit_from_session(&hub, &source, &folder_target).unwrap();
+        assert_eq!(
+            load(&hub, &folder_target.id),
+            Some(Outcome::Pending {
+                bindings: folder_bindings,
+                required: true,
+                reason: None
+            })
+        );
+    }
+
+    #[test]
+    fn delegate_does_not_resurrect_a_removed_mcp_policy_from_an_applied_outcome() {
+        let hub = Hub::new();
+        let source = super::super::super::capability_exposure::test_support::register(
+            &hub,
+            "source",
+            "claude-code",
+            true,
+        );
+        let bindings = resolve(
+            &suger(),
+            &[installed("suger", "mcp_server", "active")],
+            "hawk",
+        )
+        .unwrap();
+        record(
+            &hub,
+            &source.id,
+            &Outcome::Applied {
+                epoch: "old".into(),
+                bindings,
+            },
+        );
+        assert!(!requires_bound_execution(&hub, &source).unwrap());
     }
 }
