@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::sol_delegation::gate;
 use super::*;
 use crate::core::PromptProgress;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
@@ -28,6 +29,7 @@ mod registry;
 
 pub use inline::{Wait, reply_handed_off};
 pub use recovery::recover;
+pub(super) use recovery::recoverable_codex_watches;
 use recovery::{SavedReminder, Terminal};
 use tokio::time::Instant as DeadlineClock;
 
@@ -363,6 +365,7 @@ enum Outcome {
 struct TurnSummary {
     final_text: String,
     tool_calls: u32,
+    usage: Option<crate::agent_model::TurnUsage>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -420,6 +423,7 @@ fn hot_progress(hub: &Hub, target: &str, prompt: &str) -> Option<ResolvedProgres
                 summary: Some(TurnSummary {
                     final_text: turn.final_text,
                     tool_calls: turn.tool_calls,
+                    usage: turn.usage,
                 }),
             })
         }
@@ -477,6 +481,7 @@ async fn read_prompt_progress(
                 stop_reason,
                 final_text,
                 tool_calls,
+                usage,
                 ..
             } => {
                 return Ok(ResolvedProgress {
@@ -487,6 +492,7 @@ async fn read_prompt_progress(
                     summary: Some(TurnSummary {
                         final_text,
                         tool_calls,
+                        usage,
                     }),
                 });
             }
@@ -532,7 +538,9 @@ async fn start_new_watch(
     mut receipt: Value,
 ) -> Value {
     let deadline = DeadlineClock::now() + MAX_WATCH;
-    let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
+    let registration = gate::register(state, wait.take_delegation_reservation(), || {
+        registry::Registration::new(Arc::clone(state), slot, &watch)
+    });
     if let Some(store) = &state.store {
         recovery::persist(store, &watch.record).await;
     }
@@ -695,7 +703,21 @@ async fn finish_watch(
     summary: Option<&TurnSummary>,
     inline: &mut Option<inline::Window>,
 ) -> Terminal {
-    let (terminal, result) = completion(state, watch, outcome, summary).await;
+    let (terminal, result) = loop {
+        match completion(state, watch, outcome, summary).await {
+            Ok(completed) => break completed,
+            Err(error) => {
+                // Refusal recording must be durable before either delivery
+                // route can expose this outcome. Leave the watch recoverable
+                // if the Controller stops before its write succeeds.
+                tracing::warn!(%error, "executor outcome settlement will retry");
+                if *state.shutdown.borrow() {
+                    return Terminal::Discard;
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        }
+    };
     registration.hide();
     match (inline.take(), result) {
         (Some(window), Some(result)) => {
@@ -1071,26 +1093,64 @@ fn settle(progress: PromptProgress, ran: bool, status: Option<Status>) -> Result
     }
 }
 
-/// Capture the outcome before retrying notice delivery.
+/// Capture the outcome before retrying notice delivery. Both inline and
+/// asynchronous paths use this same full-text classification, as does recovery.
 async fn completion(
     state: &AppState,
     watch: &Watch,
     outcome: &Outcome,
     summary: Option<&TurnSummary>,
-) -> (Terminal, Option<Value>) {
+) -> anyhow::Result<(Terminal, Option<Value>)> {
     let Some(title) = deliverable_title(&state.hub, &watch.record) else {
-        return (Terminal::Discard, None);
+        return Ok((Terminal::Discard, None));
     };
-    let reply = summary.map(|turn| tail(&turn.final_text));
-    let mut text = notice_text(
-        &watch.record.target,
-        &title,
-        &watch.record.prompt,
-        outcome,
-        reply.as_deref(),
+    let record = &watch.record;
+    let delegated = gate::delegation(
+        &state.hub,
+        &record.sender,
+        record.owner.as_deref(),
+        &record.target,
     );
+    let detail = summary
+        .filter(|_| matches!(outcome, Outcome::Finished { .. }))
+        .and_then(|turn| managed_calls::provider_refusal(&turn.final_text));
+    let paused_until = if detail.is_some()
+        && delegated
+            .as_ref()
+            .is_some_and(|(provider, _)| provider == "codex")
+    {
+        gate::record_refusal(
+            state,
+            &record.sender,
+            record.owner.as_deref(),
+            &record.target,
+            &record.prompt,
+        )
+        .await?
+    } else {
+        None
+    };
+    // A refusal prefix can be entirely outside the returned tail.
+    let reply = summary.map(|turn| tail(&turn.final_text));
+    let guidance = detail.map(|_| refusal_guidance(paused_until));
+    let mut text = if let (Some(detail), Some(guidance)) = (detail, guidance.as_deref()) {
+        format!(
+            "[Cowboy] Session {}{title} refused your message {}: {detail}. {guidance} {}",
+            record.target,
+            record.prompt,
+            read_hint(&record.target)
+        )
+    } else {
+        notice_text(
+            &record.target,
+            &title,
+            &record.prompt,
+            outcome,
+            reply.as_deref(),
+        )
+    };
     let pending_work = if matches!(outcome, Outcome::Finished { .. }) {
-        pending::line(state, &watch.record.target).await
+        pending::line(state, &record.target).await
     } else {
         None
     };
@@ -1098,7 +1158,7 @@ async fn completion(
         text.push('\n');
         text.push_str(line);
     }
-    let key = format!("{}:{}", watch.record.target, watch.record.prompt);
+    let key = format!("{}:{}", record.target, record.prompt);
     let (code, reason) = match outcome {
         Outcome::Finished { stop_reason, .. } => ("finished", Some(stop_reason.as_str())),
         Outcome::Stopped(status) => ("stopped", Some(status_code(*status))),
@@ -1106,18 +1166,71 @@ async fn completion(
         Outcome::Withdrawn => ("withdrawn", None),
         Outcome::Gone => ("gone", None),
     };
-    let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&watch.record.target));
+    let code = if detail.is_some() { "refused" } else { code };
+    let read = (!matches!(outcome, Outcome::Gone)).then(|| read_hint(&record.target));
     let mut result = json!({
         "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
     });
+    if let Some(detail) = detail {
+        result["detail"] = json!(detail);
+        result["next"] = json!(guidance);
+        if let Some(until) = paused_until {
+            result["paused_until_ms"] = json!(until);
+        }
+    }
     if matches!(outcome, Outcome::Finished { .. })
-        && state.hub.is_delegated_executor(&watch.record.target)
+        && state.hub.is_delegated_executor(&record.target)
         && let Some(turn) = summary
     {
         text.push_str(&format!("\nTurn facts: {} tool calls.", turn.tool_calls));
         result["turn_facts"] = json!({"tool_calls": turn.tool_calls});
     }
-    (Terminal::Notice { key, text }, Some(result))
+    if let Some((provider, setting)) = delegated {
+        executor_finished(&provider, &setting, code, detail, summary);
+    }
+    let terminal = if let Some(detail) = detail {
+        Terminal::refused(key, text, detail)
+    } else {
+        Terminal::notice(key, text)
+    };
+    Ok((terminal, Some(result)))
+}
+
+fn refusal_guidance(paused_until: Option<i64>) -> String {
+    let mut next = "Take back this task; respect the provider refusal and do not resend the refused task to Sol.".to_owned();
+    if let Some(until) = paused_until {
+        let until = chrono::DateTime::from_timestamp_millis(until)
+            .map_or_else(|| until.to_string(), |time| time.to_rfc3339());
+        next.push_str(&format!(" Repeated refusals paused policy delegation for this parent until {until} (24 hours from the latest refusal)."));
+    }
+    next
+}
+
+/// Count-only telemetry, with the usage of this exact watched turn (including
+/// a cold/recovered turn), never a later session total or its prompt.
+fn executor_finished(
+    provider: &str,
+    setting: &Value,
+    outcome: &str,
+    detail: Option<&str>,
+    summary: Option<&TurnSummary>,
+) {
+    let usage = summary.and_then(|turn| turn.usage);
+    tracing::info!(
+        event_name = "cowboy.delegation.finished",
+        provider,
+        preset = setting["preset"].as_str().unwrap_or(""),
+        outcome,
+        detail,
+        usage_measured = usage.is_some(),
+        total_tokens = usage.map(|usage| usage.total_tokens),
+        input_tokens = usage.map(|usage| usage.input_tokens),
+        cached_input_tokens = usage.and_then(|usage| usage.cached_input_tokens),
+        uncached_input_tokens = usage.and_then(|usage| usage.uncached_input_tokens),
+        output_tokens = usage.map(|usage| usage.output_tokens),
+        reasoning_tokens = usage.and_then(|usage| usage.reasoning_tokens),
+        "executor finished"
+    );
 }
 
 /// The target's title for a notice, or `None` when the notice must not be
@@ -1536,6 +1649,7 @@ pub(super) mod tests {
             Some(TurnSummary {
                 final_text: "durable final reply".into(),
                 tool_calls: LONG_TOOL_COUNT as u32,
+                usage: None,
             })
         );
         stop.send(true).unwrap();
@@ -1652,6 +1766,7 @@ pub(super) mod tests {
             Some(TurnSummary {
                 final_text: "raced reply".into(),
                 tool_calls: LONG_TOOL_COUNT as u32,
+                usage: None,
             })
         );
         assert_eq!(
@@ -1780,7 +1895,9 @@ pub(super) mod tests {
                     },
                 );
                 let (terminal, receipt) =
-                    completion(state, &watch, &outcome, resolved.summary.as_ref()).await;
+                    completion(state, &watch, &outcome, resolved.summary.as_ref())
+                        .await
+                        .unwrap();
                 let Terminal::Notice { text, .. } = terminal else {
                     panic!("missing notice")
                 };

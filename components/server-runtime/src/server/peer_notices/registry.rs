@@ -85,6 +85,27 @@ impl Registry {
         self.entries.lock().keys().any(|(t, _)| t == target)
     }
 
+    pub(in crate::server) fn delegated_codex_targets(
+        &self,
+        hub: &Hub,
+        parent: &SessionMeta,
+    ) -> HashSet<String> {
+        self.entries
+            .lock()
+            .values()
+            .filter(|row| row.sender == parent.id && row.owner == parent.owner_user_id)
+            .filter(|row| {
+                super::super::sol_delegation::gate::delegated_codex(
+                    hub,
+                    &row.sender,
+                    row.owner.as_deref(),
+                    &row.target,
+                )
+            })
+            .map(|row| row.target.clone())
+            .collect()
+    }
+
     /// Choose an open, visible parent watch at send time, not from a frozen
     /// notification intent. Both endpoints must still belong to the watch's
     /// owner, even for a principal allowed to see other owners' sessions.
