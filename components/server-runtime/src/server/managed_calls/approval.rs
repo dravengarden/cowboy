@@ -21,9 +21,13 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::super::background_tasks::CallOrigin;
 use crate::managed_calls::Request;
 
+pub const PRESET_APPROVAL_REASON: &str = "preset_approval_required";
+
 const WAITING_TTL: Duration = Duration::from_secs(15);
+const MCP_WAITING_TTL: Duration = Duration::from_secs(15 * 60);
 const DECIDED_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_WAITING: usize = 32;
 const MAX_SHOWN: usize = 8;
@@ -46,21 +50,58 @@ pub enum Gate {
     Pending,
 }
 
+/// Separate approval scopes so a `calls_disabled`/`policy_denied` approval
+/// never silently authorizes a restricted preset (such as `astra-max`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ApprovalScope {
+    Policy,
+    Preset(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ApprovalKey {
+    request_id: String,
+    scope: ApprovalScope,
+}
+
+/// Deferred MCP call held while waiting for owner approval of a restricted
+/// preset; launched automatically on Allow or notified on Decline.
+#[derive(Clone)]
+pub struct DeferredCall {
+    pub approval_id: String,
+    pub requested: String,
+    pub request: Request,
+    pub preset: Option<String>,
+    pub origin: CallOrigin,
+}
+
+/// Result of applying a human decision to the presented waiting requests.
+pub struct DecidedBatch {
+    /// Agents whose `calls_disabled`/`policy_denied` requests were decided.
+    /// Only these may widen SessionTools on `Decision::Session`.
+    pub policy_agents: Vec<String>,
+    /// Deferred MCP calls whose preset approval was decided.
+    pub deferred: Vec<DeferredCall>,
+}
+
 struct Waiting {
     approval_id: String,
     agent: String,
     purpose: Value,
     summary: String,
     reason: &'static str,
+    preset: Option<String>,
+    ttl: Duration,
+    deferred: Option<DeferredCall>,
     seen: Instant,
 }
 
 #[derive(Default)]
 struct Parent {
-    waiting: HashMap<String, Waiting>,
-    order: Vec<String>,
-    /// Decided request id -> (decision, when, its approval request id).
-    decided: HashMap<String, (Decision, Instant, String)>,
+    waiting: HashMap<ApprovalKey, Waiting>,
+    order: Vec<ApprovalKey>,
+    /// Decided key -> (decision, when, its approval request id).
+    decided: HashMap<ApprovalKey, (Decision, Instant, String)>,
     /// Advances whenever the waiting set changes.
     revision: u64,
 }
@@ -69,11 +110,11 @@ impl Parent {
     fn prune(&mut self, now: Instant) {
         let before = self.waiting.len();
         self.waiting
-            .retain(|_, waiting| now.duration_since(waiting.seen) < WAITING_TTL);
+            .retain(|_, waiting| now.duration_since(waiting.seen) < waiting.ttl);
         if self.waiting.len() != before {
             self.revision += 1;
         }
-        self.order.retain(|id| self.waiting.contains_key(id));
+        self.order.retain(|key| self.waiting.contains_key(key));
         self.decided
             .retain(|_, (_, at, _)| now.duration_since(*at) < DECIDED_TTL);
     }
@@ -124,7 +165,8 @@ fn summary(request: &Request) -> String {
 }
 
 impl Approvals {
-    /// Record a refused request and report what a person decided for it.
+    /// Record a policy-refused request (`calls_disabled` / `policy_denied`) and
+    /// report what a person decided for it.
     pub fn refused(
         &self,
         parent: &str,
@@ -132,94 +174,222 @@ impl Approvals {
         agent: &str,
         reason: &'static str,
     ) -> Gate {
+        self.refused_scoped(
+            parent,
+            request,
+            agent,
+            reason,
+            ApprovalScope::Policy,
+            None,
+            None,
+        )
+        .0
+    }
+
+    /// Check whether a person already decided a restricted-preset approval for
+    /// `(parent, request_id, preset)` without creating a new waiting prompt.
+    pub fn check_preset(&self, parent: &str, request_id: &str, preset: &str) -> Option<Gate> {
         let now = Instant::now();
+        let mut parents = self.parents.lock();
+        let entry = parents.get_mut(parent)?;
+        entry.prune(now);
+        let key = ApprovalKey {
+            request_id: request_id.to_owned(),
+            scope: ApprovalScope::Preset(preset.to_owned()),
+        };
+        entry
+            .decided
+            .get(&key)
+            .map(|(decision, _, _)| match decision {
+                Decision::Decline => Gate::Declined,
+                Decision::Once | Decision::Session => Gate::Approved,
+            })
+    }
+
+    /// Record a restricted-preset request (`preset_approval_required`) and
+    /// report what a person decided for it plus its `approval_request_id`.
+    pub fn refused_preset(
+        &self,
+        parent: &str,
+        request: &Request,
+        agent: &str,
+        preset: &str,
+        deferred: Option<DeferredCall>,
+    ) -> (Gate, Option<String>) {
+        self.refused_scoped(
+            parent,
+            request,
+            agent,
+            PRESET_APPROVAL_REASON,
+            ApprovalScope::Preset(preset.to_owned()),
+            Some(preset.to_owned()),
+            deferred,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refused_scoped(
+        &self,
+        parent: &str,
+        request: &Request,
+        agent: &str,
+        reason: &'static str,
+        scope: ApprovalScope,
+        preset: Option<String>,
+        deferred: Option<DeferredCall>,
+    ) -> (Gate, Option<String>) {
+        let now = Instant::now();
+        let ttl = if deferred.is_some() {
+            MCP_WAITING_TTL
+        } else {
+            WAITING_TTL
+        };
+        let key = ApprovalKey {
+            request_id: request.request_id.clone(),
+            scope,
+        };
         let mut parents = self.parents.lock();
         let entry = parents.entry(parent.to_owned()).or_default();
         entry.prune(now);
-        match entry.decided.get(&request.request_id) {
-            Some((Decision::Decline, _, _)) => return Gate::Declined,
-            Some(_) => return Gate::Approved,
+        match entry.decided.get(&key) {
+            Some((Decision::Decline, _, id)) => return (Gate::Declined, Some(id.clone())),
+            Some((_, _, id)) => return (Gate::Approved, Some(id.clone())),
             None => {}
         }
-        if let Some(waiting) = entry.waiting.get_mut(&request.request_id) {
+        if let Some(waiting) = entry.waiting.get_mut(&key) {
             waiting.seen = now;
             waiting.reason = reason;
-            return Gate::Pending;
+            waiting.ttl = waiting.ttl.max(ttl);
+            if waiting.deferred.is_none()
+                && let Some(mut deferred) = deferred
+            {
+                deferred.approval_id = waiting.approval_id.clone();
+                waiting.deferred = Some(deferred);
+            }
+            return (Gate::Pending, Some(waiting.approval_id.clone()));
         }
         if entry.waiting.len() >= MAX_WAITING {
             // Still pending for this agent, just not listed.
-            return Gate::Pending;
+            return (Gate::Pending, None);
         }
-        entry.order.push(request.request_id.clone());
+        let id = approval_id();
+        let deferred = deferred.map(|mut d| {
+            d.approval_id = id.clone();
+            d
+        });
+        entry.order.push(key.clone());
         entry.revision += 1;
         entry.waiting.insert(
-            request.request_id.clone(),
+            key,
             Waiting {
-                approval_id: approval_id(),
+                approval_id: id.clone(),
                 agent: agent.to_owned(),
                 purpose: serde_json::to_value(request.purpose).unwrap_or(Value::Null),
                 summary: summary(request),
                 reason,
+                preset,
+                ttl,
+                deferred,
                 seen: now,
             },
         );
-        Gate::Pending
+        (Gate::Pending, Some(id))
     }
 
     /// An admitted request no longer needs its decision. Returns the approval
-    /// request id a person decided for it, if one did.
+    /// request id a person decided for it, if one did (preferring a preset
+    /// approval id when both scopes were decided for the same request).
     pub fn admitted(&self, parent: &str, request_id: &str) -> Option<String> {
         let mut parents = self.parents.lock();
         let entry = parents.get_mut(parent)?;
-        let approval = entry.decided.remove(request_id).map(|(_, _, id)| id);
-        if entry.waiting.remove(request_id).is_some() {
+        let matching_decided: Vec<ApprovalKey> = entry
+            .decided
+            .keys()
+            .filter(|key| key.request_id == request_id)
+            .cloned()
+            .collect();
+        let mut preset_id = None;
+        let mut policy_id = None;
+        for key in matching_decided {
+            if let Some((_, _, id)) = entry.decided.remove(&key) {
+                match key.scope {
+                    ApprovalScope::Preset(_) => preset_id = Some(id),
+                    ApprovalScope::Policy => policy_id = Some(id),
+                }
+            }
+        }
+        let before = entry.waiting.len();
+        entry.waiting.retain(|key, _| key.request_id != request_id);
+        if entry.waiting.len() != before {
             entry.revision += 1;
         }
-        entry.order.retain(|id| id != request_id);
+        entry.order.retain(|key| key.request_id != request_id);
         if entry.is_empty() {
             parents.remove(parent);
         }
-        approval
+        preset_id.or(policy_id)
     }
 
     /// Apply a decision. With `presented`, only the presented requests that
     /// are still waiting are decided; later arrivals stay pending. Without it
     /// (a Web client older than the binding) every waiting request is decided,
-    /// as before. Returns the decided requests' agents, or `None` when none of
-    /// the targeted requests is waiting any more.
+    /// as before. Returns the decided batch, or `None` when none of the
+    /// targeted requests is waiting any more.
+    pub fn decide_batch(
+        &self,
+        parent: &str,
+        decision: Decision,
+        presented: Option<&[String]>,
+    ) -> Option<DecidedBatch> {
+        let now = Instant::now();
+        let mut parents = self.parents.lock();
+        let entry = parents.get_mut(parent)?;
+        entry.prune(now);
+        let targeted: Vec<ApprovalKey> = entry
+            .order
+            .iter()
+            .filter(|key| {
+                entry.waiting.get(*key).is_some_and(|waiting| {
+                    presented.is_none_or(|presented| presented.contains(&waiting.approval_id))
+                })
+            })
+            .cloned()
+            .collect();
+        if targeted.is_empty() {
+            return None;
+        }
+        let mut policy_agents = BTreeSet::new();
+        let mut deferred = Vec::new();
+        for key in targeted {
+            if let Some(waiting) = entry.waiting.remove(&key) {
+                if matches!(key.scope, ApprovalScope::Policy) {
+                    policy_agents.insert(waiting.agent);
+                }
+                if let Some(call) = waiting.deferred {
+                    deferred.push(call);
+                }
+                entry
+                    .decided
+                    .insert(key, (decision, now, waiting.approval_id));
+            }
+        }
+        entry.order.retain(|key| entry.waiting.contains_key(key));
+        entry.revision += 1;
+        Some(DecidedBatch {
+            policy_agents: policy_agents.into_iter().collect(),
+            deferred,
+        })
+    }
+
+    #[cfg(test)]
     pub fn decide(
         &self,
         parent: &str,
         decision: Decision,
         presented: Option<&[String]>,
     ) -> Option<Vec<String>> {
-        let now = Instant::now();
-        let mut parents = self.parents.lock();
-        let entry = parents.get_mut(parent)?;
-        entry.prune(now);
-        let targeted: Vec<String> = entry
-            .waiting
-            .iter()
-            .filter(|(_, waiting)| {
-                presented.is_none_or(|presented| presented.contains(&waiting.approval_id))
-            })
-            .map(|(request_id, _)| request_id.clone())
-            .collect();
-        if targeted.is_empty() {
-            return None;
-        }
-        let mut agents = BTreeSet::new();
-        for request_id in targeted {
-            if let Some(waiting) = entry.waiting.remove(&request_id) {
-                agents.insert(waiting.agent);
-                entry
-                    .decided
-                    .insert(request_id, (decision, now, waiting.approval_id));
-            }
-        }
-        entry.order.retain(|id| entry.waiting.contains_key(id));
-        entry.revision += 1;
-        Some(agents.into_iter().collect())
+        self.decide_batch(parent, decision, presented)
+            .map(|batch| batch.policy_agents)
     }
 
     /// Whether a person is still being asked about this request.
@@ -228,8 +398,24 @@ impl Approvals {
         let mut parents = self.parents.lock();
         parents.get_mut(parent).is_some_and(|entry| {
             entry.prune(now);
-            entry.waiting.contains_key(request_id)
+            entry.waiting.keys().any(|key| key.request_id == request_id)
         })
+    }
+
+    /// Parent session IDs that currently have at least one live waiting prompt
+    /// (used to push active approvals when a WebSocket client connects).
+    pub fn active_parents(&self) -> Vec<String> {
+        let now = Instant::now();
+        let mut parents = self.parents.lock();
+        parents.retain(|_, entry| {
+            entry.prune(now);
+            !entry.is_empty()
+        });
+        parents
+            .iter()
+            .filter(|(_, entry)| !entry.waiting.is_empty())
+            .map(|(parent, _)| parent.clone())
+            .collect()
     }
 
     /// The parent's prompt, or `None` when nothing waits.
@@ -247,32 +433,50 @@ impl Approvals {
         let waiting: Vec<&Waiting> = entry
             .order
             .iter()
-            .filter_map(|id| entry.waiting.get(id))
+            .filter_map(|key| entry.waiting.get(key))
             .collect();
         let agents: BTreeSet<&str> = waiting.iter().map(|item| item.agent.as_str()).collect();
-        // Off for the session outranks a target that is merely not allowed.
+        // Session-wide off outranks target policy denial, which outranks preset approval.
         let reason = if waiting.iter().any(|item| item.reason == "calls_disabled") {
             "calls_disabled"
-        } else {
+        } else if waiting.iter().any(|item| item.reason == "policy_denied") {
             "policy_denied"
+        } else {
+            PRESET_APPROVAL_REASON
         };
+        let ttl_ms = waiting
+            .iter()
+            .map(|item| {
+                item.ttl
+                    .saturating_sub(now.duration_since(item.seen))
+                    .as_millis() as u64
+            })
+            .max()
+            .unwrap_or(WAITING_TTL.as_millis() as u64)
+            .max(1);
         Some(json!({
             "schema": 1,
             "caller": caller,
             "reason": reason,
             "requests": waiting.len(),
             "agents": agents,
-            "items": waiting.iter().take(MAX_SHOWN).map(|item| json!({
-                "approval_request_id": item.approval_id,
-                "agent": item.agent,
-                "purpose": item.purpose,
-                "summary": item.summary,
-            })).collect::<Vec<_>>(),
+            "items": waiting.iter().take(MAX_SHOWN).map(|item| {
+                let mut obj = json!({
+                    "approval_request_id": item.approval_id,
+                    "agent": item.agent,
+                    "purpose": item.purpose,
+                    "summary": item.summary,
+                });
+                if let Some(preset) = item.preset.as_deref() {
+                    obj["preset"] = json!(preset);
+                }
+                obj
+            }).collect::<Vec<_>>(),
             // Every request this prompt presents, including those beyond the
             // shown items: a decision binds to exactly this set.
             "request_ids": waiting.iter().map(|item| item.approval_id.as_str()).collect::<Vec<_>>(),
             "prompt_revision": entry.revision,
-            "ttl_ms": WAITING_TTL.as_millis() as u64,
+            "ttl_ms": ttl_ms,
         }))
     }
 }
@@ -435,5 +639,66 @@ mod tests {
             Gate::Pending,
             "a decision older than 30 minutes is not applied"
         );
+    }
+
+    #[test]
+    fn preset_approval_is_isolated_from_policy_approval_and_carries_deferred_call() {
+        let approvals = Approvals::default();
+        let req = request("r-astra");
+        // Policy approval (`calls_disabled`) for r-astra must NOT satisfy preset approval.
+        assert_eq!(
+            approvals.refused("p", &req, "codex", "calls_disabled"),
+            Gate::Pending
+        );
+        approvals.decide("p", Decision::Once, None).unwrap();
+        assert_eq!(
+            approvals.refused("p", &req, "codex", "calls_disabled"),
+            Gate::Approved
+        );
+        assert_eq!(approvals.check_preset("p", "r-astra", "astra-max"), None);
+
+        // Now ask for Astra Max preset approval with a deferred MCP call.
+        let deferred = DeferredCall {
+            approval_id: String::new(),
+            requested: "codex".into(),
+            request: req.clone(),
+            preset: Some("astra-max".into()),
+            origin: CallOrigin::Mcp {
+                action: "review.start".into(),
+                operation: "r-astra".into(),
+            },
+        };
+        let (gate, apr_id) =
+            approvals.refused_preset("p", &req, "codex", "astra-max", Some(deferred));
+        assert_eq!(gate, Gate::Pending);
+        let apr_id = apr_id.expect("approval id");
+        assert!(approvals.active_parents().contains(&"p".to_owned()));
+        let view = approvals.view("p", "claude-code").unwrap();
+        assert_eq!(view["reason"], PRESET_APPROVAL_REASON);
+        assert_eq!(view["items"][0]["preset"], "astra-max");
+        assert!(view["ttl_ms"].as_u64().unwrap() > WAITING_TTL.as_millis() as u64);
+
+        // Even if an older client sends Decision::Session, preset approvals never widen policy_agents.
+        let batch = approvals
+            .decide_batch("p", Decision::Session, Some(std::slice::from_ref(&apr_id)))
+            .unwrap();
+        assert!(batch.policy_agents.is_empty());
+        assert_eq!(batch.deferred.len(), 1);
+        assert_eq!(batch.deferred[0].approval_id, apr_id);
+        assert_eq!(batch.deferred[0].preset.as_deref(), Some("astra-max"));
+        assert!(approvals.active_parents().is_empty());
+
+        // Check returns Approved for astra-max (not for a different preset).
+        assert_eq!(
+            approvals.check_preset("p", "r-astra", "astra-max"),
+            Some(Gate::Approved)
+        );
+        assert_eq!(approvals.check_preset("p", "r-astra", "fable-max"), None);
+        // Consuming admission returns the preset approval id and clears both scopes.
+        assert_eq!(
+            approvals.admitted("p", "r-astra").as_deref(),
+            Some(apr_id.as_str())
+        );
+        assert_eq!(approvals.check_preset("p", "r-astra", "astra-max"), None);
     }
 }

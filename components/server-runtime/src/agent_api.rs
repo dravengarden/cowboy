@@ -317,21 +317,22 @@ pub const ACTION_SDK: &str = r#"// cowboy_execute({action,arguments,operation});
 // calls.start: {provider?:"auto"|"codex"|"claude-code"|"antigravity",instruction:string /*task text, not a leading /command*/,
 //   purpose?:"review"|"design_review"|"analysis",capability?:"image.generate"|"image.edit",
 //   files?:string[],root?:string,sessions?:{session_id:string,after?:number,before?:number}[],
-//   child_session_id?:string,preset?:string,title?:string,reason?:string,notify?:boolean}
+//   child_session_id?:string,preset?:string,title?:string,reason?:string,notify?:boolean,ask?:boolean}
 // Context ask: calls.start({instruction:<one question>,sessions:[{session_id,after?,before?}],
 //   provider:<cheap>,preset:<light/medium>,notify:true}) searches exported history (no worktree/tools)
 //   and returns checked [session#seq] "quote" citations (calls.result.citations). Pick a cheap preset
 //   from calls.capabilities/help:"models" (not a max reviewer). For small history read sessions.* directly.
-//   "antigravity" (explicit/Tools opt-in): fresh asks; analyses/reviews (continue if supported); reads host files.
+//   "antigravity" (opt-in): fresh asks; analyses/reviews; reads host files.
 // Images: discover calls.capabilities({capability:"image.generate"}); send only task + input paths.
 // calls.result returns verified artifact paths on the execution machine, never image bytes.
-// review.start: {focus?:string,design?:boolean,provider?:"auto"|"codex"|"claude-code"|"antigravity",files?:string[],root?:string,preset?:string,title?:string,reason?:string,task?:string,base?:string,fresh?:boolean,notify?:boolean,risk?:"routine"|"high"}
+// review.start: {focus?:string,design?:boolean,provider?:"auto"|"codex"|"claude-code"|"antigravity",files?:string[],root?:string,preset?:string,title?:string,reason?:string,task?:string,base?:string,fresh?:boolean,notify?:boolean,risk?:"routine"|"high",ask?:boolean}
 // design:true reviews plans. Routine: <=1/task (2/turn), no loops; risk:"high"+reason: <=3/task (6/turn) while critical/high remain (see review_selection).
+// ask:true prompts owner once in UI for gated presets (e.g. astra-max).
 // notify:true queues one Cowboy notice into this session when the call ends (idle: new turn;
 // busy: next turn). End your turn instead of polling calls.wait; then read calls.result.
-// task (stable id: letters, digits, -_. up to 128, e.g. "f01-awaiting-merge"; prose goes in focus)
+// task (id [A-Za-z0-9-_.]{1,128}, e.g. "f01-merge"; prose in focus)
 //   + base (full SHA from `git rev-parse <ref>`, never padded) + root bind review input for reuse.
-// preset selects a fresh call's model; a child_session_id continuation keeps the child's preset.
+// preset sets a fresh model; child_session_id keeps the child's preset.
 // Put all evidence in instruction or files (<=32 regular files under root, never a directory).
 // fresh:true skips a bound task's reuse.
 // calls.cancel: {call_id:string}; operation MUST equal call_id. Cancellation is idempotent.
@@ -380,7 +381,7 @@ const REVIEW_COMPACT_SDK: &str = r#"// cowboy-review-v2: review.start & follow-u
 // review.start(args): fresh review. Required: focus (or instruction) + risk:'routine'|'high'.
 // Keys: provider?('auto'|'codex'|'claude-code'|'antigravity'), preset?, focus?, instruction?,
 //   design?:bool, risk:'routine'|'high', reason?(required for high), task?, base?(full git SHA),
-//   root?(abs dir, required with base), files?:string[] (<=32), fresh?:bool, notify?:bool, title?.
+//   root?(abs dir, required with base), files?:string[] (<=32), fresh?:bool, notify?:bool, ask?:bool, title?.
 // Note: use `provider` (NOT `agent`), `focus` (for review) or `instruction` (for calls.start).
 // Follow-up round: action:'calls.start', arguments:{purpose:'review'|'design_review',
 //   child_session_id, instruction, risk:'high', reason, notify?:true}.
@@ -398,7 +399,7 @@ fn exact_operation_help(op: &str) -> Option<&'static str> {
         ),
         "calls.start" => Some(
             "// calls.start({provider?:'auto', preset?, purpose?:'analysis'|'review'|'design_review', \
-             instruction, child_session_id?, files?, root?, sessions?, risk?, reason?, notify?:bool, title?})\n\
+             instruction, child_session_id?, files?, root?, sessions?, risk?, reason?, notify?:bool, ask?:bool, title?})\n\
              // Note: use `provider` (NOT `agent`); `sessions` is standalone history analysis.\n",
         ),
         "widgets.publish" => Some(

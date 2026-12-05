@@ -24,12 +24,14 @@ export interface CallApprovalItem {
   agent: string;
   purpose: string;
   summary: string;
+  /** Restricted preset awaiting one-time owner approval (e.g. `astra-max`). */
+  preset?: string;
 }
 
 export interface CallApproval {
   schema: 1;
   caller: string;
-  reason: "calls_disabled" | "policy_denied";
+  reason: "calls_disabled" | "policy_denied" | "preset_approval_required";
   requests: number;
   agents: string[];
   items: CallApprovalItem[];
@@ -38,6 +40,21 @@ export interface CallApproval {
   /** Advances whenever the waiting set changes. */
   prompt_revision?: number;
   ttl_ms: number;
+}
+
+/** Decisions offered for this prompt: restricted presets are one-shot only. */
+export function callApprovalDecisions(approval: CallApproval): readonly CallApprovalDecision[] {
+  return approval.reason === "preset_approval_required"
+    ? ["once", "decline"]
+    : ["once", "session", "decline"];
+}
+
+export function callApprovalPresetLabel(preset: string | undefined): string | null {
+  if (!preset) return null;
+  if (preset === "astra-max") return "Astra Max";
+  if (preset === "fable-max") return "Fable Max";
+  if (preset === "fable-high") return "Fable High";
+  return preset;
 }
 
 /** The body of an answer to `approval`: bound to its presented requests when
@@ -78,16 +95,27 @@ function subscribe(listener: () => void): () => void {
 
 /** All live call prompts, including sessions whose conversation is closed. */
 export function useCallApprovalSessionIds(): string {
-  const snapshot = useSyncExternalStore(subscribe, () => JSON.stringify(
-    [...entries].filter(([, entry]) => entry.until > Date.now()).map(([id, entry]) => [id, entry.until]).sort(),
-  ), () => "[]");
+  const snapshot = useSyncExternalStore(
+    subscribe,
+    () =>
+      JSON.stringify(
+        [...entries]
+          .filter(([, entry]) => entry.until > Date.now())
+          .map(([id, entry]) => [id, entry.until])
+          .sort(),
+      ),
+    () => "[]",
+  );
   useEffect(() => {
     const until = Math.min(...[...entries.values()].map((entry) => entry.until));
     if (!Number.isFinite(until)) return;
-    const timer = globalThis.setTimeout(() => {
-      for (const [id, entry] of entries) if (entry.until <= Date.now()) entries.delete(id);
-      emit();
-    }, Math.max(0, until - Date.now()) + 1);
+    const timer = globalThis.setTimeout(
+      () => {
+        for (const [id, entry] of entries) if (entry.until <= Date.now()) entries.delete(id);
+        emit();
+      },
+      Math.max(0, until - Date.now()) + 1,
+    );
     return (): void => globalThis.clearTimeout(timer);
   }, [snapshot]);
   return JSON.stringify((JSON.parse(snapshot) as [string, number][]).map(([id]) => id));
@@ -107,10 +135,7 @@ export function receiveCallApproval(
   emit();
 }
 
-export function currentCallApproval(
-  sessionId: string,
-  now = Date.now(),
-): CallApproval | null {
+export function currentCallApproval(sessionId: string, now = Date.now()): CallApproval | null {
   const entry = entries.get(sessionId);
   return entry && entry.until > now ? entry.approval : null;
 }
@@ -124,35 +149,55 @@ export function useCallApproval(sessionId: string): CallApproval | null {
   );
   useEffect(() => {
     if (!entry) return;
-    const timer = globalThis.setTimeout(() => {
-      if (entries.get(sessionId) === entry) {
-        entries.delete(sessionId);
-        emit();
-      }
-    }, Math.max(0, entry.until - Date.now()));
+    const timer = globalThis.setTimeout(
+      () => {
+        if (entries.get(sessionId) === entry) {
+          entries.delete(sessionId);
+          emit();
+        }
+      },
+      Math.max(0, entry.until - Date.now()),
+    );
     return (): void => globalThis.clearTimeout(timer);
   }, [entry, sessionId]);
   return entry && entry.until > Date.now() ? entry.approval : null;
 }
 
-/** "Claude wants to call Codex" / "… to start 3 calls (Codex, Claude)". */
+/** "Claude wants to call Codex" / "… (Astra Max)" / "… to start 3 calls". */
 export function callApprovalTitle(approval: CallApproval): string {
   const caller = agentLabel(approval.caller);
   const agents = approval.agents.map(agentLabel);
   if (approval.requests === 1) {
-    return `${caller} wants to call ${agents[0] ?? "another agent"}`;
+    const preset =
+      approval.reason === "preset_approval_required"
+        ? callApprovalPresetLabel(approval.items[0]?.preset)
+        : null;
+    const target = agents[0] ?? "another agent";
+    return preset
+      ? `${caller} wants to call ${target} (${preset})`
+      : `${caller} wants to call ${target}`;
   }
-  return `${caller} wants to start ${approval.requests} calls (${
-    agents.join(", ")
-  })`;
+  return `${caller} wants to start ${approval.requests} calls (${agents.join(", ")})`;
 }
 
 export function callApprovalReason(approval: CallApproval): string {
-  return approval.reason === "calls_disabled"
-    ? "Agent calls are off for this session."
-    : `${
-      approval.agents.map(agentLabel).join(", ")
-    } is not an allowed call target for this session.`;
+  if (approval.reason === "calls_disabled") {
+    return "Agent calls are off for this session.";
+  }
+  if (approval.reason === "preset_approval_required") {
+    const presets = [
+      ...new Set(
+        approval.items
+          .map((item) => callApprovalPresetLabel(item.preset))
+          .filter((label): label is string => label !== null),
+      ),
+    ];
+    const subject = presets.length > 0 ? presets.join(", ") : "This preset";
+    return `${subject} requires your approval before running (Sol Max is the default).`;
+  }
+  return `${approval.agents
+    .map(agentLabel)
+    .join(", ")} is not an allowed call target for this session.`;
 }
 
 export async function decideCallApproval(
@@ -160,14 +205,11 @@ export async function decideCallApproval(
   decision: CallApprovalDecision,
   presented: CallApproval,
 ): Promise<void> {
-  const response = await fetch(
-    `/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(callApprovalDecisionBody(decision, presented)),
-    },
-  );
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(callApprovalDecisionBody(decision, presented)),
+  });
   // 409: nothing the person saw still waits (the agent stopped asking or the
   // prompt expired). The Controller pushes the current prompt, if any.
   if (response.status === 409) {
@@ -189,7 +231,8 @@ function retireAnswered(sessionId: string, answered: CallApproval): void {
     current !== answered &&
     typeof current.prompt_revision === "number" &&
     current.prompt_revision !== answered.prompt_revision
-  ) return;
+  )
+    return;
   receiveCallApproval(sessionId, null);
 }
 
@@ -206,15 +249,18 @@ export function useCallApprovalAnswer(
 ): CallApprovalAnswer {
   const [busy, setBusy] = useState<CallApprovalDecision | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const answer = useCallback((decision: CallApprovalDecision): void => {
-    if (busy) return;
-    setBusy(decision);
-    setFailure(null);
-    decideCallApproval(sessionId, decision, approval).catch((reason: unknown) => {
-      setFailure(
-        reason instanceof Error ? reason.message : "Could not answer",
-      );
-    }).finally(() => setBusy(null));
-  }, [approval, busy, sessionId]);
+  const answer = useCallback(
+    (decision: CallApprovalDecision): void => {
+      if (busy) return;
+      setBusy(decision);
+      setFailure(null);
+      decideCallApproval(sessionId, decision, approval)
+        .catch((reason: unknown) => {
+          setFailure(reason instanceof Error ? reason.message : "Could not answer");
+        })
+        .finally(() => setBusy(null));
+    },
+    [approval, busy, sessionId],
+  );
   return { busy, failure, answer };
 }
