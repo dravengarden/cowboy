@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=f1cd2605e729364b193981908566e790e57a4d2d";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=9634924a62d42130632410561e68914f85170951";
 
   # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
   inputs.blitz-mcp = {
