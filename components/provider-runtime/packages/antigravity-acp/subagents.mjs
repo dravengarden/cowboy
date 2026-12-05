@@ -17,6 +17,9 @@
 // same way. Every stop fails closed: a child `agy` does not confirm stopped
 // ends the unit's `agy` process, so no native work can go on unseen.
 import { randomUUID } from "node:crypto";
+import { syncDirectNativeMode } from "./direct-native-mode-file.mjs";
+import { childConfinement } from "./direct-native-policy.mjs";
+import { pinDirectNativeActivity } from "./direct-native-pins.mjs";
 import { isCompactionPrompt } from "./compaction.mjs";
 import {
   noticeMatchesStepFailure,
@@ -451,6 +454,7 @@ export class Subagents {
       };
       proxy.pending.set(id, {
         method,
+        ...(proxy.directNative ? { params } : {}),
         internal: (message) => {
           clearTimeout(timer);
           // Before anything else runs, a new session's frames are held: the
@@ -495,6 +499,7 @@ export class Subagents {
           fail(new Error(`${method} timed out`));
         }, timeoutMs);
       }
+      if (proxy.directNative && creating) syncDirectNativeMode(proxy);
       proxy.agent({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -691,6 +696,13 @@ export class Subagents {
     if (!this.supported) throw new ToolError("This Cowboy client does not support subagents.");
     if (this.owns(parentId)) throw new ToolError("A subagent cannot start subagents.");
     const def = this.definitions.resolve(typeName);
+    if (
+      proxy.directNative &&
+      childConfinement({ write: def.enableWriteTools, mcp: def.enableMcpTools }).fs ===
+        "read_only_separate"
+    ) {
+      throw new ToolError("child_confinement_unavailable");
+    }
     const strictlyReadOnly = !def.enableWriteTools && !def.enableMcpTools;
     const setup = this.setups.get(parentId);
     const parentTurn = proxy.turns.get(parentId);
@@ -1084,6 +1096,7 @@ export class Subagents {
     const attempt = Symbol("child-attempt");
     const expectedTurn = proxy.turns.get(nativeId);
     child.activeAttempt = attempt;
+    if (proxy.directNative) pinDirectNativeActivity(proxy, child.parent);
     this.request(
       "session/prompt",
       { sessionId: nativeId, prompt: promptBlocks },
@@ -1431,6 +1444,14 @@ export class Subagents {
   ) {
     const { proxy } = this;
     const child = this.owned(parentId, id);
+    const def = child.definition;
+    if (
+      proxy.directNative &&
+      childConfinement({ write: def.enableWriteTools, mcp: def.enableMcpTools }).fs ===
+        "read_only_separate"
+    ) {
+      throw new ToolError("child_confinement_unavailable");
+    }
     if (RUNNING.has(child.state) || child.reopening) {
       throw new ToolError(
         `Subagent ${id} is currently running; wait for it or stop it before sending another message.`,

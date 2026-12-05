@@ -20,8 +20,16 @@
 // marker gets the policy above; a managed child, and a hook that sees no
 // or an unknown marker, allows only the facade's read tools and RunCommand
 // (`managed.mjs`).
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { hookManaged, MANAGED_DENIAL_REASON, managedAllowedTool } from "./managed.mjs";
+import {
+  HOOK_PROFILE_ENV,
+  hookManaged,
+  MANAGED_DENIAL_REASON,
+  managedAllowedTool,
+} from "./managed.mjs";
+
+const require = createRequire(import.meta.url);
 
 export const ALLOWED_TOOLS = Object.freeze([
   "mcp_cowboy_ReadFile",
@@ -150,16 +158,32 @@ export function webUrlArguments(args) {
  * applies a managed child's read-only allow-list instead, and `urlFetchConfined`
  * defaults false (fail-closed) unless kernel-level `IPAddressDeny=` is active.
  */
-export function decide(input, { managed = false, urlFetchConfined = false } = {}) {
+export function decide(input, { managed = false, urlFetchConfined = false, mode, modeFile } = {}) {
   let name;
   let args;
   try {
-    if (typeof input !== "string" || input.length > MAX_INPUT) throw new Error("input");
+    if (
+      typeof input !== "string" ||
+      (mode === "direct-native" ? Buffer.byteLength(input) : input.length) > MAX_INPUT
+    )
+      throw new Error("input");
     const parsed = JSON.parse(input);
     name = parsed?.toolCall?.name;
     args = parsed?.toolCall?.args;
   } catch {
     name = undefined;
+  }
+  if (mode === "direct-native") {
+    // Keep the standalone remote hook loadable without the direct-native runtime.
+    const { directNativeDecision } = require("./direct-native-policy.mjs");
+    const { readDirectNativeMode } = require("./direct-native-mode-file.mjs");
+    return directNativeDecision(name, {
+      writable: readDirectNativeMode(modeFile),
+      urlFetchConfined,
+      urlArgumentsValid: name !== "read_url_content" || webUrlArguments(args),
+      urlDenial: URL_DENIAL_REASON,
+      confinementDenial: DIRECT_URL_DENIAL_REASON,
+    });
   }
   if (managed) {
     return managedAllowedTool(name)
@@ -180,7 +204,7 @@ export function decide(input, { managed = false, urlFetchConfined = false } = {}
   return { decision: "deny", reason: REASONS.get(name) ?? DENIAL_REASON };
 }
 
-async function readInput(stream) {
+async function readInput(stream, directNative) {
   const chunks = [];
   let size = 0;
   const timer = setTimeout(() => stream.destroy(new Error("timeout")), READ_TIMEOUT_MS);
@@ -190,7 +214,10 @@ async function readInput(stream) {
       if (size > MAX_INPUT) return undefined;
       chunks.push(chunk);
     }
-    return Buffer.concat(chunks).toString("utf8");
+    const bytes = Buffer.concat(chunks);
+    return directNative
+      ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+      : bytes.toString("utf8");
   } catch {
     return undefined;
   } finally {
@@ -201,7 +228,10 @@ async function readInput(stream) {
 async function main() {
   let decision = { decision: "deny", reason: DENIAL_REASON };
   try {
-    decision = decide(await readInput(process.stdin), {
+    const mode = process.env[HOOK_PROFILE_ENV];
+    decision = decide(await readInput(process.stdin, mode === "direct-native"), {
+      mode,
+      modeFile: process.env.COWBOY_DIRECT_NATIVE_MODE_FILE,
       managed: hookManaged(process.env),
       urlFetchConfined: process.env[URL_FETCH_CONFINED_ENV] === "1",
     });

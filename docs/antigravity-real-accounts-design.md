@@ -85,6 +85,29 @@ other account and to the rest of the host.
 4. Every Antigravity network connection, including login and logout, is IPv4.
 5. No credential leaves OVH; Cowboy never reads it.
 
+## Direct-native runtime enforcement
+
+The signed launch profiles still refuse direct-native. Runtime fixtures exercise
+the proxy and both hook implementations with a private mode file. The proxy
+starts the file in plan mode and updates it atomically before acknowledging a
+mode change. Writable mode requires successful hook probes and a confirmed
+unrestricted native mode. Both hooks reread the file on each call and treat
+missing or invalid state as plan. The proxy refuses a writable-to-plan request
+until a separately confined read-only worker is available.
+
+The hooks deny unknown tools and native orchestration. File writes, edits, and
+commands in writable mode must request owner approval with their original
+arguments. The proxy strips standing allow choices and cancels pending
+approvals when the mode generation changes. The checked-in probes do not
+establish the complete read-action schema for `manage_task`, so the hooks deny
+it. Read-only children require separate confinement and are refused before work
+starts.
+
+The proxy emits an active worker pin before prompts and when an execution
+update shows a quiet native continuation outside replay. It emits no release.
+The native Stop callbacks observed in the preflight cannot identify the
+execution whose pin would be released.
+
 ## Why separate OS identities
 
 Same-user Landlock confinement (revision 1) fails on these kernels: pathname
