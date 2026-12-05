@@ -49,11 +49,14 @@ own output tokens). This action makes those steps deterministic.
    - if `share_calls`: one line per call naming how to read it
      (`cowboy.calls.result("<id>",{offset:0,chars:12000})`);
    - the planner's `brief`;
-   - the executor contract, a versioned constant `EXECUTOR_CONTRACT_V1` with
-     exactly the contract block of the `dispatch-plan` skill (STATUS /
-     QUESTION / EVIDENCE lines, stop only for listed cases, finish within the
-     turn, no reviews, integrate latest default branch and re-verify, commit,
-     report once).
+   - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V2`
+     since 2026-12-05) with the contract block of the `dispatch-plan` skill
+     (STATUS / QUESTION / EVIDENCE lines, stop only for listed cases, finish
+     within the turn, no reviews, integrate latest default branch and
+     re-verify, commit, report once). Version 2 tells executors to wait for
+     background commands they started with their own tools; version 1 named
+     Cowboy's `commands.read`, which native-first defaults no longer offer to
+     Codex and Claude executors.
 3. **Create** through the existing `sessions.create` path with `notify:true`
    (forced) and the composed prompt, inheriting all its authorization, the
    creator link, placement and the `wait_ms_before_async` behaviour.
