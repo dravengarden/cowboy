@@ -1099,24 +1099,13 @@ export function DesktopPromptPane({
             })}
           </Stack>
 
-          <ButtonBase
-            aria-label="Open Plan in Work Tab"
+          <ChromeAction
+            label="Open Plan as a work-pane tab"
+            icon={<OpenInNewOutlined sx={{ fontSize: "0.9rem" }} />}
+            shortcut="␣WP"
+            inScope={focused}
             onClick={onOpenPlanSurface}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "4px",
-              height: "22px",
-              px: "6px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              color: tokens.text.muted,
-              fontSize: "0.68rem",
-              "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
-            }}
-          >
-            <OpenInNewOutlined sx={{ fontSize: "0.8rem" }} />
-            <Keycap keys="␣WP" size="xs" />
-          </ButtonBase>
+          />
         </Box>
 
         {companionTab === "plan" ? (

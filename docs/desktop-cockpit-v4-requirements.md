@@ -53,6 +53,13 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L18 | BTW leaves the top bar: an icon-only side-question tool (`␣?`, Quickreply glyph) in the Prompt action row, next to Draft and Schedule. | Decided | 2026-12-05 |
 | L19 | Provider runtime updates do not use a top-bar pill: attention dot on Settings, `␣TN` opens Providers. App updates use the banner. | Decided | 2026-12-05 |
 
+| L20 | No status words as pills anywhere (Doing/Done/Fork/Spawned/TARGET): a `StatusGlyph` (animated while running) with the word in a hover tooltip. Counts stay plain numbers. | Decided | 2026-12-05 |
+| L21 | Top tabs `␣1`…`␣9`, `␣0` = tenth; every visible tab shows its digit. | Decided | 2026-12-05 |
+| L22 | Pane splitters have no grip bump; the line lights after a hover delay. | Decided | 2026-12-05 |
+| L23 | Sidebar activity bar: icon + subscript digit, one `␣S` prefix keycap at the end. | Decided | 2026-12-05 |
+| L24 | Status-line quotas: one number per account (tightest window) + two-line meter; detail with reset times in the tooltip / `␣TU`. No single-letter group codes (they collided: C = Claude/Codex/Claude-GPT, G = Gemini/Grok). | Decided | 2026-12-05 |
+| L25 | `⧉ ␣WP` = open the Plan as a work-pane tab; drawn as a `ChromeAction`. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

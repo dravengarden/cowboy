@@ -29,6 +29,8 @@ import {
   LoadingMark,
   Stack,
   StatusBadge,
+  StatusGlyph,
+  glyphStatusFromWord,
   StatusDot,
   Text,
   UI_FONT_FAMILY,
@@ -446,7 +448,7 @@ export function RedesignedToolDetailPanel({
           <Text role="mono" tone="secondary" truncate sx={{ fontSize: "0.68rem" }}>
             {`${provider} · ${item.toolName}`}
           </Text>
-          <StatusBadge label={statusLabel} tone={statusTone} size="xs" />
+          <StatusGlyph status={glyphStatusFromWord(statusLabel) ?? "waiting"} label={statusLabel} />
         </Stack>
 
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>

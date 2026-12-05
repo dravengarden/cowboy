@@ -80,7 +80,8 @@ function SplitterReadoutPill({
 /**
  * Unified 1px paint-expanding pane splitter for Desktop workbench & Tiling Work Stage:
  * - Zero layout shift: stays a crisp 1px hairline at rest with a 13px invisible grab zone.
- * - Hover illuminates a 3px accent rail + centered micro grip pill; drag shows live readout.
+ * - Hover (after 120ms) lights the line as a 3px accent rule; no grip bump. Drag
+ *   and keyboard resize show the live readout.
  * - Double-click resets to balanced default; Keyboard Resize Mode (`␣WR`) mounts inline HUD.
  */
 export function PaneSplitter({
@@ -181,36 +182,18 @@ export function PaneSplitter({
               ? { top: 0, bottom: 0, left: "-6px", right: "-6px" }
               : { left: 0, right: 0, top: "-6px", bottom: "-6px" }),
           },
+          // No grip bump: the line itself lights up (after a short delay, so a
+          // pointer passing over it does not flash) and widens to 3px.
           "&:hover": {
             bgcolor: tokens.accent.main,
             boxShadow: `0 0 0 1px ${tokens.accent.main}`,
             zIndex: 20,
-          },
-          "&:hover [data-ui-splitter-grip]": {
-            opacity: 1,
+            transitionDelay: "120ms",
           },
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {/* Subtle centered tactile grip pill revealed smoothly on hover / drag / keyboard resize */}
-      <Box
-        data-ui-splitter-grip=""
-        sx={{
-          position: "absolute",
-          top: "50%",
-          left: "50%",
-          transform: "translate(-50%, -50%)",
-          width: isVertical ? "5px" : "30px",
-          height: isVertical ? "30px" : "5px",
-          borderRadius: `${String(UI_RADIUS.pill)}px`,
-          bgcolor: tokens.accent.main,
-          boxShadow: tokens.shadow.control,
-          opacity: lit ? 1 : 0,
-          pointerEvents: "none",
-          transition: `opacity ${UI_MOTION.instant}`,
-        }}
-      />
       {lit ? (
         <SplitterReadoutPill
           isVertical={isVertical}

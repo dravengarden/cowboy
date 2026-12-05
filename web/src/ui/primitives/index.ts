@@ -30,3 +30,9 @@ export {
   type TagProps,
 } from "./StatusBadge";
 export { useUiTokens } from "./useUiTokens";
+export {
+  StatusGlyph,
+  glyphStatusFromWord,
+  type GlyphStatus,
+  type StatusGlyphProps,
+} from "./StatusGlyph";

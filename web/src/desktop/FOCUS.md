@@ -112,7 +112,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣⇥` | Previous Session or Draft (Alt-Tab) |
 | `␣O` | Recent: the jump list of opened Sessions and Drafts (see "Recent") |
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
-| `␣1`…`␣9` | Open the nth tab (a pending approval takes the digits; see "Tabs") |
+| `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (a pending approval takes the digits; see "Tabs") |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
 | `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
 | `␣N` | Create (Session / Draft / Folder) |
@@ -604,6 +604,33 @@ active. Text buttons and icon buttons never mix within one bar. In repeated
 pane headers the keycap is `available` only in the focused pane and
 `inactive` elsewhere. A solid primary button keeps its keycap visible with
 `Keycap surface="onSolid"` (Send `⌘↵`).
+
+**Status is a glyph.** Status words (`Doing`, `Done`, `Failed`, `Fork`,
+`Spawned`, `← TARGET`) never take a pill in tabs, pane headers, rows or
+menus. One `StatusGlyph` carries the state — a spinning mark while running,
+a coloured check / error / pause / hourglass otherwise, a tinted kind icon
+for relationships (fork, spawned worker), a target mark for the Prompt
+target (a lock when pinned) — and the word lives in the tooltip and the
+accessible name. Counts stay as a quiet number without a box. Only states
+that need attention earn a word in rows (see "Row status without badge
+columns").
+
+**Top tabs.** Every visible top tab shows its digit: `␣1`…`␣9`, `␣0` for the
+tenth. Compact inactive tabs draw the bare digit; the active tab the full
+slot.
+
+**Splitters.** A pane boundary is a 1px line with no grip bump; it lights up
+as an accent rule after a short hover delay, and shows its readout only
+while dragging or in Resize mode (`␣WR`).
+
+**Activity-bar digits.** View switchers draw each view's stable digit as a
+small subscript on its icon and the shared leader prefix once at the end of
+the bar (`␣S`), instead of a full keycap per icon.
+
+**Quota telemetry.** The status line shows one number per account — the
+tightest remaining window across its groups — with a two-line meter (short
+window over weekly). Group and window detail with reset times lives in the
+account's tooltip and the `␣TU` inspector; never single-letter group codes.
 
 **Updates.** A new Cowboy app version is announced by the update banner
 (app scope). A Provider runtime update is not an app update: it never takes a

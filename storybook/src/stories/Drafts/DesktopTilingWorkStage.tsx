@@ -18,7 +18,9 @@ import {
   PaneSplitter,
   Stack,
   StatusBadge,
+  StatusGlyph,
   SurfaceHost,
+  glyphStatusFromWord,
   TabStrip,
   Text,
   UI_FONT_FAMILY,
@@ -313,23 +315,21 @@ export function DesktopTilingWorkStage({
                       />
                     </ButtonBase>
 
-                    {writableMeta && writableMeta.relation !== "root" ? (
-                      <StatusBadge
-                        label={
-                          detachedIds.includes(writableMeta.id)
-                            ? "Standalone"
-                            : writableMeta.relationTag
-                        }
-                        tone={detachedIds.includes(writableMeta.id) ? "success" : writableMeta.tone}
-                        size="xs"
+                    {writableMeta &&
+                    writableMeta.relation !== "root" &&
+                    !detachedIds.includes(writableMeta.id) ? (
+                      <StatusGlyph
+                        status={glyphStatusFromWord(writableMeta.relationTag) ?? "spawned"}
+                        label={writableMeta.relationTag}
                       />
                     ) : null}
 
                     {isPromptTarget ? (
-                      <StatusBadge
-                        label={promptPinned ? "← TARGET · PIN" : "← TARGET"}
-                        tone="accent"
-                        size="xs"
+                      <StatusGlyph
+                        status={promptPinned ? "target-pinned" : "target"}
+                        label={
+                          promptPinned ? "Prompt target · pinned (␣WT)" : "Prompt target (␣WT)"
+                        }
                       />
                     ) : null}
                   </Stack>
@@ -671,7 +671,15 @@ export function DesktopTilingWorkStage({
             <Text role="caption" sx={{ flex: 1 }}>
               {item.label}
             </Text>
-            {item.badge ? <StatusBadge label={item.badge} tone={item.badgeTone} size="xs" /> : null}
+            {item.running ? (
+              <StatusGlyph status="running" />
+            ) : glyphStatusFromWord(item.badge) ? (
+              <StatusGlyph status={glyphStatusFromWord(item.badge)!} label={item.badge} />
+            ) : item.badge ? (
+              <Text role="micro" tone="muted">
+                {item.badge}
+              </Text>
+            ) : null}
           </MenuItem>
         ))}
       </Menu>

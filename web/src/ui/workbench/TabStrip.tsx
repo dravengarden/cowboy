@@ -9,6 +9,7 @@ import {
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
+import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
 
@@ -16,6 +17,12 @@ export interface TabStripItem {
   readonly id: string;
   readonly label: string;
   readonly icon?: ReactNode | undefined;
+  /**
+   * Status or count. Counts (`"2"`) render as a quiet number; words
+   * (`"Doing"`, `"Done"`, `"Fork"`) never render as text — the status is the
+   * leading glyph (animated while `running`) tinted by `badgeTone`, and the
+   * word goes to the tooltip (FOCUS.md "Status is a glyph").
+   */
   readonly badge?: string | undefined;
   readonly badgeTone?: UiTone | undefined;
   readonly statusTone?: UiTone | undefined;
@@ -75,36 +82,23 @@ function useAvailableTabWidth(
   return width;
 }
 
-function TabInlineBadge({
-  badge,
-  tone,
-  tokens,
-}: {
-  badge: string;
-  tone: UiTone | undefined;
-  tokens: CowboyUiTokens;
-}): React.JSX.Element {
-  const palette = tokens.tones[tone ?? "neutral"];
+const isCountBadge = (badge: string | undefined): badge is string =>
+  Boolean(badge && /^\d+$/.test(badge));
+
+function TabCount({ count, tokens }: { count: string; tokens: CowboyUiTokens }): React.JSX.Element {
   return (
     <Box
       component="span"
       sx={{
-        px: "4px",
-        height: "15px",
-        display: "inline-flex",
-        alignItems: "center",
-        borderRadius: "4px",
         fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: "0.62rem",
-        fontWeight: 680,
+        fontSize: "0.64rem",
+        fontWeight: 650,
         fontVariantNumeric: "tabular-nums",
-        bgcolor: palette.bg,
-        border: `1px solid ${palette.border}`,
-        color: palette.fg,
+        color: tokens.text.muted,
         flexShrink: 0,
       }}
     >
-      {badge}
+      {count}
     </Box>
   );
 }
@@ -130,6 +124,14 @@ function TabStripTab({
   onClose: ((id: string) => void) | undefined;
   onDragStart: ((id: string, event: React.DragEvent) => void) | undefined;
 }): React.JSX.Element {
+  const word =
+    item.badge && !isCountBadge(item.badge) ? glyphStatusFromWord(item.badge) : undefined;
+  const lifecycle = item.running
+    ? "running"
+    : word && word !== "fork" && word !== "spawned"
+      ? word
+      : undefined;
+  const relation = word === "fork" || word === "spawned";
   const activeBg =
     tokens.mode === "dark"
       ? `color-mix(in srgb, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
@@ -173,7 +175,9 @@ function TabStripTab({
       <ButtonBase
         role="tab"
         aria-selected={active}
-        title={item.label}
+        title={
+          item.badge && !isCountBadge(item.badge) ? `${item.label} · ${item.badge}` : item.label
+        }
         onClick={() => onSelect(item.id)}
         sx={{
           flex: 1,
@@ -190,8 +194,12 @@ function TabStripTab({
           color: active ? tokens.text.primary : tokens.text.secondary,
         }}
       >
-        {item.running ? (
-          <LoadingMark tone="accent" size={11} label="Running" />
+        {lifecycle ? (
+          <StatusGlyph
+            status={lifecycle}
+            size={13}
+            label={item.badge ? `${item.label} · ${item.badge}` : undefined}
+          />
         ) : item.statusTone ? (
           <StatusDot tone={item.statusTone} size={6} />
         ) : null}
@@ -202,7 +210,13 @@ function TabStripTab({
               display: "inline-flex",
               alignItems: "center",
               fontSize: "0.92em",
-              color: active ? tokens.accent.main : tokens.text.muted,
+              // Relationship words (Fork, Spawned) tint the kind icon instead of a pill.
+              color:
+                relation && item.badgeTone
+                  ? tokens.tones[item.badgeTone].fg
+                  : active
+                    ? tokens.accent.main
+                    : tokens.text.muted,
               flexShrink: 0,
             }}
           >
@@ -233,11 +247,13 @@ function TabStripTab({
             •
           </Box>
         ) : null}
-        {item.badge ? (
-          <TabInlineBadge badge={item.badge} tone={item.badgeTone} tokens={tokens} />
-        ) : null}
-        {item.shortcut && (!compact || active) ? (
-          <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
+        {isCountBadge(item.badge) ? <TabCount count={item.badge} tokens={tokens} /> : null}
+        {item.shortcut ? (
+          <Keycap
+            keys={compact && !active ? item.shortcut.replace(/^␣/, "") : item.shortcut}
+            size="xs"
+            state={active ? "active" : "available"}
+          />
         ) : null}
       </ButtonBase>
       {showInlineClose && onClose ? (
@@ -364,19 +380,7 @@ function TabOverflowMenu({
                 >
                   {item.label}
                 </Box>
-                {item.badge ? (
-                  <Box
-                    component="span"
-                    sx={{
-                      fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: "0.66rem",
-                      color: tokens.text.muted,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {item.badge}
-                  </Box>
-                ) : null}
+                {isCountBadge(item.badge) ? <TabCount count={item.badge} tokens={tokens} /> : null}
                 {item.shortcut ? (
                   <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
                 ) : null}
@@ -502,7 +506,7 @@ export function TabStrip({
       hasLeadingDot: Boolean(item.running || item.statusTone),
       hasIcon: Boolean(item.icon),
       hasDirty: Boolean(item.dirty),
-      badge: item.badge,
+      badge: isCountBadge(item.badge) ? item.badge : undefined,
       shortcut: item.shortcut,
       showClose: Boolean(active && item.closable && onClose),
     };

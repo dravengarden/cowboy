@@ -79,9 +79,11 @@ export function estimateTabPreferredWidth(
   if (spec.hasLeadingDot) content += 11 + gapPx;
   if (spec.hasIcon) content += 14 + gapPx;
   if (spec.hasDirty) content += 8 + gapPx;
-  if (spec.badge) content += measureText(spec.badge, monoFont) + 12 + gapPx;
-  if (spec.shortcut && (!compact || spec.active)) {
-    content += measureText(spec.shortcut, monoFont) + 14 + gapPx;
+  if (spec.badge) content += measureText(spec.badge, monoFont) + 2 + gapPx;
+  if (spec.shortcut) {
+    // Compact inactive tabs draw the bare digit (`1`), active ones the full slot.
+    const keys = compact && !spec.active ? spec.shortcut.replace(/^␣/, "") : spec.shortcut;
+    content += measureText(keys, monoFont) + 14 + gapPx;
   }
   // Only the active closable tab reserves width for the inline close glyph.
   if (spec.showClose) content += 20;

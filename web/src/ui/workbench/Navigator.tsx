@@ -19,6 +19,8 @@ export interface NavigatorProps {
   views?: readonly NavigatorViewTab[] | undefined;
   activeViewId?: string | undefined;
   onViewChange?: ((id: string) => void) | undefined;
+  /** Leader prefix shared by the view digits, drawn once at the bar's end (e.g. `␣S`). */
+  viewsPrefix?: string | undefined;
   title: string;
   /** Whether the Navigator sidebar currently owns active Desktop keyboard focus. */
   focused?: boolean | undefined;
@@ -210,6 +212,7 @@ function NavigatorHeaderRow({
  */
 export function Navigator({
   views,
+  viewsPrefix,
   activeViewId,
   onViewChange,
   title,
@@ -275,8 +278,10 @@ export function Navigator({
           >
             {views.map((view) => {
               const active = view.id === activeViewId;
-              // Activity bar (VS Code style): icon + its leader slot, nothing else.
-              // The current view is a tinted fill — never an outline or edge stripe.
+              // Activity bar (VS Code style): an icon with its stable digit as a
+              // subscript; the group's leader prefix is drawn once at the end of
+              // the bar. Current view = tinted fill, never an outline.
+              const digit = view.shortcut?.match(/(\d)$/)?.[1];
               return (
                 <ButtonBase
                   key={view.id}
@@ -286,12 +291,13 @@ export function Navigator({
                   title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
                   onClick={() => onViewChange(view.id)}
                   sx={{
+                    position: "relative",
                     display: "inline-flex",
                     alignItems: "center",
+                    justifyContent: "center",
                     flexShrink: 0,
-                    gap: "5px",
+                    width: "34px",
                     height: "26px",
-                    px: "6px",
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     bgcolor: active ? tokens.accent.softBg : "transparent",
                     color: active ? tokens.accent.main : tokens.text.muted,
@@ -302,19 +308,41 @@ export function Navigator({
                     },
                   }}
                 >
-                  <Box component="span" sx={{ display: "inline-flex", fontSize: "0.95rem" }}>
+                  <Box
+                    component="span"
+                    sx={{ display: "inline-flex", fontSize: "1rem", ml: digit ? "-4px" : 0 }}
+                  >
                     {view.icon}
                   </Box>
-                  {view.shortcut ? (
-                    <Keycap
-                      keys={view.shortcut}
-                      size="xs"
-                      state={active ? "active" : "available"}
-                    />
+                  {digit ? (
+                    <Box
+                      component="span"
+                      sx={{
+                        position: "absolute",
+                        right: "8px",
+                        bottom: "4px",
+                        fontFamily: UI_FONT_FAMILY.mono,
+                        fontSize: "0.56rem",
+                        fontWeight: 700,
+                        lineHeight: 1,
+                        color: active ? tokens.accent.main : tokens.text.muted,
+                        opacity: active ? 1 : 0.8,
+                      }}
+                    >
+                      {digit}
+                    </Box>
                   ) : null}
                 </ButtonBase>
               );
             })}
+            {viewsPrefix ? (
+              <Keycap
+                keys={viewsPrefix}
+                size="xs"
+                state="inactive"
+                sx={{ ml: "auto", mr: "2px" }}
+              />
+            ) : null}
           </Box>
         ) : null}
 

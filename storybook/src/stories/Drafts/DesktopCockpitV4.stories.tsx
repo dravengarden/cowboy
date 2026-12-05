@@ -1530,7 +1530,13 @@ function DesktopCockpitInner({
         else if (k === "h") runLeaderAction("schedule");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
-        else if (k === "l" || k === "q" || k === "d") {
+        else if (/^[0-9]$/.test(k)) {
+          // ␣1…␣9, ␣0 = tenth top tab.
+          setLeaderOpen(false);
+          const tab = t1Items[k === "0" ? 9 : Number(k) - 1];
+          const found = tab ? allWorkspaceItems.find((i) => i.id === tab.id) : undefined;
+          if (found) handleSelectWorkspaceItem(found);
+        } else if (k === "l" || k === "q" || k === "d") {
           setLeaderOpen(false);
           setFocusedPaneId("prompt");
           setCompanionRequest((prev) => ({
@@ -1885,7 +1891,8 @@ function DesktopCockpitInner({
         ) : item.kind === "db" ? (
           <StorageOutlined sx={{ fontSize: "0.85rem" }} />
         ) : undefined,
-      shortcut: idx === 0 ? "␣1" : idx === 1 ? "␣2" : idx === 2 ? "␣3" : undefined,
+      // ␣1…␣9 then ␣0 for the tenth tab (FOCUS.md "Tabs").
+      shortcut: idx < 9 ? `␣${String(idx + 1)}` : idx === 9 ? "␣0" : undefined,
       closable: item.id !== COCKPIT_IDS.main,
     }));
 
