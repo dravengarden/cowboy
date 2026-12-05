@@ -821,6 +821,36 @@ mod tests {
             without_preamble(&hub, "destination", Some("c-1"), content),
             vec![serde_json::json!({"type":"text","text":"hello"})]
         );
+        // A completion notice that woke the renewed session carries it too,
+        // and returns to the queue without it (its claim release included).
+        let notice_cmid = "session-notice:child:agent-1";
+        let notice = prompt_content(
+            &hub,
+            "destination",
+            Some(notice_cmid),
+            vec![text("child finished")],
+        )
+        .unwrap();
+        assert_eq!(notice[0]["text"], serde_json::json!(preamble));
+        hub.requeue_prompt(
+            "destination",
+            format!("{preamble}\nchild finished"),
+            notice,
+            Some(notice_cmid.into()),
+            None,
+            None,
+        );
+        let Some(crate::core::Outbound::SyncPatch { value, .. }) = hub.queue_resync("destination")
+        else {
+            panic!("the returned notice is queued");
+        };
+        assert_eq!(value["queue"][0]["cmid"], notice_cmid);
+        assert_eq!(value["queue"][0]["text"], "child finished");
+        assert_eq!(
+            value["queue"][0]["content"],
+            serde_json::json!([{"type":"text","text":"child finished"}])
+        );
+        assert!(hub.remove_queued_by_cmid("destination", notice_cmid));
         // A user echo alone (a withdrawn startup prompt) keeps it pending.
         hub.push(
             "destination",

@@ -698,7 +698,8 @@ fn finish_deferred_dispatch(
 /// queue is paused or the session crashed while its host rebooted. Its wait
 /// is written first, then the row with its intent (and a held Send now's
 /// command) in one queue write, so a crash between them never leaves a
-/// paused row without the retry that would send it.
+/// paused row without the retry that would send it. An automatic prompt a
+/// Machine disconnect returned gets the same retry, under Pause.
 #[allow(clippy::too_many_arguments)]
 pub fn retain_failed_dispatch(
     hub: &Hub,
@@ -733,13 +734,16 @@ pub fn retain_failed_dispatch(
             error = %error,
             "queued dispatch deferred until Machine runtime is ready"
         );
-        if explicit {
-            session_maintenance::wait(
-                hub,
-                &session_id,
-                session_maintenance::MACHINE_CONNECTION_WAIT,
-            );
-        }
+        // Every returned prompt gets the maintenance retry, not only an
+        // explicit send: an automatic drain (a session or call notice, an
+        // ordinary queue drain) that revived a sleeping session has no other
+        // trigger once the Machine is ready, and a later notice queues behind
+        // it without draining. The retry still honours Pause unless explicit.
+        session_maintenance::wait(
+            hub,
+            &session_id,
+            session_maintenance::MACHINE_CONNECTION_WAIT,
+        );
         hub.requeue_dispatch(
             &session_id,
             text,
