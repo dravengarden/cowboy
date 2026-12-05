@@ -1,6 +1,6 @@
 # Phase 2 remaining execution plan
 
-Status: approved for dispatch, revision 4 (2026-12-05). Parent design: [phase2-antigravity-direct-tasks-acpv2-plan.md](phase2-antigravity-direct-tasks-acpv2-plan.md) (Rev 4 + §3.8 amendment). Reviews: round 1 `call-e39541f89ecce7c02c872274` (11 findings), round 2 `call-17a2a127054deda657e35c8c` (11 findings), round 3 `call-8b9afeeb651b01fca2177518` (6 findings), all Gemini 4 Neon Extra `needs-attention`; round 3 was the last allowed round and its findings were fixed without another review; dispositions are at the end. Where this plan and the parent disagree, the parent's safety rules win and the executor stops.
+Status: implemented, revision 4 (2026-12-05). All five tasks are integrated on `task/acp-upgrade-and-native-bg` at `f9d2c9c08` (merged with `origin/main`; foreground `check-compact` exit 0). See [Outcome](#outcome). Parent design: [phase2-antigravity-direct-tasks-acpv2-plan.md](phase2-antigravity-direct-tasks-acpv2-plan.md) (Rev 4 + §3.8 amendment). Reviews: round 1 `call-e39541f89ecce7c02c872274` (11 findings), round 2 `call-17a2a127054deda657e35c8c` (11 findings), round 3 `call-8b9afeeb651b01fca2177518` (6 findings), all Gemini 4 Neon Extra `needs-attention`; round 3 was the last allowed round and its findings were fixed without another review; dispositions are at the end. Where this plan and the parent disagree, the parent's safety rules win and the executor stops.
 
 ## Goal
 
@@ -433,3 +433,17 @@ Round 3 (`call-8b9afeeb651b01fca2177518`; round-2 items #3, #5–#8, #10, #11 co
 | 4 | high | Fixed. Direct-native hooks are a fail-closed allowlist with the existing URL-fetch confinement check; unknown tools denied; `allows` mirrors it. |
 | 5 | high | Fixed. Additive `busy` field on every real reply; `account_busy` added to the reset pre-start refusals and usage error codes; files added to t2. |
 | 6 | high | Fixed. `recycle.rs` and `account_unit.rs` owned by t2 with an explicit reservation handoff in `reset_session_inner`. |
+
+## Outcome
+
+| Task | Commits | Review |
+| --- | --- | --- |
+| t1 | `56048ac66`, fixes `243f0254a` | `call-5905920d36291d4c116d1536` (7 findings, all fixed) |
+| t2 | `26f0032ef`, fixes `722e63684` | `call-1f173f5b8b6f79d9b585c33f` (10 findings, all fixed); confirmation `call-5a6c96f4349cc672da996ff4` approve |
+| t3 | `1dea7195c`, fixes `b543d3b16` | `call-901d3823b0ee45f4e38455a7` (3 findings, all fixed) |
+| t4 | `1caa3c89b` | none (routine) |
+| t5 | `1de940a97` | owner decision pending |
+
+Deviations recorded by executors: t1 adds a `colocated_request_id` column (0113/0088) so retry request IDs survive restarts; t2 extends ownership to the plugin process runner so serialized usage and reset collectors run under fail-closed containment (Concurrent accounts keep the legacy runner), and some late sidecar claims take the short record mutex under existing guards; t3 denies all `manage_task` calls in direct-native because the fixtures lack its action schema; t4 places the direct-native flag in the ACP activity state.
+
+After merging `origin/main`, Machine protocol numbers are 64 (main's managed preflight), 65 background progress, 66 colocated workspaces, 67 serialized account admission; the merged component release is `3.189.0`.
