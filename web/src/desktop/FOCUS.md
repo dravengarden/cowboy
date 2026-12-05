@@ -635,9 +635,8 @@ menus. One `StatusGlyph` carries the state — a spinning mark while running,
 a coloured check / error / pause / hourglass otherwise, a tinted kind icon
 for relationships (fork, spawned worker), a target mark for the Prompt
 target (a lock when pinned) — and the word lives in the tooltip and the
-accessible name. Counts stay as a quiet number without a box. Only states
-that need attention earn a word in rows (see "Row status without badge
-columns").
+accessible name. Counts stay as a quiet number without a box. Facts that need a word in rows go on the row's badge line (see "Row badge
+line").
 
 **Top tabs.** Every visible top tab shows its digit: `␣1`…`␣9`, `␣0` for the
 tenth. Compact inactive tabs draw the bare digit; the active tab the full
