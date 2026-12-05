@@ -2747,10 +2747,9 @@ struct SessionActivity {
     prompt_status: Status,
     prompt_failed: bool,
     native_busy: bool,
-    /// Live background tasks the SDK counts as activity. Presentation only:
-    /// a long-lived background server must never hold the prompt queue.
+    /// Live background work guards hibernation independently of prompt status.
     background_tasks: u32,
-    /// The SDK's own level, before subagents are folded in.
+    /// The provider's own level, before subagents are folded in.
     native_background_tasks: u32,
     /// Subagents whose work is in progress. A subagent can outlive the
     /// prompt that launched it; while it works, the session is not settled.
@@ -3849,8 +3848,12 @@ fn handle_native_background_tasks(state: &ClientState, notif: &ClaudeSdkMessageN
         .filter(|task| task["ambient"].as_bool() != Some(true))
         .count();
     let count = u32::try_from(count).unwrap_or(u32::MAX);
+    set_native_background_tasks(state, &notif.session_id, count);
+}
+
+fn set_native_background_tasks(state: &ClientState, native_session: &str, count: u32) {
     let mut activity = state.activity.lock();
-    if activity.native_session_id.as_deref() != Some(notif.session_id.as_str()) {
+    if activity.native_session_id.as_deref() != Some(native_session) {
         return;
     }
     activity.native_background_tasks = count;
@@ -3956,6 +3959,26 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
             return;
         }
     };
+    if matches!(notif.update, SessionUpdate::SessionInfoUpdate(_))
+        && let Some(fields) = update.as_object_mut()
+        && let Some(meta) = fields
+            .get_mut("_meta")
+            .and_then(serde_json::Value::as_object_mut)
+        && let Some(tasks) = meta.remove("cowboyBackgroundTasks")
+    {
+        if let Some(count) = tasks["count"].as_u64()
+            && (state.provider_id == "codex" || state.provider_id.starts_with("codex-"))
+        {
+            let count = u32::try_from(count).unwrap_or(u32::MAX);
+            set_native_background_tasks(state, notif.session_id.0.as_ref(), count);
+        }
+        if meta.is_empty() {
+            fields.remove("_meta");
+            if fields.len() == 1 {
+                return;
+            }
+        }
+    }
     if synthetic_empty_stream && is_empty_stream_message_update(&update) {
         if let Some(prompt) = active_prompt {
             *prompt.pending_empty_stream_update.lock() = Some(update);
@@ -4277,8 +4300,7 @@ async fn run_session(
         session.session_id
     };
     {
-        // The SDK sends no level at startup; a newly attached native session
-        // starts with no background work of its own.
+        // Reset the previous worker's level when attaching the native session.
         let mut activity = state.activity.lock();
         activity.native_session_id = Some(acp_id.0.to_string());
         activity.native_background_tasks = 0;
