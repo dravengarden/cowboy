@@ -122,8 +122,13 @@ pub trait AgentSink: Send + Sync + 'static {
     /// Live native background tasks that count as activity. A level, not an
     /// edge: every call replaces the previous count.
     fn set_background_tasks(&self, _session_id: &str, _count: u32) {}
-    fn set_worker_background_pins(&self, session_id: &str, legacy: u32, _pins: Option<u32>) {
+    /// Receive both levels together for in-process projection. Count-only
+    /// consumers can continue to implement `set_background_tasks`.
+    fn observe_local_worker_background(&self, session_id: &str, legacy: u32, _pins: Option<u32>) {
         self.set_background_tasks(session_id, legacy);
+    }
+    fn set_worker_background_pins(&self, session_id: &str, legacy: u32, pins: Option<u32>) {
+        self.observe_local_worker_background(session_id, legacy, pins);
     }
     /// The cycle the agent runs on its own with no Cowboy turn, or `None`
     /// when it ends. Current-turn delivery addresses exactly this cycle.
@@ -189,4 +194,10 @@ pub trait AgentSink: Send + Sync + 'static {
     ) {
         self.requeue_prompt(session_id, text, content, cmid);
     }
+}
+
+pub(crate) fn worker_background_pins_update(legacy: u32, pins: Option<u32>) -> serde_json::Value {
+    let mut update = crate::runtime_wire::background_tasks_update(legacy);
+    update["workerPins"] = serde_json::json!(pins);
+    update
 }

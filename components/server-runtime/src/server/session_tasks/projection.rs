@@ -228,6 +228,16 @@ impl TaskRow {
         row.aliases.push(task.task_id);
         row.assignment_generation = task.assignment_generation;
         row.outcome_detail = task.outcome;
+        if !live && state.is_active() {
+            row.reporting_freshness = "stale";
+        }
+        if observed.report.source == worker_task::Source::DirectNativeObserved {
+            if !state.is_active() && row.outcome_detail.is_none() {
+                row.outcome_detail = Some("ended (exit status unknown)".to_owned());
+                row.reporting_freshness = "unreported";
+            }
+            return row;
+        }
         row.output_capability = "transcript";
         if live
             && state.is_active()
@@ -246,9 +256,6 @@ impl TaskRow {
                 terminal_id: row.aliases[0].clone(),
                 assignment_generation: generation,
             });
-        }
-        if !live && state.is_active() {
-            row.reporting_freshness = "stale";
         }
         row
     }
@@ -344,6 +351,64 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
 mod tests {
     use super::*;
     use worker_task::{EntityType, Report, Source, Task};
+
+    #[test]
+    fn direct_native_session_tasks_only_report_known_outcomes() {
+        let task = Task {
+            entity_type: EntityType::Terminal,
+            task_id: "command".into(),
+            assignment_generation: Some(1),
+            can_cancel_terminal: true,
+            status: Status::Running,
+            title: "Native command".into(),
+            outcome: None,
+        };
+        let mut observation = Observation {
+            worker_incarnation: "worker".into(),
+            source_rev: 1,
+            worker_exited: false,
+            report: Report {
+                source: Source::DirectNativeObserved,
+                owner: "native-session".into(),
+                tasks: vec![task.clone()],
+                observed_at_ms: 100,
+                fresh: true,
+            },
+        };
+
+        let live = TaskRow::observed(&observation, task.clone(), true);
+        assert_eq!(live.stop_capability, "none");
+        assert_eq!(live.output_capability, "none");
+        assert!(live.terminal_target.is_none());
+        assert_eq!(live.reporting_freshness, "live");
+
+        let disconnected = TaskRow::observed(&observation, task.clone(), false);
+        assert_eq!(disconnected.status, Status::Running);
+        assert_eq!(disconnected.reporting_freshness, "stale");
+        assert_eq!(disconnected.outcome_detail, None);
+
+        observation.worker_exited = true;
+        let ended = TaskRow::observed(&observation, task.clone(), false);
+        assert_eq!(ended.status, Status::Interrupted);
+        assert_eq!(
+            ended.outcome_detail.as_deref(),
+            Some("ended (exit status unknown)")
+        );
+        assert_eq!(ended.reporting_freshness, "unreported");
+
+        let known = TaskRow::observed(
+            &observation,
+            Task {
+                status: Status::Failed,
+                outcome: Some("exit status 2".into()),
+                ..task
+            },
+            false,
+        );
+        assert_eq!(known.status, Status::Failed);
+        assert_eq!(known.outcome_detail.as_deref(), Some("exit status 2"));
+        assert_eq!(known.reporting_freshness, "live");
+    }
 
     #[test]
     fn disconnected_observations_remain_stale_with_unique_assignment_keys() {

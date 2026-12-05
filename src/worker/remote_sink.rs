@@ -569,8 +569,7 @@ impl AgentSink for RemoteSink {
     }
 
     fn set_worker_background_pins(&self, _session_id: &str, legacy: u32, pins: Option<u32>) {
-        let mut update = crate::runtime_wire::background_tasks_update(legacy);
-        update["workerPins"] = serde_json::json!(pins);
+        let update = crate::agent_sink::worker_background_pins_update(legacy, pins);
         self.shared
             .emit(RuntimeEvent::Update { update, cmid: None });
     }
