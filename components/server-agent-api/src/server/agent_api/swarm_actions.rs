@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::AppState;
+use super::super::capability_exposure::{self, Capability};
 use super::super::swarms::{
     AddWorkerRequest, PlanTaskInput, PostMessageRequest, ReadBoardRequest, SwarmError, close_swarm,
     resume_swarm_member, session_supports_swarm, stop_swarm_member, swarm_add, swarm_claim,
@@ -84,7 +85,7 @@ async fn save_op_result(
 
 /// Whether `meta` may host a Stage 3 Cowboy-hosted Swarm as Coordinator.
 #[must_use]
-pub(super) fn swarm_enabled(state: &AppState, meta: &SessionMeta) -> bool {
+pub(super) fn swarm_ready(state: &AppState, meta: &SessionMeta) -> bool {
     session_supports_swarm(state, &meta.id)
 }
 
@@ -180,6 +181,10 @@ pub(super) async fn execute_add(
     args: Value,
     operation: &str,
 ) -> Result<Value, &'static str> {
+    if !capability_exposure::policy(state, meta).swarm {
+        let (code, message) = capability_exposure::refusal(Capability::Swarm, meta);
+        return Ok(refused(SwarmError::new(code, message)));
+    }
     let req: AddWorkerRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
     match swarm_add(state, &meta.id, operation, req).await {
         Ok((members, replayed)) => Ok(success(json!({
@@ -572,5 +577,65 @@ pub(super) async fn execute_close(
             Ok(success(val))
         }
         Err(err) => Ok(refused(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::capability_exposure::test_support::Fixture;
+    use crate::store::swarms::EnsureSwarmRequest;
+
+    #[tokio::test]
+    async fn capability_exposure_refuses_swarm_add_but_existing_swarm_can_be_changed_and_closed() {
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("swarm-parent", "antigravity", true).await;
+        let add = execute_add(
+            state,
+            &parent,
+            json!({"name":"worker","brief":"Inspect"}),
+            "new-add",
+        )
+        .await
+        .unwrap();
+        let disabled = refused(SwarmError::new(
+            "capability_disabled",
+            "Swarm is disabled for this session.",
+        ));
+        assert_eq!(add, disabled);
+
+        // Title/plan can implicitly create a Swarm. That path needs the
+        // creation check only if there is no active Swarm to update.
+        assert_eq!(
+            execute_title(state, &parent, json!({"title":"New"}), "new-title")
+                .await
+                .unwrap(),
+            disabled
+        );
+        let store = state.store.as_ref().unwrap();
+        store
+            .ensure_active_swarm(EnsureSwarmRequest {
+                swarm_id: "existing-swarm".into(),
+                coordinator_session_id: parent.id.clone(),
+                owner_user_id: parent.owner_user_id.clone().unwrap(),
+                provider_account_id: String::new(),
+                runtime_machine_id: "ovh".into(),
+                target_machine_id: "hawk".into(),
+                title: "Existing".into(),
+                clear_generation: 0,
+                now_ms: 1_000_000,
+            })
+            .await
+            .unwrap();
+        let status = read_status(state, &parent, &json!({})).await.unwrap();
+        assert_eq!(status["swarm"]["swarm_id"], "existing-swarm");
+        let updated = execute_title(state, &parent, json!({"title":"Renamed"}), "rename")
+            .await
+            .unwrap();
+        assert_eq!(updated["state"], "ok");
+        assert_eq!(updated["value"]["swarm"]["title"], "Renamed");
+        let closed = execute_close(state, &parent, "close").await.unwrap();
+        assert_eq!(closed["state"], "ok");
     }
 }

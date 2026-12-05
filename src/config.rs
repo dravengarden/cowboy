@@ -141,6 +141,7 @@ pub enum Kind {
 pub enum PatternSyntax {
     Glob,
     ProjectId,
+    CapabilitySelector,
 }
 
 impl PatternSyntax {
@@ -152,6 +153,9 @@ impl PatternSyntax {
             Self::ProjectId => {
                 "exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -)"
                     .to_owned()
+            }
+            Self::CapabilitySelector => {
+                "selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`".to_owned()
             }
         }
     }
@@ -171,6 +175,18 @@ impl PatternSyntax {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
             }
+            Self::CapabilitySelector => {
+                let Some((provider, mode)) = pattern.split_once(':') else {
+                    return false;
+                };
+                matches!(mode, "*" | "remote" | "native")
+                    && (provider == "*"
+                        || (1..=64).contains(&provider.len())
+                            && !provider.starts_with('-')
+                            && provider.bytes().all(|byte| {
+                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                            }))
+            }
         }
     }
 
@@ -179,7 +195,9 @@ impl PatternSyntax {
             Self::Glob => format!(
                 "{pattern:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`"
             ),
-            Self::ProjectId => format!("invalid pattern {pattern:?}; expected {}", self.describe()),
+            Self::ProjectId | Self::CapabilitySelector => {
+                format!("invalid pattern {pattern:?}; expected {}", self.describe())
+            }
         }
     }
 }
@@ -352,6 +370,15 @@ impl FromValue for Vec<String> {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Patterns(values) => Some(values.iter().map(ToString::to_string).collect()),
+            _ => None,
+        }
+    }
+}
+
+impl FromValue for Patterns {
+    fn from_value(value: &Value) -> Option<Self> {
+        match value {
+            Value::Patterns(values) => Some(values.clone()),
             _ => None,
         }
     }

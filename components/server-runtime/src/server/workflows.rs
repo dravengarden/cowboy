@@ -38,6 +38,7 @@ pub use http::{
 };
 
 use super::AppState;
+use super::capability_exposure::{self, Capability};
 use super::subagents::confirmed_session_mode;
 
 const MAX_WAIT_MS_BEFORE_ASYNC: u64 = 10_000;
@@ -343,6 +344,13 @@ pub async fn start_workflow(
     req: StartWorkflowRequest,
     operation_id: &str,
 ) -> Result<Value, WorkflowError> {
+    let info = state.hub.session_info(parent_session_id);
+    if let Some(info) = &info
+        && !capability_exposure::policy(state, &info.meta).workflows
+    {
+        let (code, message) = capability_exposure::refusal(Capability::Workflows, &info.meta);
+        return Err(WorkflowError::new(code, message));
+    }
     if !session_supports_workflows(state, parent_session_id) {
         return Err(WorkflowError::new(
             "workflows_unavailable",
@@ -355,7 +363,7 @@ pub async fn start_workflow(
             "durable storage unavailable",
         ));
     };
-    let Some(info) = state.hub.session_info(parent_session_id) else {
+    let Some(info) = info else {
         return Err(WorkflowError::new("session_not_found", "session not found"));
     };
     let mode_rev = current_session_mode_rev(parent_session_id);

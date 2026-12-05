@@ -6,9 +6,9 @@
 //! Decide the scope with docs/configuration.md: a setting lives with the
 //! process that enforces it. Keep the fields of one section adjacent.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
-use super::{Field, Key, Kind, PatternSyntax, Reload, Scope, Value};
+use super::{Field, Key, Kind, PatternSyntax, Patterns, Reload, Scope, Value};
 
 // ---- Service (Controller) -------------------------------------------------
 
@@ -85,6 +85,37 @@ pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "mem
 pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
     Key::new(Scope::Service, "projects.picker_hidden");
 
+pub const CAPABILITIES_COMMANDS: Key<Patterns> = Key::new(Scope::Service, "capabilities.commands");
+pub const CAPABILITIES_SUBAGENTS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.subagents");
+pub const CAPABILITIES_SWARM: Key<Patterns> = Key::new(Scope::Service, "capabilities.swarm");
+pub const CAPABILITIES_WORKFLOWS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.workflows");
+pub const CAPABILITIES_CODE_READS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.code_reads");
+pub const CAPABILITIES_CODE_EXTRAS: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.code_extras");
+pub const CAPABILITIES_POST_EDIT_OBSERVE: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.post_edit_observe");
+pub const CAPABILITIES_POST_EDIT_INJECT: Key<Patterns> =
+    Key::new(Scope::Service, "capabilities.post_edit_inject");
+
+const ANTIGRAVITY_REMOTE: &[Cow<'static, str>] = &[Cow::Borrowed("antigravity:remote")];
+const EVERY_SESSION: &[Cow<'static, str>] = &[Cow::Borrowed("*:*")];
+
+const fn capability_field(key: &Key<Patterns>, default: Patterns, doc: &'static str) -> Field {
+    Field {
+        key: key.path,
+        kind: Kind::Patterns {
+            max_items: 32,
+            syntax: PatternSyntax::CapabilitySelector,
+        },
+        default: Value::Patterns(default),
+        reload: Reload::Live,
+        doc,
+    }
+}
+
 pub const AUTOMATIONS_ENABLED: Key<bool> = Key::new(Scope::Service, "automations.enabled");
 pub const AUTOMATIONS_MIN_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "automations.min_interval");
@@ -153,6 +184,46 @@ pub static SERVICE_FIELDS: &[Field] = &[
         reload: Reload::Live,
         doc: "Keep matching project IDs out of default project picker lists. Use exact IDs\nor prefixes ending in a single *, for example [\"od-*\"]. Matching is case-sensitive.\nSearch and the picker toggle reveal hidden projects. Sessions and admission are unaffected.",
     },
+    capability_field(
+        &CAPABILITIES_COMMANDS,
+        Cow::Borrowed(ANTIGRAVITY_REMOTE),
+        "Sessions that can start Cowboy background commands.",
+    ),
+    capability_field(
+        &CAPABILITIES_SUBAGENTS,
+        Cow::Borrowed(ANTIGRAVITY_REMOTE),
+        "Sessions that can define, start or send to Cowboy subagents.",
+    ),
+    capability_field(
+        &CAPABILITIES_SWARM,
+        Cow::Borrowed(&[]),
+        "Sessions that can create Swarms or add Swarm workers.",
+    ),
+    capability_field(
+        &CAPABILITIES_WORKFLOWS,
+        Cow::Borrowed(&[]),
+        "Sessions that can start Workflows.",
+    ),
+    capability_field(
+        &CAPABILITIES_CODE_READS,
+        Cow::Borrowed(EVERY_SESSION),
+        "Sessions that can request Cowboy diagnostics, hover and code summaries.",
+    ),
+    capability_field(
+        &CAPABILITIES_CODE_EXTRAS,
+        Cow::Borrowed(&[]),
+        "Sessions that can request Cowboy code search, outlines, symbols and checks.",
+    ),
+    capability_field(
+        &CAPABILITIES_POST_EDIT_OBSERVE,
+        Cow::Borrowed(EVERY_SESSION),
+        "Sessions that measure post-edit diagnostics in shadow mode.",
+    ),
+    capability_field(
+        &CAPABILITIES_POST_EDIT_INJECT,
+        Cow::Borrowed(&[]),
+        "Sessions that receive Cowboy post-edit diagnostics. Implies observation.",
+    ),
     Field {
         key: "telemetry.frontend_performance_pilot",
         kind: Kind::Bool,

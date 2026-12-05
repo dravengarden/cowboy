@@ -62,6 +62,14 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
     assert_key(&schema::PROJECTS_PICKER_HIDDEN);
+    assert_key(&schema::CAPABILITIES_COMMANDS);
+    assert_key(&schema::CAPABILITIES_SUBAGENTS);
+    assert_key(&schema::CAPABILITIES_SWARM);
+    assert_key(&schema::CAPABILITIES_WORKFLOWS);
+    assert_key(&schema::CAPABILITIES_CODE_READS);
+    assert_key(&schema::CAPABILITIES_CODE_EXTRAS);
+    assert_key(&schema::CAPABILITIES_POST_EDIT_OBSERVE);
+    assert_key(&schema::CAPABILITIES_POST_EDIT_INJECT);
     assert_key(&schema::EXPERIMENTS_ENABLED);
     assert_key(&schema::EXPERIMENTS_MAX_ACTIVE);
     assert_key(&schema::EXPERIMENTS_AI_CONTROL_POLICY);
@@ -118,6 +126,48 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::DEVICE_AUTOMATIONS_PREFLIGHT_TASKS_MAX);
     assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_BYTES);
     assert_key(&schema::DEVICE_AUTOMATIONS_MAX_STORAGE_INODES);
+}
+
+#[test]
+fn capability_exposure_selectors_use_exact_provider_ids_and_modes() {
+    let check = |selectors: &[&str]| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[capabilities]\ncommands = {selectors:?}\n"),
+            None,
+        )
+        .is_valid()
+    };
+    let longest = format!("a{}:native", "-".repeat(63));
+    assert!(check(&[
+        "*:*",
+        "*:remote",
+        "codex-deepseek:*",
+        "antigravity:remote",
+        "grok:native",
+        "1:remote",
+        &longest,
+    ]));
+    let too_long = format!("{}:native", "a".repeat(65));
+    for invalid in [
+        "codex",
+        ":remote",
+        "codex:",
+        "codex:REMOTE",
+        "codex:local",
+        "codex:native:remote",
+        "Codex:native",
+        "codex*:native",
+        "codex_deepseek:remote",
+        "-codex:native",
+        "codex:native ",
+        "é:native",
+        &too_long,
+    ] {
+        assert!(!check(&[invalid]), "{invalid}");
+    }
+    assert!(check(&["*:*"; 32]));
+    assert!(!check(&["*:*"; 33]));
 }
 
 #[test]

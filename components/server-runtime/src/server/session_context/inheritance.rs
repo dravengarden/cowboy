@@ -268,6 +268,7 @@ pub fn apply(
             revision: 0
         }),
     );
+    super::super::capability_exposure::inherit(&state.hub, &source.id, &target.id);
     // Queue contents, Pause, pending operations and one-shot approvals are not settings.
     super::super::session_configuration::prepare(state, &target.id);
     Ok(())
