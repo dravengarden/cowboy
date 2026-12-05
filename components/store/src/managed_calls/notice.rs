@@ -39,6 +39,10 @@ pub fn input_hint(detail: &str) -> Option<&'static str> {
         }
         "not_a_repository" => "root must be a Git worktree",
         "unborn_head" => "root needs at least one commit",
+        "base_not_found" => {
+            "resolve base with git rev-parse in this worktree and pass the full SHA"
+        }
+        "nothing_to_review" => "commit or save the change, or pass base as the commit before it",
         "submodule_unsupported" => {
             "a submodule has local changes or an unsupported path; clean submodules are retained only as commit pointers, so review submodule contents from that submodule's own Git root"
         }

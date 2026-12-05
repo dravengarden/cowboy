@@ -42,21 +42,7 @@ impl MachineCommand {
             {
                 PROVIDER_ACCOUNT_PROTOCOL_VERSION
             }
-            Self::Execution { request, .. }
-                if matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if !round.documents.is_empty()) =>
-            {
-                MANAGED_CONTEXT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    &request.action,
-                    execution::Action::DeliverManagedArtifact { .. }
-                ) || matches!(&request.action, execution::Action::PrepareManagedRound { round }
-                        if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1) =>
-            {
-                MANAGED_IMAGE_PROTOCOL_VERSION
-            }
+            Self::Execution { request, .. } => Self::execution_protocol(&request.action),
             Self::AdapterRequest { adapter, .. } if adapter == session_code::ADAPTER => {
                 session_code::PROTOCOL_VERSION
             }
@@ -64,33 +50,7 @@ impl MachineCommand {
                 code_observer::PROTOCOL_VERSION
             }
             Self::Projects { .. } => PROJECT_REGISTRY_PROTOCOL_VERSION,
-            Self::Execution { request, .. }
-                if matches!(request.action, execution::Action::Recover { .. }) =>
-            {
-                EXECUTION_RECOVERY_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(
-                    request.action,
-                    execution::Action::PrepareManagedEnvironment { .. }
-                ) =>
-            {
-                MANAGED_ENVIRONMENT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. }
-                if matches!(&request.action,
-                execution::Action::InstallCallGateway { grant } | execution::Action::RevokeCallGateway { grant } if grant.mcp) =>
-            {
-                MCP_TRANSPORT_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. } if request.action.automation_execution() => {
-                AUTOMATION_EXECUTION_PROTOCOL_VERSION
-            }
-            Self::Execution { request, .. } if request.action.managed_call() => {
-                MANAGED_CALL_PROTOCOL_VERSION
-            }
             Self::ManagedCallReply { .. } => MANAGED_CALL_PROTOCOL_VERSION,
-            Self::Execution { .. } => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
             // Only a carried root identity needs the newer Machine. Ordinary
             // adapter traffic keeps its original floor below.
             Self::AdapterRequest {
@@ -155,6 +115,33 @@ impl MachineCommand {
             | Self::RefreshInventory { .. }
             | Self::AdapterRequest { .. }
             | Self::ProviderUsageAck { .. } => 1,
+        }
+    }
+
+    /// Execution actions have their own floors inside the shared envelope.
+    fn execution_protocol(action: &execution::Action) -> u16 {
+        use execution::Action;
+        match action {
+            Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
+                MANAGED_CONTEXT_PROTOCOL_VERSION
+            }
+            Action::PrepareManagedRound { round }
+                if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
+            {
+                MANAGED_IMAGE_PROTOCOL_VERSION
+            }
+            Action::DeliverManagedArtifact { .. } => MANAGED_IMAGE_PROTOCOL_VERSION,
+            Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+            Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
+            Action::InstallCallGateway { grant } | Action::RevokeCallGateway { grant }
+                if grant.mcp =>
+            {
+                MCP_TRANSPORT_PROTOCOL_VERSION
+            }
+            Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
+            action if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+            action if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
+            _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
         }
     }
 

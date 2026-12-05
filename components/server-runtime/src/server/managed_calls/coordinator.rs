@@ -48,6 +48,7 @@ mod astra_gate;
 mod context_only;
 mod fable_gate;
 mod observation;
+mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
@@ -1100,25 +1101,28 @@ async fn start(
         generation: generation.filter(|_| request.purpose.is_review()),
         owner_turn: Some(owner_turn),
     };
-    // Continuation admission holds the child lifecycle fence while it
-    // rechecks the child and inserts, so retirement cannot interleave.
-    let fence = match &request.conversation {
-        Conversation::Continue { child_session_id } => {
-            let fence = state.managed_calls.child_lifecycle.lock().await;
-            if !readiness::child_continuable_under_fence(state, child_session_id) {
-                return error("conversation_unavailable", "not_submitted");
-            }
-            Some(fence)
-        }
-        Conversation::Fresh {} => None,
+    let fence = match preflight::admission_fence(state, &request.conversation).await {
+        Ok(fence) => fence,
+        Err(refusal) => return refusal,
     };
-    let record = match ledger
-        .admit(&target.agent, &request, &call_id, &child_id, &choice)
-        .await
-    {
+    let admission = preflight::admit(
+        &state.machine_control,
+        ledger,
+        &target.agent,
+        &request,
+        (&call_id, &child_id),
+        &choice,
+    )
+    .await;
+    // The inserted call now protects its child; never hold the fence while
+    // waiting for the call to start or replaying a racing admission.
+    drop(fence);
+    let record = match admission {
         Ok(record) => record,
-        Err(error_detail) => {
-            drop(fence);
+        Err(preflight::AdmitError::Preflight(refusal)) => {
+            return replay::or_refuse(state, ledger, retry, refusal).await;
+        }
+        Err(preflight::AdmitError::Ledger(error_detail)) => {
             return replay::admit_error(
                 state,
                 ledger,
@@ -1130,9 +1134,6 @@ async fn start(
             .await;
         }
     };
-    // The inserted call now protects its child; never hold the fence while
-    // waiting for the call to start.
-    drop(fence);
     // I8: one transcript anchor per accepted Call, after the ledger commit. A
     // crash before this push is repaired at the next start. Only the admission
     // that inserted the record writes it: an identical concurrent admission

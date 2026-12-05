@@ -25,7 +25,9 @@ use crate::execution_environment::ManagedChildV1;
 
 mod documents;
 mod images;
+mod preflight;
 pub use images::deliver;
+pub use preflight::preflight;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -86,6 +88,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 struct Git {
     home: Option<std::ffi::OsString>,
     path: Option<std::ffi::OsString>,
+    read_only: bool,
 }
 
 impl Git {
@@ -93,6 +96,14 @@ impl Git {
         Self {
             home: std::env::var_os("HOME"),
             path: std::env::var_os("PATH"),
+            read_only: false,
+        }
+    }
+
+    fn read_only() -> Self {
+        Self {
+            read_only: true,
+            ..Self::new()
         }
     }
 
@@ -130,10 +141,31 @@ impl Git {
             ])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        if self.read_only {
+            // Even a missing object in a partial clone must not fetch, and a
+            // diff must never refresh the source index.
+            command
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .args(["-c", "diff.autoRefreshIndex=false"]);
+        }
         for (name, value) in envs {
             command.env(name, value);
         }
         command
+    }
+
+    async fn output(
+        &self,
+        envs: &[(&str, &OsStr)],
+        args: &[&OsStr],
+    ) -> Result<std::process::Output, &'static str> {
+        let mut command = self.command(envs);
+        command.args(args);
+        tokio::time::timeout(GIT_TIMEOUT, command.output())
+            .await
+            .map_err(|_| "snapshot_timeout")?
+            .map_err(|_| "git_unavailable")
     }
 
     async fn run(
@@ -142,12 +174,7 @@ impl Git {
         args: &[&OsStr],
         code: &'static str,
     ) -> Result<String, &'static str> {
-        let mut command = self.command(envs);
-        command.args(args);
-        let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
-            .await
-            .map_err(|_| "snapshot_timeout")?
-            .map_err(|_| "git_unavailable")?;
+        let output = self.output(envs, args).await?;
         if !output.status.success() {
             return Err(code);
         }
@@ -225,6 +252,44 @@ async fn source_permitted(
     false
 }
 
+async fn require_git_root(
+    git: &Git,
+    source: &Path,
+    code: &'static str,
+) -> Result<(), &'static str> {
+    let top = git
+        .run(
+            &[],
+            &[
+                os("-C"),
+                source.as_os_str(),
+                os("rev-parse"),
+                os("--show-toplevel"),
+            ],
+            code,
+        )
+        .await?;
+    if Path::new(&top) != source {
+        return Err("subdirectory_unsupported");
+    }
+    Ok(())
+}
+
+async fn resolve_head(git: &Git, source: &Path) -> Result<String, &'static str> {
+    git.run(
+        &[],
+        &[
+            os("-C"),
+            source.as_os_str(),
+            os("rev-parse"),
+            os("--verify"),
+            os("HEAD^{commit}"),
+        ],
+        "unborn_head",
+    )
+    .await
+}
+
 struct Capture {
     head: String,
     index_tree: String,
@@ -241,19 +306,7 @@ async fn capture(
     files: &[String],
 ) -> Result<Capture, &'static str> {
     let source_os = source.as_os_str();
-    let head = git
-        .run(
-            &[],
-            &[
-                os("-C"),
-                source_os,
-                os("rev-parse"),
-                os("--verify"),
-                os("HEAD^{commit}"),
-            ],
-            "unborn_head",
-        )
-        .await?;
+    let head = resolve_head(git, source).await?;
     let staged = scratch.join("staged.index");
     let working = scratch.join("working.index");
     for copy in [&staged, &working] {
@@ -510,21 +563,7 @@ pub async fn prepare(
     } else if !round.documents.is_empty() {
         return documents::prepare(&directory, round);
     }
-    let top = git
-        .run(
-            &[],
-            &[
-                os("-C"),
-                source.as_os_str(),
-                os("rev-parse"),
-                os("--show-toplevel"),
-            ],
-            "not_a_repository",
-        )
-        .await?;
-    if Path::new(&top) != source {
-        return Err("subdirectory_unsupported");
-    }
+    require_git_root(&git, &source, "not_a_repository").await?;
     let resolve = |name: &'static str| {
         let git = &git;
         let source = source.clone();
