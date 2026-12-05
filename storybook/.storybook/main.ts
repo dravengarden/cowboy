@@ -38,10 +38,19 @@ function resolveAppleDeviceAddon(): { root: string; preset: string } {
 
 const appleDeviceAddon = resolveAppleDeviceAddon();
 
+/**
+ * `STORYBOOK_HAWK_ROUTE=1`: this dev server is served through `hawk route`
+ * (Stormbird-overlay HTTPS only) and reviewed in Storybook Canvas, which embeds
+ * its preview from another origin. Storybook's dev server otherwise only allows
+ * localhost to frame it and talk to it.
+ */
+const HAWK_ROUTE = process.env.STORYBOOK_HAWK_ROUTE === "1";
+
 export default defineMain({
   core: {
     allowedHosts: [".columbus.stormbird.xyz"],
   },
+  ...(HAWK_ROUTE ? { security: { insecureRemoteIframeEmbed: true, insecureIframeMessaging: true } } : {}),
   framework: {
     name: "@storybook/react-vite",
     options: {},
@@ -108,13 +117,12 @@ export default defineMain({
         ...config.server,
         allowedHosts: [".columbus.stormbird.xyz"],
         // Behind `hawk route` the browser reaches the dev server on HTTPS 443,
-        // but Storybook pins the HMR socket to the local port; let the caller
-        // point it at the public port (STORYBOOK_HMR_CLIENT_PORT=443).
-        ...(process.env.STORYBOOK_HMR_CLIENT_PORT
+        // but Storybook pins the HMR socket to the local port.
+        ...(HAWK_ROUTE
           ? {
               hmr: {
                 ...(typeof config.server?.hmr === "object" ? config.server.hmr : {}),
-                clientPort: Number(process.env.STORYBOOK_HMR_CLIENT_PORT),
+                clientPort: 443,
               },
             }
           : {}),
