@@ -377,3 +377,79 @@ fn epoch_ordering_stays_unknown_when_loss_precedes_first_or_earlier_request_is_p
     assert!(!state2.epoch_first_claimed);
     assert!(state2.epoch_order_unproven);
 }
+
+// Allowlisted projection of an actual 0.172.0 OTLP/JSON batch from app-server,
+// using a loopback mock Responses SSE upstream and loopback log receiver.
+// Keep the native timestamp values and mixed string/int attribute encoding.
+fn captured_codex_records() -> Vec<Value> {
+    serde_json::from_str(r#"[{"timeUnixNano":"0","observedTimeUnixNano":"1796451247040218805","attributes":[{"key":"event.name","value":{"stringValue":"codex.user_prompt"}},{"key":"conversation.id","value":{"stringValue":"01a244d6-a346-7a00-86a9-ca024086f84e"}},{"key":"app.version","value":{"stringValue":"0.172.0"}},{"key":"model","value":{"stringValue":"gpt-5.2"}}]},
+{"timeUnixNano":"0","observedTimeUnixNano":"1796451247065167836","attributes":[{"key":"event.name","value":{"stringValue":"codex.api_request"}},{"key":"duration_ms","value":{"stringValue":"14"}},{"key":"http.response.status_code","value":{"intValue":"200"}},{"key":"endpoint","value":{"stringValue":"/responses"}},{"key":"conversation.id","value":{"stringValue":"01a244d6-a346-7a00-86a9-ca024086f84e"}},{"key":"app.version","value":{"stringValue":"0.172.0"}},{"key":"model","value":{"stringValue":"gpt-5.2"}}]},
+{"timeUnixNano":"0","observedTimeUnixNano":"1796451247067447235","attributes":[{"key":"event.name","value":{"stringValue":"codex.sse_event"}},{"key":"event.kind","value":{"stringValue":"message"}},{"key":"duration_ms","value":{"stringValue":"0"}},{"key":"conversation.id","value":{"stringValue":"01a244d6-a346-7a00-86a9-ca024086f84e"}},{"key":"app.version","value":{"stringValue":"0.172.0"}},{"key":"model","value":{"stringValue":"gpt-5.2"}}]},
+{"timeUnixNano":"0","observedTimeUnixNano":"1796451247067480242","attributes":[{"key":"event.name","value":{"stringValue":"codex.sse_event"}},{"key":"event.kind","value":{"stringValue":"message"}},{"key":"duration_ms","value":{"stringValue":"0"}},{"key":"conversation.id","value":{"stringValue":"01a244d6-a346-7a00-86a9-ca024086f84e"}},{"key":"app.version","value":{"stringValue":"0.172.0"}},{"key":"model","value":{"stringValue":"gpt-5.2"}}]},
+{"timeUnixNano":"0","observedTimeUnixNano":"1796451247067741804","attributes":[{"key":"event.name","value":{"stringValue":"codex.sse_event"}},{"key":"event.kind","value":{"stringValue":"response.completed"}},{"key":"input_token_count","value":{"stringValue":"10"}},{"key":"output_token_count","value":{"stringValue":"2"}},{"key":"cached_token_count","value":{"intValue":"8"}},{"key":"cache_write_token_count","value":{"intValue":"0"}},{"key":"conversation.id","value":{"stringValue":"01a244d6-a346-7a00-86a9-ca024086f84e"}},{"key":"app.version","value":{"stringValue":"0.172.0"}},{"key":"model","value":{"stringValue":"gpt-5.2"}}]}]"#).unwrap()
+}
+
+#[test]
+fn codex_captured_observed_timestamp_and_retry() {
+    let records = captured_codex_records();
+    let mut pending = codex::Pending::default();
+    let mut unmatched = 0;
+    let now = 1_796_451_247_100;
+    for record in &records {
+        assert_eq!(pending.ingest(record, now), 0);
+    }
+    let attempts = pending.drain(now, true, None, &mut unmatched);
+    assert_eq!(unmatched, 0);
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(attempt.outcome, "usage");
+    assert_eq!(attempt.start_ms, 1_796_451_247_051);
+    assert_eq!(attempt.end_ms, 1_796_451_247_067);
+    assert_eq!(attempt.tokens.input, Some(10));
+    assert_eq!(attempt.tokens.read, Some(8));
+    assert_eq!(attempt.tokens.output, Some(2));
+    assert_eq!(attempt.status, Some(200));
+    assert_eq!(attempt.model.as_deref(), Some("gpt-5.2"));
+    assert_eq!(attempt.native_release.as_deref(), Some("0.172.0"));
+    assert!(attempt.turn.is_some());
+
+    // Ignored SSE message records are not counted as drops.
+    let dropped: u64 = records
+        .iter()
+        .map(|record| pending.ingest(record, now))
+        .sum();
+    assert_eq!(dropped, 3);
+    assert!(pending.drain(now, true, None, &mut unmatched).is_empty());
+    assert_eq!(unmatched, 0);
+}
+
+#[test]
+fn codex_missing_timestamps_preserve_arrival_order_across_drains() {
+    let mut records = captured_codex_records();
+    for record in &mut records {
+        let object = record.as_object_mut().unwrap();
+        object.remove("timeUnixNano");
+        object.remove("observedTimeUnixNano");
+    }
+    let mut pending = codex::Pending::default();
+    let mut unmatched = 0;
+    for now in [100, 99] {
+        // Two complete streams arrive in one millisecond, including after
+        // through_ms is set by the previous drain.
+        for _ in 0..2 {
+            for record in &records {
+                assert_eq!(pending.ingest(record, now), 0);
+            }
+        }
+        let attempts = pending.drain(now, true, None, &mut unmatched);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(unmatched, 0);
+        assert_ne!(attempts[0].id, attempts[1].id);
+        assert_ne!(attempts[0].turn, attempts[1].turn);
+        for attempt in attempts {
+            assert_eq!(attempt.outcome, "usage");
+            assert_eq!(attempt.end_ms, 100);
+            assert_eq!(attempt.tokens.input, Some(10));
+        }
+    }
+}

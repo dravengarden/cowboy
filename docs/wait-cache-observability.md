@@ -68,7 +68,12 @@ See also [context renewal](context-rollover.md) and
   after the clock entries expire or the rollup retires their cohort.
   Explicitly attributed DeepSeek requests use a source-scoped fingerprint
   and an inferred start. Codex reconstructs the start from the
-  native transport timestamp and duration. Keepalives, subagents and unknown
+  native transport timestamp and duration. Codex 0.172.0 OTLP/JSON logs
+  set `timeUnixNano` to zero; the observer uses a positive source timestamp,
+  otherwise a positive `observedTimeUnixNano`, otherwise the receiver clock
+  with a monotonic sub-millisecond arrival offset. Only records with a native
+  timestamp are eligible for stale-batch rejection; timestamp-less retries
+  cannot be reliably deduplicated. Keepalives, subagents and unknown
   roles never update that clock. The rollover hint uses the reserved renewal
   block delivered to a fresh worker. Compaction observes a successful typed
   ACP boundary. Unsupported fields and cross-host gaps stay unknown.
@@ -107,6 +112,16 @@ cowboy logs --directory "$LOG_DIRECTORY" query --from 7d --event cowboy.provider
 cowboy logs --directory "$LOG_DIRECTORY" wait-cache-daily --from 30d
 cowboy logs --directory "$LOG_DIRECTORY" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
 ```
+
+For per-delegation attribution, join each request_usage event's
+`cowboy.session.id` to the existing settings key
+`delegation_task:<session_id>` and group by the settings value's `task_id`.
+For example, the join predicate is
+`settings.key = 'delegation_task:' || request_usage.session_id`
+(where `session_id` is the projected log attribute). Retain the session ID
+when grouping to distinguish separate attempts at the same task; unmatched
+sessions are not attributed to a delegation. No telemetry schema change is
+needed, and missing usage coverage is not evidence of zero tokens.
 
 The daily report reads compact UTC cohorts recorded with tracked detail
 before time or capacity eviction. The rollup and its recovery files share
