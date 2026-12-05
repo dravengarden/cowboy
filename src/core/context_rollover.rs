@@ -571,6 +571,8 @@ mod tests {
             s.meta.status = Status::Running;
             s.in_flight = false;
             s.last_activity = std::time::Instant::now() - std::time::Duration::from_mins(31);
+            // A live worker that reported no background work.
+            s.reset_worker_background(true);
             s.meta.context_used = 10_000;
             s.meta.usage = Some(crate::agent_model::SessionUsage {
                 used: 10_000,

@@ -1035,6 +1035,8 @@ mod tests {
                     Some(chrono::Utc::now().timestamp_millis() - idle.as_millis() as i64);
                 fixtures::restore_loaded(&state.hub, loaded);
                 state.hub.set_status(&id, Status::Running, None);
+                // A live worker that reported no background work.
+                state.hub.observe_worker_background_level(&id, 0, None);
             };
             let load = || async {
                 store
