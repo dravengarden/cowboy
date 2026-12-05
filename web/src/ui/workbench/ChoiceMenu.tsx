@@ -14,6 +14,11 @@ export interface ChoiceMenuOption<T extends string> {
   readonly icon?: ReactNode | undefined;
   /** Short label shown in the trigger next to the icon (e.g. `1+2`). */
   readonly short?: string | undefined;
+  /**
+   * Stable mnemonic key for unordered sets (`S` Session, `D` Draft). Ordered
+   * sets omit it and get their position digit `1`–`9`.
+   */
+  readonly key?: string | undefined;
   /** Extra context on the option row (e.g. a relation badge). */
   readonly trailing?: ReactNode | undefined;
 }
@@ -33,7 +38,10 @@ export interface ChoiceMenuProps<T extends string> {
   /** Accessible name and menu heading, e.g. `Layout`. */
   label: string;
   options: readonly ChoiceMenuOption<T>[];
-  value: T;
+  /** Current choice. Omit for a command menu (no check marks, trigger shows `triggerIcon`). */
+  value?: T | undefined;
+  /** Command-menu trigger glyph (e.g. `+` for Create). */
+  triggerIcon?: ReactNode | undefined;
   onChange: (next: T) => void;
   /** Leader chord that opens the menu, shown on the trigger (e.g. `␣WL`). */
   chord: string;
@@ -79,6 +87,7 @@ export function ChoiceMenu<T extends string>({
   onAction,
   tone = "neutral",
   status,
+  triggerIcon,
   align = "end",
 }: ChoiceMenuProps<T>): React.JSX.Element {
   const tokens = useUiTokens();
@@ -86,7 +95,9 @@ export function ChoiceMenu<T extends string>({
   const [cursor, setCursor] = useState(0);
   const pendingG = useRef(false);
   const rowCount = options.length + actions.length;
-  const current = options.find((option) => option.id === value) ?? options[0];
+  const current =
+    value === undefined ? undefined : (options.find((option) => option.id === value) ?? options[0]);
+  const keyOf = (index: number): string => options[index]?.key ?? String(index + 1);
 
   useEffect(() => {
     if (open) setCursor(0);
@@ -121,7 +132,13 @@ export function ChoiceMenu<T extends string>({
         if (pendingG.current) setCursor(0);
         pendingG.current = !pendingG.current;
       } else if (key === "Enter" || key === "l") choose(cursor);
-      else if (/^[1-9]$/.test(key) && Number(key) <= options.length) choose(Number(key) - 1);
+      else if (
+        options.some((o) => o.key) &&
+        options.findIndex((o) => o.key?.toLowerCase() === key.toLowerCase()) >= 0
+      )
+        choose(options.findIndex((o) => o.key?.toLowerCase() === key.toLowerCase()));
+      else if (!options.some((o) => o.key) && /^[1-9]$/.test(key) && Number(key) <= options.length)
+        choose(Number(key) - 1);
       else {
         const actionIndex = actions.findIndex((action) => action.key === key.toLowerCase());
         if (actionIndex >= 0) choose(options.length + actionIndex);
@@ -173,7 +190,7 @@ export function ChoiceMenu<T extends string>({
       <ButtonBase
         ref={anchorRef}
         data-ui-choice-menu={label}
-        aria-label={`${label}: ${current?.title ?? ""} (${chord})`}
+        aria-label={current ? `${label}: ${current.title} (${chord})` : `${label} (${chord})`}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
@@ -193,7 +210,7 @@ export function ChoiceMenu<T extends string>({
           },
         }}
       >
-        {current?.icon}
+        {current ? current.icon : triggerIcon}
         {current?.short ? (
           <Box
             component="span"
@@ -250,7 +267,13 @@ export function ChoiceMenu<T extends string>({
                 <Text role="overline" tone="muted">
                   {label}
                 </Text>
-                <Keycap keys="1–9" size="xs" state="inactive" />
+                {options.some((o) => o.key) ? null : (
+                  <Keycap
+                    keys={`1–${String(Math.min(9, options.length))}`}
+                    size="xs"
+                    state="inactive"
+                  />
+                )}
               </Box>
               {options.map((option, index) => {
                 const focused = cursor === index;
@@ -290,7 +313,7 @@ export function ChoiceMenu<T extends string>({
                       <CheckRounded sx={{ fontSize: "0.95rem", color: tokens.accent.main }} />
                     ) : null}
                     <Keycap
-                      keys={String(index + 1)}
+                      keys={keyOf(index)}
                       size="xs"
                       state={focused ? "active" : "available"}
                     />

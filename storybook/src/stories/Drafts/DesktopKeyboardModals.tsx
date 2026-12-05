@@ -1480,6 +1480,7 @@ export function DesktopLeaderHud({
     { keys: "TN", label: "Provider Updates", action: "updates" },
     { keys: "H", label: "Schedule Send", action: "schedule" },
     { keys: "WT", label: "Prompt target (then 1–9, P pin)", action: "target-menu" },
+    { keys: "N", label: "New (then S session · D draft · F folder · B browser)", action: "create" },
     { keys: "B", label: "Toggle Sidebar", action: "sidebar" },
     { keys: "S1", label: "Sidebar · Workspace", action: "view-workspaces" },
     { keys: "S2", label: "Sidebar · Automations", action: "view-automations" },

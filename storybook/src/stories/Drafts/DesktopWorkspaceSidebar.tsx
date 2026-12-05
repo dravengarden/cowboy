@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase, Tooltip } from "@mui/material";
 import {
+  AddRounded,
+  AutoAwesomeOutlined,
+  CreateNewFolderOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   CloudOffOutlined,
@@ -34,6 +37,7 @@ import {
   LoadingMark,
   Navigator,
   Stack,
+  ChoiceMenu,
   Keycap,
   MicroBadge,
   MicroBadgeLine,
@@ -66,6 +70,46 @@ type DropCue =
   | { kind: "after"; workspaceId: string; itemId: string }
   | { kind: "copy-to-session"; workspaceId: string; itemId: string; label: string }
   | null;
+
+type CreateKind = "session" | "draft" | "folder" | "browser";
+
+/** Unordered create targets get mnemonic keys: `␣NS`, `␣ND`, `␣NF`, `␣NB`. */
+const CREATE_OPTIONS = [
+  {
+    id: "session",
+    title: "Session",
+    key: "S",
+    detail: "New agent session",
+    icon: <AutoAwesomeOutlined sx={{ fontSize: "1rem" }} />,
+  },
+  {
+    id: "draft",
+    title: "Draft",
+    key: "D",
+    detail: "Document, no agent",
+    icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />,
+  },
+  {
+    id: "folder",
+    title: "Folder",
+    key: "F",
+    detail: "Group sessions and drafts",
+    icon: <CreateNewFolderOutlined sx={{ fontSize: "1rem" }} />,
+  },
+  {
+    id: "browser",
+    title: "Remote browser",
+    key: "B",
+    detail: "Isolated browser on a machine",
+    icon: <LanguageOutlined sx={{ fontSize: "1rem" }} />,
+  },
+] as const satisfies readonly {
+  id: CreateKind;
+  title: string;
+  key: string;
+  detail: string;
+  icon: React.JSX.Element;
+}[];
 
 const ROW_BADGE_ICON: Record<RowBadgeIcon, React.JSX.Element> = {
   approval: <PanToolOutlined />,
@@ -140,6 +184,9 @@ export interface DesktopWorkspaceSidebarProps {
   onRestoreTrashItem: (item: TrashItemFixture) => void;
   onOpenGlobalPicker: () => void;
   onNotify: (msg: string) => void;
+  /** Create menu (`␣N`), opened by the cockpit's leader handler. */
+  createMenuOpen?: boolean | undefined;
+  onCreateMenuOpenChange?: ((open: boolean) => void) | undefined;
 }
 
 /**
@@ -174,11 +221,22 @@ export function DesktopWorkspaceSidebar({
   onRestoreTrashItem,
   onOpenGlobalPicker,
   onNotify,
+  createMenuOpen,
+  onCreateMenuOpenChange,
 }: DesktopWorkspaceSidebarProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const effectiveCursorId = cursorItemId ?? activeItemId;
+  const createTarget =
+    workspaces.find((w) => w.items.some((i) => i.id === effectiveCursorId)) ??
+    workspaces.find((w) => w.id === focusWorkspaceId) ??
+    workspaces[0];
+  const createIn = (kind: CreateKind, workspaceId: string | undefined) => {
+    const ws = workspaces.find((w) => w.id === workspaceId);
+    const what = CREATE_OPTIONS.find((o) => o.id === kind)?.title ?? kind;
+    onNotify(`New ${what.toLowerCase()} in ${ws?.name ?? "workspace"}`);
+  };
 
   useEffect(() => {
     if (!focused) return;
@@ -450,22 +508,19 @@ export function DesktopWorkspaceSidebar({
       }
       onFilterQueryChange={onFilterQueryChange}
       headerActions={
-        utilityMode !== "workspaces" ? undefined : focusWorkspaceId ? (
-          <ButtonBase
-            onClick={() => setFocusWorkspaceId(null)}
-            sx={{
-              height: "22px",
-              px: "6px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              bgcolor: tokens.accent.softBg,
-              color: tokens.accent.main,
-              fontSize: "0.66rem",
-              fontWeight: 640,
-            }}
-          >
-            All
-          </ButtonBase>
-        ) : undefined
+        utilityMode !== "workspaces" ? undefined : (
+          // Create (FOCUS.md "Create"): `␣N` then a mnemonic letter. Lands in the
+          // folder under the cursor, else the focused folder, else the first.
+          <ChoiceMenu
+            label={`New in ${createTarget?.name ?? "workspace"}`}
+            chord="␣N"
+            triggerIcon={<AddRounded sx={{ fontSize: "1rem" }} />}
+            options={CREATE_OPTIONS}
+            onChange={(kind) => createIn(kind, createTarget?.id)}
+            open={createMenuOpen ?? false}
+            onOpenChange={(open) => onCreateMenuOpenChange?.(open)}
+          />
+        )
       }
     >
       {utilityMode === "automations" ? (
@@ -650,6 +705,7 @@ export function DesktopWorkspaceSidebar({
                     justifyContent: "space-between",
                     gap: "2px",
                     height: "32px",
+                    "&:hover [data-folder-add]": { opacity: 1 },
                   }}
                 >
                   {/* The whole header row is the fold target (32px, MUI dense list height). */}
@@ -705,6 +761,38 @@ export function DesktopWorkspaceSidebar({
                     </Box>
                   </ButtonBase>
 
+                  <Tooltip
+                    title={`New session in ${ws.name}`}
+                    placement="bottom"
+                    disableInteractive
+                  >
+                    {/* Row-scoped action: visible on hover or while the cursor is in this folder. */}
+                    <ButtonBase
+                      data-folder-add=""
+                      aria-label={`New session in ${ws.name}`}
+                      onClick={() => createIn("session", ws.id)}
+                      sx={{
+                        width: "28px",
+                        height: "24px",
+                        flexShrink: 0,
+                        borderRadius: `${String(UI_RADIUS.control)}px`,
+                        border: `1px solid ${tokens.border.subtle}`,
+                        bgcolor: tokens.surface.panel,
+                        color: tokens.text.secondary,
+                        opacity:
+                          focused && ws.items.some((i) => i.id === effectiveCursorId) ? 1 : 0,
+                        transition: "opacity 120ms",
+                        "&:hover": {
+                          bgcolor: tokens.surface.hover,
+                          color: tokens.text.primary,
+                          borderColor: tokens.border.strong,
+                        },
+                        "&:focus-visible": { opacity: 1 },
+                      }}
+                    >
+                      <AddRounded sx={{ fontSize: "0.95rem" }} />
+                    </ButtonBase>
+                  </Tooltip>
                   {isWsDropTarget && dropCue?.kind === "workspace" ? (
                     <StatusBadge label={dropCue.label} tone="accent" size="xs" />
                   ) : collapsed && runningCount > 0 ? (

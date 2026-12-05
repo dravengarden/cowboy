@@ -460,6 +460,7 @@ function DesktopCockpitInner({
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [sidebarView, setSidebarView] = useState<SidebarView>("workspaces");
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [companionRequest, setCompanionRequest] = useState<
     { tab: "plan" | "queue" | "drafts"; seq: number } | undefined
   >(undefined);
@@ -1270,7 +1271,11 @@ function DesktopCockpitInner({
     setLeaderOpen(false);
     if (action === "btw") setBtwOpen((v) => !v);
     else if (action === "layout-menu") setLayoutMenuOpen(true);
-    else if (action === "new-tab") setActiveModal("picker");
+    else if (action === "create") {
+      setShowSidebar(true);
+      setSidebarView("workspaces");
+      setCreateMenuOpen(true);
+    } else if (action === "new-tab") setActiveModal("picker");
     else if (action === "target-menu") setTargetMenuOpen(true);
     else if (action.startsWith("companion-")) {
       setFocusedPaneId("prompt");
@@ -1562,7 +1567,13 @@ function DesktopCockpitInner({
         else if (k === "h") runLeaderAction("schedule");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
-        else if (/^[0-9]$/.test(k)) {
+        else if (k === "n") {
+          // ␣N = Create (FOCUS.md): opens the menu; S/D/F/B pick directly.
+          setLeaderOpen(false);
+          setShowSidebar(true);
+          setSidebarView("workspaces");
+          setCreateMenuOpen(true);
+        } else if (/^[0-9]$/.test(k)) {
           // ␣1…␣9, ␣0 = tenth top tab.
           setLeaderOpen(false);
           const tab = t1Items[k === "0" ? 9 : Number(k) - 1];
@@ -2109,6 +2120,8 @@ function DesktopCockpitInner({
                   focused={focusedPaneId === "nav"}
                   view={sidebarView}
                   onViewChange={setSidebarView}
+                  createMenuOpen={createMenuOpen}
+                  onCreateMenuOpenChange={setCreateMenuOpen}
                   workspaces={workspaces}
                   automations={DESKTOP_AUTOMATIONS}
                   trashItems={trashItems}

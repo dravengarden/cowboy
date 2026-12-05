@@ -524,6 +524,14 @@ command palette.
 
 ### Create
 
+**Desktop entry points.** The sidebar header carries a `ChoiceMenu` chip
+`[+ ⌄ ␣N]` next to Filter. `␣N` (or a click) opens "New in <folder>": Session
+`S`, Draft `D`, Folder `F`, Remote browser `B` — an unordered set, so
+mnemonic letters, and `␣NS` is one motion. The new item lands in the folder
+under the sidebar cursor, else the focused folder, else the first. Each
+folder header also has a row-scoped `[+]` (new session in that folder),
+shown on hover and while the cursor is inside the folder.
+
 Create is the reference dialog for the grammar above. It opens in the title
 field (Insert). `Esc` puts the Normal cursor on the title; `1` `2` `3` pick
 Session, Draft or Folder from anywhere in Normal and `[` / `]` step them
@@ -1093,7 +1101,8 @@ choices stay a single toggle with one slot.
   choice carries a check.
 - **Stable keys:** every option owns a key drawn on its row that never
   changes: `1`–`9` for an ordered set (layouts by pane count), a mnemonic
-  letter otherwise. Secondary commands of the same family sit below a divider
+  letter for an unordered set (Create: `S`/`D`/`F`/`B`). A command menu
+  (no current value) shows its glyph on the trigger and no check marks. Secondary commands of the same family sit below a divider
   with their own letter (`Z` Zen in the layout menu) and their global chord,
   if any, as an inactive slot.
 - **Muscle memory:** because option keys are stable, the whole chord is one

@@ -84,6 +84,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L39 | Everything clickable in chrome is a chip, status line included (quota strip, Leader `[⌨ ␣]`); unframed text only for read-only status. | Decided | 2026-12-05 |
 | L40 | Same idea, same glyph pair: workspace Focus uses the pane Zoom glyphs (⛶ enter / ⛶ exit) and swaps with state. | Decided | 2026-12-05 |
 
+| L41 | Create: sidebar header `[+ ⌄ ␣N]` → New in <folder>: Session `S` · Draft `D` · Folder `F` · Remote browser `B` (`␣NS` one motion); lands in the cursor's folder. Per-folder `[+]` on hover/cursor. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |
