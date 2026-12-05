@@ -481,11 +481,11 @@ export function DesktopTilingWorkStage({
                       action={
                         <Stack direction="row" gap="xs">
                           {undoHandler ? (
-                            <Action variant="subtle" onClick={() => undoHandler()}>
+                            <Action variant="subtle" shortcut="U" onClick={() => undoHandler()}>
                               Undo
                             </Action>
                           ) : null}
-                          <Action variant="ghost" onClick={onDismissToast}>
+                          <Action variant="ghost" shortcut="X" onClick={onDismissToast}>
                             Dismiss
                           </Action>
                         </Stack>

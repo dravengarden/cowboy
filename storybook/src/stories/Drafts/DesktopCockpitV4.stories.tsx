@@ -1282,7 +1282,9 @@ function DesktopCockpitInner({
         requestAnimationFrame(() => promptEditorRef.current?.focus());
         return;
       }
-      if (event.key === " ") { event.preventDefault(); pendingChordRef.current = null; setLeaderOpen(true); }
+      if (toast && event.key === "x") { event.preventDefault(); setToast(null); setUndoHandler(null); }
+      else if (toast && undoHandler && event.key === "u") { event.preventDefault(); undoHandler(); }
+      else if (event.key === " ") { event.preventDefault(); pendingChordRef.current = null; setLeaderOpen(true); }
       else if (event.key === "/") {
         event.preventDefault();
         if (focusedPaneId === "nav") setNavFilterOpen(true);

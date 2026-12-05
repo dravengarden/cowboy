@@ -87,8 +87,10 @@ export function AnnotationCard({
         sx={{
           display: "block",
           textAlign: "left",
-          pl: "8px",
-          borderLeft: `2px solid ${tokens.accent.main}`,
+          px: "8px",
+          py: "4px",
+          borderRadius: `${String(UI_RADIUS.inset)}px`,
+          bgcolor: tokens.accent.focusFill,
           color: tokens.text.secondary,
           fontFamily: UI_FONT_FAMILY.reading,
           fontSize: "0.78rem",

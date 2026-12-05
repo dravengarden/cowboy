@@ -701,14 +701,16 @@ export function DesktopWorkspaceSidebar({
                               ? tokens.accent.focusFill
                               : "transparent";
 
+                      // Selection = accent capsule (tint + full hairline ring); the Vim
+                      // cursor = neutral ring. No edge stripes (design language).
                       const rowShadow = showCopy
                         ? `inset 0 0 0 1px ${tokens.tones.warning.border}`
                         : isCursor
                           ? isSelected
-                            ? `inset 2px 0 0 0 ${tokens.accent.main}, inset 0 0 0 1px ${tokens.border.focusItem}`
+                            ? `inset 0 0 0 1px ${tokens.accent.main}`
                             : `inset 0 0 0 1px ${tokens.border.focusItem}`
                           : isSelected
-                            ? `inset 2px 0 0 0 ${tokens.accent.main}`
+                            ? `inset 0 0 0 1px ${tokens.accent.softBorder}`
                             : "none";
 
                       return (

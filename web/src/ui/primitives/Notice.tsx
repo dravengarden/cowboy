@@ -30,10 +30,10 @@ export function Notice({
   const tokens = useUiTokens();
   const palette = tokens.tones[tone];
 
-  const tintBg =
-    tone === "error" || tone === "warning"
-      ? `color-mix(in srgb, ${tokens.surface.panel} 92%, ${palette.solid})`
-      : tokens.surface.panel;
+  // Tone lives in a whole-surface tint, a full hairline ring and the leading
+  // glyph — never in an edge stripe (design language: no left-border accents).
+  const urgent = tone === "error" || tone === "warning";
+  const tintBg = `color-mix(in srgb, ${tokens.surface.panel} ${urgent ? 90 : 94}%, ${palette.solid})`;
 
   return (
     <Box
@@ -48,8 +48,7 @@ export function Notice({
           py: compact ? "6px" : "9px",
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tintBg,
-          border: `1px solid ${tone === "error" || tone === "warning" ? palette.border : tokens.border.subtle}`,
-          boxShadow: `inset 2px 0 0 0 ${palette.solid}`,
+          border: `1px solid ${urgent ? palette.border : `color-mix(in srgb, ${tokens.border.subtle} 60%, ${palette.solid})`}`,
           color: tokens.text.primary,
           minWidth: 0,
         },
