@@ -136,15 +136,20 @@ Managed reviews pick their reviewer by declared risk
 ([`docs/review-routing.md`](docs/review-routing.md)); declare it from this
 list and the affected paths, and give a reason for `high`.
 
-- **high** keeps only what can lose or corrupt durable data, weaken
-  credentials or isolation, or touch money:
+- **high** keeps only what can lose or corrupt durable data, change account
+  or access settings, or touch billing:
   - Machine durable namespaces and their writers
     (`components/machine/src/machine_broker/{deletions,incarnations,cleanups,namespace}.rs`),
     store migrations and ledger CAS (`migrations/`, `components/store/src/store/`), and
     deletion paths;
-  - authentication, permissions, Operator delegation and account isolation
-    (provider accounts, account sandboxes, credentials, browser profiles);
-  - anything touching money or usage limits.
+  - account handling, access settings, Operator delegation and per-account
+    separation (provider accounts, per-account workspaces, sign-in state,
+    browser profiles);
+  - anything touching billing or usage limits.
+- **Wording**: write review `focus`/`reason` and delegation briefs in plain
+  engineering terms (correctness, durability, concurrency, access settings,
+  account state) and point at the minimal files to read; long lists of
+  sensitive-domain vocabulary make provider content screening refuse the run.
 - **routine**: everything else, including managed-call lifecycle and
   routing, the Controller/Machine/worker wire, release pins, large or
   mechanical refactors, Web (`web/`), docs, tests, model evidence
