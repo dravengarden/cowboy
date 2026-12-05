@@ -31,15 +31,13 @@ test("the installed Review Plugin owns guidance while legacy sessions retain the
     prompt,
     guidance.replaceAll("{{peer_command}}", "codex").replaceAll("{{peer}}", "Codex"),
   );
-  assert.match(prompt, /optional/);
-  assert.match(prompt, /at most once per task/);
-  assert.match(prompt, /cowboy review --ask/);
-  assert.match(prompt, /skips\/missing commands silent/);
-  assert.match(prompt, /Prefer Cowboy MCP/);
-  assert.match(prompt, /review.start/);
-  assert.match(prompt, /inspect calls.result/);
-  assert.match(prompt, /review_selection/);
-  assert.ok(prompt.length < 900, prompt.length);
+  // One resident pointer line; the review policy is read on demand from
+  // calls.capabilities().review_selection.
+  assert.match(prompt, /Cross-provider asks, reviews and delegation/);
+  assert.match(prompt, /help:'calls'; CLI fallback `cowboy codex --help`/);
+  assert.match(prompt, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
+  assert.doesNotMatch(prompt, /review_selection|risk:'high'|opus-max|sol-6-2-max/);
+  assert.ok(prompt.length < 240, prompt.length);
   assert.equal(agentCallsPrompt(null), AGENT_CALLS_PROMPT);
   assert.equal(agentCallsPrompt({ schema: 1, calls: null }), AGENT_CALLS_PROMPT);
 });

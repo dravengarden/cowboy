@@ -142,20 +142,18 @@ test("the Review Plugin renders Codex's guidance with Claude as its peer", () =>
     schema: 1,
     calls: { profiles: [{ guidance }] },
   });
-  assert.match(prompt, /Other delegation: MCP calls.start; fallback `cowboy claude --help`/);
+  assert.match(prompt, /help:'calls'; CLI fallback `cowboy claude --help`/);
   assert.doesNotMatch(prompt, /\{\{|cowboy codex/);
   assert.equal(
     prompt,
     guidance.replaceAll("{{peer_command}}", "claude").replaceAll("{{peer}}", "Claude"),
   );
-  assert.match(prompt, /at most once per task/);
-  assert.match(prompt, /cowboy review --ask/);
-  assert.match(prompt, /Prefer Cowboy MCP/);
-  assert.match(prompt, /review.start/);
-  assert.match(prompt, /inspect calls.result/);
-  assert.match(prompt, /review_selection/);
-  // Review 1.0.6 guidance (notify-based CLI reviews) is 854 characters.
-  assert.ok(prompt.length < 900);
+  // One resident pointer line; the review policy is read on demand from
+  // calls.capabilities().review_selection.
+  assert.match(prompt, /Cross-provider asks, reviews and delegation/);
+  assert.match(prompt, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
+  assert.doesNotMatch(prompt, /review_selection|risk:'high'|opus-max|sol-6-2-max/);
+  assert.ok(prompt.length < 240, prompt.length);
   assert.equal(agentCallsPrompt(null), AGENT_CALLS_PROMPT);
   const added = agentCallsConfiguration([], "", prompt);
   assert.equal(JSON.parse(added[1].slice("developer_instructions=".length)), prompt);

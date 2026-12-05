@@ -53748,7 +53748,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:0f9af1c8ad5aa7be88f8fed4ba1ac944be8e3a5cf925b4851ffe41a1c30a984f"
+            "source_digest": "sha256:5ac819f220cea2a6af1deb37f079bb3577996b0fbdf09498978b6885097364c7"
           },
           "claude-deepseek": {
             "component_release": "3.184.0",
@@ -53812,7 +53812,7 @@
                 "version": "0.2.2"
               }
             ],
-            "source_digest": "sha256:6273af31743dc061dc0c4633ca77f19b6ce095cdcc8dacc10b3a7646e1546713"
+            "source_digest": "sha256:abd4fce426b743d5575f2d3a74f02f59dd3ba335998e37d914c3e85cdfba8b7d"
           },
           "codex-deepseek": {
             "component_release": "3.184.0",
