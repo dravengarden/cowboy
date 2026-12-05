@@ -176,19 +176,71 @@ async fn account_admission_abandoned_replacement_is_fenced() {
         .unwrap();
     let replaced = f.holder();
     assert!(replaced.replacing && replaced.fence > incumbent.fence);
-    // A refusal before any predecessor stop/launch can abandon the handoff.
-    // This unbound old worker has no process, but its fence stays revoked.
+    // Refusing a replacement cannot erase the still-active predecessor's
+    // Reserved record, even though its old dispatch fence is revoked.
     drop(replacement);
+    assert_eq!(f.holder().fence, replaced.fence);
+    assert!(!f.holder().replacing);
+    assert!(worker.check().is_err());
+    assert!(
+        f.admissions()
+            .reserve("fixture", &f.account, HolderKind::Usage, "busy", None)
+            .is_err()
+    );
+    drop(worker);
+    f.admissions().reconcile(&f.providers).await.unwrap();
     assert!(
         f.admissions()
             .query("fixture", &f.account)
             .unwrap()
             .is_none()
     );
-    assert!(worker.check().is_err());
     let _usage = f.reserve(HolderKind::Usage, "next");
     assert!(f.holder().fence > replaced.fence);
-    assert!(worker.check().is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn account_admission_last_worker_owner_settles_fast_exit() {
+    let f = Fixture::new();
+    for reaper_first in [true, false] {
+        let worker = f.reserve(HolderKind::Worker, "worker");
+        // A bound lifetime with deterministic, positive reboot evidence.
+        // Dropping a Lease alone cannot release this Spawned record.
+        let mut record = f.record();
+        let mut owner = crate::cgroup::ProcessOwner::current().unwrap();
+        owner.boot = uuid::Uuid::new_v4();
+        record.boot_id = owner.boot;
+        record.state = AdmissionState::Spawned;
+        record.containment = Some(ContainmentIdentity {
+            owner,
+            directory: PathBuf::from("/sys/fs/cgroup")
+                .join(format!("agent-contained-{}", uuid::Uuid::new_v4())),
+            device: 1,
+            inode: 1,
+            root_inode: Some(1),
+        });
+        f.admissions().persist(&f.key(), &record).unwrap();
+        let reaper = worker.clone();
+        if reaper_first {
+            worker_scope(Some(worker), &f.providers, async {
+                reaper.finish_worker(&f.providers).await;
+                assert_eq!(f.holder().state, AdmissionState::Spawned);
+            })
+            .await;
+        } else {
+            worker_scope(Some(worker), &f.providers, async {}).await;
+            assert_eq!(f.holder().state, AdmissionState::Spawned);
+            reaper.finish_worker(&f.providers).await;
+        }
+        assert!(
+            f.admissions()
+                .query("fixture", &f.account)
+                .unwrap()
+                .is_none(),
+            "last worker owner must settle without periodic reconciliation"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

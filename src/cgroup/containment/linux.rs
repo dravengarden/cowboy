@@ -317,6 +317,52 @@ pub(super) fn try_finish(identity: &ContainmentIdentity, directory: &File) -> io
     }
 }
 
+/// Observe and remove only an already empty incarnation. In particular, a
+/// process joining between the population read and rmdir is not ours to kill.
+pub(super) fn confirm_empty(identity: &ContainmentIdentity) -> io::Result<()> {
+    let relative = checked_path(identity)?;
+    if boot()? != identity.owner.boot {
+        return Ok(());
+    }
+    let parent = recovery_parent(identity)?;
+    let name = relative
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing cgroup name"))?;
+    let directory = match open_beneath(&parent, Path::new(name)) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    matches(identity, &directory)?;
+    confirm_empty_opened(identity, &directory, || {})
+}
+
+fn confirm_empty_opened(
+    identity: &ContainmentIdentity,
+    directory: &File,
+    after_empty: impl FnOnce(),
+) -> io::Result<()> {
+    let result = (|| {
+        if !empty(directory)? {
+            return Err(io::Error::other("process tree exit unconfirmed"));
+        }
+        after_empty();
+        // rmdir is the final kernel-enforced emptiness check. It also closes
+        // the pre-exec membership window without signalling any process.
+        remove(identity, directory).map_err(|error| {
+            if error.raw_os_error() == Some(rustix::io::Errno::BUSY.raw_os_error()) {
+                io::Error::other("process tree exit unconfirmed")
+            } else {
+                error
+            }
+        })
+    })();
+    match result {
+        Err(_) if removed(directory)? => Ok(()),
+        result => result,
+    }
+}
+
 pub(super) async fn terminate(identity: &ContainmentIdentity) -> io::Result<()> {
     let relative = checked_path(identity)?;
     if boot()? != identity.owner.boot {
@@ -370,5 +416,35 @@ pub fn attach_before_exec(command: &mut tokio::process::Command, membership: Fil
             Ok(_) => Err(io::Error::from_raw_os_error(5)),
             Err(error) => Err(error.into()),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn account_admission_passive_confirmation_never_kills_joining_tree() {
+        let mut command = tokio::process::Command::new("cat");
+        command
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let group = prepare(&mut command).unwrap();
+        let mut child = None;
+        // Force the precise race: the same group becomes populated only
+        // after the passive observer read populated=0.
+        let error = confirm_empty_opened(group.identity(), &group.directory, || {
+            child = Some(command.spawn().unwrap());
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "process tree exit unconfirmed");
+        let mut child = child.unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(!empty(&group.directory).unwrap());
+        assert!(confirm_empty(group.identity()).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().await.unwrap();
+        confirm_empty(group.identity()).unwrap();
     }
 }

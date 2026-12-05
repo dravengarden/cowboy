@@ -137,18 +137,28 @@ pub(in crate::machine_plugins) fn remove_private_home(
 }
 
 /// A staged private credential home and the variables pointing into it.
-type StagedHome = Option<(PrivateHome, BTreeMap<String, String>)>;
+pub(in crate::machine_plugins) type StagedHome = Option<(PrivateHome, BTreeMap<String, String>)>;
 
 /// One immediate banked reset of a named portable account; see
 /// [`MachinePluginStore::consume_portable_reset`].
 pub struct PortableResetInvocation {
     request: PortableResetRequest,
     connected: Arc<AtomicBool>,
+    protocol: u16,
 }
 
 impl PortableResetInvocation {
     pub fn new(request: PortableResetRequest, connected: Arc<AtomicBool>) -> Self {
-        Self { request, connected }
+        Self {
+            request,
+            connected,
+            protocol: crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        }
+    }
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: u16) -> Self {
+        self.protocol = protocol;
+        self
     }
 }
 
@@ -200,17 +210,28 @@ impl Drop for PrivateHome {
 pub struct PortableRenewalInvocation {
     request: PortableRenewalRequest,
     connected: Arc<AtomicBool>,
+    protocol: u16,
 }
 
 impl PortableRenewalInvocation {
     pub fn new(request: PortableRenewalRequest, connected: Arc<AtomicBool>) -> Self {
-        Self { request, connected }
+        Self {
+            request,
+            connected,
+            protocol: crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        }
+    }
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: u16) -> Self {
+        self.protocol = protocol;
+        self
     }
 }
 
 pub struct PortableInvocation {
     request: PortableUsageRequest,
     admission: HostAdmission,
+    protocol: u16,
 }
 
 impl PortableInvocation {
@@ -218,11 +239,74 @@ impl PortableInvocation {
         Self {
             request,
             admission: HostAdmission::new(connected),
+            protocol: crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
         }
+    }
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: u16) -> Self {
+        self.protocol = protocol;
+        self
     }
 }
 
 impl MachinePluginStore {
+    pub(in crate::machine_plugins) async fn resolve_executable_host_with_lifecycle(
+        &self,
+        mut request: PluginHostRequest,
+        admission: Option<&HostAdmission>,
+        lifecycle: &mut Option<LifecycleGuard>,
+        account_guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> std::result::Result<
+        (PluginHostRequest, ResolvedPluginHostInvocation, StagedHome),
+        PluginHostInvocationFailure,
+    > {
+        let store = self.clone();
+        let admission_for_stage = admission.cloned();
+        // Tokio task-local admission is not inherited by spawn_blocking.
+        let account_admission = crate::account_admission::current();
+        let owned_account_guard = account_guard.take();
+        let (resolve_res, returned_account_guard) =
+            Self::run_with_lifecycle(lifecycle, "Plugin host resolution task failed", move || {
+                let result = (|| -> Result<_> {
+                    if let Some(admission) = admission_for_stage.as_ref() {
+                        admission.remaining()?;
+                    }
+                    if let Some(lease) = &account_admission {
+                        lease.check()?;
+                    }
+                    let resolved = store.resolve_host_invocation_admitted(
+                        &request.plugin_id,
+                        &request.plugin_version,
+                        &request.generation_digest,
+                        HostAuthentication::Service(request.auth_generation),
+                        request.operation,
+                        &mut request.payload,
+                        admission_for_stage.as_ref(),
+                    )?;
+                    // Stage any private credential copy only under both owned
+                    // guards and after rechecking the original admission.
+                    let private = match admission_for_stage.as_ref() {
+                        Some(admission) => {
+                            admission.remaining()?;
+                            if let Some(lease) = &account_admission {
+                                lease.check()?;
+                            }
+                            admission
+                                .stage_private_home(&store, &request.plugin_id)
+                                .map_err(|failure| failure.error)?
+                        }
+                        None => None,
+                    };
+                    Ok((request, resolved, private))
+                })();
+                Ok((result, owned_account_guard))
+            })
+            .await
+            .map_err(PluginHostInvocationFailure::from)?;
+        *account_guard = returned_account_guard;
+        resolve_res.map_err(PluginHostInvocationFailure::from)
+    }
+
     /// Admit one collection: a named vault account, the account's credential
     /// guard (so no apply or wipe overlaps the collector), the exact replica
     /// generation of the collector and of every checked sidecar (one shared
@@ -456,7 +540,11 @@ impl MachinePluginStore {
         &self,
         invocation: PortableResetInvocation,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        let PortableResetInvocation { request, connected } = invocation;
+        let PortableResetInvocation {
+            request,
+            connected,
+            protocol,
+        } = invocation;
         let refuse = |code: &'static str| PluginHostInvocationFailure {
             started: false,
             error: anyhow::anyhow!(code),
@@ -514,6 +602,7 @@ impl MachinePluginStore {
                 },
                 Some(&admission),
                 Some(guard),
+                protocol,
             )
             .await
             .0
@@ -544,7 +633,11 @@ impl MachinePluginStore {
         &self,
         invocation: PortableRenewalInvocation,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        let PortableRenewalInvocation { request, connected } = invocation;
+        let PortableRenewalInvocation {
+            request,
+            connected,
+            protocol,
+        } = invocation;
         let refuse = |code: &'static str| PluginHostInvocationFailure {
             started: false,
             error: anyhow::anyhow!(code),
@@ -601,6 +694,7 @@ impl MachinePluginStore {
                 },
                 Some(&admission),
                 Some(guard),
+                protocol,
             )
             .await;
         let ran = ran.map_err(|failure| PluginHostInvocationFailure {
@@ -688,6 +782,7 @@ impl MachinePluginStore {
         let PortableInvocation {
             mut request,
             mut admission,
+            protocol,
         } = invocation;
         let (scoped, guard, _refresh_free) = self
             .admit_portable(&request, &admission)
@@ -721,6 +816,7 @@ impl MachinePluginStore {
                 },
                 Some(&admission),
                 Some(guard),
+                protocol,
             )
             .await
             .0

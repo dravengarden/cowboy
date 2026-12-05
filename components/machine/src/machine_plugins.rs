@@ -152,6 +152,40 @@ impl PreparedUsageSidecars {
         }
     }
 
+    async fn accept_start(
+        &mut self,
+        store: &MachinePluginStore,
+        target: &PluginUsageSidecar,
+        plugin_id: &str,
+        serialized: bool,
+        result: Result<(tokio::process::Child, String)>,
+    ) -> Result<()> {
+        match result {
+            Ok((child, base_url)) => {
+                self.children.push(child);
+                self.targets.push(serde_json::json!({
+                    "id": target.id,
+                    "url": format!("{base_url}{}", target.path),
+                }));
+            }
+            Err(error) if serialized => {
+                // A partially started set owns process trees, not just
+                // futures. Settle them before returning the failed admission.
+                self.stop_and_settle(store).await;
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    plugin_id,
+                    lane = target.id,
+                    "usage sidecar is unavailable"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn configure_environment(&self, environment: &mut BTreeMap<String, String>) -> Result<()> {
         if !self.targets.is_empty() {
             environment.insert(
@@ -1232,11 +1266,24 @@ impl MachinePluginStore {
         &self,
         invocation: PluginHostInvocation,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
+        self.invoke_host_for_protocol(
+            invocation,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        )
+        .await
+    }
+
+    pub async fn invoke_host_for_protocol(
+        &self,
+        invocation: PluginHostInvocation,
+        protocol: u16,
+    ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
         let (request, telemetry) = invocation.into_parts();
         if let Some(lease) = telemetry {
             return self.export_telemetry(request, lease).await;
         }
-        self.invoke_executable_host(request).await
+        self.invoke_executable_host_admitted(request, None, protocol)
+            .await
     }
 
     // Existing domain fixtures still use this convenience constructor, while
@@ -1264,13 +1311,6 @@ impl MachinePluginStore {
         .await
     }
 
-    async fn invoke_executable_host(
-        &self,
-        request: PluginHostRequest,
-    ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        self.invoke_executable_host_admitted(request, None).await
-    }
-
     /// `admission` bounds the wait for the lifecycle lock by its deadline and
     /// rechecks it (and its connection) immediately before the command starts,
     /// so a request its Controller abandoned never starts late.
@@ -1278,8 +1318,9 @@ impl MachinePluginStore {
         &self,
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
+        protocol: u16,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        self.invoke_executable_host_with_admission(request, admission, None)
+        self.invoke_executable_host_with_admission(request, admission, None, protocol)
             .await
             .0
     }
@@ -1289,12 +1330,13 @@ impl MachinePluginStore {
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
         mut account_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+        protocol: u16,
     ) -> (
         std::result::Result<serde_json::Value, PluginHostInvocationFailure>,
         Option<tokio::sync::OwnedMutexGuard<()>>,
     ) {
         let result = self
-            .invoke_executable_host_with_guard_ref(request, admission, &mut account_guard)
+            .invoke_executable_host_with_guard_ref(request, admission, &mut account_guard, protocol)
             .await;
         (result, account_guard)
     }
@@ -1305,15 +1347,8 @@ impl MachinePluginStore {
         request: PluginHostRequest,
         admission: Option<&native_usage::HostAdmission>,
         account_guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+        protocol: u16,
     ) -> std::result::Result<serde_json::Value, PluginHostInvocationFailure> {
-        let PluginHostRequest {
-            plugin_id,
-            plugin_version,
-            generation_digest,
-            auth_generation,
-            operation,
-            payload,
-        } = request;
         let admitted_at = Instant::now();
         let mut lifecycle = Some(match admission {
             Some(admission) => {
@@ -1324,57 +1359,32 @@ impl MachinePluginStore {
             None => self.lock_lifecycle_owned().await,
         });
         let queue_ms = admitted_at.elapsed().as_millis();
-        let (resolved, payload, private) = {
-            let store = self.clone();
-            let pid = plugin_id.clone();
-            let pver = plugin_version.clone();
-            let digest = generation_digest.clone();
-            let mut payload_for_resolve = payload;
-            let admission_for_stage = admission.cloned();
-            let owned_account_guard = account_guard.take();
-            let (resolve_res, returned_account_guard) = Self::run_with_lifecycle(
+        let (request, resolved, private) = self
+            .resolve_executable_host_with_lifecycle(
+                request,
+                admission,
                 &mut lifecycle,
-                "Plugin host resolution task failed",
-                move || {
-                    let result = (|| -> Result<_> {
-                        if let Some(admission) = admission_for_stage.as_ref() {
-                            admission.remaining()?;
-                        }
-                        let resolved = store.resolve_host_invocation_admitted(
-                            &pid,
-                            &pver,
-                            &digest,
-                            HostAuthentication::Service(auth_generation),
-                            operation,
-                            &mut payload_for_resolve,
-                            admission_for_stage.as_ref(),
-                        )?;
-                        // A private credential copy is staged only now, under both
-                        // owned account and lifecycle locks, after rechecking admission.
-                        let private = match admission_for_stage.as_ref() {
-                            Some(admission) => {
-                                admission.remaining()?;
-                                admission
-                                    .stage_private_home(&store, &pid)
-                                    .map_err(|failure| failure.error)?
-                            }
-                            None => None,
-                        };
-                        Ok((resolved, payload_for_resolve, private))
-                    })();
-                    Ok((result, owned_account_guard))
-                },
+                account_guard,
             )
-            .await
-            .map_err(PluginHostInvocationFailure::from)?;
-            *account_guard = returned_account_guard;
-            resolve_res.map_err(PluginHostInvocationFailure::from)?
-        };
+            .await?;
+        let PluginHostRequest {
+            plugin_id,
+            plugin_version: _,
+            generation_digest,
+            auth_generation,
+            operation,
+            payload,
+        } = request;
         let mut environment = resolved.environment;
         let mut prepared_sidecars = if operation == PluginHostOperation::CollectUsage {
-            self.prepare_usage_sidecars(&resolved.collector_sidecars, admission, &mut lifecycle)
-                .await
-                .map_err(PluginHostInvocationFailure::from)?
+            self.prepare_usage_sidecars(
+                &resolved.collector_sidecars,
+                admission,
+                &mut lifecycle,
+                protocol,
+            )
+            .await
+            .map_err(PluginHostInvocationFailure::from)?
         } else {
             PreparedUsageSidecars {
                 children: Vec::new(),
@@ -1699,6 +1709,7 @@ impl MachinePluginStore {
         targets: &[PluginUsageSidecar],
         admission: Option<&native_usage::HostAdmission>,
         lifecycle: &mut Option<LifecycleGuard>,
+        protocol: u16,
     ) -> Result<PreparedUsageSidecars> {
         let allowed = admission.and_then(native_usage::HostAdmission::sidecars);
         let mut prepared = PreparedUsageSidecars {
@@ -1795,6 +1806,7 @@ impl MachinePluginStore {
         .await?;
         let primary = crate::account_admission::current();
         prepared.admissions = self.reserve_usage_sidecar_accounts(
+            protocol,
             resolved_targets
                 .iter()
                 .map(|(_, plugin, _, _, _)| plugin.as_str()),
@@ -1807,7 +1819,7 @@ impl MachinePluginStore {
                 .cloned()
                 .or_else(|| primary.clone());
             let serialized = lease.is_some();
-            match crate::account_admission::scope(
+            let result = crate::account_admission::scope(
                 lease,
                 start_usage_sidecar(
                     &package,
@@ -1817,27 +1829,10 @@ impl MachinePluginStore {
                     admission,
                 ),
             )
-            .await
-            {
-                Ok((child, base_url)) => {
-                    prepared.children.push(child);
-                    prepared.targets.push(serde_json::json!({
-                        "id": target.id,
-                        "url": format!("{base_url}{}", target.path),
-                    }));
-                }
-                Err(error) => {
-                    if serialized {
-                        return Err(error);
-                    }
-                    tracing::warn!(
-                        %error,
-                        plugin_id,
-                        lane = target.id,
-                        "usage sidecar is unavailable"
-                    );
-                }
-            }
+            .await;
+            prepared
+                .accept_start(self, &target, &plugin_id, serialized, result)
+                .await?;
         }
         Ok(prepared)
     }
@@ -5311,7 +5306,12 @@ mod tests {
         assert!(store.inventory().is_err());
         let mut lifecycle = Some(store.lock_lifecycle_owned().await);
         let sidecars = store
-            .prepare_usage_sidecars(&[], None, &mut lifecycle)
+            .prepare_usage_sidecars(
+                &[],
+                None,
+                &mut lifecycle,
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            )
             .await
             .unwrap();
         assert!(sidecars.children.is_empty());
@@ -5319,6 +5319,176 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn account_admission_usage_sidecar_respects_negotiated_protocol() {
+        use crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION as VERSION;
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        store
+            .admissions
+            .mark_serialized_for_test("sidecar", account);
+        assert!(
+            store
+                .reserve_usage_sidecar_accounts(VERSION - 1, ["concurrent"].into_iter(), None)
+                .unwrap()
+                .is_empty()
+        );
+        let error = store
+            .reserve_usage_sidecar_accounts(VERSION - 1, ["sidecar"].into_iter(), None)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "broker_capability_missing");
+        assert!(
+            store
+                .admissions
+                .query("sidecar", account)
+                .unwrap()
+                .is_none()
+        );
+        let admitted = store
+            .reserve_usage_sidecar_accounts(VERSION, ["sidecar"].into_iter(), None)
+            .unwrap();
+        assert!(admitted.contains_key("sidecar"));
+        drop(admitted);
+        assert!(
+            store
+                .admissions
+                .query("sidecar", account)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    async fn assert_usage_sidecar_failure_settlement(contained: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        for provider in ["first", "second"] {
+            store.admissions.mark_serialized_for_test(provider, account);
+        }
+        let admissions = store
+            .reserve_usage_sidecar_accounts(
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+                ["first", "second"].into_iter(),
+                None,
+            )
+            .unwrap();
+        let mut command = tokio::process::Command::new("cat");
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let child = if contained {
+            admissions["first"].spawn_collector(&mut command).unwrap()
+        } else {
+            // A deterministic process fixture for the cleanup branch, also
+            // runnable on hosts without cgroup delegation.
+            command.spawn().unwrap()
+        };
+        let mut prepared = PreparedUsageSidecars {
+            children: Vec::new(),
+            admissions,
+            targets: Vec::new(),
+        };
+        let target = PluginUsageSidecar {
+            id: "test".into(),
+            adapter_slot: "test".into(),
+            sidecar: "test".into(),
+            path: "/usage".into(),
+        };
+        prepared
+            .accept_start(
+                &store,
+                &target,
+                "first",
+                true,
+                Ok((child, "http://127.0.0.1:1".into())),
+            )
+            .await
+            .unwrap();
+        assert!(prepared.children[0].try_wait().unwrap().is_none());
+        assert!(
+            prepared
+                .accept_start(
+                    &store,
+                    &target,
+                    "second",
+                    true,
+                    Err(anyhow::anyhow!("sidecar start refused"))
+                )
+                .await
+                .is_err()
+        );
+        assert!(prepared.children[0].try_wait().unwrap().is_some());
+        assert!(prepared.admissions.is_empty());
+        for provider in ["first", "second"] {
+            assert!(store.admissions.query(provider, account).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn account_admission_partial_sidecar_failure_settles_prepared_members() {
+        assert_usage_sidecar_failure_settlement(false).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn account_admission_partial_sidecar_failure_settles_contained_tree() {
+        assert_usage_sidecar_failure_settlement(true).await;
+    }
+
+    #[tokio::test]
+    async fn account_admission_revoked_while_waiting_for_host_resolution_never_resolves() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account = store.account_id();
+        store
+            .admissions
+            .mark_serialized_for_test("fixture", account);
+        let lease = store
+            .admissions
+            .reserve("fixture", account, HolderKind::Usage, "usage", None)
+            .unwrap()
+            .unwrap();
+        let held = store.lock_lifecycle_owned().await;
+        let invocation = crate::account_admission::scope(
+            Some(lease),
+            store.invoke_executable_host_admitted(
+                PluginHostRequest {
+                    plugin_id: "fixture".into(),
+                    plugin_version: "missing".into(),
+                    generation_digest: "missing".into(),
+                    auth_generation: None,
+                    operation: PluginHostOperation::CollectUsage,
+                    payload: serde_json::Value::Null,
+                },
+                None,
+                crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            ),
+        );
+        tokio::pin!(invocation);
+        assert!(futures::poll!(&mut invocation).is_pending());
+        let ticket = store
+            .admissions
+            .begin_stop(&store.admissions.query("fixture", account).unwrap().unwrap())
+            .unwrap();
+        drop(held);
+        let failure = invocation.await.unwrap_err();
+        assert!(!failure.started);
+        assert_eq!(failure.error.to_string(), "account admission cancelled");
+        ticket.finish(&store).await.unwrap();
+        assert!(
+            store
+                .admissions
+                .query("fixture", account)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     fn claude_bundle(credential: &serde_json::Value) -> PortableCredentialBundle {
         PortableCredentialBundle {
@@ -6659,6 +6829,7 @@ mod tests {
                 payload: serde_json::json!({ "operation": "collect" }),
             },
             Some(&admission),
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
         );
         tokio::pin!(invocation);
         assert!(

@@ -2045,8 +2045,9 @@ impl Broker {
         };
         let gate = self.session_lifecycle_gate(&session.session_id);
         let guard = gate.lock().await;
-        crate::account_admission::scope(
+        crate::account_admission::worker_scope(
             lease,
+            &self.args.provider_store,
             self.ensure_session_in_lifecycle(session, &guard, true, ensure_seq),
         )
         .await;
@@ -2181,8 +2182,13 @@ impl Broker {
         }
         let broker = Arc::clone(self);
         let lease = crate::account_admission::current();
-        tokio::spawn(crate::account_admission::scope(lease, async move {
-            let result = broker.spawn_with_fallback(session.clone(), None).await;
+        tokio::spawn(async move {
+            let result = crate::account_admission::worker_scope(
+                lease,
+                &broker.args.provider_store,
+                broker.spawn_with_fallback(session.clone(), None),
+            )
+            .await;
             broker.launching.lock().remove(&session.session_id);
             if let Err(error) = result {
                 let cancelled = broker.cancelled_sessions.lock();
@@ -2219,7 +2225,7 @@ impl Broker {
                 );
                 drop(cancelled);
             }
-        }));
+        });
     }
 
     fn admit_reset_deletion_journal(&self, session_id: &str) -> Result<()> {
@@ -2317,15 +2323,17 @@ impl Broker {
         command_id: String,
         account_id: crate::provider_account::ProviderAccountId,
     ) {
-        let ticket = match self.claim_account_stop(&session_id, &account_id) {
-            Ok(ticket) => ticket,
+        let gate = self.session_lifecycle_gate(&session_id);
+        let (ticket, _guard) = match self
+            .lock_worker_stop(&session_id, Some(&account_id), &gate)
+            .await
+        {
+            Ok(locked) => locked,
             Err(error) => {
                 self.reject_admission_command(&session_id, command_id, &error);
                 return;
             }
         };
-        let gate = self.session_lifecycle_gate(&session_id);
-        let _guard = gate.lock().await;
         let session = self.sessions.lock().get(&session_id).cloned();
         let scope_matches = !account_id.is_default()
             && match &session {
@@ -3112,8 +3120,8 @@ impl Broker {
         peer: WorkerPeer,
         exit_detail: Option<String>,
     ) {
+        let admission = self.serialized_cutovers.lock().remove(&session_id);
         if !self.sessions.lock().contains_key(&session_id) {
-            self.serialized_cutovers.lock().remove(&session_id);
             let permanent_delete = self
                 .permanently_deleted_sessions
                 .lock()
@@ -3123,58 +3131,66 @@ impl Broker {
             self.pending_commands.lock().remove(&session_id);
             self.clear_terminal_exit_state(&session_id);
             self.unpin_fallback(&session_id);
+            crate::account_admission::settle_worker(admission, &self.args.provider_store).await;
             return;
         }
         if self
             .try_finish_crashed_drain_disconnect(&session_id, &peer)
             .await
         {
+            crate::account_admission::settle_worker(admission, &self.args.provider_store).await;
             return;
         }
-        let Some(old_generation) = self.replacing.lock().remove(&session_id) else {
+        let old_generation = self.replacing.lock().remove(&session_id);
+        let Some(old_generation) = old_generation else {
             self.finalize_unreplaced_disconnect(session_id, peer, exit_detail);
+            crate::account_admission::settle_worker(admission, &self.args.provider_store).await;
             return;
         };
-        let admission = self.serialized_cutovers.lock().remove(&session_id);
         self.terminal_exits.lock().remove(&session_id);
         let desired_generation = self.desired_generation.lock().clone();
         let session = {
             // In place: a failed reset's next declaration is never overwritten.
             let mut sessions = self.sessions.lock();
-            let Some(session) = sessions
+            sessions
                 .get_mut(&session_id)
                 .filter(|_| !self.reset_fenced_sessions.lock().contains_key(&session_id))
-            else {
-                return;
-            };
-            // A thread that never received a prompt has no Provider transcript;
-            // the replacement opens a fresh one instead of a strict resume.
-            session.agent_session_id = peer.snapshot.resumable_agent_session_id();
-            session.generation = desired_generation;
-            session.fallback_for = None;
-            session.clone()
+                .map(|session| {
+                    // A thread that never received a prompt has no Provider transcript;
+                    // the replacement opens a fresh one instead of a strict resume.
+                    session.agent_session_id = peer.snapshot.resumable_agent_session_id();
+                    session.generation = desired_generation;
+                    session.fallback_for = None;
+                    session.clone()
+                })
+        };
+        let Some(session) = session else {
+            crate::account_admission::settle_worker(admission, &self.args.provider_store).await;
+            return;
         };
         self.session_states
             .lock()
             .insert(session_id.clone(), WorkerState::Starting);
         if !self.launching.lock().insert(session_id.clone()) {
+            crate::account_admission::settle_worker(admission, &self.args.provider_store).await;
             return;
         }
         let broker = Arc::clone(self);
-        tokio::spawn(crate::account_admission::scope(admission, async move {
-            let _permit = broker.cutover_permit(&session_id).await;
-            let predecessor = match crate::account_admission::current() {
-                Some(lease) => lease.stop_predecessor(&broker.args.provider_store).await,
-                None => Ok(()),
-            };
-            let result = match predecessor {
-                Ok(()) => {
+        tokio::spawn(async move {
+            let result = crate::account_admission::worker_scope(
+                admission,
+                &broker.args.provider_store,
+                async {
+                    let _permit = broker.cutover_permit(&session_id).await;
+                    if let Some(lease) = crate::account_admission::current() {
+                        lease.stop_predecessor(&broker.args.provider_store).await?;
+                    }
                     broker
                         .spawn_with_fallback(session, Some(old_generation.clone()))
                         .await
-                }
-                Err(error) => Err(error),
-            };
+                },
+            )
+            .await;
             broker.launching.lock().remove(&session_id);
             match result {
                 Ok(()) => {
@@ -3200,7 +3216,7 @@ impl Broker {
                     drop(cancelled);
                 }
             }
-        }));
+        });
     }
 
     /// Wait for a rollout launch slot. A session someone is waiting on (a

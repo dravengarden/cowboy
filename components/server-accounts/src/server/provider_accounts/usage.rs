@@ -220,13 +220,22 @@ async fn target_for(
             read_only = true;
             continue;
         }
-        if state
-            .machine_control
-            .check_account_admission(&machine.id, &account.provider_id, id)
-            .is_err()
-        {
-            capability_missing = true;
-            continue;
+        match native_route_after_binding(
+            purpose,
+            state
+                .machine_control
+                .check_account_admission(&machine.id, &account.provider_id, id),
+            || resets_on(state, &account.provider_id, &machine.id),
+        ) {
+            Ok(()) => {}
+            Err("broker_capability_missing") => {
+                capability_missing = true;
+                continue;
+            }
+            Err(_) => {
+                read_only = true;
+                continue;
+            }
         }
         return Ok(Resolved::Native(Box::new(Target {
             operation,
@@ -250,6 +259,20 @@ async fn target_for(
     } else {
         "native_login_required"
     })
+}
+
+/// The ranking is only a snapshot. The login/profile awaits can span a
+/// reconnect or a policy change: a reset must still be supported now.
+fn native_route_after_binding(
+    purpose: Purpose,
+    admission: Result<(), &'static str>,
+    resets_on: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    admission?;
+    if purpose == Purpose::Reset && !resets_on() {
+        return Err("account_reset_unsupported");
+    }
+    Ok(())
 }
 
 fn ranked_native_machines<'a>(
@@ -287,16 +310,22 @@ fn ranked_native_machines<'a>(
 
 /// Whether a login's Machine can spend a named reset under host policy.
 fn resets_on(state: &AppState, provider_id: &str, machine_id: &str) -> bool {
-    state
-        .machine_control
+    reset_protocol_current(&state.machine_control, machine_id)
+        && state
+            .supervisor
+            .vendor_request_allowed(provider_id, machine_id)
+}
+
+fn reset_protocol_current(
+    control: &crate::machine_control::MachineControl,
+    machine_id: &str,
+) -> bool {
+    control
         .connection_protocol(machine_id)
         .is_some_and(|(_, version)| {
             // A two-start reset needs a Machine that enforces its spacing.
             version >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION
         })
-        && state
-            .supervisor
-            .vendor_request_allowed(provider_id, machine_id)
 }
 
 fn machine_rank(state: &AppState, provider_id: &str, machine_id: &str) -> (bool, u8) {
@@ -1159,6 +1188,53 @@ mod tests {
         assert!(
             login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true)
                 < login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false)
+        );
+    }
+
+    #[test]
+    fn account_admission_native_reset_rechecks_protocol_after_reconnect() {
+        use crate::machine_protocol::{
+            NATIVE_RESET_SPACING_PROTOCOL_VERSION as RESET,
+            SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION as ADMISSION,
+            account_admission::{Capabilities, SerializedAccount},
+        };
+        let control = crate::machine_control::MachineControl::default();
+        let account = ProviderAccountId::default();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let required = SerializedAccount::new("fixture", &account);
+        // A latched but downgraded Machine is retained by the initial
+        // ranking so it can report the capability refusal.
+        control.install_with_account_admission(
+            "machine".into(),
+            "before".into(),
+            false,
+            ADMISSION - 1,
+            tx,
+            Capabilities::new(vec![required], vec![]),
+        );
+        assert!(
+            control
+                .check_account_admission("machine", "fixture", &account)
+                .is_err()
+        );
+        // During the binding awaits the connection is replaced. Even if
+        // the requirement no longer blocks this connection, the reset
+        // spacing protocol must be checked again.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        control.install("machine".into(), "after".into(), false, RESET - 1, tx);
+        let admission = control.check_account_admission("machine", "fixture", &account);
+        assert!(admission.is_ok());
+        assert_eq!(
+            native_route_after_binding(Purpose::Reset, admission, || reset_protocol_current(
+                &control, "machine"
+            )),
+            Err("account_reset_unsupported")
+        );
+        assert_eq!(
+            native_route_after_binding(Purpose::Usage, admission, || reset_protocol_current(
+                &control, "machine"
+            )),
+            Ok(())
         );
     }
 

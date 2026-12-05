@@ -889,6 +889,7 @@ impl MachinePluginStore {
     /// Claim every marked participant before dispatching any of their trees.
     pub(in crate::machine_plugins) fn reserve_usage_sidecar_accounts<'a>(
         &self,
+        protocol: u16,
         providers: impl Iterator<Item = &'a str>,
         primary: Option<&crate::account_admission::Lease>,
     ) -> Result<std::collections::HashMap<String, crate::account_admission::Lease>> {
@@ -897,12 +898,12 @@ impl MachinePluginStore {
             if primary.is_some_and(|lease| lease.owns_account(provider, &self.account_id)) {
                 continue;
             }
-            if let Some(lease) = self.admissions.reserve(
+            if let Some(lease) = self.admissions.reserve_for_protocol(
+                protocol,
                 provider,
                 &self.account_id,
                 crate::machine_protocol::account_admission::HolderKind::Usage,
                 &uuid::Uuid::new_v4().to_string(),
-                None,
             )? {
                 result.insert(provider.to_owned(), lease);
             }

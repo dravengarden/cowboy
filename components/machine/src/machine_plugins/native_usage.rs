@@ -557,7 +557,7 @@ impl MachinePluginStore {
             // Never hold the installation lifecycle across the paced wait;
             // after it, the exact selected release must still be active.
             drop(lifecycle.take());
-            tokio::time::sleep(wait).await;
+            wait_for_reset_pacing(wait).await?;
             let remaining =
                 u64::try_from(dispatch.expires_at_ms.saturating_sub(unix_ms())).unwrap_or(0);
             lifecycle = Some(
@@ -729,6 +729,26 @@ fn spend_wait(
         "native_reset_expired"
     );
     Ok(wait)
+}
+
+/// Stop revokes the reset before its irreversible second start. Keep the
+/// ordinary pacing path unchanged when there is no serialized reservation.
+async fn wait_for_reset_pacing(wait: Duration) -> Result<()> {
+    if let Some(lease) = crate::account_admission::current() {
+        let mut cancelled = lease.cancelled();
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                bail!("native_reset_preflight_failed");
+            }
+            () = tokio::time::sleep(wait) => {
+                lease.check().context("native_reset_preflight_failed")?;
+            }
+        }
+    } else {
+        tokio::time::sleep(wait).await;
+    }
+    Ok(())
 }
 
 /// Refuse to start anything once the invocation or the Controller's dispatch
@@ -903,6 +923,63 @@ fn native_only_environment(environment: &BTreeMap<String, String>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn account_admission_stop_interrupts_reset_pacing_before_spend() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let temp = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account = ProviderAccountId::default();
+        store
+            .admissions
+            .mark_serialized_for_test("fixture", &account);
+        let lease = store
+            .admissions
+            .reserve("fixture", &account, HolderKind::Usage, "reset", None)
+            .unwrap()
+            .unwrap();
+        let wait = crate::account_admission::finite(
+            Some(lease),
+            &store,
+            wait_for_reset_pacing(Duration::from_hours(1)),
+        );
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        let now = tokio::time::Instant::now();
+        let ticket = store
+            .admissions
+            .begin_stop(
+                &store
+                    .admissions
+                    .query("fixture", &account)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        let (result, stopped) = tokio::join!(wait, async {
+            ticket.stop_processes(&store).await?;
+            ticket.finish(&store).await
+        });
+        stopped.unwrap();
+        let failure = PluginHostInvocationFailure::from(result.unwrap_err());
+        assert!(!failure.started);
+        assert!(crate::machine_protocol::reset_refusal_unsent(
+            Some(failure.started),
+            &failure.error.to_string()
+        ));
+        assert_eq!(
+            tokio::time::Instant::now(),
+            now,
+            "stop must not wait for the pacing slot"
+        );
+        assert!(
+            store
+                .admissions
+                .query("fixture", &account)
+                .unwrap()
+                .is_none()
+        );
+    }
     #[tokio::test]
     async fn native_home_guard_blocks_its_account_but_not_other_accounts_or_installations() {
         let dir = tempfile::tempdir().unwrap();

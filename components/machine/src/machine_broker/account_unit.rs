@@ -265,22 +265,24 @@ impl Broker {
         let (candidates, mut failures) = self.account_session_candidates(provider_id, account_id);
         let mut stopped = Vec::new();
         for session_id in candidates {
-            match self.claim_account_stop(&session_id, account_id) {
-                Ok(Some(ticket)) => {
-                    match self.stop_admission_worker(ticket).await {
-                        Ok(()) => stopped.push(session_id),
-                        Err(error) => failures.push(format!("{session_id}: {error:#}")),
-                    }
-                    continue;
-                }
-                Ok(None) => {}
+            let gate = self.session_lifecycle_gate(&session_id);
+            let (ticket, _guard) = match self
+                .lock_worker_stop(&session_id, Some(account_id), &gate)
+                .await
+            {
+                Ok(locked) => locked,
                 Err(error) => {
                     failures.push(format!("{session_id}: {error:#}"));
                     continue;
                 }
+            };
+            if let Some(ticket) = ticket {
+                match self.stop_admission_worker_locked(&session_id, ticket).await {
+                    Ok(()) => stopped.push(session_id),
+                    Err(error) => failures.push(format!("{session_id}: {error:#}")),
+                }
+                continue;
             }
-            let gate = self.session_lifecycle_gate(&session_id);
-            let _guard = gate.lock().await;
             let launch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let mut still_launching = false;
             while self.launching.lock().contains(&session_id) {

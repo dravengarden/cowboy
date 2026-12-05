@@ -41,13 +41,14 @@ pub(super) fn start(
             input: input_rx,
             sessions,
         };
-        let result = crate::account_admission::finite(
-            lease,
-            &providers,
-            run(&request, &provider, &spec, &providers, &events, &mut login),
-        )
+        let result = crate::account_admission::finite(lease, &providers, async {
+            let result = run(&request, &provider, &spec, &providers, &events, &mut login).await;
+            // A confirmed stop of the admission must also observe that
+            // this request no longer owns a login registry entry.
+            login.sessions.lock().remove(&request);
+            result
+        })
         .await;
-        login.sessions.lock().remove(&request);
         let _ = events.send(MachineEvent::LoginState {
             busy: None,
             request_id: request,
@@ -323,15 +324,24 @@ fn spawn_admitted_login(
         )
     };
     if let Some(lease) = crate::account_admission::current() {
-        lease
-            .spawn_bound(
-                identity,
-                unit.as_ref()
-                    .map(|(unit, path)| (unit.as_str(), path.as_deref())),
-                None,
-                || spawn().map_err(anyhow::Error::msg),
-            )
-            .map_err(|error| error.to_string())
+        let mut invoked = false;
+        let result = lease.spawn_bound(
+            identity,
+            unit.as_ref()
+                .map(|(unit, path)| (unit.as_str(), path.as_deref())),
+            None,
+            || {
+                invoked = true;
+                spawn().map_err(anyhow::Error::msg)
+            },
+        );
+        if !invoked {
+            // The admission fence refused before the native journal's own
+            // bind-and-spawn closure ran. No unit or process was dispatched.
+            unit_guard.disarm();
+            let _ = providers.record_native_login_unstarted(provider, generation, request);
+        }
+        result.map_err(|error| error.to_string())
     } else {
         spawn()
     }
@@ -340,6 +350,131 @@ fn spawn_admitted_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn account_admission_native_login_refused_before_bind_settles_journal() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let temp = tempfile::tempdir().unwrap();
+        let root = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let store = root.for_account(&account).unwrap();
+        let path = store.seed_unstarted_native_auth_for_test(false);
+        store
+            .admissions
+            .mark_serialized_for_test("claude-code", &account);
+        let lease = store
+            .admissions
+            .reserve("claude-code", &account, HolderKind::Login, "login-1", None)
+            .unwrap()
+            .unwrap();
+        let holder = store
+            .admissions
+            .query("claude-code", &account)
+            .unwrap()
+            .unwrap();
+        let ticket = store.admissions.begin_stop(&holder).unwrap();
+        let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+        let (input, input_rx) = tokio::sync::mpsc::channel(1);
+        let (session, _done) =
+            LoginSession::for_account("claude-code".into(), account.clone(), cancel, input);
+        let sessions = LoginSessions::default();
+        sessions.lock().insert("login-1".into(), session);
+        let login = LoginIo {
+            cancel: cancel_rx,
+            input: input_rx,
+            sessions,
+        };
+        let (mut command, mut unit) = network_policy::authentication_process_with_network(
+            Path::new("false"),
+            &[],
+            &BTreeMap::new(),
+            &cowboy_provider_sdk::AuthTerminal::Pipes,
+            temp.path(),
+            Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+        );
+        assert!(unit.unit_binding().is_some());
+        let identity = crate::cgroup::ContainmentIdentity {
+            owner: crate::cgroup::ProcessOwner::current().unwrap(),
+            directory: PathBuf::from("/sys/fs/cgroup")
+                .join(format!("agent-contained-{}", uuid::Uuid::new_v4())),
+            device: 1,
+            inode: 1,
+            root_inode: Some(1),
+        };
+        let result = crate::account_admission::scope(Some(lease), async {
+            spawn_admitted_login(
+                &login,
+                &store,
+                "claude-code",
+                1,
+                "login-1",
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                &identity,
+                &mut unit,
+                &mut command,
+            )
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(unit.unit_binding().is_none());
+        let profile: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(profile["leader_exited"], true);
+        assert_eq!(profile["process_tree_exited"], true);
+        assert_eq!(profile["login_succeeded"], false);
+        assert!(profile["process"]["containment"].is_null());
+        ticket.finish(&store).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn account_admission_native_login_stop_has_no_live_registry_entry() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(temp.path()));
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let store = Arc::new(store.for_account(&account).unwrap());
+        store
+            .admissions
+            .mark_serialized_for_test("claude-code", &account);
+        let lease = store
+            .admissions
+            .reserve("claude-code", &account, HolderKind::Login, "login-1", None)
+            .unwrap();
+        let sessions = LoginSessions::default();
+        let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+        start(
+            "login-1".into(),
+            "claude-code".into(),
+            spec(),
+            store.clone(),
+            events,
+            sessions.clone(),
+            lease,
+        );
+        assert!(sessions.lock().contains_key("login-1"));
+        let ticket = store
+            .admissions
+            .begin_stop(
+                &store
+                    .admissions
+                    .query("claude-code", &account)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(request_login_cancel(&sessions, "login-1"));
+        ticket.stop_processes(&store).await.unwrap();
+        ticket.finish(&store).await.unwrap();
+        assert!(!sessions.lock().contains_key("login-1"));
+        assert!(
+            store
+                .admissions
+                .query("claude-code", &account)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     fn spec() -> NativeLoginSpec {
         NativeLoginSpec {

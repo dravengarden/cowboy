@@ -149,6 +149,20 @@ impl Broker {
 }
 
 impl Broker {
+    pub(in crate::machine_broker) fn worker_admission_required(
+        &self,
+        session: &StartSession,
+    ) -> Result<bool> {
+        let admissions = &self.args.provider_store.admissions;
+        Ok(
+            admissions.policy(&session.provider, &session.provider_account_id)?
+                == crate::account_admission::AdmissionPolicy::Serialized
+                || admissions
+                    .query(&session.provider, &session.provider_account_id)?
+                    .is_some(),
+        )
+    }
+
     fn require_serialized_protocol(&self, session: &StartSession) -> Result<()> {
         let protocol = self
             .controller
@@ -390,6 +404,33 @@ pub(in crate::machine_broker) async fn reconcile_admissions(broker: Arc<Broker>)
 }
 
 impl Broker {
+    /// Claim stop authority before entering the lifecycle gate. An Ensure
+    /// can reserve between the first lookup and acquiring that gate, so a
+    /// ticket-less stop must recheck the durable holder under the gate. Never
+    /// acquire a new stop fence while holding the lifecycle guard.
+    pub(in crate::machine_broker) async fn lock_worker_stop<'a>(
+        &self,
+        session: &str,
+        account: Option<&crate::provider_account::ProviderAccountId>,
+        gate: &'a tokio::sync::Mutex<()>,
+    ) -> Result<(
+        Option<crate::account_admission::StopTicket>,
+        tokio::sync::MutexGuard<'a, ()>,
+    )> {
+        let admissions = &self.args.provider_store.admissions;
+        loop {
+            let ticket = match account {
+                Some(account) => self.claim_account_stop(session, account)?,
+                None => admissions.begin_worker_stop(session)?,
+            };
+            let guard = gate.lock().await;
+            if ticket.is_some() || admissions.worker_holder(session)?.is_none() {
+                return Ok((ticket, guard));
+            }
+            drop(guard);
+        }
+    }
+
     pub(in crate::machine_broker) async fn handle_owner_stop(
         self: &Arc<Self>,
         session_id: String,
@@ -398,20 +439,17 @@ impl Broker {
         // Serialize permanent deletion with reset and asynchronous target
         // cleanup. Whichever controller command acquires this fence last
         // owns the session lifecycle decision.
-        let ticket = match self
-            .args
-            .provider_store
-            .admissions
-            .begin_worker_stop(&session_id)
+        let cleanup_gate = self.session_lifecycle_gate(&session_id);
+        let (ticket, _cleanup_guard) = match self
+            .lock_worker_stop(&session_id, None, &cleanup_gate)
+            .await
         {
-            Ok(ticket) => ticket,
+            Ok(locked) => locked,
             Err(error) => {
                 self.reject_admission_command(&session_id, command_id, &error);
                 return;
             }
         };
-        let cleanup_gate = self.session_lifecycle_gate(&session_id);
-        let _cleanup_guard = cleanup_gate.lock().await;
         if !lease_active(self) {
             return;
         }
@@ -480,6 +518,8 @@ impl Broker {
         if let Some(ticket) = ticket
             && let Err(error) = self.stop_admission_worker_locked(&session_id, ticket).await
         {
+            self.arm_direct_worker_stop(&session_id);
+            self.arm_deleted_worker_unit_stop(&session_id);
             self.reject_admission_command(&session_id, command_id, &error);
             return;
         }
@@ -671,15 +711,22 @@ impl Broker {
         };
         // Avoid repeatedly bumping a live worker's fence while it is busy or
         // pinned. The existing atomic cutover guard rechecks every condition.
-        let ready = self.workers.lock().get(session).is_some_and(|worker| {
-            let snap = &worker.snapshot;
-            snap.drain_requested
-                && snap.current_turn_id.is_none()
-                && snap.pending_prompt_count == 0
-                && snap.pending_permissions.is_empty()
-                && !snap.has_worker_pins()
-                && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
-        });
+        let ready = {
+            let workers = self.workers.lock();
+            let dispatched = self.dispatched_prompts.lock();
+            workers.get(session).is_some_and(|worker| {
+                let snap = &worker.snapshot;
+                !worker.crashed_drain_fenced
+                    && !dispatched.has_unacked_for_epoch(session, &worker.epoch)
+                    && !self.has_crashed_drain_for_epoch(session, &worker.epoch)
+                    && snap.drain_requested
+                    && snap.current_turn_id.is_none()
+                    && snap.pending_prompt_count == 0
+                    && snap.pending_permissions.is_empty()
+                    && !snap.has_worker_pins()
+                    && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
+            })
+        };
         ensure!(
             ready && !self.replacing.lock().contains_key(session),
             "worker cutover not ready"
@@ -879,6 +926,269 @@ mod account_admission_tests {
     }
 
     #[tokio::test]
+    async fn account_admission_replayed_reset_does_not_revoke_incumbent() {
+        let (_dir, broker, launch) = fixture();
+        let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+        let admissions = &broker.args.provider_store.admissions;
+        let before = admissions
+            .worker_holder(&launch.session_id)
+            .unwrap()
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        broker.record_and_ack_reset_outcome(
+            &launch.session_id,
+            "reset-replay".into(),
+            None,
+            true,
+            true,
+            None,
+        );
+        while rx.try_recv().is_ok() {}
+        broker
+            .reset_session_inner(launch.clone(), None, "reset-replay".into(), false)
+            .await;
+        assert!(incumbent.check().is_ok());
+        assert_eq!(
+            admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Frame::CommandAck { accepted: true, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn account_admission_blocked_cutover_preserves_worker_fence() {
+        let (_dir, broker, launch) = fixture();
+        let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+        let admissions = &broker.args.provider_store.admissions;
+        let before = admissions
+            .worker_holder(&launch.session_id)
+            .unwrap()
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut peer = super::super::super::account_unit::new_registered_peer(
+            &launch.session_id,
+            "epoch",
+            "test",
+            None,
+            1,
+            tx,
+            true,
+            true,
+        );
+        peer.snapshot.state = WorkerState::Running;
+        peer.crashed_drain_fenced = true;
+        broker
+            .workers
+            .lock()
+            .insert(launch.session_id.clone(), peer);
+        assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
+        assert_eq!(
+            admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        assert!(incumbent.check().is_ok());
+        broker
+            .workers
+            .lock()
+            .get_mut(&launch.session_id)
+            .unwrap()
+            .crashed_drain_fenced = false;
+        broker
+            .dispatched_prompts
+            .lock()
+            .record(&launch.session_id, "prompt", "epoch");
+        assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
+        assert_eq!(
+            admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        assert!(incumbent.check().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn account_admission_blocked_reset_drain_preserves_worker_fence() {
+        let (_dir, broker, launch) = fixture();
+        let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+        let admissions = &broker.args.provider_store.admissions;
+        let before = admissions
+            .worker_holder(&launch.session_id)
+            .unwrap()
+            .unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut peer = super::super::super::account_unit::new_registered_peer(
+            &launch.session_id,
+            "epoch",
+            "test",
+            None,
+            1,
+            tx,
+            true,
+            true,
+        );
+        peer.crashed_drain_fenced = true;
+        broker
+            .workers
+            .lock()
+            .insert(launch.session_id.clone(), peer);
+        // The reset's read-only drain wait must not revoke the live holder.
+        let reset =
+            broker.reset_session_inner(launch.clone(), None, "reset-blocked-drain".into(), false);
+        tokio::pin!(reset);
+        assert!(futures::poll!(&mut reset).is_pending());
+        tokio::time::advance(Duration::from_secs(3)).await;
+        reset.await;
+        assert_eq!(
+            admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        assert!(incumbent.check().is_ok());
+    }
+
+    #[tokio::test]
+    async fn account_admission_discarded_cutover_is_settled_on_disconnect() {
+        for already_launching in [false, true] {
+            let (_dir, broker, launch) = fixture();
+            let predecessor = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+            let replacement = broker.claim_worker_replacement(&launch).unwrap().unwrap();
+            replacement.replacement_effected();
+            drop(predecessor);
+            broker
+                .serialized_cutovers
+                .lock()
+                .insert(launch.session_id.clone(), replacement);
+            broker
+                .replacing
+                .lock()
+                .insert(launch.session_id.clone(), "old".into());
+            if already_launching {
+                broker
+                    .sessions
+                    .lock()
+                    .insert(launch.session_id.clone(), launch.clone());
+                broker.launching.lock().insert(launch.session_id.clone());
+            }
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let peer = super::super::super::account_unit::new_registered_peer(
+                &launch.session_id,
+                "epoch",
+                "old",
+                None,
+                1,
+                tx,
+                true,
+                true,
+            );
+            broker
+                .worker_disconnected(launch.session_id.clone(), peer, None)
+                .await;
+            assert!(
+                broker
+                    .args
+                    .provider_store
+                    .admissions
+                    .worker_holder(&launch.session_id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                !broker
+                    .serialized_cutovers
+                    .lock()
+                    .contains_key(&launch.session_id)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn account_admission_owner_stop_rechecks_holder_after_gate_wait() {
+        let (_dir, broker, launch) = fixture();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        let gate = broker.session_lifecycle_gate(&launch.session_id);
+        let guard = gate.lock().await;
+        let stop = broker.handle_owner_stop(launch.session_id.clone(), "owner-stop".into());
+        tokio::pin!(stop);
+        assert!(futures::poll!(&mut stop).is_pending());
+        // The initial stop lookup found no holder. An Ensure reserves while
+        // the stop is blocked on the lifecycle gate.
+        let worker = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+        drop(guard);
+        stop.await;
+        assert!(worker.check().is_err());
+        assert!(
+            broker
+                .args
+                .provider_store
+                .admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|frame| matches!(
+            frame, Frame::CommandAck { command_id, accepted: true, .. } if command_id == "owner-stop"
+        )));
+    }
+
+    #[tokio::test]
+    async fn account_admission_account_stop_rechecks_holder_after_gate_wait() {
+        let (_dir, broker, mut launch) = fixture();
+        launch.provider_account_id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        broker
+            .args
+            .provider_store
+            .admissions
+            .mark_serialized_for_test(&launch.provider, &launch.provider_account_id);
+        broker
+            .sessions
+            .lock()
+            .insert(launch.session_id.clone(), launch.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        let gate = broker.session_lifecycle_gate(&launch.session_id);
+        let guard = gate.lock().await;
+        let stop = broker.quiesce_account_session(
+            launch.session_id.clone(),
+            "account-stop".into(),
+            launch.provider_account_id.clone(),
+        );
+        tokio::pin!(stop);
+        assert!(futures::poll!(&mut stop).is_pending());
+        let worker = broker.claim_worker_spawn(&launch).unwrap().unwrap();
+        drop(guard);
+        stop.await;
+        assert!(worker.check().is_err());
+        assert!(
+            broker
+                .args
+                .provider_store
+                .admissions
+                .worker_holder(&launch.session_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|frame| matches!(
+            frame, Frame::CommandAck { command_id, accepted: true, .. } if command_id == "account-stop"
+        )));
+    }
+
+    #[tokio::test]
     async fn account_admission_reset_session_inner_does_not_self_busy() {
         let (_dir, broker, launch) = fixture();
         let old = broker.claim_worker_spawn(&launch).unwrap().unwrap();
@@ -899,17 +1209,44 @@ mod account_admission_tests {
         // The replacement admission is handed off before the launch task;
         // the preceding worker's stale fence cannot release it.
         assert!(old.check().is_err());
-        let ack = std::iter::from_fn(|| rx.try_recv().ok()).find(|frame| {
-            matches!(frame,
-            Frame::CommandAck { command_id, .. } if command_id == "reset-account-admission")
-        });
-        assert!(matches!(
-            ack,
-            Some(Frame::CommandAck {
-                accepted: true,
-                busy: None,
-                ..
-            })
-        ));
+        drop(old);
+        let ensure_id = format!("ensure:{}", launch.session_id);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut reset_ack = false;
+            let mut ensure_ack = false;
+            while !reset_ack || !ensure_ack {
+                if let Frame::CommandAck {
+                    command_id,
+                    accepted,
+                    reason,
+                    busy,
+                    ..
+                } = rx.recv().await.unwrap()
+                {
+                    if command_id == "reset-account-admission" {
+                        assert!(accepted && busy.is_none(), "{reason:?}");
+                        reset_ack = true;
+                    } else if command_id == ensure_id {
+                        assert!(busy.is_none(), "{reason:?}");
+                        assert!(
+                            !reason
+                                .as_deref()
+                                .is_some_and(|reason| reason.contains("account_busy")
+                                    || reason.contains("fresh launch reservation")),
+                            "{reason:?}"
+                        );
+                        // The fixture's worker cannot become ready. The
+                        // asynchronous launch must actually finish before
+                        // the test drops its state directory.
+                        if !broker.launching.lock().contains(&launch.session_id) {
+                            ensure_ack = true;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("replacement launch acknowledgement");
+        assert!(!broker.launching.lock().contains(&launch.session_id));
     }
 }

@@ -15,7 +15,7 @@ impl Admissions {
         abandon_replacement: bool,
     ) -> Result<()> {
         let gate = self.gate(key);
-        let _guard = gate.state.lock();
+        let state = gate.state.lock();
         if let Some(mut record) = self.record(key)?
             && record.fence == fence
             && record.operation_id == operation
@@ -24,7 +24,18 @@ impl Admissions {
                 record.replacing = false;
                 self.persist(key, &record)?;
             }
-            if record.state == AdmissionState::Reserved && !record.replacing && record.unbound() {
+            // A replacement fence revoked its predecessor, but abandoning the
+            // proposal is not proof that the predecessor's dispatch task has
+            // finished. In particular, don't erase its still-Reserved holder.
+            let predecessor_active = state
+                .active
+                .iter()
+                .any(|(prior, activity)| *prior != fence && !*activity.done.borrow());
+            if record.state == AdmissionState::Reserved
+                && !record.replacing
+                && record.unbound()
+                && !predecessor_active
+            {
                 self.remove(key)?;
             }
         }
@@ -99,11 +110,43 @@ impl Lease {
             !record.replacing,
             "replacement predecessor exit unconfirmed"
         );
-        prove_exit(providers, &record, record.holder_kind != HolderKind::Worker).await?;
+        self.confirm_and_release(providers, &record).await
+    }
+
+    /// The final dispatch owner has returned. An abandoned cutover can be
+    /// settled passively too, but an unbound predecessor still executing its
+    /// revoked dispatch task keeps the reservation occupied.
+    pub(super) async fn finish_worker_lifetime(&self, providers: &impl ExitEvidence) -> Result<()> {
+        let record = {
+            let gate = self.0.admissions.gate(&self.0.key);
+            let state = gate.state.lock();
+            let record = self.current_locked()?;
+            ensure!(
+                record.holder_kind == HolderKind::Worker,
+                "worker admission scope changed"
+            );
+            ensure!(
+                !record.unbound()
+                    || !state.active.iter().any(|(fence, activity)| {
+                        *fence != record.fence && !*activity.done.borrow()
+                    }),
+                "worker predecessor dispatch is still active"
+            );
+            record
+        };
+        self.confirm_and_release(providers, &record).await
+    }
+
+    async fn confirm_and_release(
+        &self,
+        providers: &impl ExitEvidence,
+        record: &Reservation,
+    ) -> Result<()> {
+        prove_exit(providers, record, record.holder_kind != HolderKind::Worker).await?;
         if record.holder_kind == HolderKind::Worker {
-            settle_worker_journal(providers, &record).await?;
+            settle_worker_journal(providers, record).await?;
         }
-        self.0.admissions.release(&self.0.key, &record)
+        self.0.admissions.release(&self.0.key, record)
     }
 
     /// Finish one reset stage before admitting the next (or hand off an
@@ -159,7 +202,7 @@ pub(super) async fn prove_exit(
     if stop {
         containment.terminate().await?;
     } else {
-        containment.confirm_empty().await?;
+        containment.confirm_empty()?;
     }
     if let Some(unit) = &record.systemd_unit {
         if record.holder_kind == HolderKind::Worker {

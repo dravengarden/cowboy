@@ -534,6 +534,25 @@ pub async fn scope<T>(lease: Option<Lease>, future: impl std::future::Future<Out
     CURRENT.scope(lease, future).await
 }
 
+/// Worker startup/fallback and the reaper share a lease. Drop each task-local
+/// scope before giving up its last ownership so the final participant can
+/// settle a fast exit without waiting for the periodic reconciler.
+pub async fn worker_scope<T>(
+    lease: Option<Lease>,
+    providers: &impl ExitEvidence,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    let result = scope(lease.clone(), future).await;
+    settle_worker(lease, providers).await;
+    result
+}
+
+pub async fn settle_worker(lease: Option<Lease>, providers: &impl ExitEvidence) {
+    if let Some(lease) = lease {
+        lease.finish_worker(providers).await;
+    }
+}
+
 pub fn current() -> Option<Lease> {
     CURRENT.try_with(Clone::clone).ok().flatten()
 }
@@ -626,11 +645,15 @@ impl Lease {
         Ok(())
     }
 
-    pub async fn finish_worker(&self, providers: &impl ExitEvidence) {
+    pub async fn finish_worker(self, providers: &impl ExitEvidence) {
         // A startup/fallback task may still own the reservation. Its reaper
         // must not publish a free account between failed and replacement runs.
-        if Arc::strong_count(&self.0) == 1
-            && let Err(error) = self.finish(providers).await
+        // Consuming Arc::into_inner, rather than observing strong_count, also
+        // elects exactly one last owner when two participants finish together.
+        if let Some(inner) = Arc::into_inner(self.0)
+            && let Err(error) = Self(Arc::new(inner))
+                .finish_worker_lifetime(providers)
+                .await
         {
             tracing::debug!(%error, "retaining worker admission for reconciliation");
         }

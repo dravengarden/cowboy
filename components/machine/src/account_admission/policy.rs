@@ -52,6 +52,26 @@ pub(super) fn policy(root: &Path, account: &SerializedAccount) -> Result<Admissi
     })
 }
 
+#[cfg(test)]
+impl Admissions {
+    pub(crate) fn mark_serialized_for_test(&self, provider: &str, account_id: &ProviderAccountId) {
+        let account = SerializedAccount::new(provider, account_id);
+        let root = self.0.root.join("policy");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(format!("{}.json", key(&account))),
+            serde_json::to_vec(&PolicyFile {
+                schema: 1,
+                provider: account.provider,
+                account_id: account.account_id,
+                serialized: true,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 pub(super) fn accounts(root: &Path) -> Result<Vec<SerializedAccount>> {
     let path = root.join("policy");
     let Some(entries) = store::entries(&path)? else {

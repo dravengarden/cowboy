@@ -419,7 +419,7 @@ pub(super) fn portable_usage(
     ) else {
         return;
     };
-    let invocation = execution.portable_usage(*request);
+    let invocation = execution.portable_usage(*request).with_protocol(protocol);
     tokio::spawn(async move {
         let result = crate::account_admission::finite(lease, &providers, async {
             if protocol >= crate::machine_protocol::PORTABLE_USAGE_PROTOCOL_VERSION {
@@ -489,7 +489,7 @@ pub(super) fn portable_reset(
     ) else {
         return;
     };
-    let invocation = execution.portable_reset(*request);
+    let invocation = execution.portable_reset(*request).with_protocol(protocol);
     tokio::spawn(async move {
         let result = crate::account_admission::finite(lease, &providers, async {
             if protocol >= crate::machine_protocol::portable_usage::PORTABLE_RESET_PROTOCOL_VERSION
@@ -568,7 +568,7 @@ pub(super) fn portable_renewal(
     ) else {
         return;
     };
-    let invocation = execution.portable_renewal(*request);
+    let invocation = execution.portable_renewal(*request).with_protocol(protocol);
     tokio::spawn(async move {
         let result = crate::account_admission::finite(lease, &providers, async {
             if protocol

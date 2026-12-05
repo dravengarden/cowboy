@@ -400,9 +400,12 @@ fn spawn_plugin_host(
     };
     let invocation = execution.host(request);
     tokio::spawn(async move {
-        let result =
-            crate::account_admission::finite(lease, &providers, providers.invoke_host(invocation))
-                .await;
+        let result = crate::account_admission::finite(
+            lease,
+            &providers,
+            providers.invoke_host_for_protocol(invocation, protocol),
+        )
+        .await;
         let event = match result {
             Ok(payload) => MachineEvent::PluginHostResponse {
                 busy: None,
