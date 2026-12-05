@@ -269,3 +269,48 @@ export function Overlay({
     </Box>
   );
 }
+
+export interface ModalLayerProps {
+  /** Backdrop click / dismiss request. Omit for modals that must be closed explicitly. */
+  onDismiss?: (() => void) | undefined;
+  /** Stacking order inside the workbench; later layers sit above earlier ones. */
+  zIndex?: number | undefined;
+  children: ReactNode;
+}
+
+/**
+ * The one global-modal layer: scrim + optical centering.
+ *
+ * Every Desktop global modal (pickers, palette, inspectors, forms, confirms)
+ * renders inside a `ModalLayer`, which centers it on both axes in the
+ * workbench. Callers never position modals themselves and never wrap the
+ * `Overlay` in a sizing box — `Overlay` owns its size tier, this layer owns
+ * placement, so a modal can never drift off-center.
+ */
+export function ModalLayer({ onDismiss, zIndex = 40, children }: ModalLayerProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      data-ui-modal-layer="true"
+      onClick={onDismiss}
+      sx={{
+        position: "absolute",
+        inset: 0,
+        zIndex,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        p: "24px",
+        bgcolor: tokens.surface.scrim,
+        overflow: "hidden",
+      }}
+    >
+      <Box
+        onClick={(event) => event.stopPropagation()}
+        sx={{ display: "flex", justifyContent: "center", maxWidth: "100%", maxHeight: "100%", minHeight: 0 }}
+      >
+        {children}
+      </Box>
+    </Box>
+  );
+}

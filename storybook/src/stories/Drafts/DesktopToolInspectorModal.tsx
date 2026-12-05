@@ -174,12 +174,7 @@ export function DesktopToolInspectorModal({
     <Box
       data-ui-tool-inspector="open"
       data-ui-inspector-kind={payload.kind}
-      sx={{
-        width: "min(960px, 92vw)",
-        maxHeight: "min(78vh, 680px)",
-        display: "flex",
-        flexDirection: "column",
-      }}
+      sx={{ display: "flex", flexDirection: "column", maxWidth: "100%", maxHeight: "100%" }}
     >
       <Overlay
         intent="inspector"

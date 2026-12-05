@@ -26,6 +26,7 @@ import {
   CommandMenu,
   DEFAULT_ACCENT_THEME_ID,
   FuzzyPicker,
+  ModalLayer,
   PaneGroup,
   PaneSplitter,
   QuotaStrip,
@@ -1906,30 +1907,11 @@ function DesktopCockpitInner({
       ) : null}
 
       {activeModal !== "none" ? (
-        <Box
-          onClick={() => {
-            if (activeModal !== "runconfig") setActiveModal("none");
-          }}
-          sx={{
-            position: "absolute",
-            inset: 0,
-            bgcolor: tokens.surface.scrim,
-            display: "grid",
-            placeItems: activeModal === "palette" ? "start center" : "center",
-            pt: activeModal === "palette" ? "56px" : "16px",
-            pb: "16px",
-            px: "16px",
-            zIndex: 40,
-          }}
+        <ModalLayer
+          zIndex={40}
+          onDismiss={activeModal === "runconfig" ? undefined : () => setActiveModal("none")}
         >
-          <Box
-            onClick={(e) => e.stopPropagation()}
-            sx={{
-              display: "flex",
-              justifyContent: "center",
-              width: activeModal === "palette" ? "min(740px, 94vw)" : "auto",
-            }}
-          >
+          <Box sx={{ display: "flex", justifyContent: "center", width: activeModal === "palette" ? "min(740px, 94vw)" : "auto" }}>
             {activeModal === "runconfig" ? (
               <DesktopRunConfigModal
                 targetLabel={WRITABLE_SESSION_META[promptTarget].label}
@@ -2020,24 +2002,12 @@ function DesktopCockpitInner({
               />
             )}
           </Box>
-        </Box>
+        </ModalLayer>
       ) : null}
 
       {inspectorPayload ? (
-        <Box
-          onClick={() => setInspectorPayload(null)}
-          sx={{
-            position: "absolute",
-            inset: 0,
-            bgcolor: tokens.surface.scrim,
-            display: "grid",
-            placeItems: "center",
-            p: "16px",
-            zIndex: 45,
-          }}
-        >
-          <Box onClick={(e) => e.stopPropagation()}>
-            <DesktopToolInspectorModal
+        <ModalLayer zIndex={45} onDismiss={() => setInspectorPayload(null)}>
+          <DesktopToolInspectorModal
               payload={inspectorPayload}
               onQuoteToPrompt={(citation) => {
                 setStagedCitation(citation);
@@ -2047,8 +2017,7 @@ function DesktopCockpitInner({
               onClose={() => setInspectorPayload(null)}
               onNotify={(msg) => notifyWithUndo(msg)}
             />
-          </Box>
-        </Box>
+        </ModalLayer>
       ) : null}
 
       {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}

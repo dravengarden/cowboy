@@ -28,6 +28,8 @@ export {
   type NavigatorViewTab,
 } from "./Navigator";
 export {
+  ModalLayer,
+  type ModalLayerProps,
   Overlay,
   type OverlayIntent,
   type OverlayProps,
