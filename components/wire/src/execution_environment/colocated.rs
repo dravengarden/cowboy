@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    EXECUTION_BINDING_SCHEMA, ExecutionBinding, WorkspaceLocation, valid_digest, valid_id,
-};
+use super::{EXECUTION_BINDING_SCHEMA, ExecutionBinding, WorkspaceLocation, valid_id};
 use crate::provider_account::ProviderAccountId;
 
 pub const COLOCATED_PENDING_PHASE: &str = "colocated_pending_v1";
@@ -21,8 +19,6 @@ pub struct ColocatedPendingV1 {
     pub workspace_id: String,
     pub source_path: String,
     pub account_id: ProviderAccountId,
-    pub auth_generation: u64,
-    pub provider_generation_digest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,9 +50,6 @@ impl ColocatedPendingV1 {
             .all(|value| valid_id(value))
             || !normalized_path(&self.source_path)
             || self.account_id.is_default()
-            || self.auth_generation == 0
-            || i64::try_from(self.auth_generation).is_err()
-            || !valid_digest(&self.provider_generation_digest)
         {
             return Err("invalid colocated preparation");
         }

@@ -14,6 +14,11 @@ fn intent(session_id: &str) -> ColocatedPendingV1 {
         workspace_id: "repo".into(),
         source_path: "/src/repo".into(),
         account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
+    }
+}
+
+fn fixture_generation() -> ColocatedGeneration {
+    ColocatedGeneration {
         auth_generation: 2,
         provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
     }
@@ -28,24 +33,30 @@ fn workspace(pending: &ColocatedPendingV1, cwd: &str) -> WorkspaceLocation {
     }
 }
 
-async fn seed(store: &Store, pending: &ColocatedPendingV1, cwd: &str, record: Option<Value>) {
+async fn seed(
+    store: &Store,
+    pending: &ColocatedPendingV1,
+    cwd: &str,
+    record: Option<Value>,
+) -> super::super::SessionMeta {
+    let generation = fixture_generation();
     let mut meta = json!({
         "id": pending.session_id, "provider": "antigravity", "machine_id": pending.machine_id,
         "workspace_id": pending.workspace_id, "workspace_source_path": pending.source_path,
-        "provider_account_id": pending.account_id, "provider_auth_generation": pending.auth_generation,
-        "provider_generation_digest": pending.provider_generation_digest, "cwd": cwd,
+        "provider_account_id": pending.account_id, "provider_auth_generation": generation.auth_generation,
+        "provider_generation_digest": generation.provider_generation_digest, "cwd": cwd,
         "title": format!("antigravity · {cwd}"), "origin": "web", "status": "exited"
     });
     if let Some(record) = record {
         meta["execution_binding"] = record;
     }
-    store
-        .insert_session(&serde_json::from_value(meta).unwrap())
-        .await
-        .unwrap();
+    let meta = serde_json::from_value(meta).unwrap();
+    store.insert_session(&meta).await.unwrap();
+    meta
 }
 
 async fn durable_cas(url: &str) {
+    let generation = fixture_generation();
     let root = tempfile::tempdir().unwrap();
     let artifacts = root.path().join("artifacts");
     let store = Store::connect(url, artifacts.clone()).await.unwrap();
@@ -65,7 +76,7 @@ async fn durable_cas(url: &str) {
             .prepare_colocated_binding(&pending, None)
             .await
             .unwrap(),
-        ColocatedPreparation::Pending
+        ColocatedPreparation::Pending(generation.clone())
     );
     let ready = pending
         .finalize(
@@ -83,7 +94,7 @@ async fn durable_cas(url: &str) {
         .unwrap();
     assert_eq!(
         store
-            .prepare_colocated_binding(&stale, Some(&stale_ready))
+            .prepare_colocated_binding(&stale, Some((&stale_ready, &generation)))
             .await
             .unwrap(),
         ColocatedPreparation::Conflict
@@ -92,7 +103,7 @@ async fn durable_cas(url: &str) {
     // stored result without supplying another Machine response.
     drop(
         store
-            .prepare_colocated_binding(&pending, Some(&ready))
+            .prepare_colocated_binding(&pending, Some((&ready, &generation)))
             .await
             .unwrap(),
     );
@@ -108,7 +119,7 @@ async fn durable_cas(url: &str) {
     );
     assert_eq!(
         store
-            .prepare_colocated_binding(&pending, Some(&ready))
+            .prepare_colocated_binding(&pending, Some((&ready, &generation)))
             .await
             .unwrap(),
         finalized
@@ -118,10 +129,10 @@ async fn durable_cas(url: &str) {
         .unwrap();
     assert_eq!(
         store
-            .prepare_colocated_binding(&pending, Some(&other))
+            .prepare_colocated_binding(&pending, Some((&other, &generation)))
             .await
             .unwrap(),
-        ColocatedPreparation::Conflict
+        ColocatedPreparation::Superseded(Box::new(ready.clone()))
     );
     assert_eq!(
         store
@@ -130,6 +141,14 @@ async fn durable_cas(url: &str) {
             .unwrap(),
         finalized
     );
+    assert_restore_preserves_binding(&store, &pending, finalized).await;
+}
+
+async fn assert_restore_preserves_binding(
+    store: &Store,
+    pending: &ColocatedPendingV1,
+    finalized: ColocatedPreparation,
+) {
     assert!(
         store
             .trash_idle_sessions(std::slice::from_ref(&pending.session_id), &[], &[], 100)
@@ -138,14 +157,26 @@ async fn durable_cas(url: &str) {
     );
     assert_eq!(
         store
-            .prepare_colocated_binding(&pending, None)
+            .prepare_colocated_binding(pending, None)
             .await
             .unwrap(),
-        ColocatedPreparation::Unavailable
+        ColocatedPreparation::Trashed
+    );
+    store
+        .set_sessions_trashed(std::slice::from_ref(&pending.session_id), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(pending, None)
+            .await
+            .unwrap(),
+        finalized
     );
 }
 
 async fn concurrent_cas_keeps_first_result(url: &str) {
+    let generation = fixture_generation();
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect(url, root.path().join("artifacts"))
         .await
@@ -166,16 +197,18 @@ async fn concurrent_cas_keeps_first_result(url: &str) {
         .finalize(workspace(&pending, "/worktrees/b"), "incarnation-b".into())
         .unwrap();
     let (first, second) = tokio::join!(
-        store.prepare_colocated_binding(&pending, Some(&a)),
-        store.prepare_colocated_binding(&pending, Some(&b))
+        store.prepare_colocated_binding(&pending, Some((&a, &generation))),
+        store.prepare_colocated_binding(&pending, Some((&b, &generation)))
     );
     let winner = match (first.unwrap(), second.unwrap()) {
-        (ColocatedPreparation::Finalized(winner), ColocatedPreparation::Conflict) => {
+        (ColocatedPreparation::Finalized(winner), ColocatedPreparation::Superseded(stored)) => {
             assert_eq!(winner.as_ref(), &a);
+            assert_eq!(winner, stored);
             winner
         }
-        (ColocatedPreparation::Conflict, ColocatedPreparation::Finalized(winner)) => {
+        (ColocatedPreparation::Superseded(stored), ColocatedPreparation::Finalized(winner)) => {
             assert_eq!(winner.as_ref(), &b);
+            assert_eq!(winner, stored);
             winner
         }
         other => panic!("expected one binding to win the race: {other:?}"),
@@ -190,6 +223,7 @@ async fn concurrent_cas_keeps_first_result(url: &str) {
 }
 
 async fn cas_refuses_unprepared_rows(url: &str) {
+    let generation = fixture_generation();
     let root = tempfile::tempdir().unwrap();
     let store = Store::connect(url, root.path().join("artifacts"))
         .await
@@ -218,7 +252,7 @@ async fn cas_refuses_unprepared_rows(url: &str) {
             .unwrap();
         assert_eq!(
             store
-                .prepare_colocated_binding(&pending, Some(&ready))
+                .prepare_colocated_binding(&pending, Some((&ready, &generation)))
                 .await
                 .unwrap(),
             ColocatedPreparation::Conflict
@@ -251,12 +285,88 @@ async fn cas_refuses_unprepared_rows(url: &str) {
             .unwrap();
         assert_eq!(
             store
-                .prepare_colocated_binding(&pending, Some(&ready))
+                .prepare_colocated_binding(&pending, Some((&ready, &generation)))
                 .await
                 .unwrap(),
-            ColocatedPreparation::Unavailable
+            if delete {
+                ColocatedPreparation::Gone
+            } else {
+                ColocatedPreparation::Trashed
+            }
         );
     }
+}
+
+async fn reload_and_replay_keep_colocated_identity(url: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let pending = intent("colocated-reload");
+    let original = seed(
+        &store,
+        &pending,
+        &pending.source_path,
+        Some(serde_json::to_value(&pending).unwrap()),
+    )
+    .await;
+    let ready = pending
+        .finalize(
+            workspace(&pending, "/worktrees/reload"),
+            "incarnation".into(),
+        )
+        .unwrap();
+    let initial = fixture_generation();
+    let mut reloaded = original.clone();
+    reloaded.provider_version = "0.2.68".into();
+    reloaded.provider_generation_digest = format!("sha256:{}", "b".repeat(64));
+    store.reload_provider(&reloaded).await.unwrap();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, Some((&ready, &initial)))
+            .await
+            .unwrap(),
+        ColocatedPreparation::GenerationChanged,
+    );
+    let ColocatedPreparation::Pending(latest) = store
+        .prepare_colocated_binding(&pending, None)
+        .await
+        .unwrap()
+    else {
+        panic!("the same intent must remain pending after reload");
+    };
+    assert_eq!(
+        latest.provider_generation_digest,
+        reloaded.provider_generation_digest
+    );
+    let finalized = ColocatedPreparation::Finalized(Box::new(ready.clone()));
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, Some((&ready, &latest)))
+            .await
+            .unwrap(),
+        finalized
+    );
+
+    reloaded.provider_version = "0.2.69".into();
+    reloaded.provider_generation_digest = format!("sha256:{}", "c".repeat(64));
+    store.reload_provider(&reloaded).await.unwrap();
+    store.insert_session(&original).await.unwrap();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, None)
+            .await
+            .unwrap(),
+        finalized
+    );
+    let mut other_intent = pending.clone();
+    other_intent.preparation_id = "different-intent".into();
+    let mut other_creation = original;
+    other_creation.execution_binding = Some(ExecutionBinding::from_record(
+        serde_json::to_value(other_intent).unwrap(),
+    ));
+    assert!(store.insert_session(&other_creation).await.is_err());
 }
 
 #[test]
@@ -305,6 +415,7 @@ async fn sqlite_colocated_binding_cas() {
     durable_cas(&url).await;
     cas_refuses_unprepared_rows(&url).await;
     concurrent_cas_keeps_first_result(&url).await;
+    reload_and_replay_keep_colocated_identity(&url).await;
 }
 
 #[tokio::test]
@@ -314,4 +425,5 @@ async fn postgres_colocated_binding_cas() {
     durable_cas(&url).await;
     cas_refuses_unprepared_rows(&url).await;
     concurrent_cas_keeps_first_result(&url).await;
+    reload_and_replay_keep_colocated_identity(&url).await;
 }
