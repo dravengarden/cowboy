@@ -446,6 +446,24 @@ pub async fn distribute_and_mark_scope(
             }
         }
     }
+    // A named account's new credential supersedes its usage authentication
+    // failure (the Service accounts' path is `usage_credentials_changed`).
+    if !account.is_default()
+        && !replicas.is_empty()
+        && let Some(store) = state.store.as_ref()
+    {
+        match store.provider_account_owner(account).await {
+            Ok(Some(owner)) => {
+                crate::server::provider_accounts::usage::portable::renewal::credentials_changed(
+                    state, &owner, account,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, account = account.as_str(), "named usage release skipped: owner lookup failed");
+            }
+        }
+    }
     (next, replicas)
 }
 
