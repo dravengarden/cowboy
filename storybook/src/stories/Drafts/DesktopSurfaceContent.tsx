@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useOpenDraft } from "./draftDocContext";
+import { DesktopDocReview } from "./DesktopDocReview";
 import { Box, ButtonBase } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -119,175 +120,30 @@ export function DesktopSurfaceContent({
 
   if (activeT2 === "plan") {
     return (
-      <ReaderViewport
-        header={
-          <Stack direction="row" justify="space-between" align="center" wrap>
-            <Stack direction="row" gap="sm" align="center" wrap>
-              <StatusBadge label="Lasso Artifact" tone="info" />
-              <Text role="mono">work-items/active/cardea-v3/decision.md</Text>
-              <StatusBadge label="v2 ↔ v1" tone="accent" mono size="xs" />
-            </Stack>
-            <Stack direction="row" gap="xs" align="center">
-              <Tag
-                label={showPlanDiff ? "Diff v1↔v2: ON" : "Diff v1↔v2: OFF"}
-                selected={showPlanDiff}
-                onClick={() => setShowPlanDiff((v) => !v)}
-              />
-              <Text role="micro" tone="muted">
-                Click any paragraph to comment
-              </Text>
-            </Stack>
-          </Stack>
-        }
-        marginRail={
-          <>
-            <Text
-              role="overline"
-              tone="muted"
-            >{`Annotations (${String(annotations.length)})`}</Text>
-            {draftTarget ? (
-              <Surface variant="elevated" radius="control" padding="sm">
-                <Stack gap="xs">
-                  <Text
-                    role="micro"
-                    tone="accent"
-                    weight={650}
-                  >{`Comment on ${draftTarget.section}`}</Text>
-                  <Field
-                    value={draftComment}
-                    onChange={setDraftComment}
-                    placeholder="Write Google-Docs style comment…"
-                    multiline
-                    rows={2}
-                  />
-                  <Stack direction="row" justify="flex-end" gap="xs">
-                    <Action variant="ghost" onClick={() => setDraftTarget(null)}>
-                      Cancel
-                    </Action>
-                    <Action
-                      variant="primary"
-                      onClick={() => {
-                        if (!draftComment.trim()) return;
-                        const created: DocAnnotation = {
-                          id: mock.nextPreviewId("annotation"),
-                          section: draftTarget.section,
-                          quote: draftTarget.text.slice(0, 72),
-                          comment: draftComment.trim(),
-                          status: "draft",
-                        };
-                        onAddAnnotation(created);
-                        setActiveAnnId(created.id);
-                        setDraftComment("");
-                        setDraftTarget(null);
-                      }}
-                    >
-                      Add note
-                    </Action>
-                  </Stack>
-                </Stack>
-              </Surface>
-            ) : null}
-            {annotations.map((ann) => (
-              <AnnotationCard
-                key={ann.id}
-                annotation={ann}
-                active={ann.id === activeAnnId}
-                onSelect={() => setActiveAnnId(ann.id)}
-                onResolve={() => onResolveAnnotation(ann.id)}
-                onRemove={() => onRemoveAnnotation(ann.id)}
-              />
-            ))}
-          </>
-        }
-        footer={
-          <ReviewTray
-            pendingCount={pendingAnnotations.length}
-            targetLabel={recipientName}
-            revisionTag="sha256:a8f3c1"
-            onSaveDraft={() => onNotify("Saved copy into Drafts / Canvas")}
-            onSendComments={() => {
-              onStageCitation(
-                `[Plan Review · decision.md · ${String(pendingAnnotations.length)} comments]\n` +
-                  pendingAnnotations
-                    .map((a, i) => `${String(i + 1)}. (${a.section}) ${a.comment}`)
-                    .join("\n"),
-              );
-              onNotify(
-                `Staged ${String(pendingAnnotations.length)} comments into ${recipientName}`,
-              );
-            }}
-            onApprove={() => onNotify("Approved Lasso artifact decision.md @ sha256:a8f3c1")}
-          />
-        }
-      >
-        <Stack gap="lg">
-          <Stack gap="xs">
-            <Text role="title" sx={{ fontSize: "1.3rem", fontFamily: UI_FONT_FAMILY.reading }}>
-              Cardea v3 CBOR Protocol &amp; APNs Outbox Cutover
-            </Text>
-            <Text role="caption" tone="muted">
-              Lasso Work Item · Updated 3m ago by Codex Astra Max · Independent of streaming
-              transcript
-            </Text>
-          </Stack>
-          {PLAN_PARAGRAPHS.map((p) => {
-            const diffColor =
-              showPlanDiff && p.diff === "added"
-                ? tokens.tones.success.solid
-                : showPlanDiff && p.diff === "changed"
-                  ? tokens.tones.warning.solid
-                  : "transparent";
-            const hasNote = annotations.some((a) => a.section === p.section);
-            return (
-              <ButtonBase
-                key={p.id}
-                onClick={() => setDraftTarget(p)}
-                sx={{
-                  position: "relative",
-                  display: "block",
-                  textAlign: "left",
-                  width: "100%",
-                  pl: "14px",
-                  pr: "10px",
-                  py: "8px",
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor: hasNote ? tokens.accent.focusFill : "transparent",
-                  "&::before":
-                    diffColor !== "transparent"
-                      ? {
-                          content: '""',
-                          position: "absolute",
-                          top: "10px",
-                          bottom: "10px",
-                          left: "4px",
-                          width: "2px",
-                          borderRadius: "99px",
-                          bgcolor: diffColor,
-                        }
-                      : undefined,
-                  "&:hover": { bgcolor: tokens.surface.hover },
-                }}
-              >
-                <Stack gap="xs">
-                  <Stack direction="row" gap="xs" align="center">
-                    <Text role="overline" tone={hasNote ? "accent" : "muted"}>
-                      {p.section}
-                    </Text>
-                    {showPlanDiff && p.diff !== "unchanged" ? (
-                      <StatusBadge
-                        size="xs"
-                        label={p.diff === "added" ? "+ v2" : "~ edited"}
-                        tone={p.diff === "added" ? "success" : "warning"}
-                      />
-                    ) : null}
-                  </Stack>
-                  <Text role="reading">{p.text}</Text>
-                </Stack>
-              </ButtonBase>
-            );
-          })}
-        </Stack>
-      </ReaderViewport>
+      <DesktopDocReview
+        path="work-items/active/cardea-v3/decision.md"
+        revision="sha256:a8f3c1"
+        title="Cardea v3 CBOR Protocol & APNs Outbox Cutover"
+        subtitle="Lasso Work Item · Updated 3m ago by Codex Astra Max"
+        paragraphs={PLAN_PARAGRAPHS}
+        annotations={annotations}
+        targetLabel={recipientName}
+        onAddAnnotation={onAddAnnotation}
+        onResolveAnnotation={onResolveAnnotation}
+        onRemoveAnnotation={onRemoveAnnotation}
+        newId={() => mock.nextPreviewId("annotation")}
+        onStageText={(text) => {
+          onStageCitation(text);
+          onNotify(
+            `Staged ${String(pendingAnnotations.length)} comments into ${recipientName}'s Prompt`,
+          );
+        }}
+        onCopyText={(text) => {
+          void navigator.clipboard?.writeText(text).catch(() => undefined);
+          onNotify("Copied the review as Markdown");
+        }}
+        onApprove={() => onNotify("Approved decision.md @ sha256:a8f3c1")}
+      />
     );
   }
 

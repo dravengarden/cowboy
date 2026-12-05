@@ -1363,6 +1363,17 @@ with section structure, diff against a previous version and annotations
 (e.g. a Lasso artifact). A Draft uses the edit-note glyph, a Doc the article
 glyph; neither has a Prompt unless attached to a session.
 
+**Doc review.** The reader owns its keys while focused
+(`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`
+move a section cursor (neutral fill, `c` slot), `c`/`Enter` comments on it
+(`⌘↵` save, `Esc` cancel), `n/N` walk notes, `r` resolves and `x` removes
+the focused note, `D` toggles the diff. A live key legend sits in the header.
+The set of annotations is always sendable text: `⌘↵` compiles it — a header
+naming the document and revision, then one numbered section per note quoting
+its passage — and stages it into the target session's Prompt for review
+(never a blind send; a standalone Doc switches to that session). `␣Y` copies
+the same text; `⌘⇧↵` approves. Diffs are glyph badges, never edge stripes.
+
 Independent Draft documents share the Prompt editor region, shared formatting
 row (`DesktopEditorFormatRow`), status line, and command host. They autosave;
 `Mod+S` flushes local persistence without sending. `Mod+Enter` opens the

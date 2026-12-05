@@ -1504,6 +1504,14 @@ function DesktopCockpitInner({
 
       const tag = (event.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
+      // A focused region with its own keymap (FOCUS.md `data-desktop-keys="own"`:
+      // doc review, lists) keeps its keys; only the leader passes through.
+      if (
+        !leaderOpen &&
+        event.key !== " " &&
+        (event.target as HTMLElement | null)?.closest?.('[data-desktop-keys="own"]')
+      )
+        return;
 
       if (event.key === "Escape") {
         // Esc unwinds the innermost layer: an armed leader first, then the toast.
@@ -2351,6 +2359,12 @@ function DesktopCockpitInner({
                   onOpenRunConfig={() => setActiveModal("runconfig")}
                   onStageCitation={(c) => {
                     setStagedCitation(c);
+                    // A standalone doc has no Prompt: staging switches to the target
+                    // session so the compiled review lands in its Prompt for review.
+                    if (standaloneSurface) {
+                      const target = allWorkspaceItems.find((i) => i.id === COCKPIT_IDS.main);
+                      if (target) handleSelectWorkspaceItem(target);
+                    }
                     setFocusedPaneId("prompt");
                   }}
                   onDismissApproval={(optionId) => {
