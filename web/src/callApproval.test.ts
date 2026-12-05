@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   type CallApproval,
+  callApprovalDecisions,
   callApprovalReason,
   callApprovalTitle,
   currentCallApproval,
@@ -36,17 +37,30 @@ test("a pushed approval lives until its ttl or its removal", () => {
 test("the prompt names the caller, the targets and why", () => {
   assertEquals(callApprovalTitle(approval()), "Claude wants to call Codex");
   assertEquals(
-    callApprovalTitle(
-      approval({ requests: 3, agents: ["claude-code", "codex"] }),
-    ),
+    callApprovalTitle(approval({ requests: 3, agents: ["claude-code", "codex"] })),
     "Claude wants to start 3 calls (Claude, Codex)",
   );
-  assertEquals(
-    callApprovalReason(approval()),
-    "Agent calls are off for this session.",
-  );
+  assertEquals(callApprovalReason(approval()), "Agent calls are off for this session.");
   assertEquals(
     callApprovalReason(approval({ reason: "policy_denied" })),
     "Codex is not an allowed call target for this session.",
   );
+  const presetApproval = approval({
+    reason: "preset_approval_required",
+    items: [
+      {
+        agent: "codex",
+        purpose: "review",
+        summary: "critical migration",
+        preset: "astra-max",
+      },
+    ],
+  });
+  assertEquals(callApprovalTitle(presetApproval), "Claude wants to call Codex (Astra Max)");
+  assertEquals(
+    callApprovalReason(presetApproval),
+    "Astra Max requires your approval before running (Sol Max is the default).",
+  );
+  assertEquals(callApprovalDecisions(approval()), ["once", "session", "decline"]);
+  assertEquals(callApprovalDecisions(presetApproval), ["once", "decline"]);
 });

@@ -176,19 +176,19 @@ list and the affected paths, and give a reason for `high`.
 - Routine reviews stay on Sol Max (Codex) or Opus High (`opus-high`, Claude);
   simple changes never need Astra Max or Opus Max (`preset_outside_tier`
   refuses stronger presets on `routine`).
-- On `risk: high` (with a concrete `reason`), Codex dynamically switches
-  automatic priority between **Astra Max** (when fresh quota headroom is ample
-  relative to reset time) and **Sol Max** (when quota is tight, behind pace, or
-  stale), and Claude automatically routes to **Opus Max** (`opus-max`, highest
-  Opus effort; fallback `opus-high` on older plugin generations). Agents may
-  also self-assess and explicitly name `astra-max` with `risk: high` and a
-  concrete reason whenever an important change warrants the strongest Codex
-  reviewer (for example durable deletion, incarnation or cleanup protocols in
-  the Machine broker, store migrations, account sandboxes, credential storage,
-  or Operator delegation scope). **Never call Fable (`fable-max` / `fable-high`)
-  unless the human user explicitly requested Fable** — the Controller enforces
-  this with `fable_explicit_user_request_required` across reviews, design
-  reviews, and analyses; use `opus-max` for high-risk Claude reviews instead.
+- On `risk: high` (with a concrete `reason`), Codex automatically routes to
+  **Sol Max** (`sol-6-2-max`) and Claude automatically routes to **Opus Max**
+  (`opus-max`, highest Opus effort; fallback `opus-high` on older plugin
+  generations). **Never call Astra Max (`astra-max`) casually — only use Astra
+  Max when the human user explicitly requested it or explicitly approved it**
+  (the Controller enforces this with `astra_max_approval_required` across
+  reviews, design reviews, and analyses; omit `preset` to use `sol-6-2-max`, or
+  only when genuinely warranted beyond Sol Max ask the user in chat / pass
+  `ask: true` with `notify: true` to request one-time approval in Cowboy UI).
+  **Never call Fable (`fable-max` / `fable-high`) unless the human user
+  explicitly requested Fable** — the Controller enforces this with
+  `fable_explicit_user_request_required` across reviews, design reviews, and
+  analyses; use `opus-max` for high-risk Claude reviews instead.
 
 ## Architecture gotchas
 - **Structure ratchet** (`just structure-check`, part of `just check`): no

@@ -558,16 +558,21 @@ behavior until a person opts a kind into `standard`.
 Since 2026-11-21 the routing table in [`review-routing.md`](review-routing.md)
 supersedes the effort ordering above for Providers and generations it covers:
 `high` gets the high-risk reviewer (`opus-max` on Claude, falling back to
-`opus-high` on older plugin generations; `astra-max`/`sol-6-2-max` by quota
-pace on Codex), routine gets the routine tier (`opus-high` / `sol-6-2-max`) and
-refuses a stronger explicit preset (`preset_outside_tier`), `high` needs a
-caller-written reason (`risk_reason_required`), and `standard` selects the
-economy tier. Since 2026-12-04, Fable presets (`fable-max` / `fable-high`) are
-strictly restricted to explicit human user requests (or owner-configured
-Fable-first Tools preferences) and are otherwise refused with
+`opus-high` on older plugin generations; `sol-6-2-max` on Codex), routine gets
+the routine tier (`opus-high` / `sol-6-2-max`) and refuses a stronger explicit
+preset (`preset_outside_tier`), `high` needs a caller-written reason
+(`risk_reason_required`), and `standard` selects the economy tier. Since
+2026-12-04, Fable presets (`fable-max` / `fable-high`) are strictly restricted
+to explicit human user requests (or owner-configured Fable-first Tools
+preferences) and are otherwise refused with
 `fable_explicit_user_request_required` across reviews, design reviews, and
-analyses. The family lists still filter eligibility. Capabilities add
-`review_routing` with each tier's automatic preset and measured cost.
+analyses. Since 2026-12-05, Codex Astra Max (`gpt-*-astra:max`) is restricted
+to explicit human user requests, chat approval, one-time Cowboy UI approval
+(`ask: true` on MCP `review.start`/`calls.start`, or CLI `--ask`), or explicit
+`Astra only` Tools preferences, and is otherwise refused with
+`astra_max_approval_required` across reviews, design reviews, and analyses. The
+family lists still filter eligibility. Capabilities add `review_routing` with
+each tier's automatic preset and measured cost.
 
 Capabilities exposes effective `review_preferences` and each Provider's ordered
 signed preset IDs in `review_candidates` in routine order (metadata stays in
@@ -608,7 +613,7 @@ and `reason` directly.
 
 AI configuration uses the existing on-demand `control.describe` contracts for
 `tools.defaults_set` and `tools.session_set`. The field is
-`calls.review: {claude:["opus","fable"],gpt:["astra","sol"],claude_effort:"max",gpt_effort:"max"}`
+`calls.review: {claude:["opus","fable"],gpt:["sol","astra"],claude_effort:"max",gpt_effort:"max"}`
 (the effort keys are optional and default to `max`). The Controller persists
 effort under its own settings keys (`agent_review_effort:<agent>`,
 `session_review_effort:<session>`), never inside the schema-one Tools document:
