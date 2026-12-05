@@ -59,7 +59,21 @@ fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
     })
 }
 
+/// Providers whose own runtime already runs, polls and stops shell commands in
+/// the background: Codex `unified_exec` (`exec_command` + `write_stdin`) and
+/// Claude Code `Bash` `run_in_background`. Cowboy background commands are only
+/// a fallback for runtimes without such a tool, so these sessions use their
+/// native one instead of a second, Controller-owned path.
+const NATIVE_BACKGROUND_PROVIDERS: &[&str] = &["codex", "claude-code", "claude-deepseek"];
+
+fn has_native_background(meta: &SessionMeta) -> bool {
+    NATIVE_BACKGROUND_PROVIDERS.contains(&meta.provider.as_str())
+}
+
 fn provider_supports_commands(meta: &SessionMeta) -> bool {
+    if has_native_background(meta) {
+        return false;
+    }
     if meta.provider == "antigravity" {
         return true;
     }
@@ -217,6 +231,13 @@ pub(super) async fn execute_start(
         return Ok(refused(
             "invalid_argument",
             "timeout_seconds must be between 1 and 14400",
+        ));
+    }
+    if has_native_background(meta) {
+        return Ok(refused(
+            "native_background_preferred",
+            "use your own background shell instead: Codex exec_command (poll with write_stdin), \
+             Claude Code Bash run_in_background",
         ));
     }
     let ctx = target_context(meta)?;
@@ -641,6 +662,23 @@ mod tests {
             permission_mode_allowed(&hub, &other),
             Err("permission_mode_denied")
         );
+
+        // Providers with a native background shell never advertise or start
+        // Cowboy background commands, whatever their permission mode.
+        assert!(has_native_background(&codex));
+        let claude_code = register(
+            &hub,
+            "s-claude-code",
+            "claude-code",
+            Some(PermissionBehavior::AcpSessionModeBypassPermissionsV1),
+            false,
+        );
+        assert!(has_native_background(&claude_code));
+        assert!(!provider_supports_commands(&codex));
+        assert!(!provider_supports_commands(&claude_code));
+        assert!(!has_native_background(&ag));
+        assert!(provider_supports_commands(&ag));
+        assert!(provider_supports_commands(&xai));
 
         // Managed children are refused even with Antigravity default mode.
         let child = register(

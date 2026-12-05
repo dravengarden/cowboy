@@ -805,6 +805,8 @@ export type BgCommand = {command_id:string;status:"starting"|"running"|"stopping
   output_total_bytes:number;output_truncated:boolean;created_at_ms:number;started_at_ms:number|null;deadline_ms:number;finished_at_ms:number|null};
 export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state:BgCommand["cleanup_state"];exit_code:number|null;reason:string|null;
   output:string;offset:number;total_bytes:number;truncated:boolean;output_evicted:boolean;deadline_ms:number;finished_at_ms:number|null};
+// Fallback for runtimes without a native background shell (Antigravity). Codex and Claude Code sessions use their own
+// (exec_command + write_stdin / Bash run_in_background); commands.start refuses them with native_background_preferred.
 // Read-only (no side effects): cowboy.commands.list({state?,limit?}) -> {commands:BgCommand[]}; cowboy.commands.read(command_id,{offset?,max_bytes?}) -> BgRead.
 // Actions via cowboy_execute:
 // - commands.start (requires operation): {command:string,cwd?:string,timeout_seconds?:number} -> {command_id,status,deadline_ms,notice_armed,replayed}.
