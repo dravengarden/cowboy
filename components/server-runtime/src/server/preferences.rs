@@ -1,6 +1,6 @@
 //! One user-preference service shared by HTTP and the agent dispatcher.
 use super::*;
-use crate::store::preferences::{PreferenceChange, PreferenceResult};
+use crate::store::preferences::{DELEGATION_SCOPE, PreferenceChange, PreferenceResult};
 use serde_json::{Value, json};
 
 fn build_rollover_provider_choices(
@@ -106,6 +106,9 @@ pub async fn update_value(
     change: &PreferenceChange,
     actor: Option<&crate::core::SessionMeta>,
 ) -> Result<Value, &'static str> {
+    if actor.is_some() && change.scope == DELEGATION_SCOPE {
+        return Err("owner_only_preference");
+    }
     let _guard = if change.scope == crate::superagent::SCOPE {
         let guard = superagent::WRITES.lock().await;
         if state
@@ -211,6 +214,13 @@ pub async fn update(
     Query(projection): Query<Projection>,
     Json(input): Json<Update>,
 ) -> Response {
+    if input.change.scope == DELEGATION_SCOPE && !auth.caller.is_person() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"owner_only_preference"}})),
+        )
+            .into_response();
+    }
     // Bind the write to the identity that read the editor, even after a cookie switch.
     if input.change.scope == crate::superagent::SCOPE && !auth.principal.can_reorder() {
         return StatusCode::FORBIDDEN.into_response();

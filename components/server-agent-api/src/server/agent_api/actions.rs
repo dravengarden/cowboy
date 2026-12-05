@@ -911,6 +911,48 @@ fn check_orchestrated_child_action(
     Err("subagent_mutation_forbidden")
 }
 
+async fn preference_update(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    args: Value,
+    operation: &str,
+) -> Result<Value, &'static str> {
+    let _guard = PREFERENCE_WRITES.lock().await;
+    if crate::review_directory::scope_arg(&args["scope"]).is_some() {
+        return review_directory_update(state, meta, args, operation).await;
+    }
+    let input: crate::store::preferences::PreferenceChange =
+        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    if input.scope == crate::store::preferences::DELEGATION_SCOPE {
+        return Err("owner_only_preference");
+    }
+    let owner = if input.scope == crate::superagent::SCOPE {
+        document_owner(&state.hub, state.store.as_ref(), meta).await?
+    } else {
+        preference_owner(state, meta).await?
+    };
+    if state
+        .hub
+        .review_default_receipt(&review_operation(&owner, &meta.id, operation))
+    {
+        return Err("operation_conflict");
+    }
+    let value = super::super::preferences::update_value(
+        state,
+        &owner,
+        &document_operation(&meta.id, operation),
+        &input,
+        Some(meta),
+    )
+    .await?;
+    let value = crate::superagent::settings_discovery(value);
+    if value.get("error").is_some() {
+        Ok(json!({"state":"error","error":value["error"],"current":value["current"]}))
+    } else {
+        Ok(success(value))
+    }
+}
+
 async fn execute(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -1115,39 +1157,7 @@ async fn execute(
         "code.check" => Ok(success(
             super::code_reads::check(state, meta, &args, operation).await?,
         )),
-        "preferences.update" => {
-            let _guard = PREFERENCE_WRITES.lock().await;
-            if crate::review_directory::scope_arg(&args["scope"]).is_some() {
-                return review_directory_update(state, meta, args, operation).await;
-            }
-            let input: crate::store::preferences::PreferenceChange =
-                serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-            let owner = if input.scope == crate::superagent::SCOPE {
-                document_owner(&state.hub, state.store.as_ref(), meta).await?
-            } else {
-                preference_owner(state, meta).await?
-            };
-            if state
-                .hub
-                .review_default_receipt(&review_operation(&owner, &meta.id, operation))
-            {
-                return Err("operation_conflict");
-            }
-            let value = super::super::preferences::update_value(
-                state,
-                &owner,
-                &document_operation(&meta.id, operation),
-                &input,
-                Some(meta),
-            )
-            .await?;
-            let value = crate::superagent::settings_discovery(value);
-            if value.get("error").is_some() {
-                Ok(json!({"state":"error","error":value["error"],"current":value["current"]}))
-            } else {
-                Ok(success(value))
-            }
-        }
+        "preferences.update" => preference_update(state, meta, args, operation).await,
         "calls.start" | "review.start" => {
             Ok(start_call(state, meta, ledger, action, args, operation).await)
         }
@@ -1390,6 +1400,52 @@ async fn receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sol_delegation_preference_scope_refuses_agents_in_both_writers() {
+        use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let meta = fixture.add("parent", "claude-code", false).await;
+        let input = json!({
+            "scope":"delegation","expected_revision":0,
+            "changes":{"prefer_sol_for_new_sessions":true},
+        });
+        assert_eq!(
+            preference_update(state, &meta, input.clone(), "agent-default").await,
+            Err("owner_only_preference")
+        );
+        let change = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            crate::server::preferences::update_value(
+                state,
+                OWNER_ID,
+                "agent-default",
+                &change,
+                Some(&meta)
+            )
+            .await,
+            Err("owner_only_preference")
+        );
+        let result = crate::server::preferences::read_value(state, OWNER_ID, "delegation")
+            .await
+            .unwrap();
+        assert_eq!(
+            result["preferences"]["values"]["prefer_sol_for_new_sessions"],
+            false
+        );
+        assert_eq!(result["preferences"]["revision"], 0);
+        assert!(
+            state
+                .store
+                .as_ref()
+                .unwrap()
+                .preference_receipt(OWNER_ID, "agent-default")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn a_refused_call_keeps_the_schema_the_gateway_requires() {

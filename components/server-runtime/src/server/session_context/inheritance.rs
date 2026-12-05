@@ -4,6 +4,13 @@ use crate::core::SessionMeta;
 use crate::core::settings_keys;
 use cowboy_provider_sdk::{ConfigurationUiContract, PermissionBehavior};
 
+/// A settings-inheriting copy (and every native fork or continuation)
+/// explicitly passes the source's stored value. Absent is false, never
+/// "use the owner default".
+pub(super) fn sol_delegation_value(hub: &Hub, source: &str, inherit: bool) -> Option<bool> {
+    inherit.then(|| super::super::sol_delegation::source_value(hub, source))
+}
+
 fn configuration(
     state: &AppState,
     source: &SessionMeta,
@@ -368,6 +375,93 @@ fn compatible_configuration(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn sol_delegation_fork_continuation_and_duplicate_snapshot_off_source() {
+        use crate::prompt_origin::RequestCaller;
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use crate::server::peer_notices::tests::fixture;
+        use crate::server::sol_delegation;
+        use crate::store::preferences::{PreferenceChange, PreferenceResult};
+
+        let fixture = fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let source = fixture.add("source", "claude-code", false).await;
+        assert!(sol_delegation::setting(&state.hub, &source.id).is_none());
+        let change = PreferenceChange {
+            scope: "delegation".into(),
+            expected_revision: 0,
+            changes: json!({"prefer_sol_for_new_sessions":true}),
+        };
+        assert!(matches!(
+            store
+                .update_preferences(OWNER_ID, "owner-default", &change)
+                .await
+                .unwrap(),
+            PreferenceResult::Applied(_)
+        ));
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        for (id, inherit, expected) in [
+            ("native-fork", true, false),
+            ("continuation", true, false),
+            ("duplicate", true, false),
+            ("fresh-duplicate", false, true),
+        ] {
+            let target = fixture.add(id, "claude-code", false).await;
+            let explicit = sol_delegation_value(&state.hub, &source.id, inherit);
+            assert_eq!(explicit, inherit.then_some(false));
+            super::super::super::session_api::apply_initial_creation_settings(
+                state,
+                &auth,
+                id,
+                None,
+                BTreeMap::from([("model".into(), "sonnet".into())]),
+                None,
+                (explicit, true),
+            )
+            .await
+            .unwrap();
+            assert!(sol_delegation::setting(&state.hub, id).is_none());
+            // Final inherited configuration or an explicit preset/override
+            // resolves the target to Opus, not its provisional Sonnet value.
+            state
+                .hub
+                .set_config_preference(id, "model".into(), json!("opus"))
+                .unwrap();
+            sol_delegation::snapshot_on_create(state, id, explicit, &auth.caller).await;
+            assert!(sol_delegation::eligible(state, &target));
+            assert_eq!(
+                sol_delegation::setting(&state.hub, id).unwrap().enabled,
+                expected,
+                "{id}"
+            );
+        }
+        sol_delegation::set(state, &source.id, 0, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            sol_delegation_value(&state.hub, &source.id, true),
+            Some(false)
+        );
+        sol_delegation::set(state, &source.id, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            sol_delegation_value(&state.hub, &source.id, true),
+            Some(true)
+        );
+    }
 
     #[test]
     fn settings_cross_accounts_but_opaque_controls_and_foreign_provider_values_do_not() {

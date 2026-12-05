@@ -31,6 +31,9 @@ pub enum PreferenceResult {
 pub const TRASH_RETENTION_DEFAULT_DAYS: i64 = 30;
 pub const TRASH_RETENTION_MAX_DAYS: i64 = 365;
 
+pub const DELEGATION_SCOPE: &str = "delegation";
+pub const PREFER_SOL_FOR_NEW_SESSIONS: &str = "prefer_sol_for_new_sessions";
+
 /// The owner's Trash retention in days, or the default for a missing or
 /// malformed value.
 pub fn trash_retention_days(preferences: Option<&Preferences>) -> i64 {
@@ -44,6 +47,7 @@ pub fn trash_retention_days(preferences: Option<&Preferences>) -> i64 {
 pub fn defaults(scope: &str) -> Option<Preferences> {
     let values = match scope {
         "about" => json!({"usage_order":[],"machine_order":[],"usage_top_bar_hidden":[]}),
+        DELEGATION_SCOPE => json!({PREFER_SOL_FOR_NEW_SESSIONS: false}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
         crate::superagent::SCOPE => json!({"configuration":crate::superagent::Settings::default()}),
         crate::context_rollover::PREFERENCE_SCOPE => crate::context_rollover::default_preferences(),
@@ -70,6 +74,9 @@ pub fn schema() -> Value {
                   "min_context_tokens":{"type":"integer","min":8_000,"max":2_000_000,"default":crate::context_rollover::DEFAULT_MIN_CONTEXT_TOKENS},
                   "idle_minutes":{"type":"provider_minutes_map","default":{},"values":"integer 1..10080, or null to never renew that Provider (host-policy-restricted Providers such as antigravity only accept null)","builtin":{"claude-code":60},"recommended":{"claude-code":60,"codex":240,"claude-deepseek":360,"codex-deepseek":360,"deepseek-harness":360}}},
         "semantics":"Default for renewing a session's agent context when its next message arrives after the Provider prompt cache expired: same session, worktree and settings; a fresh native context reads the earlier history on demand. Applies only when idle >= idle_minutes for the session's Provider and the context holds >= min_context_tokens. idle_minutes replaces the complete map; omitted Providers use the built-in preset (only claude-code renews by default; codex and DeepSeek Providers offer opt-in canary recommendations; antigravity is disabled by host policy). Per-session override: sessions.context_rollover_set."},
+        "delegation":{"storage":"database","ownership":"current_user","write":"owner_only",
+        "fields":{"prefer_sol_for_new_sessions":{"type":"boolean","default":false}},
+        "semantics":"Creation-time preference for new owner-created Opus, Fable, Neon and Astra sessions. Existing sessions do not change. Agents may read this preference but cannot update it (owner_only_preference)."},
         "trash":{"storage":"database","ownership":"current_user",
         "fields":{"retention_days":{"type":"integer","min":1,"max":365,"default":30}},
         "semantics":"Days a session or folder stays in Trash before the Controller deletes it permanently. Applies to items already in Trash: each deadline is trashed_at + retention_days. Move items with sessions.trash, bring them back with sessions.restore."},
@@ -96,6 +103,9 @@ fn valid(change: &PreferenceChange) -> bool {
                             value,
                             super::provider_accounts::provider_id_valid,
                         );
+                    }
+                    if change.scope == DELEGATION_SCOPE {
+                        return key == PREFER_SOL_FOR_NEW_SESSIONS && value.is_boolean();
                     }
                     if change.scope == "trash" {
                         return key == "retention_days"
@@ -252,6 +262,35 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sol_delegation_default_is_opt_in_with_closed_boolean_scope() {
+        assert_eq!(
+            defaults(DELEGATION_SCOPE).unwrap().values,
+            json!({"prefer_sol_for_new_sessions":false})
+        );
+        assert_eq!(schema()["scopes"][DELEGATION_SCOPE]["write"], "owner_only");
+        for (changes, allowed) in [
+            (json!({"prefer_sol_for_new_sessions":true}), true),
+            (json!({"prefer_sol_for_new_sessions":false}), true),
+            (json!({"prefer_sol_for_new_sessions":null}), false),
+            (json!({"prefer_sol_for_new_sessions":0}), false),
+            (
+                json!({"prefer_sol_for_new_sessions":true,"other":false}),
+                false,
+            ),
+            (json!({}), false),
+        ] {
+            assert_eq!(
+                valid(&PreferenceChange {
+                    scope: DELEGATION_SCOPE.into(),
+                    expected_revision: 0,
+                    changes,
+                }),
+                allowed
+            );
+        }
+    }
 
     #[allow(clippy::too_many_lines)] // Shared end-to-end persistence/replay contract for both databases.
     async fn contract(store: &Store) {

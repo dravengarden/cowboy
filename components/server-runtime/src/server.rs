@@ -38,6 +38,7 @@ pub mod session_maintenance;
 pub mod session_provider_updates;
 pub mod session_reclaim;
 pub mod session_trash;
+pub mod sol_delegation;
 pub mod subagents;
 pub mod web_roots;
 pub mod workspace_preparation;
@@ -979,6 +980,13 @@ pub struct NewSessionRequest {
     pub folder_id: Option<String>,
     #[serde(default)]
     pub preset: Option<String>,
+    /// Owner's explicit creation preference; absent uses the owner default.
+    #[serde(default)]
+    pub sol_delegation: Option<bool>,
+    /// Internal context transitions apply their inherited/explicit native
+    /// configuration after registration. Snapshot only once that is done.
+    #[serde(skip)]
+    pub defer_sol_delegation_snapshot: bool,
     #[serde(default)]
     pub runtime_machine_id: Option<String>,
     /// Stable machine placement. API/ACP compatibility callers may omit it and

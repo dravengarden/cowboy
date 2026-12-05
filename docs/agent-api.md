@@ -852,6 +852,21 @@ wait for restart. Use `configuration.read("service")` to observe effective
 values. Account preferences, session/Tools settings and folders retain their
 existing DB ownership.
 
+The Service `delegation.codex_min_remaining_percent` and
+`delegation.sol_max_active_per_parent` keys are discoverable, but owner-managed:
+`configuration.service_set` cannot change or clear them.
+
+`sessions.sol_delegation` reads the caller's own session's stored `enabled`,
+`eligible`, `effective`, `revision` and observed `gate` state, without
+waking the worker. Use
+`control.apply` with `name:"sessions.sol_delegation_set"` and
+`input:{session_id,body:{revision,enabled:false}}` to turn the preference off.
+Only the owner can turn it on, via `PUT /api/sessions/{id}/sol-delegation`.
+Cross-session Agent API writes return `not_owner`, and enabling returns
+`tools_widening_denied`. These definitive refusals and revision conflicts
+are persisted as rejected operation receipts; observe/replay the same
+operation ID after uncertainty.
+
 Usage reads consume cached observations. `usage.refresh` enters the existing
 UsageService request path, with its persisted per-account cooldown and in-flight
 deduplication; it returns immediately and never starts a second polling loop.
@@ -1939,6 +1954,17 @@ intent. An uncertain write reuses identical input and operation, or queries
 WebSocket invalidations contain only scope/revision and reach only that user. UI
 writes bind the dataset observed by the editor; switching accounts cannot
 redirect an old proposal into the new account.
+
+The `delegation` preference scope contains
+`{prefer_sol_for_new_sessions: boolean}`, default false. It is the owner's
+default for new eligible Opus, Fable, Neon and Astra planning sessions.
+`preferences.get("delegation")` observes it; the Agent API always refuses
+`preferences.update` on that scope with `owner_only_preference`.
+A person creating a session can pass `sol_delegation: true` or `false` in the
+creation body to override the owner default. Forks, continuations and
+settings-inheriting copies pass the source's stored value (absent means
+false); a non-inheriting duplicate uses the creation default. Agent-created sessions
+never snapshot this preference.
 
 The authenticated CLI can use `cowboy api` against `GET /api/preferences/about`
 and `PUT /api/preferences`, supplying the returned dataset ID as the body field

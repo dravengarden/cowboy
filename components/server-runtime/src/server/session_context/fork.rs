@@ -5,7 +5,10 @@ mod admission;
 
 use self::admission::{admit_point, source_worktree_has_writers};
 use super::*;
+
+mod copy_creation;
 use crate::core::{ForkPoint, ForkRecord, ForkState, SessionMeta};
+use copy_creation::create_duplicate_destination;
 
 /// Providers whose pinned adapter fork was verified end to end.
 const FORKABLE_PROVIDERS: [&str; 2] = ["claude-code", "codex"];
@@ -342,6 +345,7 @@ async fn resume_native_fork(
         &project,
     );
     let actor = folder_actor(state, &auth.principal);
+    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     if state.hub.session_info(destination).is_none() {
         if state.hub.session_is_trashed(id) {
             return Err("Restore this session from Trash before forking it".into());
@@ -359,6 +363,8 @@ async fn resume_native_fork(
             runtime_machine_id,
             cwd: Some(project),
             preset: None,
+            sol_delegation,
+            defer_sol_delegation_snapshot: true,
             folder_id: None,
             system: false,
             origin: SessionOrigin::Web,
@@ -393,7 +399,7 @@ async fn resume_native_fork(
         &request.config,
         &actor,
         current.before_seq.unwrap_or(0),
-        matches!(auth.caller, crate::prompt_origin::RequestCaller::Person),
+        (&auth.caller, sol_delegation),
     )
     .await?;
     Ok((destination.to_owned(), false))
@@ -575,6 +581,7 @@ async fn create_and_finish_native_fork(
         return Err("Fork storage changed; retry".into());
     }
     state.hub.stage_fork(&destination, record);
+    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     let create = NewSessionRequest {
         provider: source.provider.clone(),
         provider_account_id: Some(source.provider_account_id.clone()),
@@ -582,6 +589,8 @@ async fn create_and_finish_native_fork(
         runtime_machine_id: selection.runtime_machine_id.clone(),
         cwd: Some(selection.cwd.clone()),
         preset: None,
+        sol_delegation,
+        defer_sol_delegation_snapshot: true,
         folder_id: None,
         system: false,
         origin: SessionOrigin::Web,
@@ -616,7 +625,7 @@ async fn create_and_finish_native_fork(
         overrides,
         actor,
         before_seq,
-        matches!(auth.caller, crate::prompt_origin::RequestCaller::Person),
+        (&auth.caller, sol_delegation),
     )
     .await?;
     Ok((destination, true))
@@ -634,7 +643,7 @@ async fn finish_native_fork(
     overrides: &serde_json::Map<String, serde_json::Value>,
     actor: &crate::session_folders::FolderActor,
     before_seq: u64,
-    owner_authorized: bool,
+    (caller, sol_delegation): (&crate::prompt_origin::RequestCaller, Option<bool>),
 ) -> Result<(), String> {
     ensure_lineage_edge(state, destination, source, "native_fork", before_seq)
         .await
@@ -645,7 +654,9 @@ async fn finish_native_fork(
         })?;
     state.hub.open_fork(destination, record, &source.title);
     inheritance::apply(state, source, created, selection)?;
-    apply_overrides(state, destination, overrides, owner_authorized)?;
+    apply_overrides(state, destination, overrides, caller.is_person())?;
+    super::super::sol_delegation::snapshot_on_create(state, destination, sol_delegation, caller)
+        .await;
     state.hub.place_fork(id, destination, actor)?;
     lineage::flush_store_barrier(state).await.map_err(|error| {
         format!(
@@ -1014,6 +1025,8 @@ async fn duplicate_session(
 
     let target_lock = write_lock(&plan.destination);
     let _target_guard = target_lock.lock().await;
+    let sol_delegation =
+        inheritance::sol_delegation_value(&state.hub, &id, request.inherit_settings);
     if state.hub.session_info(&plan.destination).is_none() {
         create_duplicate_destination(
             &state,
@@ -1025,6 +1038,7 @@ async fn duplicate_session(
             machine_id,
             runtime_machine_id,
             project,
+            sol_delegation,
         )
         .await?;
     } else {
@@ -1056,6 +1070,13 @@ async fn duplicate_session(
             plan.destination
         )
     })?;
+    super::super::sol_delegation::snapshot_on_create(
+        &state,
+        &plan.destination,
+        sol_delegation,
+        &auth.caller,
+    )
+    .await;
     lineage::flush_store_barrier(&state).await.map_err(|error| {
         format!(
             "The copy {} was created but durable persistence did not finish ({error}); retry with the same operation",
@@ -1203,80 +1224,6 @@ async fn preflight_duplicate_source(
     }
     inheritance::preflight(state, auth, source, selection).await?;
     state.hub.continuation_folder(id, actor)?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn create_duplicate_destination(
-    state: &Arc<AppState>,
-    auth: &AuthenticatedProductRequest,
-    id: &str,
-    source_title: &str,
-    plan: &DuplicatePlan,
-    request: &DuplicateRequest,
-    machine_id: String,
-    runtime_machine_id: Option<String>,
-    project: String,
-) -> Result<(), String> {
-    if let Err(error) = save(
-        state,
-        &plan.destination,
-        &Context {
-            revision: 1,
-            applied_revision: 1,
-            sources: vec![id.to_owned()],
-            waiting: vec![Link {
-                session_id: id.to_owned(),
-                before: plan.before_seq,
-                title: source_title.to_owned(),
-            }],
-            workspace_base: plan.ws_base.clone(),
-            workspace_include_uncommitted: plan.ws_include_uncommitted,
-            ..Context::default()
-        },
-    )
-    .await
-    {
-        if !plan.resumed
-            && let Some(store) = state.store.as_ref()
-        {
-            let _ = store
-                .delete_duplicate_receipt(&auth.principal.user_id, id, &request.operation)
-                .await;
-        }
-        return Err(error);
-    }
-    let create = NewSessionRequest {
-        provider: request.provider.clone(),
-        provider_account_id: Some(request.provider_account_id.clone()),
-        machine_id,
-        runtime_machine_id,
-        cwd: Some(project),
-        preset: request.preset.clone(),
-        folder_id: None,
-        system: false,
-        origin: SessionOrigin::Web,
-        initial_prompt: None,
-        context_sources: vec![],
-        reserved_id: Some(plan.destination.clone()),
-        retained_auth_generation: None,
-    };
-    let response =
-        api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)).await;
-    if !response.status().is_success() {
-        state.hub.set_setting(
-            crate::session_context::key(&plan.destination),
-            serde_json::Value::Null,
-        );
-        if state.hub.session_info(&plan.destination).is_none()
-            && let Some(store) = state.store.as_ref()
-        {
-            let _ = store
-                .delete_duplicate_receipt(&auth.principal.user_id, id, &request.operation)
-                .await;
-        }
-        return Err(creation_error(response).await);
-    }
     Ok(())
 }
 

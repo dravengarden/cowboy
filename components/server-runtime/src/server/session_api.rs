@@ -3,6 +3,9 @@
 
 use super::*;
 
+mod creation_workspace;
+use creation_workspace::creation_workspace;
+
 pub async fn api_session_info(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
@@ -719,12 +722,13 @@ pub async fn api_new_session_with_inheritance(
         let mut request: execution::sessions::CreateRequest = serde_json::from_value(serde_json::json!({
             "provider": req.provider, "machine_id": req.machine_id, "runtime_machine_id": runtime,
             "cwd": req.cwd.unwrap_or_default(), "origin": req.origin, "initial_prompt": req.initial_prompt,
-            "folder_id": req.folder_id, "preset": req.preset,
+            "folder_id": req.folder_id, "preset": req.preset, "sol_delegation": req.sol_delegation,
             "provider_account_id": provider_account_id,
             "context_sources": req.context_sources,
         })).expect("typed creation request");
         request.reserved_id = req.reserved_id;
         request.retained_auth_generation = req.retained_auth_generation;
+        request.defer_sol_delegation_snapshot = req.defer_sol_delegation_snapshot;
         return execution::sessions::create(
             State(state),
             Extension(authenticated),
@@ -857,6 +861,33 @@ pub async fn apply_creation_settings(
     defaults
 }
 
+/// Apply creation settings before queueing the initial prompt or releasing
+/// the preparation slot. Context transitions finish the snapshot themselves
+/// after applying their final inherited configuration and overrides.
+pub(super) async fn apply_initial_creation_settings(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    session_id: &str,
+    folder: Option<&str>,
+    configuration: BTreeMap<String, String>,
+    inheritance: Option<&SessionCreationInheritance>,
+    snapshot: (Option<bool>, bool),
+) -> Result<(), String> {
+    apply_creation_settings(
+        state,
+        &auth.principal,
+        session_id,
+        folder,
+        configuration,
+        inheritance,
+    )
+    .await?;
+    if !snapshot.1 && inheritance.is_none() {
+        sol_delegation::snapshot_on_create(state, session_id, snapshot.0, &auth.caller).await;
+    }
+    Ok(())
+}
+
 /// Inherit an already authorized planner's effective settings. This is
 /// intentionally separate from continuation inheritance and never copies
 /// the planner's native preferences (including paid cache consent).
@@ -925,15 +956,7 @@ pub(super) struct InheritancePreparation<'a> {
 }
 
 impl<'a> InheritancePreparation<'a> {
-    pub(super) fn hold(
-        slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
-        session_id: &'a str,
-        inheritance: Option<&SessionCreationInheritance>,
-    ) -> Result<Option<Self>, &'static str> {
-        Self::hold_required(slot, session_id, inheritance.is_some())
-    }
-
-    fn hold_required(
+    pub(super) fn hold_required(
         slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
         session_id: &'a str,
         required: bool,
@@ -1068,46 +1091,12 @@ pub(super) async fn create_machine_session(
         )
             .into_response();
     }
-    let Some(store) = state.store.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "machine registry unavailable",
-        )
-            .into_response();
-    };
-    let machine = store.list_machines().await.ok().and_then(|machines| {
-        machines
-            .into_iter()
-            .find(|machine| machine.id == req.machine_id && !machine.revoked)
-    });
-    let Some(machine) = machine else {
-        return (StatusCode::NOT_FOUND, "unknown or revoked machine").into_response();
-    };
-    let workspaces: Vec<crate::machine_protocol::MachineWorkspace> = machine
-        .inventory
-        .get("workspaces")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    let workspace = if req.folder_id.is_some() {
-        folder_defaults::workspace(&workspaces, cwd.as_deref())
-    } else {
-        resolve_machine_workspace(&workspaces, cwd.as_deref())
-    };
-    let selected_workspace = match workspace {
-        Ok(workspace) => workspace.clone(),
-        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    let (machine, selected_workspace) = match creation_workspace(state, &req, cwd.as_deref()).await
+    {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
     };
     let source_path = selected_workspace.canonical_path.clone();
-    let capacity: crate::machine_protocol::MachineCapacity = machine
-        .inventory
-        .get("capacity")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    if capacity.draining {
-        return (StatusCode::CONFLICT, "Machine is draining").into_response();
-    }
     let providers = execution::sessions::providers(&machine);
     let mut provider_generation = match provider_accounts::registration::generation(
         &state.accounts,
@@ -1178,7 +1167,7 @@ pub(super) async fn create_machine_session(
     let preparing = match InheritancePreparation::hold_required(
         &state.workspace_preparations,
         &session_id,
-        inheritance.is_some() || colocated.is_some(),
+        inheritance.is_some() || colocated.is_some() || authenticated.caller.is_person(),
     ) {
         Ok(preparing) => preparing,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
@@ -1188,13 +1177,14 @@ pub(super) async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
 
-    if let Err(error) = apply_creation_settings(
+    if let Err(error) = apply_initial_creation_settings(
         state,
-        principal,
+        authenticated,
         &session_id,
         req.folder_id.as_deref(),
         configuration,
         inheritance,
+        (req.sol_delegation, req.defer_sol_delegation_snapshot),
     )
     .await
     {
@@ -1300,6 +1290,15 @@ async fn create_local_session(
                 .await
             {
                 return (StatusCode::BAD_REQUEST, error).into_response();
+            }
+            if !req.defer_sol_delegation_snapshot && inheritance.is_none() {
+                sol_delegation::snapshot_on_create(
+                    state,
+                    &session_id,
+                    req.sol_delegation,
+                    &authenticated.caller,
+                )
+                .await;
             }
             if let Err(error) = state.supervisor.start_registered_session(&session_id) {
                 return (StatusCode::BAD_REQUEST, error).into_response();

@@ -18,7 +18,7 @@ operations! {
     "sessions.review_open", true, "{session_id:string,path:string,line?:integer}; select a worktree-relative file in this session's Cowboy Zed Review using the existing synchronized tabs. Markdown opens as rendered preview; other files use their normal viewer. line (1-based) moves Desktop Review's cursor to that line. Does not switch the user's active session, grant filesystem access, or start an agent. accepted means navigation state saved, NOT proof a browser displayed it; inspect sync.read mobile-review:<session>. Offline clients adopt it when they next open this session. Use native Git to identify changed paths and sync.read for Review's comparison";
     "operations.receipt", false, "{operation:string}; full durable result for this parent; select/paginate large results";
     "configuration.service", false, "{}; persisted Service file revision/values; configuration.read('service') gives effective values";
-    "configuration.service_set", true, "{expected_revision:string,changes:Record<string,unknown|null>}; owner role; dotted keys from configuration.schema('service'); null restores default; live fields apply, restart fields await restart; capability selectors are operator-owned (use tools.capabilities_set to narrow a session)";
+    "configuration.service_set", true, "{expected_revision:string,changes:Record<string,unknown|null>}; owner role; dotted keys from configuration.schema('service'); null restores default; live fields apply, restart fields await restart; capability selectors and delegation.* are operator-owned (use tools.capabilities_set or sessions.sol_delegation_set to narrow a session)";
     "plugins.catalog", false, "{}";
     "plugins.call", true, "{plugin:string,query?:{version:string,digest:string},body:unknown}; exact signed Plugin command contract from catalog; no generic shell";
     "plugins.install", true, "{machine:string,plugin:string,version:string,digest:string}; exact ready signed release; managed membership requires host CLI; inspect plugins.install_operations after uncertainty";
@@ -77,6 +77,8 @@ operations! {
     "cache.heartbeat_report", false, "{query?:{days?:integer}}; owner-scoped shadow planner wake and retention evidence, default 7 days, maximum 30";
     "sessions.context_rollover", false, "{session_id:string}; effective context renewal policy, idle time and whether the next message renews";
     "sessions.context_rollover_set", true, "{session_id:string,body:{enabled:boolean|null}}; renew this session's agent context when a message arrives after the Provider cache expired; null inherits preferences.context_rollover";
+    "sessions.sol_delegation", false, "{session_id:string}; the calling session only: stored enabled, eligibility, effective state, revision and observed gate state";
+    "sessions.sol_delegation_set", true, "{session_id:string,body:{revision:number,enabled:false}}; the calling session only (not_owner); agents may turn Sol delegation off, never on (tools_widening_denied). Read sessions.sol_delegation for the current revision; durable CAS and operation receipt";
     "sessions.questions", false, "{session_id:string,query?:{before:number,limit:number}}";
     "sessions.question", false, "{session_id:string,page:string}; exact question-page sequence as a decimal string";
     "sessions.calls", false, "{session_id:string}";

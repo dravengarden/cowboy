@@ -220,6 +220,8 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `capabilities.code_extras` | `[]` | live |
 | Service | `capabilities.post_edit_observe` | `["*:*"]` | live |
 | Service | `capabilities.post_edit_inject` | `[]` | live |
+| Service | `delegation.codex_min_remaining_percent` | `1` | live |
+| Service | `delegation.sol_max_active_per_parent` | `3` | live |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
 | Service | `widgets.html_apps` | `false` | live |
@@ -296,6 +298,23 @@ and Workflow records remain readable and stoppable when their capability
 is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
 with the predecessor's `cowboy config check`.
+
+### Sol delegation policy
+
+The Service's `[delegation]` keys are owner-managed live policy:
+`codex_min_remaining_percent` is an integer from 0 to 100 (default 1);
+`sol_max_active_per_parent` is an integer from 1 to 16 (default 3).
+Agents can discover the keys through `configuration.schema("service")` but
+cannot edit or reset either using `configuration.service_set`. Change the
+Service TOML through the normal host configuration workflow.
+
+The owner's `delegation` preference scope is separate, user-owned database
+state, initially `{prefer_sol_for_new_sessions: false}`. It is snapshotted for
+new eligible owner-created sessions only; it does not change existing
+sessions or enable agent-created executors. Per-session preference read/write
+is revision-checked through `GET|PUT /api/sessions/{id}/sol-delegation`.
+Agents can only turn off their own session's preference. The policy does not
+alter native configuration or restart a session.
 
 ## Project picker visibility
 

@@ -167,6 +167,10 @@ pub struct CreateRequest {
     #[serde(default)]
     preset: Option<String>,
     #[serde(default)]
+    sol_delegation: Option<bool>,
+    #[serde(skip)]
+    pub defer_sol_delegation_snapshot: bool,
+    #[serde(default)]
     origin: crate::core::SessionOrigin,
     #[serde(default)]
     initial_prompt: Option<String>,
@@ -277,6 +281,8 @@ async fn create_colocated(
         cwd: cwd.clone(),
         folder_id: request.folder_id,
         preset: request.preset,
+        sol_delegation: request.sol_delegation,
+        defer_sol_delegation_snapshot: request.defer_sol_delegation_snapshot,
         system: false,
         origin: request.origin,
         initial_prompt: request.initial_prompt,
@@ -416,33 +422,15 @@ async fn create_checked(
     let session_id = request
         .reserved_id
         .unwrap_or_else(|| state.supervisor.reserve_session_id());
-    let Response::RuntimePrepared { runtime: location } = call(
+    let (intent, binding) = prepare_runtime_binding(
         state,
+        &session_id,
         &runtime.id,
-        Action::PrepareRuntime {
-            session_id: session_id.clone(),
-        },
+        &target.id,
+        workspace,
+        executor.digest,
     )
-    .await?
-    else {
-        return Err("Runtime Machine could not prepare a private session entry".into());
-    };
-    if location.machine_id != runtime.id {
-        return Err("Runtime placement changed during preparation".into());
-    }
-    let intent = PreparationV1 {
-        schema: 1,
-        phase: "preparing".into(),
-        runtime: location,
-        machine_id: target.id.clone(),
-        workspace_id: workspace.id.clone(),
-        source_path: workspace.canonical_path.clone(),
-        executor_digest: executor.digest,
-    };
-    intent.validate()?;
-    let binding = ExecutionBinding::from_record(
-        serde_json::to_value(&intent).map_err(|_| "Invalid execution preparation")?,
-    );
+    .await?;
     let registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,
@@ -476,18 +464,25 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
-    use super::super::session_api::{InheritancePreparation, apply_creation_settings};
-    let preparing =
-        InheritancePreparation::hold(&state.execution_preparations, &session_id, inheritance)?;
+    use super::super::session_api::{InheritancePreparation, apply_initial_creation_settings};
+    let preparing = InheritancePreparation::hold_required(
+        &state.execution_preparations,
+        &session_id,
+        inheritance.is_some() || authenticated.caller.is_person(),
+    )?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
-    apply_creation_settings(
+    apply_initial_creation_settings(
         state,
-        &authenticated.principal,
+        authenticated,
         &session_id,
         request.folder_id.as_deref(),
         configuration,
         inheritance,
+        (
+            request.sol_delegation,
+            request.defer_sol_delegation_snapshot,
+        ),
     )
     .await?;
     crate::server::session_maintenance::queue_initial_prompt(
@@ -505,6 +500,45 @@ async fn create_checked(
         .session_info(&session_id)
         .map(|info| info.meta)
         .ok_or_else(|| "Session was removed during preparation".into())
+}
+
+/// Reserve the private runtime entry before the durable registration.
+async fn prepare_runtime_binding(
+    state: &AppState,
+    session_id: &str,
+    runtime_id: &str,
+    target_id: &str,
+    workspace: &MachineWorkspace,
+    executor_digest: String,
+) -> Result<(PreparationV1, ExecutionBinding), String> {
+    let Response::RuntimePrepared { runtime: location } = call(
+        state,
+        runtime_id,
+        Action::PrepareRuntime {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await?
+    else {
+        return Err("Runtime Machine could not prepare a private session entry".into());
+    };
+    if location.machine_id != runtime_id {
+        return Err("Runtime placement changed during preparation".into());
+    }
+    let intent = PreparationV1 {
+        schema: 1,
+        phase: "preparing".into(),
+        runtime: location,
+        machine_id: target_id.to_owned(),
+        workspace_id: workspace.id.clone(),
+        source_path: workspace.canonical_path.clone(),
+        executor_digest,
+    };
+    intent.validate()?;
+    let binding = ExecutionBinding::from_record(
+        serde_json::to_value(&intent).map_err(|_| "Invalid execution preparation")?,
+    );
+    Ok((intent, binding))
 }
 
 /// Fills unset Provider, Machines, project and preset from the directory
