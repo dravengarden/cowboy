@@ -287,6 +287,8 @@ function DesktopCockpitPrototype(props: DesktopCockpitProps) {
     >
       <InnerScrollbarSync />
       <DesktopCockpitInner
+        // Story Bar arg edits remount the prototype from the new initial state.
+        key={[props.initialModal, props.initialLayout, props.initialProvider, props.initialTranscriptCase].join("|")}
         {...props}
         accentThemeId={accentThemeId}
         onChangeAccentTheme={setAccentThemeId}
@@ -2090,6 +2092,25 @@ const meta = preview.meta({
     layout: "fullscreen",
     appleDevice: {
       defaults: { device: "desktop", appearance: "dark" },
+    },
+    review: {
+      question: "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
+      bar: [
+        { id: "bar", type: "Bar", children: ["provider", "transcript", "layout", "modal"] },
+        { id: "provider", type: "Select", label: "Provider", bind: "args.initialProvider", priority: 1 },
+        { id: "transcript", type: "Select", label: "Transcript", bind: "args.initialTranscriptCase", priority: 1 },
+        { id: "layout", type: "Select", label: "Layout", bind: "args.initialLayout", priority: 2 },
+        { id: "modal", type: "Select", label: "Modal", bind: "args.initialModal", priority: 3 },
+      ],
+    },
+  },
+  argTypes: {
+    initialProvider: { control: "select", options: ["antigravity", "claude-code", "codex", "deepseek-harness", "grok"] },
+    initialTranscriptCase: { control: "select", options: ["full", "tools", "recovery", "empty", "loading"] },
+    initialLayout: { control: "select", options: ["1", "1x2", "2x1", "1+2", "2x2"] },
+    initialModal: {
+      control: "select",
+      options: ["none", "picker", "palette", "workspace", "usage", "providers", "runconfig", "confirm"],
     },
   },
 });

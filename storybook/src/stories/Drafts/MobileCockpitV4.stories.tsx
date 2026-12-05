@@ -730,14 +730,31 @@ function MobileCockpitPrototype({
   );
 }
 
+/** Story Bar arg edits remount the prototype from the new initial state. */
+function MobileCockpitStory(props: MobileCockpitProps) {
+  return <MobileCockpitPrototype key={`${String(props.initialTopFloat)}|${props.initialStage ?? ""}`} {...props} />;
+}
+
 const meta = preview.meta({
   title: "Drafts/Mobile Cockpit v4 (Adaptive iPhone & iPad)",
-  component: MobileCockpitPrototype,
+  component: MobileCockpitStory,
   parameters: {
     layout: "fullscreen",
     appleDevice: {
       defaults: { device: "iphone18Pro", isRotated: false, appearance: "dark" },
     },
+    review: {
+      question: "Does one adaptive cockpit hold up across iPhone and iPad orientations?",
+      bar: [
+        { id: "bar", type: "Bar", children: ["stage", "topFloat"] },
+        { id: "stage", type: "Segmented", label: "Stage", bind: "args.initialStage", priority: 1 },
+        { id: "topFloat", type: "Toggle", label: "Floating top bar", bind: "args.initialTopFloat", priority: 2 },
+      ],
+    },
+  },
+  argTypes: {
+    initialStage: { control: "inline-radio", options: ["drawer", "center", "workbench"] },
+    initialTopFloat: { control: "boolean" },
   },
 });
 
