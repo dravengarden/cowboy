@@ -568,9 +568,22 @@ impl AgentSink for RemoteSink {
         });
     }
 
-    fn set_background_tasks(&self, _session_id: &str, count: u32) {
+    fn set_worker_background_pins(&self, _session_id: &str, legacy: u32, pins: Option<u32>) {
+        let update = crate::agent_sink::worker_background_pins_update(legacy, pins);
+        self.shared
+            .emit(RuntimeEvent::Update { update, cmid: None });
+    }
+
+    fn report_worker_tasks(
+        &self,
+        _session_id: &str,
+        report: crate::runtime_wire::worker_task::Report,
+    ) {
         self.shared.emit(RuntimeEvent::Update {
-            update: crate::runtime_wire::background_tasks_update(count),
+            update: serde_json::json!({
+                "sessionUpdate": crate::runtime_wire::worker_task::WORKER_TASK_REPORT_UPDATE,
+                "report": report,
+            }),
             cmid: None,
         });
     }

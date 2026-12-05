@@ -90,7 +90,7 @@ interface GitGoRecipe {
 /**
  * A vendor-hosted native archive Cowboy must not redistribute. Each Machine
  * downloads it from the vendor's immutable versioned URL; the build only
- * verifies the vendor-published SHA-512 and the pinned SHA-256 and probes it.
+ * verifies the pinned SHA-512 and SHA-256 and probes it.
  */
 interface VendorArchiveRecipe {
   kind: "vendor_archive";

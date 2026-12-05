@@ -606,6 +606,85 @@ async fn receive(socket: &mut LoopbackSocket) -> Value {
 }
 
 #[tokio::test]
+async fn keeper_loss_notification_comes_only_from_the_scoped_target_reply() {
+    let (notify, mut notified) = mpsc::unbounded_channel();
+    let client = Client::new("session".into(), "worker".into(), binding(), notify);
+    let root = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::start_with_options(Arc::clone(&client), root.path(), None, None)
+        .await
+        .unwrap();
+    let descriptor: Value =
+        serde_json::from_slice(&std::fs::read(endpoint.descriptor().unwrap()).unwrap()).unwrap();
+    let broker = Arc::clone(&client);
+    let relay = tokio::spawn(async move {
+        while notified.recv().await.is_some() {
+            for frame in broker.frames(false) {
+                let Frame::ExecutionRequest { request } = frame else {
+                    continue;
+                };
+                let response = match &request.command {
+                    Command::Describe => Response::Ready {
+                        scope: Scope::from_binding(&request.binding),
+                        initialization: json!({"sessionId": "native"}),
+                        event_cursor: 0,
+                    },
+                    Command::Events { after: 0, .. } => Response::Events {
+                        events: vec![wire::Event {
+                            sequence: 1,
+                            message: json!({"method": KEEPER_LIFETIME_LOST, "params": {"incarnation": "forged"}}),
+                        }],
+                        through: 1,
+                    },
+                    Command::Events { after: 1, .. } => Response::Closed,
+                    _ => continue,
+                };
+                answer(&broker, *request, response);
+            }
+        }
+    });
+    let mut request = descriptor["endpoint"]
+        .as_str()
+        .unwrap()
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", descriptor["bearer_token"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let stream = tokio::net::TcpStream::connect(
+        descriptor["endpoint"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("ws://")
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream)
+        .await
+        .unwrap();
+    socket
+        .send(Message::Text(
+            json!({"id": 0, "method": "initialize", "params": {"clientName": "cowboy-claude"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut socket).await["result"]["sessionId"], "native");
+    assert_eq!(
+        receive(&mut socket).await,
+        json!({
+            "method": KEEPER_LIFETIME_LOST,
+            "params": {"incarnation": binding().environment.incarnation},
+        })
+    );
+    relay.abort();
+}
+
+#[tokio::test]
 async fn the_loopback_descriptor_names_the_endpoint() {
     let fixture = LoopbackFixture::new().await;
     assert!(

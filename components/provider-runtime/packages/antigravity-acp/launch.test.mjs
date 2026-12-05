@@ -25,6 +25,7 @@ import {
   agyEnvironment,
   checkMirror,
   checkPolicy,
+  createRuntimeDirectory,
   directSettingsBytes,
   dropPreloadedAllocator,
   NODE_FLAGS,
@@ -35,12 +36,19 @@ import {
   runProxy,
   sweepOldLogs,
   sweepStaleRuntimeDirs,
+  unixSocketPathFits,
 } from "./launch.mjs";
 import { routingText } from "./projection.mjs";
 import { Connection } from "../../execution-connection.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const { runtime } = JSON.parse(
+  readFileSync(join(here, "../../../../plugins/antigravity/provider.json"), "utf8"),
+);
+const splitArgs = runtime.arguments;
+const managedArgs = runtime.managed_profiles.read_only_v1.arguments;
+const modeFlag = "--cowboy-execution-mode";
 
 /** A runtime archive layout, an account home with read-only policy and a target. */
 function layout(t, { writablePolicy = false, managed = false } = {}) {
@@ -105,10 +113,22 @@ function layout(t, { writablePolicy = false, managed = false } = {}) {
   };
   const tmp = join(base, "tmp");
   mkdirSync(tmp);
-  return { base, archive, home, target, virtual, runtimeCwd, credentials, socket, paths, tmp };
+  return {
+    base,
+    archive,
+    home,
+    target,
+    virtual,
+    runtimeCwd,
+    credentials,
+    socket,
+    paths,
+    tmp,
+    args: managed ? managedArgs : splitArgs,
+  };
 }
 
-function session(t, setup, environment = {}, args = []) {
+function session(t, setup, environment = {}, args = setup.args) {
   const input = new PassThrough();
   const output = new PassThrough();
   const replies = new Map();
@@ -136,10 +156,11 @@ function session(t, setup, environment = {}, args = []) {
     output,
     args,
   });
-  t.after(async () => {
+  const close = () => {
     input.end();
-    await exited;
-  });
+    return exited;
+  };
+  t.after(close);
   let next = 0;
   const call = (method, params) =>
     new Promise((resolve, reject) => {
@@ -151,7 +172,7 @@ function session(t, setup, environment = {}, args = []) {
       });
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
-  return { call, notifications };
+  return { call, notifications, close };
 }
 
 test("the proxy relays ACP through the facade over one execution connection", async (t) => {
@@ -449,7 +470,7 @@ test("the launcher refuses every managed profile and any unbound direct ACP laun
       encoding: "utf8",
     });
     assert.equal(result.status, 64, profile);
-    assert.match(result.stderr, /agy-proxy with COWBOY_EXECUTION_DESCRIPTOR/);
+    assert.match(result.stderr, /requires COWBOY_EXECUTION_DESCRIPTOR/);
   }
 
   // Unbound direct `acp` must exit 64, start no bare `agy`, and leave an existing
@@ -580,16 +601,16 @@ test("a descriptor that does not validate starts no agy", async (t) => {
         delete binding.managed;
       }),
       /requires a managed execution binding/,
-      ["--cowboy-managed-profile=read-only-v1"],
+      managedArgs,
     ],
     [
       "an unsupported profile flag",
       () => ({}),
       /Unsupported Cowboy managed profile/,
-      ["--cowboy-managed-profile=image-v1"],
+      [...splitArgs, "--cowboy-managed-profile=image-v1"],
     ],
   );
-  for (const [name, prepare, expected, args = []] of cases) {
+  for (const [name, prepare, expected, args] of cases) {
     const setup = layout(t, { managed: true });
     // An agy that records that it ran.
     writeFileSync(
@@ -597,13 +618,77 @@ test("a descriptor that does not validate starts no agy", async (t) => {
       `#!/bin/sh\ntouch ${JSON.stringify(join(setup.base, "agy-started"))}\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(here, "testdata/fake-agy.mjs"))} "$@"\n`,
       { mode: 0o755 },
     );
-    const { call } = session(t, setup, prepare(setup), args);
+    const { call, close } = session(t, setup, prepare(setup), args);
     const refused = await call("initialize", { protocolVersion: 1 });
     assert.match(refused.error.message, /^cowboy_antigravity_unavailable: /, name);
     assert.match(refused.error.message, expected, name);
     const opened = await call("session/new", { cwd: setup.virtual, mcpServers: [] });
     assert.match(opened.error.message, expected, name);
     assert.equal(existsSync(join(setup.base, "agy-started")), false, name);
+    assert.equal(await close(), 64, name);
+  }
+});
+
+test("installed ACP refuses invalid execution modes before touching policy or starting agy", async (t) => {
+  const setup = layout(t);
+  const descriptor = join(setup.credentials, "descriptor");
+  setup.paths.direct = true;
+  const installedHooks = join(setup.home, ".gemini/config/hooks.json");
+  const sentinel = "preexisting policy";
+  chmodSync(installedHooks, 0o600);
+  writeFileSync(installedHooks, sentinel);
+  const marker = join(setup.base, "agy-started");
+  writeFileSync(
+    setup.paths.agy,
+    `#!/bin/sh
+touch "${marker}"
+`,
+    { mode: 0o755 },
+  );
+
+  const cases = [
+    ["missing", [], descriptor, /requires exactly one/],
+    ["unknown", [`${modeFlag}=legacy`], descriptor, /Unsupported Antigravity execution mode/],
+    [
+      "duplicate",
+      [...splitArgs, `${modeFlag}=split-execution`],
+      descriptor,
+      /requires exactly one/,
+    ],
+    [
+      "direct native",
+      [`${modeFlag}=direct-native`],
+      descriptor,
+      /direct-native execution is unavailable/,
+    ],
+    [
+      "descriptor only in credentials directory",
+      splitArgs,
+      undefined,
+      /requires COWBOY_EXECUTION_DESCRIPTOR/,
+    ],
+    [
+      "managed request with ordinary binding",
+      [`${modeFlag}=managed-read-only`],
+      descriptor,
+      /disagrees with its managed profile or binding/,
+    ],
+  ];
+  for (const [name, args, path, diagnostic] of cases) {
+    const { call, close } = session(t, setup, { COWBOY_EXECUTION_DESCRIPTOR: path }, args);
+    const reply = await call("initialize", { protocolVersion: 1 });
+    assert.match(reply.error.message, diagnostic, name);
+    assert.equal(await close(), 64, name);
+    assert.equal(readFileSync(installedHooks, "utf8"), sentinel, name);
+    assert.equal(existsSync(marker), false, name);
+  }
+
+  const managed = layout(t, { managed: true });
+  for (const args of [splitArgs, [`${modeFlag}=managed-read-only`]]) {
+    const { call, close } = session(t, managed, {}, args);
+    const reply = await call("initialize", { protocolVersion: 1 });
+    assert.match(reply.error.message, /disagrees with its managed profile or binding/);
+    assert.equal(await close(), 64);
   }
 });
 
@@ -613,6 +698,7 @@ test("runProxy forwards both --canary-trace-file and --canary-nonce to the cowbo
   t.after(() => endpoint.close());
   const traceFile = join(setup.base, "canary-trace.jsonl");
   const { call } = session(t, setup, {}, [
+    ...splitArgs,
     "--canary-trace-file",
     traceFile,
     "--canary-nonce",
@@ -633,7 +719,12 @@ test("runProxy rejects missing --canary-nonce value when followed by another fla
   const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
   t.after(() => endpoint.close());
   const traceFile = join(setup.base, "canary-trace.jsonl");
-  const { call } = session(t, setup, {}, ["--canary-nonce", "--canary-trace-file", traceFile]);
+  const { call } = session(t, setup, {}, [
+    ...splitArgs,
+    "--canary-nonce",
+    "--canary-trace-file",
+    traceFile,
+  ]);
   await call("initialize", { protocolVersion: 1 });
   const created = await call("session/new", { cwd: setup.runtimeCwd, mcpServers: [] });
   const server = created.result.seen.params.mcpServers[0];
@@ -726,24 +817,12 @@ test("direct mode validates 0600 loopback descriptors, installs policy atomicall
   writeFileSync(join(proxyDir, "bin", "agy-proxy"), '#!/bin/sh\nprintf "PROXY:%s\n" "$*"\n', {
     mode: 0o755,
   });
-  const delegated = spawnSync(
-    "/bin/sh",
-    [
-      join(launchDir, "bin", "agy-launch"),
-      "acp",
-      "--disable-telemetry",
-      "--cowboy-managed-profile=read-only-v1",
-    ],
-    {
-      encoding: "utf8",
-      env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: descPath },
-    },
-  );
+  const delegated = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), ...managedArgs], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: descPath },
+  });
   assert.equal(delegated.status, 0, delegated.stderr);
-  assert.equal(
-    delegated.stdout.trim(),
-    "PROXY:acp --disable-telemetry --cowboy-managed-profile=read-only-v1",
-  );
+  assert.equal(delegated.stdout.trim(), `PROXY:${managedArgs.join(" ")}`);
 });
 
 test("routingText reflects whether URL fetch confinement is active", () => {
@@ -892,6 +971,7 @@ test("direct runProxy isolates agy process cwd, handles colliding target cwd, an
   const running = runProxy({
     paths: directPaths,
     environment: { HOME: home, TMPDIR: tmp, COWBOY_EXECUTION_DESCRIPTOR: descPath },
+    args: splitArgs,
     input,
     output,
   });
@@ -936,6 +1016,7 @@ test("direct runProxy isolates agy process cwd, handles colliding target cwd, an
   const exitCode = await runProxy({
     paths: { ...directPaths, agy: join(base, "missing-agy") },
     environment: { HOME: home, TMPDIR: tmp, COWBOY_EXECUTION_DESCRIPTOR: descPath },
+    args: splitArgs,
     input: input2,
     output: output2,
   });
@@ -968,7 +1049,7 @@ test("dropPreloadedAllocator strips host jemalloc vars and agyEnvironment never 
 });
 
 test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and old legacy shims", async (t) => {
-  const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "agy-sweep-dirs-")));
+  const tmpRoot = mkdtempSync("/tmp/agy-sweep-dirs-");
   t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
   const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
   const veryOld = new Date(Date.now() - 48 * 60 * 60 * 1000);
@@ -1022,7 +1103,7 @@ test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and 
   mkdirSync(freshBin);
   writeFileSync(join(freshBin, "agy-hook"), "#!/bin/sh\n");
 
-  const removed = await sweepStaleRuntimeDirs(tmpRoot, { currentDir });
+  const removed = await sweepStaleRuntimeDirs(tmpRoot, { currentDir, platform: "linux" });
   assert.equal(removed, 2);
   assert.equal(existsSync(liveDir), true);
   assert.equal(existsSync(deadDir), false);
@@ -1031,6 +1112,79 @@ test("sweepStaleRuntimeDirs removes only verified ECONNREFUSED dead sockets and 
   assert.equal(existsSync(oldBin), false);
   assert.equal(existsSync(dirtyBin), true);
   assert.equal(existsSync(freshBin), true);
+});
+
+test("Unix socket limits count UTF-8 path bytes and the terminating NUL", () => {
+  for (const name of ["owner.sock", "facade.sock"]) {
+    const tail = `/${name}`;
+    const path = `/é${"a".repeat(100 - Buffer.byteLength(tail))}${tail}`;
+    assert.equal(Buffer.byteLength(path), 103);
+    assert.equal(unixSocketPathFits(path, "darwin"), true);
+    assert.equal(unixSocketPathFits(`/a${path.slice(1)}`, "darwin"), false);
+    assert.equal(unixSocketPathFits(`/aaaa${path.slice(1)}`, "linux"), true);
+    assert.equal(unixSocketPathFits(`/aaaaa${path.slice(1)}`, "linux"), false);
+  }
+});
+
+test("Darwin places the owner and facade sockets in a short private directory", async (t) => {
+  const setup = layout(t);
+  const longTmp = join(setup.tmp, "long-tmp-".repeat(12));
+  mkdirSync(longTmp);
+  const temporary = await createRuntimeDirectory(longTmp, "darwin");
+  t.after(() => rmSync(temporary, { recursive: true, force: true }));
+  assert.match(temporary, /^\/tmp\/cb-agy-[A-Za-z0-9]{6}$/);
+  const info = lstatSync(temporary);
+  assert.equal(info.uid, process.getuid());
+  assert.equal(info.mode & 0o777, 0o700);
+
+  const owner = await openOwnerSocket(temporary);
+  t.after(() => owner.close());
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  const runtime = await prepareRuntime({
+    paths: setup.paths,
+    home: setup.home,
+    temporary,
+    credentials: setup.credentials,
+    connect: (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" }),
+    agyPid: process.pid,
+    node: process.execPath,
+  });
+  t.after(() => {
+    runtime.server.close();
+    runtime.connection.close();
+  });
+  const facadeSocket = runtime.server.address();
+  assert.equal(owner.socketPath, join(temporary, "owner.sock"));
+  assert.equal(dirname(dirname(facadeSocket)), temporary);
+  assert.equal(facadeSocket, join(dirname(facadeSocket), "facade.sock"));
+  assert.equal(unixSocketPathFits(owner.socketPath, "darwin"), true);
+  assert.equal(unixSocketPathFits(facadeSocket, "darwin"), true);
+  assert.deepEqual(readdirSync(longTmp), []);
+});
+
+test("Darwin crash cleanup removes only private directories with a dead owner", async (t) => {
+  const tmpRoot = mkdtempSync("/tmp/agy-darwin-sweep-");
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const candidates = [
+    { name: "cb-agy-DEAD01", mode: 0o700, removed: true },
+    { name: "cb-agy-OPEN02", mode: 0o755, removed: false },
+    { name: "cowboy-agy-OLD003", mode: 0o700, removed: false },
+  ];
+  for (const { name, mode } of candidates) {
+    const directory = join(tmpRoot, name);
+    mkdirSync(directory, { mode });
+    chmodSync(directory, mode);
+    const child = spawnSync(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${JSON.stringify(join(directory, "owner.sock"))}, () => process.kill(process.pid, "SIGKILL"))`,
+    ]);
+    assert.equal(child.signal, "SIGKILL");
+  }
+  assert.equal(await sweepStaleRuntimeDirs(tmpRoot, { olderThanMs: 0, platform: "darwin" }), 1);
+  for (const { name, removed } of candidates) {
+    assert.equal(existsSync(join(tmpRoot, name)), !removed);
+  }
 });
 
 test("prepareRuntime selects native cowboy-agy-relay when executable and NODE_FLAGS fallback otherwise", async (t) => {

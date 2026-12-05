@@ -32,6 +32,7 @@ function makeFacade({ backgroundCommands = true, managed = false, onCall } = {})
       tools: [
         { name: "cowboy_status", server: "cowboy", tool: "cowboy_status" },
         { name: "cowboy_execute", server: "cowboy", tool: "cowboy_execute" },
+        { name: "cowboy_receipt", server: "cowboy", tool: "cowboy_receipt" },
       ],
       capabilities: { backgroundCommands },
     });
@@ -323,4 +324,80 @@ test("M2 Orchestrator models map to undefined quota group and fail closed on chi
   });
   assert.equal(fakeProxy.facade.extensions.supportsOrchestrator(), true);
   assert.equal(subagents.isOrchestratorAccepted(), true);
+});
+
+test("a changed request ID after reconnect resolves the original command receipt", async () => {
+  let operation;
+  let mutatingCalls = 0;
+  const { facade, session } = makeFacade({
+    onCall: async ({ name, arguments: args }) => {
+      if (name === "cowboy_receipt") {
+        assert.deepEqual(args, { domain: "commands", operation });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                state: "ok",
+                value: { status: "committed", command: { command_id: "bg-1", status: "running" } },
+              }),
+            },
+          ],
+        };
+      }
+      mutatingCalls++;
+      operation = args.operation;
+      throw new Error("result unknown after worker connection closed");
+    },
+  });
+  const args = { command: "sleep 10", background: true };
+  const invoke = (streamId, id) =>
+    facade.answerOnce({
+      sessionId: "sess-1",
+      name: "RunCommand",
+      args,
+      invocation: { streamId, id },
+    });
+  const first = await invoke(1, 1);
+  assert.equal(first.isError, true);
+  facade.unregisterRelay(1);
+  session.turn = { id: "turn-2", closed: false, cancelled: false, inflight: new Set() };
+  const replay = await invoke(2, 17);
+  assert.equal(replay.isError, undefined);
+  assert.match(replay.content[0].text, /bg-1/);
+  assert.equal(mutatingCalls, 1);
+});
+
+test("independent streams can use the same RPC ID and identical arguments", async () => {
+  const operations = [];
+  const { facade } = makeFacade({
+    onCall: async ({ arguments: args }) => {
+      operations.push(args.operation);
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              state: "ok",
+              value: { command_id: `bg-${operations.length}`, status: "running" },
+            }),
+          },
+        ],
+      };
+    },
+  });
+  const args = { command: "sleep 10", background: true };
+  const results = await Promise.all(
+    [1, 2].map((streamId) =>
+      facade.answerOnce({
+        sessionId: "sess-1",
+        name: "RunCommand",
+        args,
+        invocation: { streamId, id: 1 },
+      }),
+    ),
+  );
+  assert.equal(operations.length, 2);
+  assert.notEqual(operations[0], operations[1]);
+  assert.ok(results.every((result) => !result.isError));
 });

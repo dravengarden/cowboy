@@ -704,6 +704,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
     state.machine_control.record_remote(
         &connection,
         MachineEvent::CommandResult {
+            busy: None,
             request_id: refused_req,
             accepted: false,
             detail: Some("browser_attachment_superseded".into()),

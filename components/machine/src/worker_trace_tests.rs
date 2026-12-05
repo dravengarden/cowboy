@@ -9,7 +9,7 @@ use crate::runtime_wire::{
 };
 use crate::worker::shared;
 use crate::worker::*;
-use agent_client_protocol::schema::v1::ContentBlock;
+use agent_client_protocol::v1::schema::ContentBlock;
 use anyhow::{Context as _, Result};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashSet, VecDeque};

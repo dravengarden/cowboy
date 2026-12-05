@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.65",
+  "version": "0.2.69",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -272,12 +272,14 @@
     },
     "arguments": [
       "acp",
+      "--cowboy-execution-mode=split-execution",
       "--disable-telemetry"
     ],
     "managed_profiles": {
       "read_only_v1": {
         "arguments": [
           "acp",
+          "--cowboy-execution-mode=managed-read-only",
           "--disable-telemetry",
           "--cowboy-managed-profile=read-only-v1",
           "--cowboy-output-contract=v1",
@@ -301,23 +303,23 @@
     "dependencies": [
       {
         "id": "cowboy-antigravity-launch",
-        "version": "1.1.4",
+        "version": "1.1.5",
         "source": "cowboy:components/provider-runtime/packages/antigravity-launch",
-        "integrity": "sha256:877b466550cb57d9cb1b82a925bf60b69d3b0382c0be5b0a0dfde5f1fdcad1ed",
+        "integrity": "sha256:13ae879147bb68e9136a31c6893a537322f212771442428886c186aad53142de",
         "private": true
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.49",
+        "version": "1.0.53",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:dd194e88c416e5cc1f33b99929bf13c5632549a96da0f9ec59368d2c43f27e4c",
+        "integrity": "sha256:ecf09f3f08b97642aa6008eb950fbc95b556ebad59b3799cd82e0a3425542218",
         "private": true
       },
       {
         "id": "google-antigravity-cli",
-        "version": "1.5.20",
-        "source": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/",
-        "integrity": "sha256:7030ccd8490e7e404d5c80a745ef4d3a189dc3856eea4fef30f72ed7f6a45ff5",
+        "version": "1.5.22",
+        "source": "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.22/",
+        "integrity": "sha256:a96634a35b1d2d58aca5e35f5d1ef74d582e864f531ecd0b734b5bb5233b6dff",
         "private": true
       },
       {

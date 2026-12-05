@@ -788,11 +788,16 @@ async fn authority_current(
 /// How long a worker's subagents get to finish after their target is lost.
 const LOST_TARGET_BACKGROUND_GRACE: Duration = Duration::from_secs(300);
 
-/// The count mixes shells that died with the lifetime, which never report an
-/// end, with subagents that live in the worker and can still finish. Only the
-/// grace period separates them, so a stale count cannot hold prompts forever.
-fn background_work_blocks_recovery(background_tasks: u32, lost_for: Option<Duration>) -> bool {
-    background_tasks > 0 && lost_for.is_none_or(|lost| lost < LOST_TARGET_BACKGROUND_GRACE)
+fn background_work_blocks_recovery(
+    worker: &crate::runtime_wire::WorkerSnapshot,
+    lost_for: Option<Duration>,
+) -> bool {
+    if worker.state == crate::runtime_wire::WorkerState::Exited {
+        return false;
+    }
+    worker.has_worker_pins()
+        && (worker.reports_worker_pins
+            || lost_for.is_none_or(|lost| lost < LOST_TARGET_BACKGROUND_GRACE))
 }
 
 fn idle_for_recovery(state: &AppState, session: &str, target_lost: bool) -> bool {
@@ -802,12 +807,16 @@ fn idle_for_recovery(state: &AppState, session: &str, target_lost: bool) -> bool
     let lost_for = target_lost
         .then(|| state.hub.execution_lost_for(session))
         .flatten();
-    !background_work_blocks_recovery(info.meta.background_tasks, lost_for)
-        && info.meta.status != Status::Busy
+    info.meta.status != Status::Busy
         && state
             .runtime_router
             .runtime(&info.meta.machine_id)
-            .is_some_and(|runtime| replaceable_worker(&runtime.delivery_diagnostics(session)))
+            .is_some_and(|runtime| {
+                !runtime
+                    .worker_snapshot(session)
+                    .is_some_and(|worker| background_work_blocks_recovery(&worker, lost_for))
+                    && replaceable_worker(&runtime.delivery_diagnostics(session))
+            })
 }
 
 fn replaceable_worker(delivery: &serde_json::Value) -> bool {
@@ -1290,13 +1299,24 @@ mod dispatch_safety_tests {
 
     #[test]
     fn background_work_only_holds_recovery_while_its_lifetime_may_be_alive() {
-        assert!(background_work_blocks_recovery(1, None));
-        assert!(background_work_blocks_recovery(1, Some(Duration::ZERO)));
-        assert!(!background_work_blocks_recovery(
-            1,
-            Some(LOST_TARGET_BACKGROUND_GRACE)
+        let mut snapshot: crate::runtime_wire::WorkerSnapshot = serde_json::from_value(json!({
+            "session_id": "s", "worker_epoch": "e", "generation": "g",
+            "state": "running", "background_tasks": 1
+        }))
+        .unwrap();
+        assert!(background_work_blocks_recovery(&snapshot, None));
+        assert!(background_work_blocks_recovery(
+            &snapshot,
+            Some(Duration::ZERO)
         ));
-        assert!(!background_work_blocks_recovery(0, None));
+        let expired = Some(LOST_TARGET_BACKGROUND_GRACE + Duration::from_secs(60));
+        assert!(!background_work_blocks_recovery(&snapshot, expired));
+        snapshot.reports_worker_pins = true;
+        assert!(background_work_blocks_recovery(&snapshot, expired));
+        snapshot.worker_pinned_background_tasks = Some(1);
+        assert!(background_work_blocks_recovery(&snapshot, expired));
+        snapshot.worker_pinned_background_tasks = Some(0);
+        assert!(!background_work_blocks_recovery(&snapshot, None));
     }
 
     #[test]

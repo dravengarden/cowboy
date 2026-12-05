@@ -7,7 +7,11 @@
 use serde::{Deserialize, Serialize};
 
 mod automation_run;
+mod colocated;
 pub use automation_run::{AUTOMATION_RUN_BINDING_PHASE, AutomationRunV1};
+pub use colocated::{
+    COLOCATED_PENDING_PHASE, COLOCATED_PHASE, ColocatedBindingV1, ColocatedPendingV1,
+};
 
 pub const EXECUTION_BINDING_SCHEMA: u16 = 1;
 pub const EXECUTION_PROTOCOL: u16 = 1;

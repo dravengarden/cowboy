@@ -41,7 +41,7 @@ function members(group, option) {
 export function configurationEquivalence(options) {
   if (!Array.isArray(options)) return;
   for (const option of options) {
-    if (option.id !== "model") continue;
+    if ((option.configId ?? option.id) !== "model") continue;
     // Rebuilding a native option may retain metadata from its previous value.
     if (option._meta) delete option._meta[KEY];
     const group = EQUIVALENCES.map((candidate) => members(candidate, option)).find((values) =>

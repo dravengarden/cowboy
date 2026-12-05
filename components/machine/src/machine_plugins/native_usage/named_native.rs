@@ -276,47 +276,30 @@ impl MachinePluginStore {
         // Pin deterministic `app.slice` cgroup AND prepare launcher containment
         // before spawning `systemd-run --user` (R3-H4, R3-H8).
         let launcher_containment = if unit_guard.unit_name().is_some() {
-            unit_guard
-                .bind_cgroup(self)
-                .await
-                .context("native_usage_collector_unavailable")?;
-            Some(
-                crate::cgroup::Containment::prepare(&mut cmd)
-                    .context("native_usage_collector_unavailable")?,
-            )
+            unit_guard.bind_cgroup(self).await.context(
+                if crate::account_admission::current().is_some() {
+                    "containment_unavailable"
+                } else {
+                    "native_usage_collector_unavailable"
+                },
+            )?;
+            Some(crate::cgroup::Containment::prepare(&mut cmd).context(
+                if crate::account_admission::current().is_some() {
+                    "containment_unavailable"
+                } else {
+                    "native_usage_collector_unavailable"
+                },
+            )?)
         } else {
             None
         };
-        // Serialize cancel check, fence check, durable usage-unit + launcher
-        // recording, and synchronous spawn under `auth_candidates` (R2-H2/M2, R3-H4).
-        let mut child = {
-            let _guard = self.auth_candidates.lock();
-            ensure!(
-                !cancel_rx.has_changed().unwrap_or(true),
-                "native_usage_busy"
-            );
-            self.ensure_named_account_not_fenced(account_id, &invocation.profile.provider_id)
-                .context("native_usage_busy")?;
-            if let Some((unit, cgroup)) = unit_guard.unit_binding() {
-                self.record_direct_usage_unit_locked(
-                    account_id,
-                    unit,
-                    cgroup,
-                    launcher_containment
-                        .as_ref()
-                        .map(crate::cgroup::Containment::identity),
-                )
-                .context("native_usage_collector_unavailable")?;
-            }
-            let Ok(child) = cmd.spawn() else {
-                if unit_guard.unit_name().is_some() {
-                    let _ = self.clear_direct_usage_unit_locked(account_id);
-                    unit_guard.disarm();
-                }
-                bail!("native_usage_collector_unavailable");
-            };
-            child
-        };
+        let mut child = self.spawn_named_native_usage(
+            invocation,
+            &mut cmd,
+            &mut unit_guard,
+            launcher_containment.as_ref(),
+            &cancel_rx,
+        )?;
         if release_lifecycle_on_spawn {
             drop(lifecycle.take());
         }
@@ -785,6 +768,148 @@ fn slug(label: &str) -> String {
         }
     }
     slug.trim_matches('-').chars().take(48).collect()
+}
+
+impl crate::account_admission::ExitEvidence for MachinePluginStore {
+    async fn confirm_unit(&self, unit: &str, cgroup: Option<&str>, stop: bool) -> Result<()> {
+        self.confirm_user_systemd_unit_exited(unit, cgroup, stop)
+            .await
+    }
+    async fn reconcile_usage(&self, account: &ProviderAccountId) -> Result<()> {
+        self.reconcile_direct_usage_unit(account).await
+    }
+    async fn expected_unit_cgroup(&self, unit: &str) -> Result<Option<String>> {
+        self.expected_user_systemd_unit_cgroup(unit).await
+    }
+    async fn settle_worker_exit(
+        &self,
+        evidence: crate::account_admission::WorkerEvidence<'_>,
+    ) -> Result<()> {
+        let Some(receipt) = self.account_worker_exit(evidence.session)? else {
+            return Ok(());
+        };
+        let matches = receipt.account == evidence.account.account_id
+            && receipt.binding.as_ref().is_some_and(|binding| {
+                binding.provider_generation().0 == evidence.account.provider
+            })
+            && (evidence.launch_id == Some(receipt.launch)
+                || (evidence.launch_id.is_none()
+                    && evidence.containment.is_some_and(|identity| {
+                        receipt.containment.as_ref() == Some(identity)
+                            || (evidence.systemd
+                                && receipt.launcher.as_ref() == Some(identity.owner()))
+                    })));
+        if !matches {
+            // An unbound reservation may have the Session's earlier,
+            // already settled journal. Never clear an unmatched live one.
+            ensure!(receipt.tree_exited, "worker launch identity unconfirmed");
+            return Ok(());
+        }
+        // A legacy sandboxed Provider can have a separate account cga-* unit
+        // outside its worker's subtree. Confirm that exact launch's units
+        // as well, even if another reaper already marked the worker exited.
+        let store = self.clone();
+        let session = evidence.session.to_owned();
+        let launch = receipt.launch;
+        tokio::task::spawn_blocking(move || {
+            store.confirm_session_account_units_gone_for_launch(&session, launch)
+        })
+        .await??;
+        if receipt.tree_exited {
+            return Ok(());
+        }
+        self.record_account_worker_exit(evidence.session, &receipt.account, receipt.launch)
+    }
+}
+
+impl MachinePluginStore {
+    fn spawn_named_native_usage(
+        &self,
+        invocation: &Invocation,
+        cmd: &mut tokio::process::Command,
+        unit_guard: &mut UsageUnitGuard,
+        launcher_containment: Option<&crate::cgroup::Containment>,
+        cancel_rx: &tokio::sync::watch::Receiver<u64>,
+    ) -> Result<tokio::process::Child> {
+        let account_id = &invocation.profile.account_id;
+        // Serialize cancel check, fence check, durable usage-unit + launcher
+        // recording, and synchronous spawn under `auth_candidates` (R2-H2/M2, R3-H4).
+        let unit_binding = unit_guard
+            .unit_binding()
+            .map(|(unit, cgroup)| (unit.to_owned(), cgroup.map(str::to_owned)));
+        let mut spawn = || -> Result<tokio::process::Child> {
+            let _guard = self.auth_candidates.lock();
+            ensure!(
+                !cancel_rx.has_changed().unwrap_or(true),
+                "native_usage_busy"
+            );
+            self.ensure_named_account_not_fenced(account_id, &invocation.profile.provider_id)
+                .context("native_usage_busy")?;
+            if let Some((unit, cgroup)) = unit_guard.unit_binding() {
+                self.record_direct_usage_unit_locked(
+                    account_id,
+                    unit,
+                    cgroup,
+                    launcher_containment.map(crate::cgroup::Containment::identity),
+                )
+                .context("native_usage_collector_unavailable")?;
+            }
+            let Ok(child) = cmd.spawn() else {
+                if unit_guard.unit_name().is_some() {
+                    let _ = self.clear_direct_usage_unit_locked(account_id);
+                    unit_guard.disarm();
+                }
+                if crate::account_admission::current().is_some() {
+                    bail!("containment_unavailable");
+                }
+                bail!("native_usage_collector_unavailable");
+            };
+            Ok(child)
+        };
+        if let Some(lease) = crate::account_admission::current() {
+            let identity = launcher_containment
+                .context("containment_unavailable")?
+                .identity();
+            lease.spawn_bound(
+                identity,
+                unit_binding
+                    .as_ref()
+                    .map(|(unit, cgroup)| (unit.as_str(), cgroup.as_deref())),
+                None,
+                spawn,
+            )
+        } else {
+            spawn()
+        }
+    }
+}
+
+impl MachinePluginStore {
+    /// Sidecars may have their own Provider scope in a portable account.
+    /// Claim every marked participant before dispatching any of their trees.
+    pub(in crate::machine_plugins) fn reserve_usage_sidecar_accounts<'a>(
+        &self,
+        protocol: u16,
+        providers: impl Iterator<Item = &'a str>,
+        primary: Option<&crate::account_admission::Lease>,
+    ) -> Result<std::collections::HashMap<String, crate::account_admission::Lease>> {
+        let mut result = std::collections::HashMap::new();
+        for provider in providers.collect::<std::collections::BTreeSet<_>>() {
+            if primary.is_some_and(|lease| lease.owns_account(provider, &self.account_id)) {
+                continue;
+            }
+            if let Some(lease) = self.admissions.reserve_for_protocol(
+                protocol,
+                provider,
+                &self.account_id,
+                crate::machine_protocol::account_admission::HolderKind::Usage,
+                &uuid::Uuid::new_v4().to_string(),
+            )? {
+                result.insert(provider.to_owned(), lease);
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(test)]

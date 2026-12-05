@@ -1035,6 +1035,7 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         CoreCommand::StopSession { .. }
             | CoreCommand::Cancel { .. }
             | CoreCommand::CancelSubagent { .. }
+            | CoreCommand::CancelAcpTerminal { .. }
             | CoreCommand::QuiesceAccountSession { .. }
     ) {
         if !reserve_for_write(shared, expected, &command) {

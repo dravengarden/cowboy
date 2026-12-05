@@ -266,7 +266,23 @@ impl Broker {
         let mut stopped = Vec::new();
         for session_id in candidates {
             let gate = self.session_lifecycle_gate(&session_id);
-            let _guard = gate.lock().await;
+            let (ticket, _guard) = match self
+                .lock_worker_stop(&session_id, Some(account_id), &gate)
+                .await
+            {
+                Ok(locked) => locked,
+                Err(error) => {
+                    failures.push(format!("{session_id}: {error:#}"));
+                    continue;
+                }
+            };
+            if let Some(ticket) = ticket {
+                match self.stop_admission_worker_locked(&session_id, ticket).await {
+                    Ok(()) => stopped.push(session_id),
+                    Err(error) => failures.push(format!("{session_id}: {error:#}")),
+                }
+                continue;
+            }
             let launch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let mut still_launching = false;
             while self.launching.lock().contains(&session_id) {
@@ -659,8 +675,23 @@ impl Broker {
         command_id: String,
     ) {
         let session_id = session.session_id.clone();
-        let result = self.readmit_account_session(session, &binding).await;
+        let result = match self.claim_worker_spawn(&session) {
+            Ok(lease) => {
+                crate::account_admission::finite(
+                    lease,
+                    &self.args.provider_store,
+                    self.readmit_account_session(session, &binding),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        let busy = result
+            .as_ref()
+            .err()
+            .and_then(crate::account_admission::busy);
         self.send_controller(Frame::CommandAck {
+            busy,
             session_id,
             command_id,
             accepted: result.is_ok(),
@@ -709,13 +740,45 @@ impl Broker {
     }
 }
 
+impl Broker {
+    pub(super) fn reserve_hibernation(
+        &self,
+        session_id: &str,
+        expected_worker_epoch: Option<&str>,
+    ) -> Result<WorkerSnapshot, &'static str> {
+        // Use the prompt dispatch lock order. Fence further dispatch while the
+        // same snapshot that supplied the worker pins is still locked.
+        let mut cancelled = self.cancelled_sessions.lock();
+        let workers = self.workers.lock();
+        let worker = &workers
+            .get(session_id)
+            .ok_or("session has no live worker")?
+            .snapshot;
+        if expected_worker_epoch.is_some_and(|epoch| worker.worker_epoch != epoch) {
+            return Err("worker epoch changed before hibernation");
+        }
+        let dispatched = self.dispatched_prompts.lock();
+        if dispatched.has_unacked_for_epoch(session_id, &worker.worker_epoch) {
+            return Err("session has queued prompts");
+        }
+        if let Some(reason) = hibernation_refusal(worker) {
+            return Err(reason);
+        }
+        if self.launching.lock().contains(session_id) {
+            return Err("session is starting");
+        }
+        cancelled.insert(session_id.to_owned());
+        Ok(worker.clone())
+    }
+}
+
 /// Why a live worker cannot hibernate now, if anything would be lost.
 pub(super) fn hibernation_refusal(worker: &WorkerSnapshot) -> Option<&'static str> {
     if worker.state != WorkerState::Running || worker.current_turn_id.is_some() {
         Some("session is busy")
     } else if !worker.pending_permissions.is_empty() {
         Some("session is waiting for a permission decision")
-    } else if worker.background_tasks.unwrap_or(0) > 0 {
+    } else if worker.has_worker_pins() {
         Some("session has background work in progress")
     } else if worker.pending_prompt_count > 0 {
         Some("session has a queued prompt")
@@ -769,6 +832,8 @@ pub(super) fn new_registered_peer(
             drain_requested,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -1940,3 +2005,6 @@ mod account_fence_tests {
         drop(purge_guard);
     }
 }
+
+mod serialized;
+pub(super) use serialized::reconcile_admissions;

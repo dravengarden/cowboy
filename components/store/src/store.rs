@@ -56,12 +56,17 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub mod colocated_binding;
+pub mod colocated_recovery;
 mod managed_calls;
 mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
+pub mod serialized_requirements;
+mod session_trash;
 pub mod subagents;
 pub mod swarms;
+pub mod worker_tasks;
 pub mod workflows;
 pub use managed_calls::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,

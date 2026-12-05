@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_client_protocol::schema::v1::ContentBlock;
+use agent_client_protocol::v1::schema::ContentBlock;
 use anyhow::{Context as _, Result};
 use parking_lot::Mutex;
 use tokio::net::UnixStream;
@@ -34,6 +34,7 @@ mod remote_sink;
 mod request_observation;
 mod sandbox_extensions;
 pub mod startup_gate;
+mod task_controls;
 mod workspace;
 pub use remote_sink::RemoteSink;
 use workspace::{WorkspaceIdentity, workspace_identity};
@@ -198,15 +199,6 @@ impl Shared {
         seq
     }
 
-    /// Open or close the execution ledger's readiness window: the
-    /// projection's readiness probe runs only while this worker is starting
-    /// its session, an authorization from worker state, never from the
-    /// caller's process id.
-    fn readiness_window(&self, starting: bool) {
-        if let Some(ledger) = self.execution.as_ref().and_then(|client| client.ledger()) {
-            ledger.set_readiness(starting);
-        }
-    }
     fn apply_snapshot_event(&self, seq: u64, event: &RuntimeEvent) {
         let mut snapshot = self.snapshot.lock();
         snapshot.last_runtime_seq = seq;
@@ -275,7 +267,7 @@ impl Shared {
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::background_tasks_count(update).is_some() =>
             {
-                snapshot.background_tasks = crate::runtime_wire::background_tasks_count(update);
+                snapshot.apply_background_tasks_update(update);
             }
             RuntimeEvent::Update { update, .. }
                 if crate::runtime_wire::uncertain_effect(update).is_some() =>
@@ -887,6 +879,7 @@ async fn handshake_broker(
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: shared.crashed_drain.active_drain_command_id(),
+            reports_worker_pins: true,
         },
     )
     .await?;
@@ -1120,7 +1113,7 @@ fn turn_prompt_command(
     turn_id: &str,
     command_id: &str,
     acknowledged_uncertain_sequence: Option<u64>,
-    blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
     cmid: Option<String>,
 ) -> AgentCommand {
     AgentCommand::TurnPrompt {
@@ -1288,20 +1281,9 @@ pub fn handle_command(
                 }
                 (command_id, Some(AgentCommand::Cancel), None)
             }
-            WorkerCommand::CancelSubagent {
-                command_id,
-                subagent_session_id,
-            } => {
-                if !shared.mark_command(&command_id) {
-                    return command_ack(shared, command_id, true, Some("duplicate".to_owned()));
-                }
-                (
-                    command_id,
-                    Some(AgentCommand::CancelSubagent {
-                        subagent_session_id,
-                    }),
-                    None,
-                )
+            command @ (WorkerCommand::CancelSubagent { .. }
+            | WorkerCommand::CancelAcpTerminal { .. }) => {
+                return task_controls::stop(shared, cmd_tx.as_ref(), command);
             }
             WorkerCommand::Permission {
                 command_id,
@@ -1373,27 +1355,7 @@ pub fn handle_command(
             }
         };
     let _ = turn;
-    let sent = match (agent_command, cmd_tx.as_ref()) {
-        (Some(command), Some(tx)) => shared.forward(tx, command),
-        (Some(_), None) => false,
-        (None, _) => true,
-    };
-    if sent {
-        command_ack(shared, command_id, true, None)
-    } else {
-        // A reconnect may safely retry a command that never reached ACP.
-        // TurnStarted is deferred until ACP acquires `prompt_lock`, so a failed
-        // forward never leaves a stale Busy state or clobbers a clean recycle.
-        shared.unmark_command(&command_id);
-        shared.remove_prompt_command_id(&command_id);
-        shared.retire_accepted_unstarted_prompt(&command_id);
-        command_ack(
-            shared,
-            command_id,
-            false,
-            Some("ACP command loop is closed".to_owned()),
-        )
-    }
+    task_controls::forward(shared, cmd_tx.as_ref(), command_id, agent_command)
 }
 
 fn decoded_prompt(
@@ -1420,6 +1382,7 @@ fn command_ack(
     reason: Option<String>,
 ) -> Frame {
     Frame::CommandAck {
+        busy: None,
         session_id: shared.session_id.clone(),
         command_id,
         accepted,
@@ -1463,7 +1426,9 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
                 pending_prompt_count: 0,
                 drain_requested: false,
                 exit_detail: None,
-                background_tasks: None,
+                background_tasks: Some(0),
+                reports_worker_pins: true,
+                worker_pinned_background_tasks: Some(0),
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: None,

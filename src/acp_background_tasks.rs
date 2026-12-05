@@ -1,28 +1,9 @@
-//! Native background activity a Provider reports for its own session:
-//! Claude SDK background tasks and Codex unified-exec processes. The
-//! combined level guards hibernation and reclaim (see
-//! docs/claude-autonomous-activity.md).
+//! Codex unified-exec background activity feeds the owner-scoped worker pins.
+//! Keep the projection from the main branch, without duplicating the t5
+//! native activity model or its whole-tree liveness authority.
 
-use super::{ClaudeSdkMessageNotification, ClientState, SessionActivity, SessionNotification};
-
-/// The SDK replaces its whole live background-task set on every membership
-/// change. Ambient tasks (housekeeping, live-update watchers) are excluded by
-/// the SDK's own contract; a Monitor or backgrounded shell the agent waits on
-/// is activity.
-pub(super) fn handle_native_background_tasks(
-    state: &ClientState,
-    notif: &ClaudeSdkMessageNotification,
-) {
-    let Some(tasks) = notif.message["tasks"].as_array() else {
-        return;
-    };
-    let count = tasks
-        .iter()
-        .filter(|task| task["ambient"].as_bool() != Some(true))
-        .count();
-    let count = u32::try_from(count).unwrap_or(u32::MAX);
-    set_native_background_tasks(state, &notif.session_id, count);
-}
+use super::background_pins::{Source, report_background_tasks};
+use super::{ClientState, SessionNotification};
 
 fn set_native_background_tasks(state: &ClientState, native_session: &str, count: u32) {
     let mut activity = state.activity.lock();
@@ -30,16 +11,10 @@ fn set_native_background_tasks(state: &ClientState, native_session: &str, count:
         return;
     }
     activity.native_background_tasks = count;
+    activity
+        .pins
+        .observe(native_session, Source::NativeAcp, Some(count));
     report_background_tasks(state, &mut activity);
-}
-
-/// Publish the combined background level when it changed.
-pub(super) fn report_background_tasks(state: &ClientState, activity: &mut SessionActivity) {
-    let count = activity.reported_background_tasks();
-    if activity.background_tasks != count {
-        activity.background_tasks = count;
-        state.sink.set_background_tasks(&state.session_id, count);
-    }
 }
 
 /// Project a Codex adapter's live native background-process count

@@ -4,6 +4,7 @@
 // It counts only TaskSummary items and hides when nothing is active or needs
 // attention; the history stays in the inspector (`␣G` opens it regardless).
 
+import { CircularProgress } from "@mui/material";
 import { memo, type ReactNode } from "react";
 import { Box, ButtonBase, Typography } from "@mui/material";
 import { ChevronRight } from "@mui/icons-material";
@@ -64,7 +65,6 @@ export function BackgroundTasksBarView({
   );
   if (!summary.visible) return tasks.length > 0 ? marker : null;
   const parts: { key: string; text: string; color: string }[] = [];
-  if (summary.working > 0) parts.push({ key: "working", text: `◐ ${String(summary.working)} working`, color: "text.secondary" });
   if (summary.notReporting > 0) parts.push({ key: "not-reporting", text: `○ ${String(summary.notReporting)} not reporting`, color: "text.secondary" });
   if (summary.needsYou > 0) parts.push({ key: "needs", text: `⚠ ${String(summary.needsYou)} needs you`, color: "warning.main" });
   if (summary.failed > 0) parts.push({ key: "failed", text: `✕ ${String(summary.failed)} failed`, color: "error.main" });
@@ -109,6 +109,9 @@ export function BackgroundTasksBarView({
           "&:hover, &:focus-visible": { bgcolor: "action.hover" },
         }}
       >
+        {(summary.working > 0 || summary.extraActivity) && (
+          <CircularProgress size={13} aria-label="Background tasks active" sx={{flexShrink: 0}} />
+        )}
         <Typography
           variant="caption"
           noWrap

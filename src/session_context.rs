@@ -538,7 +538,7 @@ pub fn prompt_content(
     hub: &crate::core::Hub,
     id: &str,
     cmid: Option<&str>,
-    mut blocks: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    mut blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let mut recorded_preambles = Vec::new();
     // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
@@ -546,7 +546,7 @@ pub fn prompt_content(
         recorded_preambles.push(text.clone());
         blocks.insert(
             0,
-            agent_client_protocol::schema::v1::ContentBlock::from(text),
+            agent_client_protocol::v1::schema::ContentBlock::from(text),
         );
     }
     let mut json_blocks: Vec<serde_json::Value> = blocks
@@ -561,7 +561,7 @@ pub fn prompt_content(
         recorded_preambles.push(text.clone());
         json_blocks.insert(
             0,
-            serde_json::to_value(agent_client_protocol::schema::v1::ContentBlock::from(text))
+            serde_json::to_value(agent_client_protocol::v1::schema::ContentBlock::from(text))
                 .expect("ACP content serializes"),
         );
     }
@@ -784,7 +784,7 @@ mod tests {
         let hub = crate::core::Hub::new();
         session(&hub, "destination", "owner");
         let text =
-            |text: &str| agent_client_protocol::schema::v1::ContentBlock::from(text.to_owned());
+            |text: &str| agent_client_protocol::v1::schema::ContentBlock::from(text.to_owned());
         put(
             &hub,
             &Context {
@@ -1161,7 +1161,7 @@ mod tests {
             &hub,
             "destination",
             Some("context-op"),
-            vec![agent_client_protocol::schema::v1::ContentBlock::from(
+            vec![agent_client_protocol::v1::schema::ContentBlock::from(
                 "original".to_owned(),
             )],
         )
@@ -1261,8 +1261,8 @@ mod tests {
     #[test]
     fn split_block_and_nbsp_compact_skips_renewal_preamble_while_nel_is_not_command() {
         let split_compact = vec![
-            agent_client_protocol::schema::v1::ContentBlock::from("\u{00a0}/com".to_owned()),
-            agent_client_protocol::schema::v1::ContentBlock::from("pact".to_owned()),
+            agent_client_protocol::v1::schema::ContentBlock::from("\u{00a0}/com".to_owned()),
+            agent_client_protocol::v1::schema::ContentBlock::from("pact".to_owned()),
         ];
         assert!(is_command_blocks(&[
             serde_json::json!({"type": "text", "text": "\u{00a0}/com"}),
@@ -1315,7 +1315,7 @@ mod tests {
             &hub,
             "destination",
             Some("c-ordinary"),
-            vec![agent_client_protocol::schema::v1::ContentBlock::from(
+            vec![agent_client_protocol::v1::schema::ContentBlock::from(
                 "hello".to_owned(),
             )],
         )
@@ -1362,7 +1362,7 @@ mod tests {
             &hub,
             "destination",
             Some("c-park"),
-            vec![agent_client_protocol::schema::v1::ContentBlock::from(
+            vec![agent_client_protocol::v1::schema::ContentBlock::from(
                 "user message".to_owned(),
             )],
         )

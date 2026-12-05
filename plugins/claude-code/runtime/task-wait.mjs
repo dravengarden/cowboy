@@ -17,6 +17,11 @@ function post(context, path, value) {
         headers: { authorization: `Bearer ${context.bridgeToken}` },
       },
       (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error("Task status unavailable"));
+          return;
+        }
         const chunks = [];
         res.on("data", (data) => chunks.push(data));
         res.on("end", () => {
@@ -29,6 +34,7 @@ function post(context, path, value) {
         res.on("error", reject);
       },
     );
+    req.setTimeout(35000, () => req.destroy(new Error("Task status timed out")));
     req.on("error", reject);
     req.end(JSON.stringify(value));
   });
@@ -42,33 +48,30 @@ const forever = () => new Promise(() => setInterval(() => {}, 1 << 30));
 
 export async function waitFor(id, { post: send, pause = sleep, hold = forever }) {
   let afterSeq = null;
-  let failures = 0;
   for (;;) {
-    let reply;
     try {
-      reply = await send("/task-wait", { id, afterSeq });
-      failures = 0;
+      const reply = await send("/task-wait", { id, afterSeq });
+      if (reply.stopped || reply.terminationCause === "owner_cancelled") return hold();
+      if (reply.closed && !reply.gone && !reply.unavailable) {
+        return Number.isSafeInteger(reply.exitCode) ? reply.exitCode : 1;
+      }
+      if (Number.isSafeInteger(reply.afterSeq)) {
+        afterSeq = reply.afterSeq;
+        continue;
+      }
     } catch {
-      // The launcher restarts with its bridge; the task ends with it anyway.
-      if (++failures > 5) return 1;
-      await pause(1000);
-      continue;
+      // A reconnect provides no evidence about the status of the Target process.
     }
-    if (reply.closed) {
-      return Number.isSafeInteger(reply.exitCode) ? reply.exitCode : 1;
-    }
-    // Stay alive (an ended process would read as a completion) until native
-    // stops this task or the session ends.
-    if (reply.stopped || reply.gone) return hold();
-    if (reply.unavailable) await pause(1000);
-    if (Number.isSafeInteger(reply.afterSeq)) afterSeq = reply.afterSeq;
+    await pause(1000);
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const context = JSON.parse(await readFile(process.env.COWBOY_CLAUDE_CONTEXT, "utf8"));
   const code = await waitFor(process.argv[2], {
-    post: (path, value) => post(context, path, value),
+    post: async (path, value) => {
+      const context = JSON.parse(await readFile(process.env.COWBOY_CLAUDE_CONTEXT, "utf8"));
+      return post(context, path, value);
+    },
   });
   process.exit(code);
 }

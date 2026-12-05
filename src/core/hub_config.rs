@@ -692,3 +692,122 @@ impl DormantConfigChoices {
             && session.meta.provider_auth_generation == self.auth_generation
     }
 }
+
+pub(super) fn set_config_option_current_value(
+    options: &mut serde_json::Value,
+    config_id: &str,
+    value: &serde_json::Value,
+) -> bool {
+    let Some(options) = options.as_array_mut() else {
+        return false;
+    };
+    let Some(option) = options.iter_mut().find_map(|option| {
+        (option.get("id").and_then(serde_json::Value::as_str) == Some(config_id)).then_some(option)
+    }) else {
+        return false;
+    };
+    let Some(option) = option.as_object_mut() else {
+        return false;
+    };
+    let key = if option.contains_key("current_value") && !option.contains_key("currentValue") {
+        "current_value"
+    } else {
+        "currentValue"
+    };
+    option.insert(key.to_owned(), value.clone());
+    true
+}
+
+fn config_current_value(option: &serde_json::Value) -> Option<&serde_json::Value> {
+    option
+        .get("currentValue")
+        .or_else(|| option.get("current_value"))
+}
+
+pub fn config_option_accepts(option: &serde_json::Value, value: &serde_json::Value) -> bool {
+    option
+        .get("options")
+        .is_none_or(|choices| config_value_list_contains(choices, value))
+}
+
+fn config_value_list_contains(options: &serde_json::Value, value: &serde_json::Value) -> bool {
+    match options {
+        serde_json::Value::Array(options) => options
+            .iter()
+            .any(|option| config_value_list_contains(option, value)),
+        serde_json::Value::Object(option) => {
+            option.get("value") == Some(value)
+                || option
+                    .get("options")
+                    .is_some_and(|nested| config_value_list_contains(nested, value))
+        }
+        _ => options == value,
+    }
+}
+
+/// Reconcile durable selections with the provider's authoritative option
+/// snapshot. A selected value may legitimately differ from `currentValue`
+/// while the provider is applying it, but a value that disappeared from the
+/// advertised choices must never be replayed into a recreated worker.
+pub(super) fn reconcile_config_preferences(
+    options: Option<&serde_json::Value>,
+    preferences: &mut serde_json::Value,
+) -> bool {
+    let Some(options) = options.and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let Some(preferences) = preferences.as_object_mut() else {
+        return false;
+    };
+    let changing_model = options.iter().any(|option| {
+        option.get("category").and_then(serde_json::Value::as_str) == Some("model")
+            && option
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| {
+                    preferences.get(id).is_some_and(|selected| {
+                        config_current_value(option) != Some(selected)
+                            && config_option_accepts(option, selected)
+                    })
+                })
+    });
+    let mut changed = false;
+    for option in options {
+        // A queued model change can still receive snapshots for the prior
+        // model. Its reasoning limits cannot retire the next model's preset.
+        if changing_model
+            && option.get("category").and_then(serde_json::Value::as_str) == Some("thought_level")
+        {
+            continue;
+        }
+        let Some(config_id) = option.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(selected) = preferences.get(config_id).cloned() else {
+            continue;
+        };
+        if config_option_accepts(option, &selected) {
+            continue;
+        }
+        let replacement = config_current_value(option)
+            .filter(|value| {
+                matches!(
+                    value,
+                    serde_json::Value::String(_) | serde_json::Value::Bool(_)
+                )
+            })
+            .cloned();
+        match replacement {
+            Some(replacement) if replacement != selected => {
+                preferences.insert(config_id.to_owned(), replacement);
+                changed = true;
+            }
+            Some(_) => {}
+            None => {
+                preferences.remove(config_id);
+                changed = true;
+            }
+        }
+    }
+    changed
+}

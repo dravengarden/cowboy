@@ -128,6 +128,14 @@ impl InFlightPrompts {
         Some(entry)
     }
 
+    pub(super) fn turn_cmid(&self, command: &str, session: &str, turn: &str) -> Option<String> {
+        let entry = self.entries.get(command)?;
+        if entry.session_id != session || entry.turn_id != turn {
+            return None;
+        }
+        entry.cmid.clone()
+    }
+
     pub(super) fn peek_matching(
         &self,
         command_id: &str,

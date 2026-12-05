@@ -95,26 +95,6 @@ pub struct Coordinator {
     pub retiring: Mutex<HashSet<String>>,
 }
 
-/// Whether `provider`'s image profile can run for this caller's placement.
-async fn images_run(
-    state: &AppState,
-    meta: &crate::core::SessionMeta,
-    machine_id: &str,
-    provider: &str,
-) -> bool {
-    child_runtime(
-        state,
-        meta.owner_user_id.as_deref(),
-        machine_id,
-        Some(meta.machine_id.as_str()),
-        provider,
-        cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
-    )
-    .await
-    .1
-    .available
-}
-
 const NATIVE_COMMAND_HINT: &str = "a managed call instruction is a task, not a native slash command: start it with text, for example \"Follow the /<command> workflow: ...\", and say what the reviewer or agent should do";
 
 /// Whether an instruction begins (after whitespace) with a native slash
@@ -131,7 +111,11 @@ const LIMITS_HELP: &str = "max_per_turn: calls one owner turn of this session ma
     at once.";
 
 pub fn error(code: &str, admission: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}})
+    let mut value = json!({"schema":1,"state":"error","error":{"code":code,"admission":admission}});
+    if code == "account_busy" {
+        value["error"]["retryable"] = json!(true);
+    }
+    value
 }
 
 /// A ledger read failure keeps the schema-1 `capacity` code existing callers
@@ -760,7 +744,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         if !context
             && native_capabilities.contains(&"image.generate")
             && agent_tools::image_refusal(&policy, &meta.provider, provider).is_none()
-            && images_run(state, meta, &placement.machine_id, provider).await
+            && readiness::images_run(state, meta, &placement.machine_id, provider).await
         {
             image_providers.push(provider);
         }

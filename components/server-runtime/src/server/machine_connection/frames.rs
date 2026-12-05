@@ -269,6 +269,28 @@ impl MachineLink<'_> {
                 .set_background_commands_capability(self.connection, Some(capability));
             return;
         }
+        if let MachineEvent::BackgroundCommandProgress {
+            session_id,
+            command_id,
+            total_bytes,
+            output_evicted,
+        } = event
+        {
+            let state = Arc::clone(self.state);
+            let machine = self.connection.machine_id().to_owned();
+            tokio::spawn(async move {
+                crate::server::session_tasks::report_output(
+                    &state,
+                    &machine,
+                    &session_id,
+                    &command_id,
+                    total_bytes,
+                    output_evicted,
+                )
+                .await;
+            });
+            return;
+        }
         if let MachineEvent::BackgroundCommandTerminal { report } = event {
             let bg_state = Arc::clone(self.state);
             let source_machine_id = self.connection.machine_id().to_owned();

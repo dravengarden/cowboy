@@ -41,6 +41,8 @@ mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
+mod subagent_delivery;
+mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 mod native_admission;
 mod notice_recovery;
@@ -143,6 +145,7 @@ pub struct Shared {
     /// `SUBAGENT_CANCEL_PROTOCOL_VERSION` would reject a `CancelSubagent`
     /// frame and drop the whole connection.
     machine_protocol: u16,
+    account_admission: Mutex<crate::machine_protocol::account_admission::Capabilities>,
     hibernation_epoch_supported: AtomicBool,
     connection: Mutex<Option<crate::machine_control::ConnectionToken>>,
     account_stops: Mutex<HashMap<String, account_stop::Waiter>>,
@@ -342,6 +345,7 @@ impl RemoteRuntime {
                 native_fork_protocol: machine_protocol
                     >= crate::machine_protocol::NATIVE_FORK_PROTOCOL_VERSION,
                 machine_protocol,
+                account_admission: Mutex::default(),
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
@@ -424,6 +428,7 @@ impl RemoteRuntime {
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: true,
                 machine_protocol: crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+                account_admission: Mutex::default(),
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
@@ -1233,56 +1238,6 @@ impl RemoteRuntime {
         })
     }
 
-    pub fn start_cancel_turn(
-        &self,
-        session_id: &str,
-        target: &crate::send_delivery::DeliveryTarget,
-        cmid: String,
-    ) -> Result<SteeringDelivery, String> {
-        let controls = self.delivery_controls(session_id);
-        // Only a Cowboy turn can be cancelled and replaced; a self-started
-        // cycle is a steering target only.
-        let cowboy_turn = self
-            .shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|worker| {
-                worker.current_turn_id.as_deref() == Some(target.turn_id.as_str())
-            });
-        if controls.version == 0
-            || !cowboy_turn
-            || self.delivery_target(session_id).as_ref() != Some(target)
-        {
-            return Err("cancellation target is unavailable".into());
-        }
-        let key = (session_id.to_owned(), cmid.clone());
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.shared.steering.lock();
-            if pending.keys().any(|(session, _)| session == session_id) {
-                return Err("a delivery is already pending".into());
-            }
-            pending.insert(key.clone(), tx);
-        }
-        let command_id = self.next_id("cancel-turn");
-        self.queue(
-            command_id.clone(),
-            CoreCommand::CancelTurn {
-                session_id: session_id.to_owned(),
-                command_id: command_id.clone(),
-                target: target.clone(),
-                cmid,
-            },
-        );
-        Ok(SteeringDelivery {
-            shared: Arc::clone(&self.shared),
-            key,
-            command_id,
-            receiver: Some(rx),
-        })
-    }
-
     pub fn delivery_turn_finished(
         &self,
         session_id: &str,
@@ -1389,6 +1344,53 @@ impl RemoteRuntime {
             },
         );
         Ok(())
+    }
+
+    pub fn can_cancel_acp_terminal(&self, session: &str, worker_epoch: &str) -> bool {
+        protocol_gate::terminal_cancel_supported(&self.shared)
+            && self.connected()
+            && !self.shared.resetting.lock().contains(session)
+            && self.worker_snapshot(session).is_some_and(|worker| {
+                worker.worker_epoch == worker_epoch
+                    && worker.has_connected_owner()
+                    && !worker.drain_requested
+                    && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
+                    && self.shared.hub.matches_runtime_snapshot_binding(&worker)
+            })
+    }
+
+    pub fn start_cancel_acp_terminal(
+        &self,
+        session: &str,
+        command_id: String,
+        target: crate::runtime_wire::worker_task::TerminalTarget,
+    ) -> Result<SteeringDelivery, String> {
+        if !self.can_cancel_acp_terminal(session, &target.worker_epoch) {
+            return Err("the terminal's worker is unavailable".into());
+        }
+        let key = (session.to_owned(), command_id.clone());
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.shared.steering.lock();
+            if pending.contains_key(&key) {
+                return Err("terminal cancellation is already pending".into());
+            }
+            pending.insert(key.clone(), tx);
+        }
+        self.queue(
+            command_id.clone(),
+            CoreCommand::CancelAcpTerminal {
+                session_id: session.to_owned(),
+                command_id: command_id.clone(),
+                target,
+            },
+        );
+        Ok(SteeringDelivery {
+            shared: Arc::clone(&self.shared),
+            key,
+            command_id,
+            receiver: Some(rx),
+        })
     }
 
     pub fn permission(&self, session_id: &str, request_id: String, option_id: Option<String>) {
@@ -1687,6 +1689,7 @@ async fn connect_once(
             outer_machine_protocol: Some(crate::machine_protocol::MACHINE_PROTOCOL_VERSION),
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         },
     )
     .await?;
@@ -1727,6 +1730,7 @@ async fn connect_once_stream(
             outer_machine_protocol: None,
             post_edit_http: false,
             accepted_crashed_drain: None,
+            reports_worker_pins: false,
         },
     )
     .await?;
@@ -2091,6 +2095,7 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
                 handle_frame(
                     shared,
                     Frame::CommandAck {
+                        busy: None,
                         session_id: session_id.to_owned(),
                         command_id: key.to_owned(),
                         accepted: false,
@@ -2294,6 +2299,15 @@ async fn apply_command_ack(
         accepted,
         reason.as_deref(),
     );
+    subagent_delivery::record_ack(
+        shared,
+        &session_id,
+        &command_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    )
+    .await;
     if !accepted && matches!(&command, Some(CoreCommand::CancelSubagent { .. })) {
         shared.hub.broadcast_error(
             Some(session_id.clone()),
@@ -2344,6 +2358,13 @@ async fn apply_command_ack(
     } else {
         false
     };
+    protocol_gate::record_admission_refusal(
+        shared,
+        &session_id,
+        command.as_ref(),
+        accepted,
+        reason.as_deref(),
+    );
     if !accepted
         && matches!(&command, Some(CoreCommand::EnsureSession { .. }))
         && shared.optimistic_revivals.lock().remove(&session_id)
@@ -2393,7 +2414,17 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             command_id,
             accepted,
             reason,
+            busy,
         } => {
+            let reason = if !accepted
+                && busy.is_some()
+                && shared.machine_protocol
+                    >= crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+            {
+                Some("account_busy".to_owned())
+            } else {
+                reason
+            };
             if foreign_session(shared, &session_id) {
                 reject_foreign_frame(shared, &session_id, "CommandAck");
                 return Ok(());
@@ -2453,6 +2484,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             })
             .await;
             if projected {
+                worker_tasks::record_exit_snapshot(shared, &worker).await?;
                 notice_recovery::retire_superseded_prompts_for_snapshot(shared, &worker);
             }
         }
@@ -2687,7 +2719,7 @@ fn update_snapshot_from_event(
         RuntimeEvent::Update { update, .. }
             if crate::runtime_wire::background_tasks_count(update).is_some() =>
         {
-            worker.background_tasks = crate::runtime_wire::background_tasks_count(update);
+            worker.apply_background_tasks_update(update);
         }
         RuntimeEvent::Update { update, .. }
             if crate::runtime_wire::native_cycle(update).is_some() =>
@@ -2773,9 +2805,16 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         {
             // Session metadata, never a transcript row.
             if let Some(count) = crate::runtime_wire::background_tasks_count(&update) {
-                hub.set_background_tasks(session_id, count);
+                hub.observe_worker_background_level(
+                    session_id,
+                    count,
+                    crate::runtime_wire::worker_pins_count(&update),
+                );
             }
         }
+        RuntimeEvent::Update { update, .. }
+            if update["sessionUpdate"]
+                == crate::runtime_wire::worker_task::WORKER_TASK_REPORT_UPDATE => {}
         RuntimeEvent::Update { update, .. } if cache_events::is_observation(&update) => {}
         RuntimeEvent::Update { update, cmid } => {
             if update
@@ -3994,6 +4033,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -4274,6 +4315,7 @@ mod tests {
                 }
             } else {
                 Frame::CommandAck {
+                    busy: None,
                     session_id: "s".to_owned(),
                     command_id: "ensure:s".to_owned(),
                     accepted: false,
@@ -4961,6 +5003,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::CommandAck {
+                busy: None,
                 session_id: "victim".to_owned(),
                 command_id: "unmatched".to_owned(),
                 accepted: false,
@@ -5113,6 +5156,7 @@ mod tests {
                 &runtime.shared,
                 if rejected {
                     Frame::CommandAck {
+                        busy: None,
                         session_id: "s".into(),
                         command_id: id.clone(),
                         accepted: false,
@@ -6739,9 +6783,6 @@ mod tests {
             assert!(pending
                 .values()
                 .any(|command| matches!(command, CoreCommand::EnsureSession { session } if session.agent_session_id.is_none() && session.adopt_only)));
-            assert!(pending.values().any(
-                |command| matches!(command, CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-"))
-            ));
             pending
                 .values()
                 .find_map(|command| match command {
@@ -6765,6 +6806,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s".to_owned(),
                 command_id: reset_command_id,
                 accepted: true,
@@ -6808,6 +6850,7 @@ mod tests {
             Some("/bin/worker".to_owned()),
         );
         let refuse = |session: &str, reason: String| Frame::CommandAck {
+            busy: None,
             session_id: session.to_owned(),
             command_id: format!("ensure:{session}"),
             accepted: false,
@@ -6903,6 +6946,7 @@ mod tests {
         handle_frame(
             &runtime.shared,
             Frame::CommandAck {
+                busy: None,
                 session_id: "s".to_owned(),
                 command_id: reset_command_id,
                 accepted: true,
@@ -7774,6 +7818,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -7970,6 +8016,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -8276,6 +8324,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,

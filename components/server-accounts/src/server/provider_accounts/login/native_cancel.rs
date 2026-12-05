@@ -127,6 +127,7 @@ mod tests {
                 control.record_remote(
                     &connection,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id,
                         accepted,
                         detail: None,

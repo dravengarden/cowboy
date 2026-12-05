@@ -339,6 +339,101 @@ test("TaskStop reports pending until the target confirms closure and retains its
   }
 });
 
+test("keeper mirror holds an owner-cancelled waiter through Target exit and native acknowledgement", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cowboy-keeper-mirror-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const state = join(directory, "state.json");
+  const binding = {
+    workspace: { cwd: "/target" },
+    environment: { id: "keeper-fixture", incarnation: "keeper-1" },
+  };
+  const closed = new Set();
+  const stopped = [];
+  const connection = {
+    sessionId: "keeper-session-1",
+    listeners: new Set(),
+    async call(method, { processId }) {
+      if (this.closed) throw new Error("execution transport disconnected");
+      if (method === "process/terminate") {
+        stopped.push(processId);
+        return {};
+      }
+      assert.equal(method, "process/read");
+      return {
+        closed: closed.has(processId),
+        exited: closed.has(processId),
+        chunks: [],
+        exitCode: processId === "a" ? 143 : 0,
+      };
+    },
+  };
+  const tools = new WorkspaceTools(connection, binding, state);
+  t.after(() => clearTimeout(tools.cancelTimer));
+  await tools.load();
+  for (const id of ["a", "b", "c", "d"]) {
+    tools.state.jobs[id] = { afterSeq: null, command: "fixture" };
+    await tools.bindTaskMirror({
+      id,
+      nativeTaskId: `native-${id}`,
+      toolUseId: `tool-${id}`,
+      ownerSessionId: "owner",
+    });
+  }
+  connection.closed = true;
+  assert.deepEqual(await tools.cancelTasks(["a"]), ["a"]);
+  assert.deepEqual(stopped, []);
+  assert.equal(tools.taskMirrorState("a", "native-a"), "cancel_requested");
+  await assert.rejects(tools.acknowledgeTaskMirrorStop("a", "native-a"), /unconfirmed/);
+  assert.equal(JSON.parse(await readFile(state)).jobs.a.terminationCause, "owner_cancelled");
+  assert.deepEqual(await tools.waitTask("a", null, 1, true), { stopped: true });
+
+  connection.closed = false;
+  await tools.reconcileCancellation("a");
+  assert.equal(tools.taskMirrorState("a", "native-a"), "cancel_requested");
+  closed.add("a");
+  await tools.reconcileCancellation("a");
+  assert.equal(tools.taskMirrorState("a", "native-a"), "confirmed_cancelled");
+  assert.equal(tools.taskMirrorState("a", "native-b"), "unconfirmed");
+  assert.deepEqual(await tools.waitTask("a", null, 1, true), { stopped: true });
+  await tools.acknowledgeTaskMirrorStop("a", "native-a");
+  assert.equal(tools.taskMirrorState("a", "native-a"), "acknowledged");
+
+  closed.add("b");
+  assert.deepEqual(await tools.waitTask("b", null, 1, true), {
+    closed: true,
+    exitCode: 0,
+    terminationCause: "natural_exit",
+  });
+  assert.deepEqual(new Set(stopped), new Set(["a"]));
+  const persisted = JSON.parse(await readFile(state)).jobs;
+  assert.equal(persisted.a.mirror.keeperIncarnation, "keeper-1");
+  assert.equal(persisted.a.nativeStopAcknowledged, true);
+  assert.equal(persisted.b.terminationCause, "natural_exit");
+
+  connection.closed = true;
+  await tools.cancelTasks(["d"]);
+  const announceLifetimeLoss = (incarnation) => {
+    for (const listener of connection.listeners) {
+      listener({ method: "cowboy/keeperLifetimeLost", params: { incarnation } });
+    }
+  };
+  announceLifetimeLoss("another-keeper");
+  await assert.rejects(tools.waitTask("c", null, 1, true), /transport disconnected/);
+  assert.equal(tools.state.jobs.c.terminationCause, undefined);
+  announceLifetimeLoss(binding.environment.incarnation);
+  assert.deepEqual(await tools.waitTask("c", null, 1, true), {
+    closed: true,
+    exitCode: 125,
+    terminationCause: "lifetime_lost",
+  });
+  assert.deepEqual(await tools.waitTask("d", null, 1, true), { stopped: true });
+  assert.equal(tools.taskMirrorState("d", "native-d"), "confirmed_cancelled");
+  const final = JSON.parse(await readFile(state)).jobs;
+  assert.equal(final.c.terminationCause, "lifetime_lost");
+  assert.equal(final.d.terminationCause, "owner_cancelled");
+  assert.equal(final.d.nativeStopAcknowledged, undefined);
+});
+
 test("unknown admission and delayed exit retain cancellation until confirmed", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "cowboy-cancel-admission-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -874,8 +969,14 @@ test("a background command's waiter is the agent's own call, the main session's 
       pluginCalls.push(call);
       return { result: { backgroundTaskId: "bmain" } };
     };
-    api.http.fetch = async (url) =>
-      url.endsWith("/tool")
+    api.session = { id: async () => "fixture-session" };
+    const bindings = [];
+    api.http.fetch = async (url, options) => {
+      if (url.endsWith("/task-bind")) {
+        bindings.push(JSON.parse(options.body));
+        return { ok: true, status: 200, text: '{"bound":true}' };
+      }
+      return url.endsWith("/tool")
         ? {
             ok: true,
             status: 200,
@@ -888,6 +989,7 @@ test("a background command's waiter is the agent's own call, the main session's 
             }),
           }
         : { ok: true, status: 200, text: "{}" };
+    };
     const nextCalls = [];
     const next = async (event) => {
       nextCalls.push(event);
@@ -907,6 +1009,14 @@ test("a background command's waiter is the agent's own call, the main session's 
       next,
     );
     assert.match(result.result.stdout, /You will be notified when it completes/);
+    assert.deepEqual(bindings, [
+      {
+        id: "job-1",
+        nativeTaskId: agentId ? "bagent" : "bmain",
+        ownerSessionId: "fixture-session",
+        toolUseId: "toolu_1",
+      },
+    ]);
     const waiter = {
       command: "'/node' '/stage/task-wait.mjs' job-1",
       run_in_background: true,

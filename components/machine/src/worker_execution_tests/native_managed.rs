@@ -300,6 +300,9 @@ async fn native_managed_execution(images: bool) {
             .arg(input_path("provider_cli"))
             .arg("--launcher")
             .arg(input_path("adapter_launcher"));
+        if input["acp_v2"].as_bool() == Some(true) {
+            command.arg("--protocol-version").arg("2");
+        }
     }
     let receipt = std::env::var("COWBOY_TEST_EXECUTION_RECEIPT").unwrap();
     let status = command
@@ -328,28 +331,30 @@ async fn native_managed_execution(images: bool) {
         let artifacts =
             crate::artifacts::ArtifactStore::new(root.path().join("artifacts")).unwrap();
         for update in report["native_images"].as_array().unwrap() {
-            for artifact in media::collect(update, &artifacts).unwrap() {
-                let bytes = std::fs::read(artifacts.path(&artifact.id).unwrap()).unwrap();
-                let action = Action::DeliverManagedArtifact {
-                    delivery: Box::new(Delivery {
-                        parent_session_id: "parent".into(),
-                        child_session_id: "child".into(),
-                        call_id: "call-1".into(),
-                        artifact,
-                        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                    }),
-                };
-                let MachineResponse::ManagedArtifact { path } =
-                    manager.request(request(action.clone()), &workspaces).await
-                else {
-                    panic!("image delivery failed")
-                };
-                assert_eq!(std::fs::read(&path).unwrap(), bytes);
-                assert_eq!(
-                    manager.request(request(action), &workspaces).await,
-                    MachineResponse::ManagedArtifact { path }
-                );
-            }
+            let [artifact]: [_; 1] = media::collect(update, &artifacts)
+                .unwrap()
+                .try_into()
+                .expect("expected one deliverable image");
+            let bytes = std::fs::read(artifacts.path(&artifact.id).unwrap()).unwrap();
+            let action = Action::DeliverManagedArtifact {
+                delivery: Box::new(Delivery {
+                    parent_session_id: "parent".into(),
+                    child_session_id: "child".into(),
+                    call_id: "call-1".into(),
+                    artifact,
+                    data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                }),
+            };
+            let MachineResponse::ManagedArtifact { path } =
+                manager.request(request(action.clone()), &workspaces).await
+            else {
+                panic!("image delivery failed")
+            };
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                manager.request(request(action), &workspaces).await,
+                MachineResponse::ManagedArtifact { path }
+            );
         }
     }
     // The source repository is untouched by the reviewed turn.

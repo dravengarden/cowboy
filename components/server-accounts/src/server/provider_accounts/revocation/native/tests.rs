@@ -71,6 +71,7 @@ async fn old_success_is_reconciled(sandbox: Option<bool>) {
             control.record_remote(
                 &connection,
                 MachineEvent::NativeLogoutObserved {
+                    busy: None,
                     request_id,
                     observation: Some(NativeLogoutObservation {
                         request: logout,
@@ -153,6 +154,7 @@ async fn native_logout_lost_response_retries_original_scope_and_records_observat
     control.record_remote(
         &connection,
         MachineEvent::NativeLogoutObserved {
+            busy: None,
             request_id: old_id.clone(),
             observation: Some(NativeLogoutObservation {
                 profile_cleaned: true,
@@ -182,6 +184,7 @@ async fn native_logout_lost_response_retries_original_scope_and_records_observat
         control.record_remote(
             &connection,
             MachineEvent::NativeLogoutObserved {
+                busy: None,
                 request_id,
                 observation: Some(NativeLogoutObservation {
                     profile_cleaned: true,
@@ -328,6 +331,7 @@ async fn native_logout_reconciles_typed_results_and_recovers_without_redispatch(
             control.record_remote(
                 &connection,
                 MachineEvent::NativeLogoutObserved {
+                    busy: None,
                     request_id,
                     observation: Some(NativeLogoutObservation {
                         profile_cleaned: succeeded == Some(true),
@@ -451,6 +455,7 @@ async fn native_logout_fences_named_only_account_before_logout_on_same_connectio
         control.record_remote(
             &connection,
             MachineEvent::NativeLogoutObserved {
+                busy: None,
                 request_id,
                 observation: Some(NativeLogoutObservation {
                     profile_cleaned: true,

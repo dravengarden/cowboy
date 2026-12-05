@@ -6,8 +6,25 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  answerDirectNativePermission,
+  claimDirectNativePermission,
+  DIRECT_NATIVE,
+  DIRECT_NATIVE_MUTATING,
+  directNativeDecision,
+  directNativePermission,
+  directNativePermissionOptions,
+  directNativeSwitchRefused,
+  directNativeToolProvenance,
+} from "./direct-native-policy.mjs";
+import {
+  beginDirectNativeSessionOpen,
+  readDirectNativeMode,
+  syncDirectNativeMode,
+} from "./direct-native-mode-file.mjs";
+import { observeDirectNativeActivity, pinDirectNativeActivity } from "./direct-native-pins.mjs";
 import { Compaction, compactionStatus, isCompactionPrompt } from "./compaction.mjs";
-import { allowedTool, WEB_TOOLS } from "./hook.mjs";
+import { allowedTool, webUrlArguments, WEB_TOOLS } from "./hook.mjs";
 import {
   hasManagedRound,
   managedAllowedTool,
@@ -599,6 +616,9 @@ export function stripTier(message) {
 export class AcpProxy {
   constructor({
     agent,
+    agentDelivery,
+    mode,
+    directNativeModeFile,
     client,
     runtime,
     log = () => {},
@@ -608,7 +628,13 @@ export class AcpProxy {
     stepRetryDelaysMs = DEFAULT_STEP_RETRY_DELAYS_MS,
     recoveryStateDir = undefined,
   }) {
+    this.directNative = mode === DIRECT_NATIVE;
+    if (this.directNative && !directNativeModeFile?.validated)
+      throw new Error("hook_configuration_invalid");
+    this.directNativeModeFile = this.directNative ? directNativeModeFile : undefined;
+    this.directNativePermissionIds = this.directNative ? new Set() : undefined;
     this.agent = agent;
+    this.agentDelivery = agentDelivery;
     this.client = client;
     this.runtime = runtime;
     this.log = log;
@@ -761,8 +787,19 @@ export class AcpProxy {
    * Whether `agy` may run the tool named `name` in this unit. Nothing is
    * allowed before the runtime established the unit's policy.
    */
-  allows(name) {
+  allows(name, sessionId, args) {
     if (this.managed === undefined) return false;
+    if (this.directNative) {
+      return (
+        directNativeDecision(name, {
+          writable:
+            !isPlanEffectiveMode(this.effectiveMode(sessionId)) &&
+            readDirectNativeMode(this.directNativeModeFile.path),
+          urlFetchConfined: this.urlFetchConfined,
+          urlArgumentsValid: name !== "read_url_content" || webUrlArguments(args),
+        }).decision !== "deny"
+      );
+    }
     return this.managed
       ? managedAllowedTool(name)
       : allowedTool(name, { urlFetchConfined: this.urlFetchConfined });
@@ -885,6 +922,13 @@ export class AcpProxy {
       this.agentPermToWorker.delete(entry.agyKey);
     }
     entry.cleanup?.();
+    if (
+      this.directNative &&
+      entry.kind === "agent" &&
+      this.planGate.modeGeneration(entry.ownerId) !== entry.modeGen
+    ) {
+      this.log("mode_generation_stale");
+    }
     if (notifyWorker) {
       try {
         this.client({
@@ -956,6 +1000,7 @@ export class AcpProxy {
   ) {
     if (typeof ownerId !== "string" || this.subagents.owns(ownerId)) return;
     this.planGate.bumpModeGeneration(ownerId);
+    if (this.directNative) syncDirectNativeMode(this, ownerId);
     this.retirePermissions({ ownerId, reason, includeElicitations });
   }
 
@@ -1107,7 +1152,9 @@ export class AcpProxy {
       };
     }
     const name = call?.name;
-    const policy = planToolPolicy(name);
+    const execArgs = meta?.args ?? call?.args ?? {};
+    const route = this.facade?.extensions?.route?.(name);
+    const policy = planToolPolicy(name, execArgs, route);
     if (policy === "allow") {
       return {
         allowed: true,
@@ -1116,7 +1163,6 @@ export class AcpProxy {
     }
     if (policy === "refuse") {
       if (mode === "plan" && (name === "Subagent" || name === "SendSubagentMessage")) {
-        const execArgs = meta?.args ?? (call?.args === undefined ? {} : call.args);
         const allowReadOnlySubagent =
           name === "Subagent"
             ? execArgs?.subagent_id !== undefined ||
@@ -1159,7 +1205,6 @@ export class AcpProxy {
         reason: `${name} refused in plan mode: too many pending permission requests.`,
       };
     }
-    const execArgs = meta?.args ?? (call?.args === undefined ? {} : call.args);
     // Refuse calls whose executable payload contains raw tier metadata that
     // stripTier would hide from the owner approval surface (Medium #14).
     if (stripTier(execArgs) !== execArgs) {
@@ -1168,7 +1213,6 @@ export class AcpProxy {
         reason: `${name} refused in plan mode: arguments contain redacted metadata.`,
       };
     }
-    const route = this.facade?.extensions?.route?.(name);
     const fullTitle = buildApprovalTitle(name, execArgs, route);
     if (fullTitle === undefined) {
       return {
@@ -1244,16 +1288,18 @@ export class AcpProxy {
       return this.rejectPermission(agyId, redactedMessage, "rejected permission: proxy closing");
     }
     const turn = typeof sessionId === "string" ? this.turns.get(sessionId) : undefined;
-    if (!turn || turn.cancelled || turn.closed) {
+    if ((!turn && !this.directNative) || turn?.cancelled || turn?.closed) {
       return this.rejectPermission(agyId, redactedMessage, "rejected permission: no live turn");
     }
     const agyKey = JSON.stringify(agyId);
     const rawOptions = Array.isArray(redactedMessage.params?.options)
       ? redactedMessage.params.options
       : [];
-    const forwardedOptions = stripStanding
-      ? rawOptions.filter((option) => option?.kind !== "allow_always")
-      : rawOptions;
+    const forwardedOptions = this.directNative
+      ? directNativePermissionOptions(rawOptions)
+      : stripStanding
+        ? rawOptions.filter((option) => option?.kind !== "allow_always")
+        : rawOptions;
     const offeredOptionIds = new Set(
       forwardedOptions
         .filter((option) => typeof option?.optionId === "string")
@@ -1277,13 +1323,15 @@ export class AcpProxy {
     this.agentPermToWorker.set(agyKey, workerId);
     this.workerPermissions.set(workerId, {
       kind: "agent",
+      nativeMutation:
+        this.directNative && DIRECT_NATIVE_MUTATING.has(redactedMessage.params?.toolCall?.name),
       agyId,
       agyKey,
       sessionId,
       ownerId,
       child: this.subagents.childOf(sessionId),
       turn,
-      attempt: turn.attempt,
+      attempt: turn?.attempt,
       modeGen: this.planGate.modeGeneration(ownerId),
       offeredOptionIds,
     });
@@ -1576,12 +1624,20 @@ export class AcpProxy {
     if (!turn) return;
     const id = update.toolCallId;
     let map = this.staleReplayTools.get(turn);
-    const prevName = typeof id === "string" ? map?.get(id) : undefined;
-    const resolvedName = typeof update.name === "string" ? update.name : prevName;
+    const previous = typeof id === "string" ? map?.get(id) : undefined;
+    const provenance = this.directNative ? directNativeToolProvenance(update, previous) : undefined;
+    const resolvedName = this.directNative
+      ? provenance.name
+      : typeof update.name === "string"
+        ? update.name
+        : previous;
     if (typeof id === "string") {
       if (TERMINAL.has(update.status)) {
         map?.delete(id);
-      } else if (typeof update.name === "string") {
+      } else if (
+        typeof update.name === "string" ||
+        (this.directNative && typeof resolvedName === "string" && Object.hasOwn(update, "rawInput"))
+      ) {
         if (!map) {
           map = new Map();
           this.staleReplayTools.set(turn, map);
@@ -1590,7 +1646,7 @@ export class AcpProxy {
         if (map.size >= MAX_TOOL_CALLS) {
           map.delete(map.keys().next().value);
         }
-        map.set(id, update.name);
+        map.set(id, this.directNative ? provenance : update.name);
       } else if (update.sessionUpdate === "tool_call") {
         map?.delete(id);
       }
@@ -1600,7 +1656,7 @@ export class AcpProxy {
       EXECUTED.has(update.status) &&
       !(update.sessionUpdate === "tool_call" && update.status === "in_progress") &&
       typeof resolvedName === "string" &&
-      !this.allows(resolvedName)
+      !this.allows(resolvedName, sessionId, provenance?.rawInput)
     ) {
       this.recordViolation(sessionId, turn, resolvedName);
     }
@@ -1761,6 +1817,7 @@ export class AcpProxy {
   beginShutdown() {
     if (this.closing) return;
     this.closing = true;
+    if (this.directNative) syncDirectNativeMode(this);
     this.abortAllStepRetryWaiters();
     this.retirePermissions({ reason: "Antigravity proxy is shutting down.", notifyWorker: true });
     this.planGate.clearAll();
@@ -2290,6 +2347,9 @@ export class AcpProxy {
    * `cowboy/wrapUpHint` and `session/cancel` bypasses, and synchronous
    * `session/prompt` reservation ahead of `this.queue`. */
   fromClient(message) {
+    if (message?.method === "_cowboy/cancelTurn" && message.id !== undefined) {
+      return this.confirmCancel(message);
+    }
     if (
       message !== null &&
       typeof message === "object" &&
@@ -2497,6 +2557,15 @@ export class AcpProxy {
         }
         // Native agent permission reply: cancel if stale, mode changed, turn
         // ended, child stopped, or selected option was not offered.
+        if (this.directNative) {
+          return answerDirectNativePermission(this, entry, outcome, {
+            childOpen,
+            modeValid,
+            turnValid,
+            currentTurn,
+            selectedValid,
+          });
+        }
         if (!this.closing && childOpen && modeValid && turnValid && selectedValid) {
           return this.agent({ ...message, id: entry.agyId });
         }
@@ -2513,7 +2582,7 @@ export class AcpProxy {
       if (this.foreignSession(message.params)) return this.log(`dropped ${method}`);
       return await this.cancel(message);
     }
-    if (!RUNTIME_REQUESTS.includes(method)) {
+    if (!RUNTIME_REQUESTS.includes(method) && !(this.directNative && method === "session/close")) {
       return refuseClient(id, `${method} is not available in a Cowboy Antigravity session`);
     }
     let runtime;
@@ -2542,6 +2611,9 @@ export class AcpProxy {
     }
     const requested = this.requestedMode(method, forwarded.params);
     if (requested) {
+      if (this.directNative && directNativeSwitchRefused(this, requested)) {
+        return refuseClient(id, "mode_switch_requires_confinement", -32602);
+      }
       requested.op = this.beginModeSwitch(requested.sessionId);
     }
     // Reopening a proxy-owned child subagent session directly is refused:
@@ -2556,6 +2628,9 @@ export class AcpProxy {
     // Reopening a session clears any cached mode so a load/resume omitting
     // `modes` cannot retain an earlier unrestricted mode.
     let modeOp;
+    if (this.directNative && SESSION_REQUESTS.has(method)) {
+      beginDirectNativeSessionOpen(this, method, forwarded.params?.sessionId);
+    }
     if (SESSION_REQUESTS.has(method) && typeof forwarded.params?.sessionId === "string") {
       modeOp = this.beginModeReopen(forwarded.params.sessionId);
     }
@@ -2565,6 +2640,12 @@ export class AcpProxy {
       return await this.cancel(forwarded);
     }
     if (method === "session/close" && typeof forwarded.params?.sessionId === "string") {
+      if (this.directNative && this.directNativeModeFile.owner === forwarded.params.sessionId) {
+        this.modes.delete(forwarded.params.sessionId);
+        this.directNativeModeFile.owner = undefined;
+        syncDirectNativeMode(this);
+        this.invalidateModeFamily(forwarded.params.sessionId, "The session is closing.");
+      }
       await this.subagents.killAll(forwarded.params.sessionId).catch(() => {});
     }
     if (method === "initialize") {
@@ -2896,6 +2977,7 @@ export class AcpProxy {
           }
         }
         this.pending.set(id, promptRecord);
+        if (this.directNative) pinDirectNativeActivity(this, sessionId);
         this.agent(forwarded);
         return;
       } catch (error) {
@@ -2946,7 +3028,29 @@ export class AcpProxy {
     return turn.attemptCleanup;
   }
 
-  async cancel(message) {
+  async confirmCancel({ id, params }) {
+    const sessionId = params?.sessionId;
+    const turn = this.turns.get(sessionId);
+    let outcome = "not_delivered";
+    if (this.agentDelivery && !this.closing && !this.foreignSession(params)) {
+      if (turn?.cancelDelivery) {
+        outcome = await turn.cancelDelivery;
+      } else if (turn && !turn.cancelled && !turn.closed) {
+        const notification = { jsonrpc: "2.0", method: "session/cancel", params: { sessionId } };
+        const cancellation = this.cancel(notification, (frame) => {
+          turn.cancelDelivery = this.agentDelivery(frame);
+        });
+        cancellation.catch((error) => this.log(`client cancel failed: ${error.message}`));
+        outcome = await (turn.cancelDelivery ?? "unknown");
+      } else if (this.reservedTurns.has(sessionId)) {
+        // Fence a local reservation before it can reach the vendor.
+        await this.cancel({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+      }
+    }
+    this.client({ jsonrpc: "2.0", id, result: { outcome } });
+  }
+
+  async cancel(message, send = this.agent) {
     const sessionId = message.params?.sessionId;
     // A prompt whose reply is still settling has left `turns`; its Stop is
     // latched on the record so the settled reply cannot claim a local
@@ -3000,7 +3104,7 @@ export class AcpProxy {
             params: message.params,
           });
         }
-        this.agent(message);
+        send(message);
         this.subagents.nativeCancelled(sessionId);
         await Promise.all([cleanup, children]);
         return;
@@ -3016,7 +3120,7 @@ export class AcpProxy {
         params: message.params,
       });
     }
-    this.agent(message);
+    send(message);
     // From here `agy` has the cancel: a child it does not answer ends the unit.
     this.subagents.nativeCancelled(message.params?.sessionId);
   }
@@ -3036,6 +3140,9 @@ export class AcpProxy {
     if (!turn || !["tool_call", "tool_call_update"].includes(update?.sessionUpdate)) return;
     const id = update.toolCallId;
     const replayMap = this.staleReplayTools.get(turn);
+    const provenance = this.directNative
+      ? directNativeToolProvenance(update, turn.tools.get(id) ?? replayMap?.get(id))
+      : undefined;
     // A fresh live announcement or named update claims ownership of the call ID
     // and clears any stale-replay provenance (R14-M3).
     if (
@@ -3045,7 +3152,12 @@ export class AcpProxy {
       replayMap?.delete(id);
     }
     if (typeof update.name === "string" && typeof id === "string") {
-      if (turn.tools.size < MAX_TOOL_CALLS || turn.tools.has(id)) turn.tools.set(id, update.name);
+      if (turn.tools.size < MAX_TOOL_CALLS || turn.tools.has(id)) {
+        turn.tools.set(id, this.directNative ? provenance : update.name);
+      }
+    } else if (this.directNative && typeof id === "string" && Object.hasOwn(update, "rawInput")) {
+      if (turn.tools.has(id)) turn.tools.set(id, provenance);
+      else if (replayMap?.has(id)) replayMap.set(id, provenance);
     }
     const replayName =
       typeof id === "string" &&
@@ -3057,7 +3169,11 @@ export class AcpProxy {
     if (replayName !== undefined && TERMINAL.has(update.status)) {
       replayMap?.delete(id);
     }
-    const name = typeof update.name === "string" ? update.name : (turn.tools.get(id) ?? replayName);
+    const name = this.directNative
+      ? provenance.name
+      : typeof update.name === "string"
+        ? update.name
+        : (turn.tools.get(id) ?? replayName);
     if (!EXECUTED.has(update.status)) return;
     // `agy` announces every call as an `in_progress` `tool_call` before its
     // `PreToolUse` hook decides; a denied call then fails without running
@@ -3067,7 +3183,7 @@ export class AcpProxy {
     // A tool that ran must be attributable to a facade tool. One without a
     // name, with an unknown call ID or past the per-turn name bound cannot
     // be, so it is a violation like a named built-in.
-    if (this.allows(name)) return;
+    if (this.allows(name, sessionId, provenance?.rawInput)) return;
     this.recordViolation(sessionId, turn, name);
   }
 
@@ -3306,6 +3422,12 @@ export class AcpProxy {
   async fromAgent(message, replayOptions = undefined) {
     if (message === null || typeof message !== "object" || Array.isArray(message)) return;
     const { id, method } = message;
+    if (this.directNative && method === "session/request_permission" && id !== undefined) {
+      if (!claimDirectNativePermission(this, id)) return;
+      if (this.subagents.holds(message.params?.sessionId)) {
+        return this.rejectPermission(id, message, "direct_native_permission_refused");
+      }
+    }
     // Detect duplicate live native request IDs BEFORE buffering or method
     // dispatch so neither an unsupported method nor a buffered child request
     // can leave an earlier live worker prompt answerable on the same ID.
@@ -3414,6 +3536,7 @@ export class AcpProxy {
           }
           const staleReplay = this.isStaleReplay(message.params?.sessionId, replayOptions?.arrival);
           if (!staleReplay) {
+            if (this.directNative) observeDirectNativeActivity(this, message.params);
             if (update?.sessionUpdate === "current_mode_update") {
               this.reportMode(message.params.sessionId, update);
             } else if (update?.sessionUpdate === "config_option_update") {
@@ -3514,15 +3637,31 @@ export class AcpProxy {
       const ended =
         this.subagents.owns(asked.params?.sessionId) &&
         !this.subagents.active(asked.params.sessionId);
-      if (!this.allows(name) || this.foreignSession(asked.params) || ended) {
+      if (
+        !this.directNative &&
+        (!this.allows(name) || this.foreignSession(asked.params) || ended)
+      ) {
         return this.rejectPermission(id, asked, `rejected permission for ${String(name)}`);
       }
       const sessionId = asked.params?.sessionId;
       const ownerId = this.subagents.parentOf(sessionId) ?? sessionId;
+      if (this.directNative) {
+        if (ended || this.foreignSession(asked.params)) {
+          return this.rejectPermission(id, asked, "direct_native_permission_refused");
+        }
+        return directNativePermission(this, id, asked, sessionId, ownerId);
+      }
       const mode = this.effectiveMode(sessionId);
       const inPlan = isPlanEffectiveMode(mode);
       const toolName = stripFacadePrefix(name);
-      const policy = toolName !== undefined ? planToolPolicy(toolName) : undefined;
+      const policy =
+        toolName === undefined
+          ? undefined
+          : planToolPolicy(
+              toolName,
+              asked.params?.toolCall?.rawInput,
+              this.facade?.extensions?.route?.(toolName),
+            );
       const isWeb = WEB_TOOLS.includes(name);
       const options = Array.isArray(asked.params?.options) ? asked.params.options : [];
       // A managed call has nobody to ask: its read tools run, nothing else.
@@ -3650,6 +3789,7 @@ export class AcpProxy {
     // The proxy's own request (a subagent's session): its host answers, the
     // worker never sees it.
     if (record.internal) {
+      if (this.directNative && SESSION_REQUESTS.has(record.method)) syncDirectNativeMode(this);
       if (rawTierMeta !== undefined) this.plan = accountPlan(rawTierMeta);
       return record.internal(message);
     }
@@ -3662,6 +3802,7 @@ export class AcpProxy {
         message.result,
         { allowEmptyUnrestricted: record.method === "session/set_mode" },
       );
+      if (this.directNative) syncDirectNativeMode(this, record.mode.sessionId);
     }
     if (SESSION_REQUESTS.has(record.method)) {
       const resultObj =
@@ -3733,6 +3874,7 @@ export class AcpProxy {
       }
       const openedSessionId = hasExplicitSessionId ? repliedSessionId : requestedSessionId;
       this.rememberSession(openedSessionId);
+      if (this.directNative) this.directNativeModeFile.owner = openedSessionId;
       this.clearStaleReplayTools(openedSessionId);
       if (record.modeOp !== undefined) {
         if (
@@ -3782,6 +3924,7 @@ export class AcpProxy {
       if (record.method !== "session/new") {
         this.finishSessionReopen(requestedSessionId, id);
       }
+      if (this.directNative) syncDirectNativeMode(this, openedSessionId);
       return this.client(message);
     }
     if (
@@ -4505,6 +4648,7 @@ export class AcpProxy {
       turnNonce: turn.attemptNonce,
       workflowTurn: turn.workflowTurn,
     });
+    if (this.directNative) pinDirectNativeActivity(this, record.sessionId);
     this.agent({
       jsonrpc: "2.0",
       id: retry,
@@ -4671,6 +4815,7 @@ export class AcpProxy {
       turnNonce: turn.attemptNonce,
       workflowTurn: turn.workflowTurn,
     });
+    if (this.directNative) pinDirectNativeActivity(this, record.sessionId);
     this.agent({
       jsonrpc: "2.0",
       id: retry,

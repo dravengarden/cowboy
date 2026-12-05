@@ -1294,6 +1294,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     }
     let (workspace_snapshot, workspace_identities) = config.workspaces.advertisement();
     let mut hello = MachineHello {
+        serialized_accounts: config.providers.admissions.serialized_accounts()?,
         machine_id: config.machine_id.clone(),
         display_name: config.display_name.clone(),
         platform: current_platform(),
@@ -1878,26 +1879,37 @@ async fn publish_provider_auth_observations(
         {
             continue;
         }
-        let native_identity = match providers.validate_auth_refresh_candidate(&candidate).await {
-            // Older Controllers refuse default-account identity evidence.
-            Ok(identity) => identity.filter(|_| {
-                !candidate.account_id.is_default()
-                    || protocol >= crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
-            }),
-            Err(error) => {
-                observations
-                    .failed_provider_ids
-                    .insert((candidate.account_id.clone(), candidate.provider_id.clone()));
-                if crate::machine_plugins::refresh_backing_off(&error) {
-                    tracing::debug!(provider = %candidate.provider_id, "rejected credential refresh is backing off");
-                } else {
-                    // Republished as Failed so the Controller can repair it;
-                    // only its first rejection is a warning.
-                    changed = true;
-                    crate::machine_plugins::log_refresh_rejection(&candidate.provider_id, &error);
+        let native_identity = match command_provider_auth::probe_account_refresh(
+            providers, &candidate, protocol,
+        )
+        .await
+        {
+            None => continue,
+            Some(result) => match result {
+                // Older Controllers refuse default-account identity evidence.
+                Ok(identity) => identity.filter(|_| {
+                    !candidate.account_id.is_default()
+                        || protocol
+                            >= crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
+                }),
+                Err(error) => {
+                    observations
+                        .failed_provider_ids
+                        .insert((candidate.account_id.clone(), candidate.provider_id.clone()));
+                    if crate::machine_plugins::refresh_backing_off(&error) {
+                        tracing::debug!(provider = %candidate.provider_id, "rejected credential refresh is backing off");
+                    } else {
+                        // Republished as Failed so the Controller can repair it;
+                        // only its first rejection is a warning.
+                        changed = true;
+                        crate::machine_plugins::log_refresh_rejection(
+                            &candidate.provider_id,
+                            &error,
+                        );
+                    }
+                    continue;
                 }
-                continue;
-            }
+            },
         };
         changed = true;
         pending.insert(
@@ -2080,9 +2092,9 @@ async fn collect_inventory(
         let kind = ComponentKind::ProviderCli;
         let (auth, auth_detail) = match crate::plugin_runtime_args::cli_auth_for_slot(slot) {
             Some(auth) if auth.kind.is_exit() => (probe_exit_auth(command, &auth.argv).await, None),
-            Some(auth) if auth.rules.is_some() => {
-                probe_declared_auth(auth.rules.as_ref().expect("guarded cli auth rules"))
-            }
+            Some(auth) if auth.rules.is_some() => command_provider_auth::probe_declared_auth(
+                auth.rules.as_ref().expect("guarded cli auth rules"),
+            ),
             Some(auth) => (
                 AuthState::Unsupported,
                 Some(format!(
@@ -2500,19 +2512,6 @@ async fn probe_exit_auth(command: &str, args: &[&str]) -> AuthState {
     }
 }
 
-fn probe_declared_auth(
-    rules: &crate::plugin_auth_probe::CliAuthRuleSet,
-) -> (AuthState, Option<String>) {
-    let outcome = crate::plugin_auth_probe::evaluate(rules);
-    let state = match outcome.state {
-        crate::plugin_auth_probe::CliAuthProbeState::SignedIn => AuthState::SignedIn,
-        crate::plugin_auth_probe::CliAuthProbeState::SignedOut => AuthState::SignedOut,
-        crate::plugin_auth_probe::CliAuthProbeState::Error => AuthState::Error,
-        crate::plugin_auth_probe::CliAuthProbeState::Unsupported => AuthState::Unsupported,
-    };
-    (state, outcome.detail)
-}
-
 struct MachineCommandContext {
     protocol: u16,
     execution_manager: Arc<execution::Manager>,
@@ -2557,6 +2556,24 @@ fn handle_machine_command(
     // Each family owns its arms verbatim; this match only routes, so the
     // compiler still proves every command reaches exactly one family.
     match command {
+        command @ (MachineCommand::QueryAccountAdmission { .. }
+        | MachineCommand::StopAccountAdmission { .. }) => {
+            command_login::account_admission(command, context)
+        }
+        MachineCommand::PrepareColocatedWorkspace {
+            request_id,
+            pending,
+        } => {
+            tokio::spawn(crate::colocated_workspace::prepare(
+                context.protocol,
+                context.machine_id,
+                request_id,
+                pending,
+                context.worktree_roots,
+                context.workspaces.snapshot().workspaces,
+                context.events,
+            ));
+        }
         command @ (MachineCommand::Execution { .. }
         | MachineCommand::CodeBufferNavigation { .. }
         | MachineCommand::CodeBufferSync { .. }
@@ -3025,6 +3042,7 @@ async fn reconcile_components(
             Ok(component) => inventory.push(component),
             Err(error) => {
                 return vec![MachineEvent::CommandResult {
+                    busy: None,
                     request_id,
                     accepted: false,
                     detail: Some(format!("component reconciliation failed: {error:#}")),
@@ -3042,6 +3060,7 @@ async fn reconcile_components(
             observed_at_ms: unix_ms(),
         },
         MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: true,
             detail: None,
@@ -3248,6 +3267,7 @@ async fn run_login(
     if let Err(error) = login_process::check(&login.cancel, deadline) {
         login.sessions.lock().remove(&request_id);
         let _ = events.send(MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: false,
             detail: Some(error.detail().into()),
@@ -3257,6 +3277,7 @@ async fn run_login(
     let Some(method_id) = auth_method.filter(|value| !value.trim().is_empty()) else {
         login.sessions.lock().remove(&request_id);
         let _ = events.send(MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: false,
             detail: Some("Provider authentication method is required".to_owned()),
@@ -3268,6 +3289,7 @@ async fn run_login(
         Err(error) => {
             login.sessions.lock().remove(&request_id);
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted: false,
                 detail: Some(format!("{error:#}")),
@@ -3311,6 +3333,7 @@ async fn run_login(
         Err(error) => {
             login.sessions.lock().remove(&request_id);
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted: false,
                 detail: Some(format!(
@@ -3328,6 +3351,7 @@ async fn run_login(
     if let Err(error) = apply_auth_preflight(&home, &preflight) {
         login.sessions.lock().remove(&request_id);
         let _ = events.send(MachineEvent::CommandResult {
+            busy: None,
             request_id,
             accepted: false,
             detail: Some(format!(
@@ -3341,6 +3365,7 @@ async fn run_login(
         Err(error) => {
             login.sessions.lock().remove(&request_id);
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted: false,
                 detail: Some(format!("{error:#}")),
@@ -3357,34 +3382,19 @@ async fn run_login(
             environment.entry(key.clone()).or_insert(value);
         }
     }
-    let mut process = authentication_process(&command, &arguments, &environment, &terminal, &home);
-    process
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let containment = if providers.account_id().is_default() {
-        None
-    } else {
-        match login_process::Containment::prepare(&mut process) {
-            Ok(guard) => Some(guard),
-            Err(_) => {
-                login.sessions.lock().remove(&request_id);
-                let _ = events.send(MachineEvent::CommandResult {
-                    request_id,
-                    accepted: false,
-                    detail: Some("named login process containment unavailable".into()),
-                });
-                return;
-            }
-        }
-    };
-    let contained = containment.is_some();
-    let child = match login.spawn(&request_id, deadline, &mut process) {
-        Ok(child) => child,
+    let process = authentication_process(&command, &arguments, &environment, &terminal, &home);
+    let (child, containment) = match command_login::spawn_portable_login_process(
+        process,
+        &providers,
+        &login,
+        &request_id,
+        deadline,
+    ) {
+        Ok(result) => result,
         Err(error) => {
             login.sessions.lock().remove(&request_id);
             let _ = events.send(MachineEvent::CommandResult {
+                busy: None,
                 request_id,
                 accepted: false,
                 detail: Some(error),
@@ -3392,8 +3402,10 @@ async fn run_login(
             return;
         }
     };
+    let contained = containment.is_some();
     candidate_cleanup.process_started();
     let _ = events.send(MachineEvent::LoginState {
+        busy: None,
         request_id: request_id.clone(),
         provider: provider.clone(),
         state: AuthState::Pending,
@@ -3496,7 +3508,7 @@ async fn run_login(
     } else {
         candidate_cleanup.discard().err()
     };
-    let _ = events.send(MachineEvent::LoginState {
+    let _ = events.send(MachineEvent::LoginState { busy: None,
         request_id: request_id.clone(),
         provider: provider.clone(),
         state: if service_ready {
@@ -3550,6 +3562,7 @@ async fn run_secret_input_login(
     let deadline = tokio::time::Instant::now() + login_process::TIMEOUT;
     let expires_at_ms = unix_ms().saturating_add(login_process::TIMEOUT.as_millis() as i64);
     let _ = events.send(MachineEvent::LoginState {
+        busy: None,
         request_id: request_id.clone(),
         provider: provider.clone(),
         state: AuthState::Pending,
@@ -3611,6 +3624,7 @@ async fn run_secret_input_login(
     }
     let service_ready = candidate.is_ok();
     let _ = events.send(MachineEvent::LoginState {
+        busy: None,
         request_id: request_id.clone(),
         provider,
         state: if service_ready {
@@ -3747,6 +3761,7 @@ fn reject_untrusted_workspace(
             .is_some_and(|target| workspace_path_allowed(&target, workspaces, worktree_roots))
     };
     (!allowed).then(|| crate::runtime_wire::Frame::CommandAck {
+        busy: None,
         session_id: session.session_id.clone(),
         command_id: format!("ensure:{}", session.session_id),
         accepted: false,

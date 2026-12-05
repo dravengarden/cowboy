@@ -397,3 +397,43 @@ async fn postgres_background_commands_conformance() {
     let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
     Box::pin(run_conformance(&url)).await;
 }
+
+async fn run_trash_admission_race(url: &str) {
+    let store = open_store(url).await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let session = format!("trash-{suffix}");
+    insert_session(&store, &session).await;
+    let ids = [session.clone()];
+    let command = AdmitBackgroundCommand {
+        command_id: format!("bg-{suffix}"),
+        session_id: session.clone(),
+        owner_user_id: "owner".into(),
+        provider_account_id: String::new(),
+        target_machine_id: "hawk".into(),
+        operation_id: "start".into(),
+        args_hash: "args".into(),
+        expected_clear_generation: Some(0),
+        command_preview: "sleep 1".into(),
+        cwd: "/tmp/work".into(),
+        deadline_ms: 2_000_000,
+        now_ms: 1_000_000,
+    };
+    let (trash, admit) = tokio::join!(
+        store.trash_idle_sessions(&ids, &[], &[], 1_000_001),
+        store.admit_background_command(command)
+    );
+    let trashed = trash.unwrap();
+    let admitted = matches!(admit.unwrap(), AdmitBackgroundCommandOutcome::Admitted(_));
+    assert_ne!(trashed, admitted, "Trash and task admission must serialize");
+}
+
+#[tokio::test]
+async fn sqlite_task_admission_racing_trash() {
+    run_trash_admission_race("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres"]
+async fn postgres_task_admission_racing_trash() {
+    run_trash_admission_race(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+}

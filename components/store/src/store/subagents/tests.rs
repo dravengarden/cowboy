@@ -567,3 +567,253 @@ async fn postgres_subagents_conformance() {
         .expect("COWBOY_TEST_POSTGRES_URL must be set for postgres tests");
     Box::pin(run_conformance(&url)).await;
 }
+
+fn worktree_fixture_git(repository: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(repository)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "user.name=Cowboy test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn dirty_child_worktree() -> (tempfile::TempDir, std::path::PathBuf) {
+    let repository = tempfile::tempdir().unwrap();
+    let worktree = repository.path().join("child");
+    worktree_fixture_git(repository.path(), &["init", "--initial-branch=main"]);
+    worktree_fixture_git(
+        repository.path(),
+        &["commit", "--allow-empty", "--no-gpg-sign", "-m", "fixture"],
+    );
+    worktree_fixture_git(
+        repository.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "durable-child",
+            worktree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let edit = worktree.join("local-change.txt");
+    std::fs::write(&edit, "unsaved work from the child").unwrap();
+    (repository, worktree)
+}
+
+async fn request_unconfirmed_cancel(
+    store: &Store,
+    parent: &str,
+    child: &str,
+    sub: &str,
+) -> (SubagentStopTarget, String) {
+    store
+        .record_subagent_turn_delivery(
+            child,
+            &format!("subagent-turn:{sub}:1"),
+            "worker-1",
+            "turn-1",
+        )
+        .await
+        .unwrap();
+    let target = store
+        .subagent_turn(sub, 1)
+        .await
+        .unwrap()
+        .unwrap()
+        .stop_target()
+        .unwrap();
+    assert_eq!(
+        store
+            .request_subagent_cancel(parent, sub, &target, "op-stop-1", 15)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("requested")
+    );
+    let id = cancel_command_id(parent, sub, 1, "op-stop-1");
+    store
+        .record_subagent_cancel_outcome(child, &id, "queued", None)
+        .await
+        .unwrap();
+    store
+        .record_subagent_cancel_outcome(child, &id, "not_delivered", Some("ACP did not confirm"))
+        .await
+        .unwrap();
+    let row = store.subagent_turn(sub, 1).await.unwrap().unwrap();
+    assert_eq!(row.cancel_state.as_deref(), Some("not_delivered"));
+    assert_eq!(
+        store
+            .subagent_session(parent, sub)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        SubagentState::Running
+    );
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: sub.to_owned(),
+            expected_turn_seq: 1,
+            turn_state: SubagentTurnState::Completed,
+            next_session_state: SubagentState::Idle,
+            report: Some("done".into()),
+            error: None,
+            notice_text: None,
+            current_parent_clear_generation: 0,
+            now_ms: 20,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    (target, id)
+}
+
+async fn idle_child_send_races_with_trash(store: &Store, parent: &str, sub: &str) {
+    store
+        .settle_subagent_turn(SettleSubagentTurn {
+            subagent_id: sub.to_owned(),
+            expected_turn_seq: 2,
+            next_session_state: SubagentState::Idle,
+            turn_state: SubagentTurnState::Completed,
+            report: None,
+            error: None,
+            notice_text: None,
+            current_parent_clear_generation: 0,
+            now_ms: 45,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    let ids = [parent.to_owned()];
+    let send = AdmitSubagentTurn {
+        parent_session_id: parent.to_owned(),
+        subagent_id: sub.to_owned(),
+        operation_id: "start-turn-3".into(),
+        args_hash: "racing-follow-up".into(),
+        prompt_preview: "Race Trash".into(),
+        now_ms: 50,
+    };
+    let (trash, child) = tokio::join!(
+        store.trash_idle_sessions(&ids, &[], &[], 50),
+        store.admit_subagent_turn(send),
+    );
+    if trash.unwrap() {
+        assert!(child.unwrap_err().to_string().contains("Trash"));
+        assert!(store.subagent_turn(sub, 3).await.unwrap().is_none());
+    } else {
+        assert!(matches!(
+            child.unwrap(),
+            AdmitSubagentTurnOutcome::Admitted { .. }
+        ));
+    }
+}
+
+async fn run_trash_and_turn_target_contract(url: &str) {
+    let store = open_store(url).await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let parent = format!("parent-tasks-{suffix}");
+    let child = format!("child-tasks-{suffix}");
+    let sub = format!("sub-{suffix}");
+    insert_session(&store, &parent).await;
+    insert_session(&store, &child).await;
+    let admitted = store
+        .admit_subagent_start(start_req(&sub, &parent, &child, "start", &parent))
+        .await
+        .unwrap();
+    assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+
+    let (repository, worktree) = dirty_child_worktree();
+    store
+        .mark_subagent_running(&sub, 1, worktree.to_str(), Some("durable-child"), 10)
+        .await
+        .unwrap()
+        .unwrap();
+    let (target, id) = request_unconfirmed_cancel(&store, &parent, &child, &sub).await;
+
+    let ids = [parent.clone()];
+    assert!(store.trash_idle_sessions(&ids, &[], &[], 30).await.unwrap());
+    assert_eq!(
+        store
+            .subagent_session(&parent, &sub)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        SubagentState::Idle
+    );
+    store.set_sessions_trashed(&ids, None).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("local-change.txt")).unwrap(),
+        "unsaved work from the child"
+    );
+    assert!(
+        worktree_fixture_git(repository.path(), &["worktree", "list", "--porcelain"])
+            .contains("refs/heads/durable-child")
+    );
+    let follow_up = store
+        .admit_subagent_turn(AdmitSubagentTurn {
+            parent_session_id: parent.clone(),
+            subagent_id: sub.clone(),
+            operation_id: "start-turn-2".into(),
+            args_hash: "follow-up".into(),
+            prompt_preview: "Follow up".into(),
+            now_ms: 35,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        follow_up,
+        AdmitSubagentTurnOutcome::Admitted { .. }
+    ));
+    store
+        .record_subagent_turn_delivery(
+            &child,
+            &format!("subagent-turn:{sub}:2"),
+            "worker-2",
+            "turn-2",
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .request_subagent_cancel(&parent, &sub, &target, "stale", 40)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .record_subagent_cancel_outcome(&child, &id, "accepted", None)
+        .await
+        .unwrap();
+    let current = store.subagent_turn(&sub, 2).await.unwrap().unwrap();
+    assert_eq!(current.delivery_turn_id.as_deref(), Some("turn-2"));
+    assert_eq!(current.cancel_state, None);
+    idle_child_send_races_with_trash(&store, &parent, &sub).await;
+}
+
+#[tokio::test]
+async fn sqlite_trash_and_turn_target_contract() {
+    run_trash_and_turn_target_contract("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres"]
+async fn postgres_trash_and_turn_target_contract() {
+    run_trash_and_turn_target_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+}

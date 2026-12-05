@@ -689,12 +689,46 @@ pub(super) fn creation_identity_matches(meta: &SessionMeta, row: &CreationIdenti
         .map(crate::execution_environment::ExecutionBinding::record);
     row.0 == meta.provider
         && row.1 == meta.machine_id
-        && row.2 == meta.cwd
         && row.3 == origin_to_str(meta.origin)
         && row.4 == meta.system
         && row.5 == meta.owner_user_id
-        && row.6.as_ref() == expected_binding
+        && ((row.2 == meta.cwd && row.6.as_ref() == expected_binding)
+            || colocated_creation_finalized(meta, row))
         && row.7 == meta.provider_account_id.as_str()
+}
+
+/// An acknowledged preparation may overtake a retry of the original insert.
+/// Only the exact successor of that inert creation record is the same session.
+fn colocated_creation_finalized(meta: &SessionMeta, row: &CreationIdentityRow) -> bool {
+    use crate::execution_environment::ExecutionBinding;
+    let Some(pending) = meta
+        .execution_binding
+        .as_ref()
+        .and_then(ExecutionBinding::colocated_pending)
+    else {
+        return false;
+    };
+    if meta.provider != "antigravity"
+        || pending.session_id != meta.id
+        || pending.machine_id != meta.machine_id
+        || pending.account_id != meta.provider_account_id
+        || meta.workspace_id.as_deref() != Some(&pending.workspace_id)
+        || meta.workspace_source_path.as_deref() != Some(&pending.source_path)
+        || pending.source_path != meta.cwd
+    {
+        return false;
+    }
+    row.6
+        .as_ref()
+        .and_then(|value| {
+            serde_json::from_value::<crate::execution_environment::ColocatedBindingV1>(
+                value.clone(),
+            )
+            .ok()
+        })
+        .is_some_and(|stored| {
+            stored.pending == pending && stored.workspace.cwd == row.2 && stored.validate().is_ok()
+        })
 }
 
 impl PostgresStorage {

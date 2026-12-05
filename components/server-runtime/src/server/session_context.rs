@@ -1051,7 +1051,7 @@ async fn retire_source(
     {
         "Background work was still running, so it stayed out of Trash.".to_owned()
     } else {
-        match super::session_trash::trash(state, principal, &[], &[id.to_owned()]) {
+        match super::session_trash::trash(state, principal, &[], &[id.to_owned()]).await {
             Ok(()) => String::new(),
             Err(reason) => {
                 tracing::info!(session = %id, %reason, "handed-off session stayed out of Trash");

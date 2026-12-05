@@ -152,6 +152,7 @@ mod tests {
     #[test]
     fn challenge_proof_binds_machine_and_protocol_without_display_metadata() {
         let hello = MachineHello {
+            serialized_accounts: Vec::new(),
             machine_id: "falcon".to_owned(),
             display_name: "Falcon".to_owned(),
             platform: Platform::Linux,

@@ -102,7 +102,7 @@ index 716dbbd37e01027f78311d6642588b4e6a3073ba..2d707aa3c711ea3df13d3fd08af0f3e4
      }
  
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 052f069d7739ddbfee70fb62c4aa368a4aa81363..b9e4b880407db3a43b11a36e1650573dd561640e 100644
+index 351beb2072ab23d393b36268a88dc96d34944f95..a87a9639ef50a09d3c14273abc817f15ba1a2d07 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -100,6 +100,7 @@ import type {RateLimitsMap} from "./RateLimitsMap";
@@ -113,6 +113,15 @@ index 052f069d7739ddbfee70fb62c4aa368a4aa81363..b9e4b880407db3a43b11a36e1650573d
  import {
      COLLABORATION_MODE_CONFIG_ID,
      createCollaborationModeConfigOption,
+@@ -1773,7 +1774,7 @@ export class CodexAcpServer {
+                 sessionState.sessionTitle = previous.sessionTitle;
+                 sessionState.sessionTitleSource = previous.sessionTitleSource;
+             }
+-        } else {
++        } else if (!managedProfileActive()) {
+             sessionState.titleGen = this.createTitleGenerator(sessionState);
+         }
+         this.sessions.set(sessionState.sessionId, sessionState);
 @@ -3418,6 +3419,7 @@ export class CodexAcpServer {
              modeId: _params.modeId
          });
@@ -131,6 +140,15 @@ index 052f069d7739ddbfee70fb62c4aa368a4aa81363..b9e4b880407db3a43b11a36e1650573d
  
          await this.applySessionConfigOption(sessionState, params);
  
+@@ -4879,7 +4884,7 @@ export class CodexAcpServer {
+     }
+ 
+     private async publishTitleForUserMessage(sessionState: SessionState, prompt: acp.ContentBlock[]): Promise<void> {
+-        if (isAsyncQuestionReplyPrompt(prompt)) return;
++        if (managedProfileActive() || isAsyncQuestionReplyPrompt(prompt)) return;
+         // Codex includes embedded resources in its userMessage text. Use the client's own text for the title.
+         const text = prompt
+             .filter(block => block.type === "text")
 diff --git a/src/CodexCommands.ts b/src/CodexCommands.ts
 index e69d26d18e809b00093b034034fa2cd389c38138..9b7320291b79d4da8a47dda5435a918480895a8a 100644
 --- a/src/CodexCommands.ts

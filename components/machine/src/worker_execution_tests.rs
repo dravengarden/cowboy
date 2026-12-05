@@ -33,6 +33,64 @@ mod native_backpressure;
 mod native_managed;
 mod transport;
 
+#[cfg(feature = "machine-host")]
+fn claude_post_edit_fixture(client: Arc<Client>, target: PathBuf) -> tokio::task::JoinHandle<()> {
+    use crate::post_edit_inspect::{
+        POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let turn = "phase2-v2-post-edit";
+    let path = "phase2-diagnostic.txt";
+    let (connection, mut pending) =
+        client.attach_post_edit_broker(POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION);
+    client.set_active_turn_nonce(Some((turn.into(), "phase2-v2-post-edit-fixture".into())));
+    tokio::spawn(async move {
+        while let Some(mut queued) = pending.recv().await {
+            if !client.prepare_post_edit_send(&mut queued, connection) {
+                continue;
+            }
+            let Frame::PostEditInspectRequest { request } = queued.frame else {
+                panic!("expected a scoped diagnostics request");
+            };
+            assert_eq!(request.turn_id, turn);
+            assert_eq!(request.path, path);
+            let edited = std::fs::read(target.join(path)).unwrap();
+            assert_eq!(edited, b"fixture\n");
+            assert_eq!(
+                request.expected_lf_sha256,
+                format!("{:x}", Sha256::digest(&edited))
+            );
+            client.complete_post_edit_reply(
+                PostEditInspectReply {
+                    session_id: request.session_id,
+                    worker_epoch: request.worker_epoch,
+                    request_id: request.request_id,
+                    scope: request.scope,
+                    outcome: PostEditInspectOutcome::Projected {
+                        payload: json!({
+                            "deliver": true,
+                            "files": [{
+                                "path": path,
+                                "state": "document_current",
+                                "diagnostics": [{"severity": "error", "line": 1, "message": "Phase 2 target diagnostic fixture"}],
+                            }],
+                            "truncated": false,
+                        }),
+                        matches_expected: true,
+                    },
+                },
+                connection,
+            );
+            std::fs::write(
+                target.join("phase2-diagnostic-checked"),
+                "bound revision verified",
+            )
+            .unwrap();
+        }
+    })
+}
+
 fn binding() -> BindingV1 {
     BindingV1 {
         schema: 1,
@@ -291,6 +349,9 @@ async fn native_worker_execution() {
     let endpoint = Endpoint::start(Arc::clone(&client), &runtime)
         .await
         .unwrap();
+    let diagnostics = (input["provider"] == "claude-code" && input["acp_v2"] == true).then(|| {
+        claude_post_edit_fixture(Arc::clone(&client), PathBuf::from(&binding.workspace.cwd))
+    });
     let relay_client = Arc::clone(&client);
     let relay_manager = Arc::clone(&manager);
     let relay_service = service.clone();
@@ -310,7 +371,7 @@ async fn native_worker_execution() {
     let relay_slow_events = Arc::clone(&slow_events);
     let event_gaps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let relay_event_gaps = Arc::clone(&event_gaps);
-    let claude_reconnect = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claude_reconnect = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let relay_claude_reconnect = Arc::clone(&claude_reconnect);
     let file_helpers = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let relay_file_helpers = Arc::clone(&file_helpers);
@@ -452,6 +513,7 @@ async fn native_worker_execution() {
                 };
                 tasks.spawn(async move {
                     let event_poll = matches!(request.command, Command::Events { .. });
+                    let describe = matches!(request.command, Command::Describe);
                     if matches!(request.command, Command::Events { .. }) && slow_events.load(std::sync::atomic::Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                     }
@@ -472,11 +534,11 @@ async fn native_worker_execution() {
                             &[],
                         )
                         .await;
-                    let reconnect_marker = std::path::Path::new(&request.binding.workspace.cwd)
-                        .join("claude-reconnect-request");
-                    if event_poll && reconnect_marker.exists()
-                        && !claude_reconnect.swap(true, std::sync::atomic::Ordering::SeqCst)
-                    {
+                    let workspace = std::path::Path::new(&request.binding.workspace.cwd);
+                    let reconnect_count = claude_reconnect.load(std::sync::atomic::Ordering::SeqCst);
+                    let reconnect = ["claude-reconnect", "claude-v2-reconnect"].get(reconnect_count);
+                    if let Some(name) = reconnect.filter(|name| event_poll && workspace.join(format!("{name}-request")).exists())
+                        && claude_reconnect.compare_exchange(reconnect_count, reconnect_count + 1, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok() {
                         // Exercise the real endpoint's close path. The next
                         // Claude tool call must resume this exact keeper;
                         // neither the native process nor its history restarts.
@@ -489,8 +551,12 @@ async fn native_worker_execution() {
                                 response: Response::Refused { reason: wire::Refusal::CursorExpired },
                             },
                         });
-                        std::fs::write(reconnect_marker.with_file_name("claude-reconnect-closed"), "closed").unwrap();
+                        std::fs::write(workspace.join(format!("{name}-closed")), "closed").unwrap();
                         return;
+                    }
+                    if describe && workspace.join("claude-v2-reconnect-closed").exists()
+                        && matches!(&response, MachineResponse::Call { response: Response::Ready { .. } }) {
+                        std::fs::write(workspace.join("claude-v2-reconnect-resumed"), "resumed").unwrap();
                     }
                     if write_reply
                         && matches!(&response, MachineResponse::Call { response: Response::Operation { outcome: Outcome::Completed { reply } } } if reply.get("error").is_none() && helper_finished(reply))
@@ -561,6 +627,9 @@ async fn native_worker_execution() {
         .await
         .unwrap();
     relay.abort();
+    if let Some(diagnostics) = diagnostics {
+        diagnostics.abort();
+    }
     drop(endpoint);
     let alias = PathBuf::from(format!(
         "/tmp/cowboy-execution-{}",
@@ -576,9 +645,10 @@ async fn native_worker_execution() {
         );
     }
     if input["provider"] == "claude-code" {
-        assert!(
+        assert_eq!(
             claude_reconnect.load(std::sync::atomic::Ordering::SeqCst),
-            "native Claude must cross the closed endpoint fixture"
+            if input["acp_v2"] == true { 2 } else { 1 },
+            "each tested Claude ACP version must cross the closed endpoint fixture"
         );
         assert!(
             write_reply_lost.load(std::sync::atomic::Ordering::SeqCst),

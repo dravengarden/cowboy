@@ -217,7 +217,7 @@ pub(super) fn handle(
             payload,
         } => {
             spawn_plugin_host(
-                providers,
+                (protocol, providers),
                 events,
                 execution,
                 request_id,
@@ -361,7 +361,7 @@ fn query_worker_exit(
 }
 
 fn spawn_plugin_host(
-    providers: Arc<MachinePluginStore>,
+    (protocol, providers): (u16, Arc<MachinePluginStore>),
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     execution: &PluginExecutionScope,
     request_id: String,
@@ -370,6 +370,7 @@ fn spawn_plugin_host(
     // Renewal has its own admission (`RenewPortableCredential`).
     if request.operation == crate::machine_protocol::PluginHostOperation::RenewCredential {
         let _ = events.send(MachineEvent::PluginHostResponse {
+            busy: None,
             request_id,
             accepted: false,
             started: false,
@@ -378,11 +379,36 @@ fn spawn_plugin_host(
         });
         return;
     }
+    let lease = if matches!(
+        request.operation,
+        crate::machine_protocol::PluginHostOperation::CollectUsage
+            | crate::machine_protocol::PluginHostOperation::ResetUsage
+    ) {
+        let Some(lease) = super::command_provider_auth::reserve_usage(
+            &providers,
+            protocol,
+            &request.plugin_id,
+            providers.account_id(),
+            &request_id,
+            &events,
+        ) else {
+            return;
+        };
+        lease
+    } else {
+        None
+    };
     let invocation = execution.host(request);
     tokio::spawn(async move {
-        let result = providers.invoke_host(invocation).await;
+        let result = crate::account_admission::finite(
+            lease,
+            &providers,
+            providers.invoke_host_for_protocol(invocation, protocol),
+        )
+        .await;
         let event = match result {
             Ok(payload) => MachineEvent::PluginHostResponse {
+                busy: None,
                 request_id,
                 accepted: true,
                 started: true,
@@ -390,6 +416,13 @@ fn spawn_plugin_host(
                 detail: None,
             },
             Err(failure) => MachineEvent::PluginHostResponse {
+                busy: if protocol
+                    >= crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+                {
+                    crate::account_admission::busy(&failure.error)
+                } else {
+                    None
+                },
                 request_id,
                 accepted: false,
                 started: failure.started,

@@ -439,6 +439,20 @@ the table is ignored. No Machine release.
 | **P6 Resource control** | Atomic reservation at admission, rechecked after approval; idempotent retries; account/provider concurrency; unit budgets; recursion limits; advisory budgets labelled. |
 | **P7 Discovery** | Small stable pointer; `calls.capabilities({query?, cursor?})` with bounded search and explicit truncation; separate catalog and availability revisions; invalidation signal; task-level measurements. |
 
+### Antigravity direct-native activity
+
+The ACP v1 worker accepts `_cowboy/direct_native_activity` with
+`state: "active"` from Antigravity launched with
+`--cowboy-execution-mode=direct-native`. The notification marks the worker's
+background pin count unknown and blocks hibernation after the foreground turn
+ends. Delayed activity still pins the worker. Prompt completion, idle signals,
+and zero counts from other sources leave the pin in place. Stopping and
+reaping the worker retires the pin. Direct-native launch remains refused.
+
+Activity notifications produce no task rows. Stored `direct_native_observed`
+rows offer neither Stop nor output. A settled row without task-specific exit
+evidence reports `ended (exit status unknown)` with freshness `unreported`.
+
 ## 9. Decisions on the v1 open questions
 
 | Question | Decision |

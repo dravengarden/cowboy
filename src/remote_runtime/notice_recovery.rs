@@ -132,6 +132,15 @@ pub(super) fn take_acked_command(
     {
         let _ = waiter.send("unknown".into());
     }
+    if (!accepted || reason == Some("duplicate"))
+        && matches!(command, Some(CoreCommand::CancelAcpTerminal { .. }))
+        && let Some(waiter) = shared
+            .steering
+            .lock()
+            .remove(&(session_id.to_owned(), command_id.to_owned()))
+    {
+        let _ = waiter.send(if accepted { "unknown" } else { "not_delivered" }.into());
+    }
     clear_acked_command(shared, command_id);
     Some((command, false))
 }
@@ -1602,6 +1611,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-old".into(),
                 accepted: true,
@@ -1642,6 +1652,7 @@ mod tests {
         super::super::handle_frame(
             &rt.shared,
             crate::runtime_wire::Frame::CommandAck {
+                busy: None,
                 session_id: "sess-r4".into(),
                 command_id: "reset-late".into(),
                 accepted: false,

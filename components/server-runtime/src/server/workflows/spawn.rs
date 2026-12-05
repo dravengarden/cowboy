@@ -481,7 +481,7 @@ pub(crate) async fn dispatch_agent_turn(
         .send(
             &agent.session_id,
             AgentCommand::Prompt(
-                vec![agent_client_protocol::schema::v1::ContentBlock::from(text)],
+                vec![agent_client_protocol::v1::schema::ContentBlock::from(text)],
                 Some(command_id),
                 None,
             ),

@@ -212,6 +212,20 @@ for (const [name, argv] of waiters) {
     );
   });
 
+  test(`${name} waiter survives seven failed bridge requests and observes a later exit`, {
+    timeout: 15000,
+  }, async (t) => {
+    const { context, posts } = await bridge(t, async () =>
+      posts.length <= 7
+        ? [503, { deny: "execution transport disconnected" }]
+        : [200, { closed: true, exitCode: 23, terminationCause: "natural_exit" }],
+    );
+    const waiter = wait(argv, context, "job-reconnect");
+    t.after(() => waiter.child.kill("SIGKILL"));
+    assert.equal(await waiter.exit, 23);
+    assert.equal(posts.length, 8);
+  });
+
   test(`${name} task waiter outlives a stopped command`, async (t) => {
     const { context } = await bridge(t, async () => [200, { stopped: true }]);
     const waiter = wait(argv, context, "job-2");
@@ -221,5 +235,15 @@ for (const [name, argv] of waiters) {
       new Promise((resolve) => setTimeout(() => resolve(false), 500)),
     ]);
     assert.equal(ended, false);
+  });
+
+  test(`${name} waiter reports a confirmed lost keeper lifetime`, async (t) => {
+    const { context } = await bridge(t, async () => [
+      200,
+      { closed: true, exitCode: 125, terminationCause: "lifetime_lost" },
+    ]);
+    const waiter = wait(argv, context, "job-lifetime-lost");
+    t.after(() => waiter.child.kill("SIGKILL"));
+    assert.equal(await waiter.exit, 125);
   });
 }

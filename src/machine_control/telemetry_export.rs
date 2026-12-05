@@ -203,6 +203,7 @@ mod tests {
                 control.record_remote(
                     &token,
                     MachineEvent::CommandResult {
+                        busy: None,
                         request_id: request_id.clone(),
                         accepted: true,
                         detail: None,

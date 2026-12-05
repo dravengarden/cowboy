@@ -10,6 +10,9 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
+            Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
+                SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
+            }
             Self::McpTransport { .. }
             | Self::Browser { .. }
             | Self::MemoryRelay { .. }
@@ -23,6 +26,7 @@ impl MachineCommand {
             | Self::RenewPortableCredential { .. }
             | Self::AccountSandboxFence { .. }
             | Self::AccountSandboxRemove { .. }
+            | Self::PrepareColocatedWorkspace { .. }
             | Self::PurgeNativeConversation { .. }
             | Self::BeginNativeLogin { .. }
             | Self::QueryNativeProfile { .. }
@@ -42,7 +46,7 @@ impl MachineCommand {
             {
                 PROVIDER_ACCOUNT_PROTOCOL_VERSION
             }
-            Self::Execution { request, .. } => Self::execution_protocol(&request.action),
+            Self::Execution { request, .. } => execution_protocol(&request.action),
             Self::AdapterRequest { adapter, .. } if adapter == session_code::ADAPTER => {
                 session_code::PROTOCOL_VERSION
             }
@@ -118,33 +122,6 @@ impl MachineCommand {
         }
     }
 
-    /// Execution actions have their own floors inside the shared envelope.
-    fn execution_protocol(action: &execution::Action) -> u16 {
-        use execution::Action;
-        match action {
-            Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
-                MANAGED_CONTEXT_PROTOCOL_VERSION
-            }
-            Action::PrepareManagedRound { round }
-                if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
-            {
-                MANAGED_IMAGE_PROTOCOL_VERSION
-            }
-            Action::DeliverManagedArtifact { .. } => MANAGED_IMAGE_PROTOCOL_VERSION,
-            Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
-            Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
-            Action::InstallCallGateway { grant } | Action::RevokeCallGateway { grant }
-                if grant.mcp =>
-            {
-                MCP_TRANSPORT_PROTOCOL_VERSION
-            }
-            Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
-            action if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
-            action if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
-            _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
-        }
-    }
-
     /// MCP transport, memory, and Machine Browser relays.
     fn relay_protocol(&self) -> u16 {
         match self {
@@ -190,6 +167,7 @@ impl MachineCommand {
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION
             }
+            Self::PrepareColocatedWorkspace { .. } => COLOCATED_WORKSPACE_PROTOCOL_VERSION,
             Self::PurgeNativeConversation { .. } => NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION,
             // Native login lifecycle (the caller routes nothing else here).
             _ => PROVIDER_ACCOUNT_PROTOCOL_VERSION,
@@ -215,5 +193,32 @@ impl MachineCommand {
             }
             _ => self.minimum_protocol(),
         }
+    }
+}
+
+/// Execution actions have their own floors inside the shared envelope.
+fn execution_protocol(action: &execution::Action) -> u16 {
+    match action {
+        execution::Action::PrepareManagedRound { round } if !round.documents.is_empty() => {
+            MANAGED_CONTEXT_PROTOCOL_VERSION
+        }
+        execution::Action::DeliverManagedArtifact { .. } => MANAGED_IMAGE_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedRound { round }
+            if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
+        {
+            MANAGED_IMAGE_PROTOCOL_VERSION
+        }
+        execution::Action::Recover { .. } => EXECUTION_RECOVERY_PROTOCOL_VERSION,
+        execution::Action::PrepareManagedEnvironment { .. } => MANAGED_ENVIRONMENT_PROTOCOL_VERSION,
+        execution::Action::InstallCallGateway { grant }
+        | execution::Action::RevokeCallGateway { grant }
+            if grant.mcp =>
+        {
+            MCP_TRANSPORT_PROTOCOL_VERSION
+        }
+        execution::Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
+        _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
+        _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
+        _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,
     }
 }

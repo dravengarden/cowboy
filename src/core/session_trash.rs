@@ -22,6 +22,30 @@ pub struct Trashed {
     pub folders: Vec<String>,
 }
 
+/// A private Hub reservation. Prompts may no longer start on these sessions,
+/// while readers continue seeing their committed Trash state until SQL commits.
+pub struct PendingTrash {
+    pub result: Trashed,
+    pub pins: Vec<(String, Option<String>)>,
+    candidate: Option<crate::session_folders::SessionFolders>,
+    folders_by_owner: Vec<(FolderOwner, Vec<crate::session_folders::SessionFolder>)>,
+    now_ms: i64,
+    fence: FolderTxGuard,
+}
+
+impl Drop for PendingTrash {
+    fn drop(&mut self) {
+        if let Some(hub) = self.fence.hub.upgrade() {
+            let mut sessions = hub.sessions.lock();
+            for id in &self.result.sessions {
+                if let Some(session) = sessions.get_mut(id) {
+                    session.trash_pending = false;
+                }
+            }
+        }
+    }
+}
+
 /// Outcome of a restore. `notes` explain any place or binding adjustment.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Restored {
@@ -96,7 +120,7 @@ impl Hub {
             .sessions
             .lock()
             .get(session_id)
-            .is_some_and(|session| session.meta.trashed_at_ms.is_some())
+            .is_some_and(|session| session.trash_pending || session.meta.trashed_at_ms.is_some())
     }
 
     /// Move sessions and folders to Trash at `now_ms`, atomically. A folder
@@ -115,15 +139,24 @@ impl Hub {
         session_ids: &[String],
         now_ms: i64,
     ) -> Result<Trashed, String> {
+        let reservation = self.reserve_trash_items(actor, folder_ids, session_ids, now_ms)?;
+        Ok(self.commit_reserved_trash(reservation, false))
+    }
+
+    pub fn reserve_trash_items(
+        &self,
+        actor: &FolderActor,
+        folder_ids: &[String],
+        session_ids: &[String],
+        now_ms: i64,
+    ) -> Result<PendingTrash, String> {
         let _guard = self.inner.sync_apply_gate.lock();
-        let (trashed, pins, folders_by_owner) = {
+        let fence = self.begin_folder_tx()?;
+        let (result, pins, folders_by_owner, candidate) = {
             let mut sessions = self.inner.sessions.lock();
-            let mut folders = self.inner.folders.lock();
+            let folders = self.inner.folders.lock();
             let mut candidate = folders.clone();
             let (trashed_folders, owners) = candidate.trash(actor, folder_ids, now_ms)?;
-            if *self.inner.folder_tx_in_flight.lock() {
-                return Err("Another folder Trash operation is in progress; try again".into());
-            }
             let inside: HashSet<&str> = trashed_folders.iter().map(String::as_str).collect();
             let mut targets: Vec<(String, Option<String>)> = Vec::new();
             for id in session_ids {
@@ -176,10 +209,9 @@ impl Hub {
             }
             for (id, _) in &targets {
                 if let Some(session) = sessions.get_mut(id) {
-                    session.meta.trashed_at_ms = Some(now_ms);
+                    session.trash_pending = true;
                 }
             }
-            *folders = candidate;
             // Only filed sessions are pinned: an unfiled one keeps following
             // its project binding after restore.
             let filed: Vec<_> = targets
@@ -187,10 +219,10 @@ impl Hub {
                 .filter(|(_, folder)| folder.is_some())
                 .cloned()
                 .collect();
-            let pins = folders.pin(&filed);
+            let pins = candidate.pin(&filed);
             let folders_by_owner: Vec<_> = owners
                 .iter()
-                .map(|owner| (owner.clone(), folders.folders_of(owner.as_deref())))
+                .map(|owner| (owner.clone(), candidate.folders_of(owner.as_deref())))
                 .collect();
             (
                 Trashed {
@@ -199,18 +231,47 @@ impl Hub {
                 },
                 pins,
                 folders_by_owner,
+                candidate,
             )
         };
-        // Folders and placements first: a crash before the session write
-        // leaves sessions live, never a trashed session outside its folder.
-        self.persist_trash(
-            &trashed.sessions,
-            Some(now_ms),
+        Ok(PendingTrash {
+            result,
             pins,
             folders_by_owner,
-            false,
-        );
-        Ok(trashed)
+            candidate: Some(candidate),
+            now_ms,
+            fence,
+        })
+    }
+
+    pub fn commit_reserved_trash(&self, mut pending: PendingTrash, durable: bool) -> Trashed {
+        let _guard = self.inner.sync_apply_gate.lock();
+        {
+            let mut sessions = self.inner.sessions.lock();
+            let mut folders = self.inner.folders.lock();
+            for id in &pending.result.sessions {
+                if let Some(session) = sessions.get_mut(id) {
+                    session.meta.trashed_at_ms = Some(pending.now_ms);
+                    session.trash_pending = false;
+                }
+            }
+            *folders = pending
+                .candidate
+                .take()
+                .expect("one committed Trash projection");
+        }
+        if durable {
+            self.broadcast_trash(&pending.result.sessions);
+        } else {
+            self.persist_trash(
+                &pending.result.sessions,
+                Some(pending.now_ms),
+                std::mem::take(&mut pending.pins),
+                std::mem::take(&mut pending.folders_by_owner),
+                false,
+            );
+        }
+        std::mem::take(&mut pending.result)
     }
 
     /// Restore sessions and folders from Trash. A folder brings back
@@ -743,6 +804,10 @@ impl Hub {
                 let _ = tx.send(write);
             }
         }
+        self.broadcast_trash(sessions);
+    }
+
+    fn broadcast_trash(&self, sessions: &[String]) {
         self.sync_broadcast("folders", Vec::new());
         if sessions.len() > super::session_broadcast::SESSION_DELTA_BATCH_LIMIT {
             self.broadcast_sessions();

@@ -374,11 +374,22 @@
         ./components/store/src/lib.rs
         ./worker-generation.txt
         ./src/acp.rs
+        ./src/acp_background_pins.rs
+        ./src/acp_background_tasks.rs
+        ./src/acp_client_requests.rs
+        ./src/acp_direct_native.rs
         ./src/acp_model_usage.rs
         ./src/acp_prompt_finish.rs
+        ./src/acp_session_setup.rs
         ./src/acp_subagent_routing.rs
         ./src/acp_process.rs
         ./src/acp_subagents.rs
+        ./src/acp_v1_connection.rs
+        ./src/acp_v2.rs
+        ./src/acp_v2/keeper_tasks.rs
+        ./src/acp_v2/oneshot.rs
+        ./src/acp_v2/terminals.rs
+        ./src/acp_v2/updates.rs
         ./src/acp_wrap_up.rs
         ./components/store/src/agent_model.rs
         # The worker's prompt-origin tags and echoed-image references.
@@ -405,6 +416,8 @@
         ./components/wire/src/provider_account.rs
         ./components/wire/src/provider_account
         ./components/wire/src/runtime_wire.rs
+        ./components/wire/src/runtime_wire/account_admission.rs
+        ./components/wire/src/worker_task.rs
         ./components/wire/src/wrap_up.rs
         ./components/wire/src/execution_environment.rs
         ./components/wire/src/execution_environment
@@ -627,7 +640,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-2vtXC6vall6MSu/+SLaKL6BTeXDy87U/EmKiN0tObmg=";
+        hash = "sha256-zJ3i7izZvc58f1Iyu2I1F37v/JwcAt+CLD1sElVf0Ak=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

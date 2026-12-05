@@ -7,13 +7,14 @@ import {
   validateReleaseHistory,
 } from "./plugin-component-closure.ts";
 import { resolvePackagePins } from "./check-plugin-components.ts";
-import { mergedComponentRegistrySource, readComponentRegistrySources } from "./component-registry.ts";
+import {
+  mergedComponentRegistrySource,
+  readComponentRegistrySources,
+} from "./component-registry.ts";
 
 const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
 function history(): ComponentRelease[] {
-  const components = ["sdk", "provider", "store", "sync", "idb", "zed"].map((
-    id,
-  ) => ({
+  const components = ["sdk", "provider", "store", "sync", "idb", "zed"].map((id) => ({
     id: `cowboy.${id}`,
     version: "1.0.0",
     publisher: "cowboy",
@@ -65,9 +66,7 @@ function append(releases: ComponentRelease[]): ComponentRelease {
   return next;
 }
 function bump(release: ComponentRelease, id: string): void {
-  const component = release.components.find((component) =>
-    component.id === `cowboy.${id}`
-  )!;
+  const component = release.components.find((component) => component.id === `cowboy.${id}`)!;
   component.version = "2.0.0";
   component.digest = digest("3");
 }
@@ -84,11 +83,7 @@ test("new Plugins require an explicit additive migration without rebinding old r
   assertThrows(() => validateReleaseHistory(releases));
   next.plugin_additions = ["github"];
   validateReleaseHistory(releases);
-  for (
-    const additions of [[], ["github", "github"], ["github", "zed"], [
-      "missing",
-    ]]
-  ) {
+  for (const additions of [[], ["github", "github"], ["github", "zed"], ["missing"]]) {
     const changed = structuredClone(releases);
     changed.at(-1)!.plugin_additions = additions;
     assertThrows(() => validateReleaseHistory(changed));
@@ -126,31 +121,54 @@ test("retired Plugins require an explicit removal and never return", () => {
   };
   later.plugin_additions = ["zed"];
   releases.push(later);
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "reuses the identity zed",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "reuses the identity zed");
 });
 
 test("schema-2 release history is unchanged by the schema-3 migration", async () => {
-  const registry = JSON.parse(
-    mergedComponentRegistrySource(readComponentRegistrySources()),
-  ) as { releases: ComponentRelease[] };
-  const historical = registry.releases.filter((release) =>
-    release.closure === undefined
-  );
+  const registry = JSON.parse(mergedComponentRegistrySource(readComponentRegistrySources())) as {
+    releases: ComponentRelease[];
+  };
+  const historical = registry.releases.filter((release) => release.closure === undefined);
   const hash = new Uint8Array(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(JSON.stringify(historical)),
-    ),
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(historical))),
   );
   // Anchored to the complete release history in 6df56fef, not the active entry.
   assertEquals(
     [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join(""),
     "8f44e9e095f32966cb5629a36bd44096bf7a76a1c8e97eeef241e7e9b38e1fb3",
   );
+});
+
+test("the merged phase-2 history retains both immutable parents and advances both tips", () => {
+  const registry = JSON.parse(mergedComponentRegistrySource(readComponentRegistrySources())) as {
+    releases: ComponentRelease[];
+  };
+  const releases = registry.releases;
+  validateReleaseHistory(releases);
+
+  const altered = structuredClone(releases);
+  altered.find((release) => release.version === "3.186.0")!.plugins.codex = "3.6.68";
+  assertThrows(
+    () => validateReleaseHistory(altered),
+    Error,
+    "immutable parallel release history changed",
+  );
+  assertThrows(
+    () => validateReleaseHistory(releases.filter((release) => release.version !== "3.184.0")),
+    Error,
+    "parallel release history must retain both branches",
+  );
+
+  // The active merge cannot preserve the candidate branch's old Review
+  // version or reuse either branch's colliding Codex candidate version.
+  for (const [id, old] of [
+    ["review", "1.0.21"],
+    ["codex", "3.6.67"],
+  ]) {
+    const regressed = structuredClone(releases);
+    regressed.find((release) => release.version === "3.189.0")!.plugins[id!] = old!;
+    assertThrows(() => validateReleaseHistory(regressed), Error);
+  }
 });
 
 test("closure migration requires a separate unchanged baseline and preserves legacy policy", () => {
@@ -193,9 +211,7 @@ function addAuthoring(next: ComponentRelease): void {
       manifest: "components/authoring/package.json",
     },
   });
-  next.closure!.component_dependencies["cowboy.authoring"] = [
-    "cowboy.provider",
-  ];
+  next.closure!.component_dependencies["cowboy.authoring"] = ["cowboy.provider"];
   next.component_additions = ["cowboy.authoring"];
 }
 
@@ -208,18 +224,16 @@ test("explicit additive component migration preserves every existing Plugin iden
   assertEquals(next.plugins, releases[1]!.plugins);
 });
 
-for (
-  const invalid of [
-    "undeclared",
-    "missing",
-    "duplicate",
-    "reuse",
-    "remove",
-    "empty",
-    "baseline",
-    "legacy",
-  ] as const
-) {
+for (const invalid of [
+  "undeclared",
+  "missing",
+  "duplicate",
+  "reuse",
+  "remove",
+  "empty",
+  "baseline",
+  "legacy",
+] as const) {
   test(`additive component migration rejects ${invalid}`, () => {
     const releases = history();
     const next = append(releases);
@@ -257,18 +271,10 @@ test("new component edges still require existing consumers and Plugins to versio
     "changed component must increase version",
   );
   bump(next, "sdk");
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "unknown component cowboy.authoring",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "unknown component cowboy.authoring");
   next.closure!.plugins.codex!.component_release = next.version;
   next.closure!.plugins.codex!.components[0]!.version = "2.0.0";
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "must increase version",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "must increase version");
   next.plugins.codex = "1.0.1";
   validateReleaseHistory(releases);
 });
@@ -295,11 +301,7 @@ test("direct and transitive Plugin inputs cannot be hidden behind old release la
     const next = append(releases);
     bump(next, id);
     if (id === "provider") bump(next, "sdk");
-    assertThrows(
-      () => validateReleaseHistory(releases),
-      Error,
-      "changed component closure",
-    );
+    assertThrows(() => validateReleaseHistory(releases), Error, "changed component closure");
     next.closure!.plugins.codex!.component_release = next.version;
     next.closure!.plugins.codex!.components[0]!.version = "2.0.0";
     assertThrows(
@@ -342,33 +344,17 @@ test("a codec/package source change cannot retain the same component version", (
 });
 
 test("closure rejects missing, duplicated, unknown, and cyclic nodes", () => {
-  assertEquals(dependencyClosure(["a"], { a: ["b"], b: ["c"], c: [] }), [
-    "a",
-    "b",
-    "c",
-  ]);
+  assertEquals(dependencyClosure(["a"], { a: ["b"], b: ["c"], c: [] }), ["a", "b", "c"]);
   assertThrows(
     () => dependencyClosure(["a"], { a: ["b"] }),
     Error,
     "missing component dependency node",
   );
-  assertThrows(
-    () => dependencyClosure(["a"], { a: ["b", "b"], b: [] }),
-    Error,
-    "duplicate",
-  );
-  assertThrows(
-    () => dependencyClosure(["a"], { a: ["b"], b: ["a"] }),
-    Error,
-    "cycle",
-  );
+  assertThrows(() => dependencyClosure(["a"], { a: ["b", "b"], b: [] }), Error, "duplicate");
+  assertThrows(() => dependencyClosure(["a"], { a: ["b"], b: ["a"] }), Error, "cycle");
   const releases = history();
   delete releases[1]!.closure!.component_dependencies["cowboy.store"];
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "identity set mismatch",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "identity set mismatch");
 });
 
 test("binding rejects dangling release, duplicate pins, stale pins and missing components", () => {
@@ -415,27 +401,25 @@ test("binding rejects dangling release, duplicate pins, stale pins and missing c
 test("package metadata cannot mask stale, range or unregistered internal pins", () => {
   const components = history()[0]!.components;
   assertEquals(
-    resolvePackagePins("consumer", {
-      "@cowboy/store": "1.0.0",
-      react: "^19.0.0",
-    }, components),
+    resolvePackagePins(
+      "consumer",
+      {
+        "@cowboy/store": "1.0.0",
+        react: "^19.0.0",
+      },
+      components,
+    ),
     ["cowboy.store"],
   );
   for (const version of ["^1.0.0", "0.9.0", "file:../store", "workspace:*"]) {
     assertThrows(
-      () =>
-        resolvePackagePins(
-          "consumer",
-          { "@cowboy/store": version },
-          components,
-        ),
+      () => resolvePackagePins("consumer", { "@cowboy/store": version }, components),
       Error,
       "stale or non-exact",
     );
   }
   assertThrows(
-    () =>
-      resolvePackagePins("consumer", { "@cowboy/hidden": "1.0.0" }, components),
+    () => resolvePackagePins("consumer", { "@cowboy/hidden": "1.0.0" }, components),
     Error,
     "unregistered",
   );
@@ -445,16 +429,8 @@ test("closure snapshots cannot silently remove a Plugin or regress versions", ()
   const releases = history();
   const next = append(releases);
   delete next.closure!.plugins.zed;
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "Plugin closure nodes",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "Plugin closure nodes");
   next.closure!.plugins.zed = releases[1]!.closure!.plugins.zed!;
   next.plugins.codex = "0.9.0";
-  assertThrows(
-    () => validateReleaseHistory(releases),
-    Error,
-    "Plugin version regressed",
-  );
+  assertThrows(() => validateReleaseHistory(releases), Error, "Plugin version regressed");
 });

@@ -1,7 +1,9 @@
 //! Durable persistence for Controller-owned Tier B Antigravity subagents
 //! (`subagent_definitions`, `subagent_sessions`, `subagent_turns`, `subagent_notices`).
 
+mod cancel;
 mod queries;
+pub use cancel::{SubagentStopTarget, cancel_command_id};
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -258,6 +260,10 @@ impl Store {
         parent_session_id: &str,
     ) -> Result<Vec<SubagentSessionRecord>> {
         dispatch!(self, list_subagent_sessions(parent_session_id))
+    }
+
+    pub async fn subagent_turn(&self, id: &str, seq: i64) -> Result<Option<SubagentTurnRecord>> {
+        dispatch!(self, subagent_turn(id, seq))
     }
 
     pub async fn list_subagent_turns(&self, subagent_id: &str) -> Result<Vec<SubagentTurnRecord>> {

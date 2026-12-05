@@ -80,12 +80,11 @@ pub async fn ready(
     state
         .supervisor
         .start_registered_session_requiring_resume(child, expected_resume)
-        .map_err(|error| {
-            if error == "conversation_unavailable" {
-                "conversation_unavailable"
-            } else {
-                "provider_unavailable"
-            }
+        .map_err(|error| match error.as_str() {
+            "conversation_unavailable" => "conversation_unavailable",
+            "account_busy" => "account_busy",
+            "broker_capability_missing" => "broker_capability_missing",
+            _ => "provider_unavailable",
         })?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
@@ -119,10 +118,14 @@ pub async fn ready(
         ) {
             // Startup refusal (for example memory admission or authentication)
             // is not evidence that the requested preset is unsupported.
-            return Err(Failure {
-                code: "provider_startup_failed",
-                detail: state.hub.latest_crash_detail(child),
-            });
+            let detail = state.hub.latest_crash_detail(child);
+            let code = match detail.as_deref() {
+                Some("account_busy") => "account_busy",
+                Some("broker_capability_missing") => "broker_capability_missing",
+                Some("containment_unavailable") => "containment_unavailable",
+                _ => "provider_startup_failed",
+            };
+            return Err(Failure { code, detail });
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure {
@@ -154,6 +157,21 @@ fn mismatch_detail(options: Option<&Value>, expected: &Value) -> String {
         .collect()
 }
 
+pub(super) fn fail(code: &'static str, detail: Option<String>) -> impl FnOnce(&mut Record) {
+    move |record| {
+        record.state = State::Failed;
+        record.error = Some(CallError::new(code, detail));
+    }
+}
+
+pub(super) fn admission_failure(detail: Option<&str>) -> Option<&'static str> {
+    match detail {
+        Some("account_busy") => Some("account_busy"),
+        Some("broker_capability_missing") => Some("broker_capability_missing"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +186,7 @@ mod tests {
                 "equivalent_values":["claude-fable-5-1[1m]"]
             }}
         });
-        let decoded: agent_client_protocol::schema::v1::SessionConfigOption =
+        let decoded: agent_client_protocol::v1::schema::SessionConfigOption =
             serde_json::from_value(value).unwrap();
         let observed = serde_json::to_value(decoded).unwrap();
         assert!(confirmed(&observed, &json!("claude-fable-5-1[1m]")));

@@ -160,11 +160,14 @@ export async function readDurableSubagent(facade, subagentId, { beforeSend } = {
 }
 
 export async function listDurableSubagents(facade, { beforeSend } = {}) {
-  if (facade.extensions?.supportsDurableSubagents?.() !== true) return [];
+  if (facade.extensions?.supportsDurableSubagents?.() !== true) {
+    return { subagents: [], definitions: [] };
+  }
   const res = await callCowboyRead(facade, "return await cowboy.subagents.list();", beforeSend);
-  if (Array.isArray(res)) return res;
-  if (Array.isArray(res?.subagents)) return res.subagents;
-  return [];
+  return {
+    subagents: Array.isArray(res) ? res : Array.isArray(res?.subagents) ? res.subagents : [],
+    definitions: Array.isArray(res?.definitions) ? res.definitions : [],
+  };
 }
 
 export function normalizeDurableOutcome(view, { background = false } = {}) {
@@ -401,19 +404,33 @@ export async function sendDurableSubagentMessage(
   return initialOutcome;
 }
 
-export async function stopDurableSubagent(facade, subagentId, { beforeSend } = {}) {
+export async function stopDurableSubagent(facade, subagentId, target, { beforeSend } = {}) {
+  if (
+    !Number.isSafeInteger(target?.turn_seq) ||
+    target.turn_seq < 1 ||
+    typeof target.delivery_worker_epoch !== "string" ||
+    !target.delivery_worker_epoch ||
+    typeof target.delivery_turn_id !== "string" ||
+    !target.delivery_turn_id
+  ) {
+    throw new ToolError(
+      "Inspect the durable subagent with ManageSubagents(status) and provide its stop_target.",
+    );
+  }
   const op = `subagent-stop-${randomUUID()}`;
   const res = await callCowboyExecute(
     facade,
     "subagents.stop",
-    { subagent_id: subagentId },
+    { subagent_id: subagentId, expected_target: target },
     op,
     beforeSend,
   );
   const view = res?.subagent ?? res;
-  // A stop transitions running -> idle (report preserved) or stopping/cancelled.
-  if (view?.state === "idle") {
+  if (view?.turn_state === "stopped") {
     return { state: "cancelled", durable: true, report: view.report ?? "" };
+  }
+  if (view?.state === "running" && view?.cancel_state === "accepted") {
+    return { state: "stopping", durable: true };
   }
   return normalizeDurableOutcome(view);
 }

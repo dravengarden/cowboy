@@ -29,6 +29,7 @@ pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
 pub use cowboy_server_auth::server::secure_transport;
+pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_configuration;
 pub mod session_context;
@@ -65,7 +66,7 @@ pub use futures::{SinkExt, StreamExt};
 pub use serde::{Deserialize, Serialize};
 pub use sha2::{Digest as _, Sha256};
 
-pub use agent_client_protocol::schema::v1::ContentBlock;
+pub use agent_client_protocol::v1::schema::ContentBlock;
 
 pub use crate::acp::AgentCommand;
 pub use crate::core::{
@@ -97,6 +98,7 @@ mod background_tasks_tests;
 #[cfg(test)]
 mod c_auth_tests;
 pub mod cardea_authorization;
+pub mod session_tasks;
 pub use cowboy_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;

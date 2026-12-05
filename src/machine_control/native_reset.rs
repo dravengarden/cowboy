@@ -92,6 +92,8 @@ impl MachineControl {
         {
             return Err("native_reset_request_invalid".into());
         }
+        self.check_account_admission(machine_id, &request.plugin_id, &request.account_id)
+            .map_err(str::to_owned)?;
         let binding = self
             .bind_plugin_host(
                 machine_id,
@@ -139,6 +141,16 @@ fn decode_reset_reply(
     code: fn(&str) -> &'static str,
 ) -> Result<serde_json::Value, NativeResetFailure> {
     match reply {
+        Some(Reply::PluginHost {
+            accepted: false,
+            started: false,
+            payload: None,
+            busy: Some(_),
+            ..
+        }) => Err(NativeResetFailure {
+            call_may_have_reached_provider: false,
+            code: "account_busy",
+        }),
         Some(Reply::PluginHost {
             accepted: true,
             payload: Some(value),
@@ -224,6 +236,7 @@ mod portable_tests {
     #[test]
     fn a_refusal_with_a_result_payload_is_unknown() {
         let refusal = |payload: Option<serde_json::Value>| Reply::PluginHost {
+            busy: None,
             accepted: false,
             started: false,
             payload,

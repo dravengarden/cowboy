@@ -385,6 +385,7 @@ async fn serve_axum(
     )?);
     execution::sessions::start_recovery(&state);
     workspace_preparation::start_recovery(&state);
+    colocated_preparation::start_recovery(&state);
     managed_calls::Coordinator::start(&state);
     if let Some(store) = state.store.clone() {
         let hub = state.hub.clone();
@@ -473,7 +474,7 @@ async fn serve_axum(
     #[cfg(unix)]
     local_operator.shutdown().await;
     convergence_task.abort();
-    for task in &background_tasks {
+    for task in background_tasks {
         task.abort();
     }
     code_buffers.shutdown().await;
@@ -481,7 +482,9 @@ async fn serve_axum(
     Ok(())
 }
 
-fn spawn_background_tasks(state: &Arc<AppState>) -> [tokio::task::JoinHandle<()>; 18] {
+fn spawn_background_tasks(
+    state: &Arc<AppState>,
+) -> impl IntoIterator<Item = tokio::task::JoinHandle<()>> {
     let adoption_state = Arc::clone(state);
     // Aborted together once the server stops serving.
     [
@@ -493,6 +496,9 @@ fn spawn_background_tasks(state: &Arc<AppState>) -> [tokio::task::JoinHandle<()>
             adopt_shared_provider_authentication(&adoption_state).await;
         }),
         tokio::spawn(session_trash::run_retention(Arc::clone(state))),
+        tokio::spawn(cowboy_server_runtime::server::session_tasks::observe(
+            Arc::clone(state),
+        )),
         tokio::spawn(native_conversation_gc::run(Arc::clone(state))),
         tokio::spawn(provider_accounts::run_recovery(Arc::clone(&state.accounts))),
         tokio::spawn(run_usage_broadcast(Arc::clone(state))),

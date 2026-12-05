@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.107",
+  "version": "3.20.112",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -299,7 +299,8 @@
       "CLAUDE_SECURESTORAGE_CONFIG_DIR": {
         "source": "credential_directory",
         "bundle_key": "credentials_json"
-      }
+      },
+      "COWBOY_CLAUDE_ACP_V2": "1"
     },
     "remove_environment": [],
     "remove_environment_prefixes": [

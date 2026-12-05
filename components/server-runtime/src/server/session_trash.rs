@@ -60,7 +60,7 @@ fn trash_actor(state: &Arc<AppState>, principal: &ProductPrincipal) -> Result<Fo
 }
 
 /// Move sessions and folders to Trash, then release the idle workers.
-pub fn trash(
+pub async fn trash(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
     folder_ids: &[String],
@@ -68,9 +68,7 @@ pub fn trash(
 ) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
     mutable_sessions(state, principal, session_ids)?;
-    let trashed = state
-        .hub
-        .trash_items(&actor, folder_ids, session_ids, wall_ms())?;
+    let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms()).await?;
     for session_id in &trashed.sessions {
         // Best effort: a refusal only means the worker stays idle until the
         // permanent deletion stops it; nothing can wake it meanwhile.
@@ -79,13 +77,6 @@ pub fn trash(
         {
             tracing::info!(session = %session_id, %reason, "trashed session kept its idle worker");
         }
-        let st = Arc::clone(state);
-        let sid = session_id.clone();
-        tokio::spawn(async move {
-            super::subagents::mark_stopping_for_parent_delete(&st, &sid).await;
-            super::swarms::mark_closing_for_coordinator_delete(&st, &sid).await;
-            super::workflows::cancel_workflows_for_parent(&st, &sid, false, "parent_trashed").await;
-        });
     }
     tracing::info!(
         sessions = trashed.sessions.len(),
@@ -93,6 +84,54 @@ pub fn trash(
         "moved items to Trash"
     );
     Ok(())
+}
+
+async fn move_to_trash(
+    state: &AppState,
+    actor: &FolderActor,
+    folders: &[String],
+    sessions: &[String],
+    now: i64,
+) -> Result<crate::core::Trashed, String> {
+    let reservation = state
+        .hub
+        .reserve_trash_items(actor, folders, sessions, now)?;
+    for id in &reservation.result.sessions {
+        if state.supervisor.has_live_worker(id) && state.hub.worker_pins(id) != Some(0) {
+            return Err(
+                "This session has background work or its worker has not reported task state."
+                    .into(),
+            );
+        }
+    }
+    if let Some(store) = state.store.as_ref() {
+        if let Some(barrier) = state.hub.store_barrier()
+            && !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), barrier).await,
+                Ok(Ok(Ok(true)))
+            )
+        {
+            return Err("Pending session metadata could not be persisted before Trash.".into());
+        }
+        let moved = store
+            .trash_idle_sessions(
+                &reservation.result.sessions,
+                &reservation.result.folders,
+                &reservation.pins,
+                now,
+            )
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "reversible Trash transaction failed");
+                "Could not move items to Trash".to_owned()
+            })?;
+        if !moved {
+            return Err("A session has active work or changed while moving to Trash.".into());
+        }
+    }
+    Ok(state
+        .hub
+        .commit_reserved_trash(reservation, state.store.is_some()))
 }
 
 pub fn restore(
@@ -110,6 +149,23 @@ pub fn restore(
         notes = ?restored.notes,
         "restored items from Trash"
     );
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if let Some(barrier) = state.hub.store_barrier()
+            && !matches!(barrier.await, Ok(Ok(true)))
+        {
+            return;
+        }
+        let state = &state;
+        futures::future::join_all(restored.sessions.into_iter().map(|session_id| async move {
+            if let Err(error) =
+                super::colocated_preparation::resume_restored(state, &session_id).await
+            {
+                tracing::warn!(%session_id, %error, "cannot resume restored colocated workspace");
+            }
+        }))
+        .await;
+    });
     Ok(())
 }
 
@@ -315,12 +371,15 @@ async fn retention_days(
 pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     const DAY_MS: i64 = 86_400_000;
     for session_id in state.hub.expired_trigger_sessions(now_ms) {
-        if let Ok(trashed) = state.hub.trash_items(
+        if let Ok(trashed) = move_to_trash(
+            state,
             &FolderActor::local(),
             &[],
             std::slice::from_ref(&session_id),
             now_ms,
-        ) {
+        )
+        .await
+        {
             for id in &trashed.sessions {
                 let _ = state.supervisor.hibernate_session(id);
             }

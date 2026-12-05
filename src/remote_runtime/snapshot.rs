@@ -179,15 +179,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     shared
         .hub
         .set_recoverable_live_worker(&worker.session_id, live_recoverable);
-    // A reconnect restores the live level; an exited worker has none left.
-    let background_tasks = if matches!(worker.state, WorkerState::Exited | WorkerState::Crashed) {
-        Some(0)
-    } else {
-        worker.background_tasks
-    };
-    if let Some(count) = background_tasks {
-        shared.hub.set_background_tasks(&worker.session_id, count);
-    }
+    shared.hub.observe_worker_background_snapshot(worker);
     reconcile_idle_guard(shared, &worker.session_id, idle_guard);
     shared.hub.reconcile_session_attention(
         &worker.session_id,
@@ -240,12 +232,23 @@ pub(super) struct SightingActivity {
     busy_turn: bool,
     pending_permissions: std::collections::HashSet<String>,
     background_tasks: bool,
+    reports_worker_pins: bool,
     pending_prompt_count: u64,
     native_cycle_active: bool,
     uncertain_effect: Option<crate::runtime_wire::UncertainEffect>,
 }
 
 impl SightingActivity {
+    fn observe_background_update(&mut self, update: &serde_json::Value) {
+        if let Some(count) = crate::runtime_wire::background_tasks_count(update) {
+            self.background_tasks = if self.reports_worker_pins {
+                crate::runtime_wire::worker_pins_count(update).flatten() != Some(0)
+            } else {
+                count > 0
+            };
+        }
+    }
+
     pub(super) fn from_snapshot(worker: &WorkerSnapshot) -> Self {
         Self {
             state: worker.state,
@@ -255,7 +258,8 @@ impl SightingActivity {
             drain_requested: worker.drain_requested,
             busy_turn: worker.current_turn_id.is_some(),
             pending_permissions: worker.pending_permissions.iter().cloned().collect(),
-            background_tasks: worker.background_tasks.unwrap_or(0) > 0,
+            background_tasks: worker.has_worker_pins(),
+            reports_worker_pins: worker.reports_worker_pins,
             pending_prompt_count: worker.pending_prompt_count,
             native_cycle_active: worker.native_cycle_active || worker.native_cycle_id.is_some(),
             uncertain_effect: worker.uncertain_effect.clone(),
@@ -959,9 +963,7 @@ pub(super) fn observe_crashed_event(
             }
         }
         RuntimeEvent::Update { update, .. } => {
-            if let Some(count) = crate::runtime_wire::background_tasks_count(update) {
-                entry.background_tasks = count > 0;
-            }
+            entry.observe_background_update(update);
             if let Some(cycle) = crate::runtime_wire::native_cycle(update) {
                 entry.native_cycle_active = cycle.is_some();
             }
@@ -1487,6 +1489,8 @@ mod crashed_drain_tests {
             drain_requested: false,
             exit_detail: Some("acp crashed".to_owned()),
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -1511,6 +1515,7 @@ mod crashed_drain_tests {
         rt.connect_for_test();
 
         let mut snap = crashed_snapshot("s-1", "100-1");
+        snap.background_tasks = Some(0);
         snap.native_cycle_active = true;
         observe_crashed_sighting(&rt.shared, &snap);
         assert!(matches!(

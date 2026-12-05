@@ -866,6 +866,33 @@ fn validate_reservation(root: &Path, request: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+impl MachinePluginStore {
+    /// The command-runner cancellation tests need the same pending durable
+    /// profile that native preparation would have produced, without a real
+    /// Provider installation or a successful interactive login.
+    pub(crate) fn seed_unstarted_native_auth_for_test(&self, for_logout: bool) -> PathBuf {
+        tests::ready(self, &tests::package());
+        let (directory, mut profile) = self.read_native_profile_metadata("claude-code", 1).unwrap();
+        if for_logout {
+            profile.logout = Some(logout::Record {
+                request: "logout-1".into(),
+                succeeded: None,
+                process_tree_exited: false,
+                process: Some(processes::Reservation::new().unwrap()),
+            });
+        } else {
+            profile.identity = None;
+            profile.leader_exited = false;
+            profile.process_tree_exited = false;
+            profile.login_succeeded = false;
+            profile.process = Some(processes::Reservation::new().unwrap());
+        }
+        logout::persist(&directory, &profile).unwrap();
+        directory.join("profile.json")
+    }
+}
+
+#[cfg(test)]
 pub(in crate::machine_plugins) mod tests {
     use super::*;
 

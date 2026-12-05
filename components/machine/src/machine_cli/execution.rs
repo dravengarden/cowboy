@@ -578,65 +578,6 @@ impl Manager {
         }
     }
 
-    async fn handle_managed_input(
-        &self,
-        action: Action,
-        workspaces: &[MachineWorkspace],
-    ) -> Response {
-        use crate::managed_calls::snapshot;
-        if self.service_id.is_none() || self.machine_id == "local" {
-            return Response::Refused {
-                reason: Refusal::InvalidRequest,
-            };
-        }
-        let roots = self.worktrees.clone();
-        let sources: Vec<PathBuf> = workspaces
-            .iter()
-            .map(|workspace| PathBuf::from(&workspace.canonical_path))
-            .collect();
-        let round = match action {
-            Action::PreflightManagedRound { preflight } => {
-                return match snapshot::preflight(*preflight, roots, sources).await {
-                    Ok(()) => Response::ManagedRoundPreflight { refused: None },
-                    // An infrastructure failure is not invalid input.
-                    Err("git_unavailable" | "snapshot_timeout") => Response::Refused {
-                        reason: Refusal::Unavailable,
-                    },
-                    Err(code) => Response::ManagedRoundPreflight {
-                        refused: Some(code.into()),
-                    },
-                };
-            }
-            Action::DeliverManagedArtifact { delivery } => {
-                return match snapshot::deliver(&self.managed_root(), &self.machine_id, &delivery) {
-                    Ok(path) => Response::ManagedArtifact { path },
-                    Err(code) => Response::ManagedRoundRefused { code: code.into() },
-                };
-            }
-            Action::PrepareManagedRound { round } if round.validate() => round,
-            _ => {
-                return Response::Refused {
-                    reason: Refusal::InvalidRequest,
-                };
-            }
-        };
-        if std::fs::create_dir_all(&self.root)
-            .and_then(|()| {
-                std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700))
-            })
-            .is_err()
-        {
-            return Response::ManagedRoundRefused {
-                code: "preparation_failed".into(),
-            };
-        }
-        let managed = self.managed_root();
-        match snapshot::prepare(&managed, &self.machine_id, &round, &roots, &sources).await {
-            Ok(prepared) => Response::ManagedRound { prepared },
-            Err(code) => Response::ManagedRoundRefused { code: code.into() },
-        }
-    }
-
     /// The Machine-written identity of a managed child's snapshot directory.
     fn managed_identity(
         &self,
@@ -1164,7 +1105,13 @@ impl Manager {
             return Err(Refusal::InvalidRequest);
         }
         let directory = self.root.join(session_id);
+        let watches_lifetime = matches!(&command, keeper::Command::Events { .. });
         if directory.join("closed.json").exists() {
+            if watches_lifetime
+                && validate_close_marker(&directory.join("stopped.json"), binding).is_ok()
+            {
+                return Ok(keeper::Response::Closed);
+            }
             return Err(Refusal::EnvironmentLost);
         }
         let contract = read_contract(&directory.join("contract.json"))
@@ -1248,7 +1195,11 @@ impl Manager {
                 if liveness::missing_endpoint(&error)
                     && liveness::lifetime_gone(&directory, binding, self.systemd).await =>
             {
-                Err(Refusal::EnvironmentLost)
+                if watches_lifetime {
+                    Ok(keeper::Response::Closed)
+                } else {
+                    Err(Refusal::EnvironmentLost)
+                }
             }
             Err(_) => Err(Refusal::Unavailable),
         }
@@ -1644,6 +1595,44 @@ mod user_mcp_manager_tests {
         )
         .unwrap();
         (dir, contract)
+    }
+
+    #[tokio::test]
+    async fn event_stream_requires_a_scoped_receipt_to_report_lifetime_loss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr =
+            Manager::new(Some("svc-1".into()), "hawk".into(), tmp.path(), None, false).unwrap();
+        let session = "sess-keeper-loss";
+        let (directory, contract) = write_test_contract(&mgr.root, session);
+        let events = || keeper::Command::Events {
+            after: 0,
+            wait_ms: 0,
+        };
+        assert!(matches!(
+            mgr.call(session, &contract.binding, events()).await,
+            Err(Refusal::Unavailable)
+        ));
+
+        write_close_marker(&directory, "closed.json", &contract.binding).unwrap();
+        assert!(matches!(
+            mgr.call(session, &contract.binding, events()).await,
+            Err(Refusal::EnvironmentLost)
+        ));
+        write_close_marker(&directory, "stopped.json", &contract.binding).unwrap();
+        let mut stale = contract.binding.clone();
+        stale.revision += 1;
+        assert!(mgr.call(session, &stale, events()).await.is_err());
+        assert_eq!(
+            mgr.call(session, &contract.binding, events())
+                .await
+                .unwrap(),
+            keeper::Response::Closed
+        );
+        assert!(matches!(
+            mgr.call(session, &contract.binding, keeper::Command::Describe)
+                .await,
+            Err(Refusal::EnvironmentLost)
+        ));
     }
 
     #[tokio::test]

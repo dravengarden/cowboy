@@ -252,7 +252,11 @@ pub enum UsageFailureKind {
 /// credentials never leave the Machine; only one of these codes does.
 #[must_use]
 pub fn portable_usage_error_code(detail: &str) -> &'static str {
-    const CLOSED: [&str; 12] = [
+    const CLOSED: [&str; 16] = [
+        "account_busy",
+        "containment_unavailable",
+        "broker_capability_missing",
+        "account_exit_unconfirmed",
         "machine_usage_update_required",
         "portable_renewal_unsupported",
         "machine_connection_changed",

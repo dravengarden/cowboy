@@ -18,6 +18,7 @@ import ssl
 import struct
 import subprocess
 import tempfile
+import time
 import zlib
 
 from execution_environment_codex_turn_probe import Api, Handler, final
@@ -40,6 +41,48 @@ class Acp(Executor):
         if value.get("method") == "session/update":
             self.updates.append(value["params"]["update"])
         return value
+
+
+def connect(command, environment, workspace, protocol_version):
+    client = Acp(command, 60, environment=environment, cwd=workspace)
+    info_key = "info" if protocol_version == 2 else "clientInfo"
+    try:
+        initialized = client.request("initialize", {
+            "protocolVersion": protocol_version, "clientCapabilities": {},
+            info_key: {"name": "cowboy-managed-image-fixture", "version": "1"},
+        })
+        require(initialized.get("protocolVersion") == protocol_version, "unexpected ACP version")
+    except Exception:
+        client.close()
+        raise
+    return client
+
+
+def refuse_mode_widening(client, session, protocol_version):
+    if protocol_version == 2:
+        client.request("session/set_config_option", {
+            "sessionId": session, "configId": "mode", "type": "id", "value": "agent-full-access",
+        }, expect_error=True)
+    else:
+        client.request("session/set_mode", {
+            "sessionId": session, "modeId": "agent-full-access",
+        }, expect_error=True)
+
+
+def finish_prompt(client, result, update_offset, protocol_version):
+    if protocol_version == 1:
+        require(result.get("stopReason") == "end_turn", "image turn failed")
+        return
+    require(result.get("messageId"), "image insertion acknowledgement missing")
+    deadline = time.monotonic() + client.timeout
+    while True:
+        for update in client.updates[update_offset:]:
+            if (update.get("sessionUpdate") == "state_update"
+                    and update.get("state") == "idle" and "stopReason" in update):
+                require(update["stopReason"] == "end_turn", "image turn failed")
+                return
+        update_offset = len(client.updates)
+        client.frame(deadline)
 
 
 class ImagesHandler(Handler):
@@ -90,6 +133,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ["descriptor", "runtime", "target"]:
         parser.add_argument("--" + name, type=Path)
+    parser.add_argument("--protocol-version", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback namespace required")
     require(args.receipt.is_absolute() and not args.receipt.exists(), "new absolute receipt required")
@@ -151,26 +195,41 @@ def main():
                                    env=environment, cwd=workspace, capture_output=True, text=True, timeout=30)
         require(preflight.returncode == 0, "isolated native profile rejected: " + preflight.stderr[:1200])
         command = [shutil.which("node"), str(args.launcher), *profile]
-        client = Acp(command, 60, environment=environment, cwd=workspace)
-        client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "cowboy-managed-image-fixture", "version": "1"}})
+        protocol = args.protocol_version
+        client = connect(command, environment, workspace, protocol)
         session = client.request("session/new", {"cwd": str(workspace), "mcpServers": []})["sessionId"]
-        client.request("session/set_mode", {"sessionId": session, "modeId": "agent-full-access"}, expect_error=True)
+        refuse_mode_widening(client, session, protocol)
         turn_updates = []
+        accepted_prompt = None
         for index in range(2):
             if index == 1:
                 client.close()
-                client = Acp(command, 60, environment=environment, cwd=workspace)
-                client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
-                    "clientInfo": {"name": "cowboy-managed-image-fixture", "version": "1"}})
-                client.request("session/load", {"sessionId": session, "cwd": str(workspace), "mcpServers": []})
-                client.request("session/set_mode", {"sessionId": session, "modeId": "agent-full-access"}, expect_error=True)
+                client = connect(command, environment, workspace, protocol)
+                client.request("session/resume" if protocol == 2 else "session/load", {
+                    "sessionId": session, "cwd": str(workspace), "mcpServers": [],
+                })
+                refuse_mode_widening(client, session, protocol)
                 require(len(api.requests) == 2, "cold resume consumed a model request")
+                if accepted_prompt is not None:
+                    previous_prompt, previous_receipt = accepted_prompt
+                    require(client.request("session/prompt", previous_prompt) == previous_receipt,
+                            "repeated image insertion changed its receipt")
                 client.updates.clear()
-            result = client.request("session/prompt", {"sessionId": session,
-                "prompt": [{"type": "text", "text": "Generate the fixture image." if index == 0 else "Edit the previous image."}],
-                "_meta": {"cowboy.dev/managedCall": {"callId": f"call-{index}", "inputRevision": "fixture", "outputSchema": None}}})
-            require(result.get("stopReason") == "end_turn", "image turn failed")
+            text = "Generate the fixture image." if index == 0 else "Edit the previous image."
+            prompt = {
+                "sessionId": session,
+                "prompt": [{"type": "text", "text": text}],
+                "_meta": {"cowboy.dev/managedCall": {
+                    "callId": f"call-{index}", "inputRevision": "fixture", "outputSchema": None,
+                }},
+            }
+            if protocol == 2:
+                prompt["idempotencyKey"] = f"cowboy-image-fixture-{index}"
+            update_offset = len(client.updates)
+            result = client.request("session/prompt", prompt)
+            finish_prompt(client, result, update_offset, protocol)
+            if protocol == 2 and index == 0:
+                accepted_prompt = (prompt, result)
             turn_updates.extend(client.updates)
         generated = [v for v in turn_updates if (v.get("rawOutput") or {}).get("cowboyGeneratedImage")]
         if len(generated) != 2:
@@ -188,10 +247,20 @@ def main():
             require(len(images) == 1 and base64.b64decode(images[0]["data"]) == raw, "image bytes changed")
         require(len(api.requests) == 4 and api.failure is None, "unexpected native requests")
         require(api.images == ["/v1/images/edits" if args.target else "/v1/images/generations", "/v1/images/edits"], "native generate/edit requests missing")
-        client.request("authenticate", {"methodId":"api-key", "_meta":{"api-key":{"apiKey":"offline-fixture"}}})
-        client.request("session/prompt", {"sessionId":session,
-            "prompt":[{"type":"text","text":"Generate another image."}],
-            "_meta":{"cowboy.dev/managedCall":{"callId":"denied","inputRevision":"fixture","outputSchema":None}}}, expect_error=True)
+        client.close()
+        (home / "auth.json").write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "offline-fixture"}))
+        client = connect(command, environment, workspace, protocol)
+        denied_session = client.request("session/new", {"cwd": str(workspace), "mcpServers": []})["sessionId"]
+        denied_prompt = {
+            "sessionId": denied_session,
+            "prompt": [{"type": "text", "text": "Generate another image."}],
+            "_meta": {"cowboy.dev/managedCall": {
+                "callId": "denied", "inputRevision": "fixture", "outputSchema": None,
+            }},
+        }
+        if protocol == 2:
+            denied_prompt["idempotencyKey"] = "cowboy-image-fixture-denied"
+        client.request("session/prompt", denied_prompt, expect_error=True)
         require(len(api.requests) == 4, "API-key refusal consumed a model request")
         definitions = [tool for block in api.requests[0].get("input", []) for tool in block.get("tools", [])]
         def names(value):
@@ -201,7 +270,7 @@ def main():
                 return [name for item in value for name in names(item)]
             return []
         tool_names = names(definitions)
-        args.receipt.write_text(json.dumps({"schema": 1, "kind": "offline_native_image",
+        args.receipt.write_text(json.dumps({"schema": 1, "kind": "offline_native_image", "protocol_version": protocol,
             "native_sha256": hashlib.sha256(args.native_cli.read_bytes()).hexdigest(),
             "adapter_sha256": {name: hashlib.sha256((args.launcher.parent / name).read_bytes()).hexdigest()
                                for name in [args.launcher.name, "node_modules/@agentclientprotocol/codex-acp/dist/index.js", "cowboy-execution.mjs"]},
@@ -210,7 +279,8 @@ def main():
             "tool_names": tool_names,
             "native_images": generated if args.target else [],
             "checks": ["native_image_availability", "managed_mode_cannot_widen", "native_image_acp_bytes",
-                       "continued_native_image_turn", "cold_resume_without_model_request", "single_image_payload", "api_key_refused_without_model_request", "no_live_provider_traffic"]}, indent=2) + "\n")
+                       "continued_native_image_turn", "cold_resume_without_model_request", "single_image_payload", "api_key_refused_without_model_request", "no_live_provider_traffic"]
+                      + (["idempotent_image_prompt_after_resume"] if protocol == 2 else [])}, indent=2) + "\n")
         client.close()
         client = None
     finally:

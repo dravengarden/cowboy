@@ -969,7 +969,9 @@ async fn execute(
         "subagents.send" => {
             super::subagent_actions::execute_send(state, meta, args, operation).await
         }
-        "subagents.stop" => super::subagent_actions::execute_stop(state, meta, args).await,
+        "subagents.stop" => {
+            super::subagent_actions::execute_stop(state, meta, args, operation).await
+        }
         "subagents.kill" => super::subagent_actions::execute_kill(state, meta, args).await,
         "automations.check"
         | "automations.stage"
@@ -1009,16 +1011,12 @@ async fn execute(
         "superagent.follow_up" | "superagent.propose" => Ok(success(
             super::super::superagent::execute(state, meta, action, args, operation).await?,
         )),
-        "control.apply" => Ok(success(
-            super::control::apply(
-                state,
-                meta,
-                args,
-                operation,
-                (invocation.peer_wait_ms, invocation.peer_wait_supported),
-            )
-            .await?,
-        )),
+        "control.apply" => {
+            let peer_wait = (invocation.peer_wait_ms, invocation.peer_wait_supported);
+            Ok(success(
+                super::control::apply(state, meta, args, operation, peer_wait).await?,
+            ))
+        }
         "accounts.transition_plan" => transition_plan(state, meta, args, operation).await,
         "accounts.transition_reconcile" => {
             if args.as_object().is_none_or(|args| !args.is_empty()) {

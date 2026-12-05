@@ -24,6 +24,7 @@ pub(super) fn command_start_session(
         | CoreCommand::Prompt { .. }
         | CoreCommand::Cancel { .. }
         | CoreCommand::CancelSubagent { .. }
+        | CoreCommand::CancelAcpTerminal { .. }
         | CoreCommand::WrapUpHint { .. }
         | CoreCommand::Permission { .. }
         | CoreCommand::SetConfigOption { .. }
@@ -50,6 +51,7 @@ pub(super) fn command_start_session_mut(
         | CoreCommand::Prompt { .. }
         | CoreCommand::Cancel { .. }
         | CoreCommand::CancelSubagent { .. }
+        | CoreCommand::CancelAcpTerminal { .. }
         | CoreCommand::WrapUpHint { .. }
         | CoreCommand::Permission { .. }
         | CoreCommand::SetConfigOption { .. }
@@ -65,6 +67,11 @@ pub(super) fn command_start_session_mut(
 
 pub(super) fn subagent_cancel_supported(shared: &Shared) -> bool {
     shared.machine_protocol >= crate::machine_protocol::SUBAGENT_CANCEL_PROTOCOL_VERSION
+}
+
+pub(super) fn terminal_cancel_supported(shared: &Shared) -> bool {
+    shared.protocol.load(Ordering::Acquire)
+        >= crate::runtime_wire::ACP_TERMINAL_CANCEL_PROTOCOL_VERSION
 }
 
 fn legacy_account_command_supported(shared: &Shared, command: &CoreCommand) -> bool {
@@ -101,6 +108,9 @@ pub(super) fn command_unsupported_reason(
     shared: &Shared,
     command: &CoreCommand,
 ) -> Option<&'static str> {
+    if let Some(reason) = account_admission_refusal(shared, command) {
+        return Some(reason);
+    }
     if matches!(command, CoreCommand::DrainCrashedWorker { .. })
         && (shared.machine_protocol
             < crate::machine_protocol::CRASHED_WORKER_DRAIN_PROTOCOL_VERSION
@@ -157,6 +167,8 @@ pub(super) fn command_unsupported_reason(
             && shared.machine_protocol < crate::machine_protocol::WORKFLOWS_PROTOCOL_VERSION)
         || (matches!(command, CoreCommand::CancelSubagent { .. })
             && !subagent_cancel_supported(shared))
+        || (matches!(command, CoreCommand::CancelAcpTerminal { .. })
+            && !terminal_cancel_supported(shared))
     {
         return Some(SUBSCRIPTION_UPGRADE_REASON);
     }
@@ -201,6 +213,84 @@ pub(super) fn adapt_command_for_peer(
         extensions.experiment = None;
     }
     Ok(())
+}
+
+fn account_admission_refusal(shared: &Shared, command: &CoreCommand) -> Option<&'static str> {
+    if let Some(session) = command_start_session(command) {
+        return shared
+            .account_admission
+            .lock()
+            .check(
+                shared.machine_protocol,
+                &session.provider,
+                &session.provider_account_id,
+            )
+            .err();
+    }
+    let credential = matches!(
+        command,
+        CoreCommand::Prompt { .. }
+            | CoreCommand::Steer { .. }
+            | CoreCommand::SetConfigOption { .. }
+    ) || matches!(command, CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-"));
+    if !credential {
+        return None;
+    }
+    let meta = shared.hub.session_info(command.session_id()?)?.meta;
+    shared
+        .account_admission
+        .lock()
+        .check(
+            shared.machine_protocol,
+            &meta.provider,
+            &meta.provider_account_id,
+        )
+        .err()
+}
+
+impl super::RemoteRuntime {
+    pub fn attach_account_admission(
+        &self,
+        capabilities: crate::machine_protocol::account_admission::Capabilities,
+    ) {
+        *self.shared.account_admission.lock() = capabilities;
+    }
+
+    pub fn check_account_admission(
+        &self,
+        provider: &str,
+        account: &crate::provider_account::ProviderAccountId,
+    ) -> Result<(), String> {
+        self.shared
+            .account_admission
+            .lock()
+            .check(self.shared.machine_protocol, provider, account)
+            .map_err(str::to_owned)
+    }
+}
+
+pub(super) fn record_admission_refusal(
+    shared: &Shared,
+    session: &str,
+    command: Option<&CoreCommand>,
+    accepted: bool,
+    reason: Option<&str>,
+) {
+    if !accepted
+        && matches!(command, Some(CoreCommand::EnsureSession { .. }))
+        && matches!(
+            reason,
+            Some("account_busy" | "broker_capability_missing" | "containment_unavailable")
+        )
+        && shared.hub.status(session) == Some(crate::core::Status::Starting)
+    {
+        shared.optimistic_revivals.lock().remove(session);
+        shared.hub.set_status(
+            session,
+            crate::core::Status::Crashed,
+            reason.map(str::to_owned),
+        );
+    }
 }
 
 #[cfg(test)]

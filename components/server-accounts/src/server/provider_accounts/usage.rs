@@ -152,26 +152,9 @@ async fn target_for(
         return Err("account_usage_unsupported");
     }
     let machines = store.list_machines().await.map_err(|_| "unavailable")?;
-    let mut machines: Vec<_> = machines
-        .iter()
-        .filter(|machine| !machine.revoked)
-        // A reset considers only logins whose Machine can spend one under
-        // host policy, before ranking: an old or disallowed login never
-        // masks an eligible one.
-        .filter(|machine| {
-            purpose == Purpose::Usage || resets_on(state, &account.provider_id, &machine.id)
-        })
-        .collect();
-    // Prefer the login whose Machine can serve every named-usage operation
-    // (reads and resets) under host policy, so an old or disallowed login
-    // never masks an eligible one; the order is deterministic.
-    machines.sort_by_key(|machine| {
-        (
-            machine_rank(state, &account.provider_id, &machine.id),
-            machine.id.clone(),
-        )
-    });
+    let machines = ranked_native_machines(state, account, purpose, &machines);
     let (mut outdated, mut pending, mut unsupported, mut read_only) = (false, false, false, false);
+    let mut capability_missing = false;
     for machine in machines {
         let Some((operation, completion)) = store
             .native_login_for_session(owner, id, &machine.id)
@@ -237,6 +220,23 @@ async fn target_for(
             read_only = true;
             continue;
         }
+        match native_route_after_binding(
+            purpose,
+            state
+                .machine_control
+                .check_account_admission(&machine.id, &account.provider_id, id),
+            || resets_on(state, &account.provider_id, &machine.id),
+        ) {
+            Ok(()) => {}
+            Err("broker_capability_missing") => {
+                capability_missing = true;
+                continue;
+            }
+            Err(_) => {
+                read_only = true;
+                continue;
+            }
+        }
         return Ok(Resolved::Native(Box::new(Target {
             operation,
             completion,
@@ -245,7 +245,9 @@ async fn target_for(
             installed,
         })));
     }
-    Err(if purpose == Purpose::Reset && read_only {
+    Err(if capability_missing {
+        "broker_capability_missing"
+    } else if purpose == Purpose::Reset && read_only {
         // Verified logins exist, but none can spend a reset.
         "account_reset_unsupported"
     } else if pending {
@@ -259,18 +261,71 @@ async fn target_for(
     })
 }
 
+/// The ranking is only a snapshot. The login/profile awaits can span a
+/// reconnect or a policy change: a reset must still be supported now.
+fn native_route_after_binding(
+    purpose: Purpose,
+    admission: Result<(), &'static str>,
+    resets_on: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    admission?;
+    if purpose == Purpose::Reset && !resets_on() {
+        return Err("account_reset_unsupported");
+    }
+    Ok(())
+}
+
+fn ranked_native_machines<'a>(
+    state: &AppState,
+    account: &crate::store::provider_accounts::Account,
+    purpose: Purpose,
+    machines: &'a [crate::store::MachineRecord],
+) -> Vec<&'a crate::store::MachineRecord> {
+    let mut machines: Vec<_> = machines
+        .iter()
+        .filter(|machine| !machine.revoked)
+        // A reset considers only logins whose Machine can spend one under
+        // host policy, before ranking: an old or disallowed login never
+        // masks an eligible one.
+        .filter(|machine| {
+            purpose == Purpose::Usage
+                || resets_on(state, &account.provider_id, &machine.id)
+                || state
+                    .machine_control
+                    .check_account_admission(&machine.id, &account.provider_id, &account.id)
+                    .is_err()
+        })
+        .collect();
+    // Prefer the login whose Machine can serve every named-usage operation
+    // (reads and resets) under host policy, so an old or disallowed login
+    // never masks an eligible one; the order is deterministic.
+    machines.sort_by_key(|machine| {
+        (
+            machine_rank(state, &account.provider_id, &machine.id),
+            machine.id.clone(),
+        )
+    });
+    machines
+}
+
 /// Whether a login's Machine can spend a named reset under host policy.
 fn resets_on(state: &AppState, provider_id: &str, machine_id: &str) -> bool {
-    state
-        .machine_control
+    reset_protocol_current(&state.machine_control, machine_id)
+        && state
+            .supervisor
+            .vendor_request_allowed(provider_id, machine_id)
+}
+
+fn reset_protocol_current(
+    control: &crate::machine_control::MachineControl,
+    machine_id: &str,
+) -> bool {
+    control
         .connection_protocol(machine_id)
         .is_some_and(|(_, version)| {
             // A two-start reset needs a Machine that enforces its spacing.
             version >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION
         })
-        && state
-            .supervisor
-            .vendor_request_allowed(provider_id, machine_id)
 }
 
 fn machine_rank(state: &AppState, provider_id: &str, machine_id: &str) -> (bool, u8) {
@@ -414,8 +469,14 @@ fn error_message(code: &str) -> &str {
         "native_usage_authentication_required" => {
             "This Machine's native login needs renewal. Sign in again to refresh usage."
         }
-        "native_usage_busy" | "machine_usage_busy" => {
+        "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Cowboy will retry the usage query automatically."
+        }
+        "broker_capability_missing" => {
+            "The Machine no longer advertises this account's required serialized admission."
+        }
+        "containment_unavailable" | "account_exit_unconfirmed" => {
+            "The Machine could not confirm exclusive process ownership for this account."
         }
         "runtime_not_allowed" => {
             "This Provider cannot currently run on the Machine that would query its usage."
@@ -772,6 +833,10 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             "machine_unavailable"
             | "machine_usage_update_required"
             | "machine_connection_changed"
+            | "account_busy"
+            | "broker_capability_missing"
+            | "containment_unavailable"
+            | "account_exit_unconfirmed"
             | "native_usage_busy"
             | "machine_usage_busy"
             | "account_binding_changed"
@@ -845,6 +910,12 @@ async fn collect(state: &AppState, owner: &str, target: &Target) -> Result<Value
 }
 
 fn dispatch_error(code: &str) -> &'static str {
+    if matches!(
+        code,
+        "broker_capability_missing" | "account_busy" | "containment_unavailable"
+    ) {
+        return crate::machine_protocol::native_usage_error_code(code);
+    }
     match code {
         "Machine pending request budget exceeded" => "machine_usage_busy",
         "Machine is not connected" | "Machine disconnected" => "machine_unavailable",
@@ -1117,6 +1188,53 @@ mod tests {
         assert!(
             login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true)
                 < login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false)
+        );
+    }
+
+    #[test]
+    fn account_admission_native_reset_rechecks_protocol_after_reconnect() {
+        use crate::machine_protocol::{
+            NATIVE_RESET_SPACING_PROTOCOL_VERSION as RESET,
+            SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION as ADMISSION,
+            account_admission::{Capabilities, SerializedAccount},
+        };
+        let control = crate::machine_control::MachineControl::default();
+        let account = ProviderAccountId::default();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let required = SerializedAccount::new("fixture", &account);
+        // A latched but downgraded Machine is retained by the initial
+        // ranking so it can report the capability refusal.
+        control.install_with_account_admission(
+            "machine".into(),
+            "before".into(),
+            false,
+            ADMISSION - 1,
+            tx,
+            Capabilities::new(vec![required], vec![]),
+        );
+        assert!(
+            control
+                .check_account_admission("machine", "fixture", &account)
+                .is_err()
+        );
+        // During the binding awaits the connection is replaced. Even if
+        // the requirement no longer blocks this connection, the reset
+        // spacing protocol must be checked again.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        control.install("machine".into(), "after".into(), false, RESET - 1, tx);
+        let admission = control.check_account_admission("machine", "fixture", &account);
+        assert!(admission.is_ok());
+        assert_eq!(
+            native_route_after_binding(Purpose::Reset, admission, || reset_protocol_current(
+                &control, "machine"
+            )),
+            Err("account_reset_unsupported")
+        );
+        assert_eq!(
+            native_route_after_binding(Purpose::Usage, admission, || reset_protocol_current(
+                &control, "machine"
+            )),
+            Ok(())
         );
     }
 

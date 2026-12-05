@@ -7,6 +7,9 @@ pub fn error_view(error: Option<&crate::managed_calls::lifecycle::CallError>) ->
         return Value::Null;
     };
     let mut value = json!(error);
+    if error.code == "account_busy" {
+        value["retryable"] = json!(true);
+    }
     if let Some(hint) = error.detail.as_deref().and_then(input_hint) {
         value["hint"] = json!(hint);
     }

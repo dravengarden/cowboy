@@ -16,7 +16,7 @@ Drop-When: upstream advertises idleBehavior promptRequired and refuses ambiguous
 Tests: src/__tests__/CodexACPAgent/steer-events.test.ts src/__tests__/CodexACPAgent/initialize.test.ts
 
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 3d01fac08d28d70e49054cf9f050b00600aaac51..052f069d7739ddbfee70fb62c4aa368a4aa81363 100644
+index 3d01fac08d28d70e49054cf9f050b00600aaac51..351beb2072ab23d393b36268a88dc96d34944f95 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -1074,6 +1074,7 @@ export class CodexAcpServer {
@@ -27,15 +27,19 @@ index 3d01fac08d28d70e49054cf9f050b00600aaac51..052f069d7739ddbfee70fb62c4aa368a
              },
              [SESSION_READ_META_KEY]: sessionReadCapability(),
              ...(this.capabilities.airClient ? {
-@@ -3842,7 +3843,12 @@ export class CodexAcpServer {
+@@ -3842,7 +3843,16 @@ export class CodexAcpServer {
              landing.ended(false);
              const turnStillActive = sessionState.currentTurnId !== null
                  && codexRunningTurnId(sessionState, sessionState.currentTurnId) === turnId;
 -            if (turnStillActive && !this.isNoActiveTurnToSteerError(error) && !isNonSteerableTurnError(error)) throw error;
-+            // An ended turn does not establish that an uncertain reply is safe to replay.
-+            const hostOwnsAdmission = params._meta?.steering?.idleBehavior === "promptRequired";
-+            if (!this.isNoActiveTurnToSteerError(error)
-+                && (hostOwnsAdmission || (turnStillActive && !isNonSteerableTurnError(error)))) {
++            // An ended turn does not prove that a lost reply preceded delivery.
++            // Hosts opting into queue ownership may replay only an explicit
++            // native no-active-turn refusal, never an ambiguous transport error.
++            if (
++                (turnStillActive || params._meta?.steering?.idleBehavior === "promptRequired") &&
++                !this.isNoActiveTurnToSteerError(error) &&
++                !isNonSteerableTurnError(error)
++            ) {
 +                throw error;
 +            }
              return false;

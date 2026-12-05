@@ -32,7 +32,8 @@ const SESSION_COLS: &str = "subagent_id, parent_session_id, child_session_id, op
     last_report, last_error, clear_generation, created_at_ms, updated_at_ms, killed_at_ms";
 
 const TURN_COLS: &str = "subagent_id, turn_seq, operation_id, args_hash, prompt_preview, \
-    state, report, error, created_at_ms, finished_at_ms";
+    state, report, error, created_at_ms, finished_at_ms, delivery_worker_epoch, delivery_turn_id, delivery_cmid, \
+    cancel_operation_id, cancel_requested_at_ms, cancel_state, cancel_error";
 
 const NOTICE_COLS: &str = "completion_id, subagent_id, turn_seq, parent_session_id, \
     clear_generation, state, dispatch_started_at_ms, dispatch_command_id, \
@@ -145,6 +146,13 @@ struct TurnRow {
     error: Option<String>,
     created_at_ms: i64,
     finished_at_ms: Option<i64>,
+    delivery_worker_epoch: Option<String>,
+    delivery_turn_id: Option<String>,
+    delivery_cmid: Option<String>,
+    cancel_operation_id: Option<String>,
+    cancel_requested_at_ms: Option<i64>,
+    cancel_state: Option<String>,
+    cancel_error: Option<String>,
 }
 
 impl TurnRow {
@@ -160,6 +168,13 @@ impl TurnRow {
             error: self.error,
             created_at_ms: self.created_at_ms,
             finished_at_ms: self.finished_at_ms,
+            delivery_worker_epoch: self.delivery_worker_epoch,
+            delivery_turn_id: self.delivery_turn_id,
+            delivery_cmid: self.delivery_cmid,
+            cancel_operation_id: self.cancel_operation_id,
+            cancel_requested_at_ms: self.cancel_requested_at_ms,
+            cancel_state: self.cancel_state,
+            cancel_error: self.cancel_error,
         })
     }
 }
@@ -352,7 +367,7 @@ macro_rules! subagent_queries_impl {
                 let session_sql = concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ",
                     $deleted_col,
-                    " IS NULL",
+                    " IS NULL AND trashed_at_ms IS NULL",
                     $for_update
                 );
                 let parent_ok: Option<String> = sqlx::query_scalar(session_sql)
@@ -603,6 +618,15 @@ macro_rules! subagent_queries_impl {
                     tx.rollback().await?;
                     return Ok(AdmitSubagentTurnOutcome::AccountUnavailable);
                 }
+                // Serialize the parent's reversible Trash with child admission
+                // before acquiring the child session lock.
+                let parent: Option<String> = sqlx::query_scalar(concat!(
+                    "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
+                    $deleted_col, " IS NULL", $for_update,
+                )).bind(&req.parent_session_id).fetch_optional(&mut *tx).await?;
+                if parent.is_none() {
+                    anyhow::bail!("parent session does not exist, was deleted, or is in Trash");
+                }
                 // Global lock order step 3: subagent session row lock.
                 let sel_sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
@@ -736,7 +760,8 @@ macro_rules! subagent_queries_impl {
                 let settled = row.decode()?;
                 sqlx::query(
                     "UPDATE subagent_turns \
-                     SET state = $3, report = $4, error = $5, finished_at_ms = $6 \
+                     SET state = $3, report = $4, error = $5, finished_at_ms = $6, \
+                         cancel_state = CASE WHEN cancel_operation_id IS NOT NULL THEN 'settled' ELSE NULL END \
                      WHERE subagent_id = $1 AND turn_seq = $2",
                 )
                 .bind(&req.subagent_id)
@@ -973,6 +998,14 @@ macro_rules! subagent_queries_impl {
                     .fetch_all(&self.pool)
                     .await?;
                 rows.into_iter().map(SessionRow::decode).collect()
+            }
+
+            pub(super) async fn subagent_turn(
+                &self, id: &str, seq: i64,
+            ) -> Result<Option<SubagentTurnRecord>> {
+                let sql = format!("SELECT {TURN_COLS} FROM subagent_turns WHERE subagent_id = $1 AND turn_seq = $2");
+                let row = sqlx::query_as::<_, TurnRow>(&sql).bind(id).bind(seq).fetch_optional(&self.pool).await?;
+                row.map(TurnRow::decode).transpose()
             }
 
             pub(super) async fn list_subagent_turns(

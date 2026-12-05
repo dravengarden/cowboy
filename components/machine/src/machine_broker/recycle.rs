@@ -371,6 +371,7 @@ impl Broker {
         }
         self.clear_rejected_adopt_declaration(id, Some(seq));
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: id.clone(),
             command_id: format!("ensure:{id}"),
             accepted: true,
@@ -535,6 +536,7 @@ impl Broker {
             self.arm_reconnect_timeout(session_id.clone());
         }
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.clone(),
             command_id: format!("ensure:{session_id}"),
             accepted: true,
@@ -571,6 +573,7 @@ impl Broker {
             },
         );
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.to_owned(),
             command_id,
             accepted,
@@ -610,6 +613,7 @@ impl Broker {
             recorded.reason
         };
         self.send_controller(Frame::CommandAck {
+            busy: None,
             session_id: session_id.to_owned(),
             command_id: command_id.to_owned(),
             accepted: recorded.accepted,
@@ -765,7 +769,7 @@ impl Broker {
         Some((session, incumbent_epoch))
     }
 
-    async fn admit_reset_preconditions(
+    async fn check_reset_preconditions(
         self: &Arc<Self>,
         session_id: &str,
         command_id: &str,
@@ -823,6 +827,15 @@ impl Broker {
             );
             return false;
         }
+        true
+    }
+
+    async fn rotate_reset_incarnation(
+        self: &Arc<Self>,
+        session_id: &str,
+        command_id: &str,
+        incumbent_epoch: Option<String>,
+    ) -> bool {
         // The new lineage is durable before the reset's first effect; if it
         // cannot be confirmed the old lineage stays current and nothing changes.
         if let Err(error) = self.rotate_incarnation(session_id).await {
@@ -839,6 +852,141 @@ impl Broker {
             return false;
         }
         true
+    }
+
+    /// A replay or a known read-only refusal must not revoke the incumbent's
+    /// dispatch fence. Repeat these checks after obtaining the lifecycle gate.
+    fn reset_admission_ready(&self, session_id: &str, command_id: &str, use_staged: bool) -> bool {
+        if !lease_active(self) || self.replay_recorded_reset_outcome(session_id, command_id) {
+            return false;
+        }
+        let refusal = if self.permanently_deleted(session_id) {
+            Some("session was deleted; reset was not admitted")
+        } else if self.account_session_stopped(session_id) {
+            Some("account session is quiesced; explicit account admission is required")
+        } else if use_staged && self.reset_awaits_declaration(session_id) {
+            Some("reset session metadata was not declared")
+        } else if use_staged && self.is_adopt_declaration_rejected(session_id) {
+            Some(crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_REASON)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.record_and_ack_reset_outcome(
+                session_id,
+                command_id.to_owned(),
+                self.current_worker_epoch(session_id),
+                false,
+                false,
+                Some(reason.to_owned()),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Check the definitive read-only prerequisites under the ordinary domain
+    /// gates, but release those gates before claiming the admission fence.
+    /// The actual reset revalidates them after claiming and reacquiring.
+    async fn preflight_serialized_reset(
+        self: &Arc<Self>,
+        session: &StartSession,
+        peeked_seq: Option<u64>,
+        command_id: &str,
+        use_staged: bool,
+    ) -> bool {
+        let id = &session.session_id;
+        if !self.reset_admission_ready(id, command_id, use_staged) {
+            return false;
+        }
+        let _account = self
+            .lock_optional_account_fence(&session.provider_account_id)
+            .await;
+        let gate = self.session_lifecycle_gate(id);
+        let _guard = match self
+            .wait_for_crashed_drain_before_reset(id, &gate, gate.lock().await)
+            .await
+        {
+            Ok(guard) => guard,
+            Err(reason) => {
+                self.record_and_ack_reset_outcome(
+                    id,
+                    command_id.to_owned(),
+                    self.current_worker_epoch(id),
+                    false,
+                    false,
+                    Some(reason),
+                );
+                return false;
+            }
+        };
+        if !self.reset_admission_ready(id, command_id, use_staged) {
+            return false;
+        }
+        let staged = if use_staged {
+            self.staged_reset_declarations
+                .lock()
+                .get(id)
+                .map(|entry| entry.session.clone())
+        } else {
+            None
+        };
+        if use_staged && peeked_seq.is_some() && staged.is_none() {
+            self.record_and_ack_reset_outcome(
+                id,
+                command_id.to_owned(),
+                self.current_worker_epoch(id),
+                false,
+                false,
+                Some(crate::generation_retention::RESET_REFUSED_BEFORE_EFFECT_REASON.to_owned()),
+            );
+            return false;
+        }
+        let mut resolved = staged.unwrap_or_else(|| session.clone());
+        resolved.adopt_only = false;
+        if resolved.provider != session.provider
+            || resolved.provider_account_id != session.provider_account_id
+        {
+            self.command_rejected(
+                id,
+                command_id.to_owned(),
+                "account admission scope changed".into(),
+            );
+            return false;
+        }
+        self.check_reset_preconditions(id, command_id, self.current_worker_epoch(id), &resolved)
+            .await
+    }
+
+    async fn claim_reset_admission(
+        self: &Arc<Self>,
+        session: &StartSession,
+        peeked_seq: Option<u64>,
+        command_id: &str,
+        use_staged: bool,
+    ) -> Option<Option<crate::account_admission::Lease>> {
+        let required = match self.worker_admission_required(session) {
+            Ok(required) => required,
+            Err(error) => {
+                self.reject_admission_command(&session.session_id, command_id.to_owned(), &error);
+                return None;
+            }
+        };
+        if required
+            && (!self
+                .preflight_serialized_reset(session, peeked_seq, command_id, use_staged)
+                .await
+                || !self.reset_admission_ready(&session.session_id, command_id, use_staged))
+        {
+            return None;
+        }
+        match self.claim_worker_replacement(session) {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                self.reject_admission_command(&session.session_id, command_id.to_owned(), &error);
+                None
+            }
+        }
     }
 
     fn resolve_reset_target_locked(
@@ -886,6 +1034,16 @@ impl Broker {
     ) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
+        let Some(admission) = self
+            .claim_reset_admission(&session, peeked_staged_seq, &command_id, use_staged)
+            .await
+        else {
+            return;
+        };
+        let admission_scope = (
+            session.provider.clone(),
+            session.provider_account_id.clone(),
+        );
         let _account_gate = self
             .lock_optional_account_fence(&session.provider_account_id)
             .await;
@@ -915,6 +1073,13 @@ impl Broker {
         if !lease_active(self) {
             return;
         }
+        if let Some(lease) = &admission
+            && let Err(error) =
+                lease.check_worker(&session.provider, &session.provider_account_id, &session_id)
+        {
+            self.reject_admission_command(&session_id, command_id, &error);
+            return;
+        }
         let Some((resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
             &session_id,
             &command_id,
@@ -924,9 +1089,36 @@ impl Broker {
         ) else {
             return;
         };
+        if admission_scope
+            != (
+                resolved.provider.clone(),
+                resolved.provider_account_id.clone(),
+            )
+            && (admission.is_some()
+                || !matches!(
+                    self.args
+                        .provider_store
+                        .admissions
+                        .policy(&resolved.provider, &resolved.provider_account_id),
+                    Ok(crate::account_admission::AdmissionPolicy::Concurrent)
+                ))
+        {
+            self.command_rejected(
+                &session_id,
+                command_id,
+                "account admission scope changed".into(),
+            );
+            return;
+        }
         session = resolved;
         if !self
-            .admit_reset_preconditions(&session_id, &command_id, incumbent_epoch.clone(), &session)
+            .check_reset_preconditions(&session_id, &command_id, incumbent_epoch.clone(), &session)
+            .await
+        {
+            return;
+        }
+        if !self
+            .rotate_reset_incarnation(&session_id, &command_id, incumbent_epoch.clone())
             .await
         {
             return;
@@ -937,6 +1129,26 @@ impl Broker {
             .lock()
             .insert(session_id.clone(), command_id.clone());
 
+        self.finish_reset_replacement(
+            session,
+            session_id,
+            command_id,
+            incumbent_epoch,
+            admission,
+            &_cleanup_guard,
+        )
+        .await;
+    }
+
+    async fn finish_reset_replacement(
+        self: &Arc<Self>,
+        session: StartSession,
+        session_id: String,
+        command_id: String,
+        incumbent_epoch: Option<String>,
+        admission: Option<crate::account_admission::Lease>,
+        cleanup_guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) {
         // Retain narrowly scoped target-cleanup authority for the departing
         // epoch until recycle finishes so terminate/read/uncertainty can settle.
         let mut departing_cleanup = super::wrap_up::capture_departing_cleanup(self, &session_id);
@@ -949,7 +1161,14 @@ impl Broker {
         self.clear_pending_commands_and_retire_unhanded(&session_id);
         self.clear_terminal_exit_state(&session_id);
         self.unpin_fallback(&session_id);
-        if !self.force_recycle_failed_start(&session_id).await {
+        let predecessor_confirmed = match &admission {
+            Some(lease) => lease
+                .stop_predecessor(&self.args.provider_store)
+                .await
+                .is_ok(),
+            None => true,
+        };
+        if !predecessor_confirmed || !self.force_recycle_failed_start(&session_id).await {
             self.resetting_sessions.lock().remove(&session_id);
             self.sessions.lock().insert(session_id.clone(), session);
             self.release_departing_cleanup_and_republish(&mut departing_cleanup);
@@ -1013,8 +1232,26 @@ impl Broker {
             return;
         }
         self.resetting_sessions.lock().remove(&session_id);
-        self.ensure_session_in_lifecycle(session, &_cleanup_guard, false, None)
-            .await;
+        if let Some(lease) = &admission
+            && let Err(error) = lease.advance(&self.args.provider_store).await
+        {
+            self.fence_failed_reset(&session_id, true);
+            self.record_and_ack_reset_outcome(
+                &session_id,
+                command_id,
+                incumbent_epoch,
+                false,
+                true,
+                Some(error.to_string()),
+            );
+            return;
+        }
+        crate::account_admission::worker_scope(
+            admission,
+            &self.args.provider_store,
+            self.ensure_session_in_lifecycle(session, cleanup_guard, false, None),
+        )
+        .await;
         self.record_and_ack_reset_outcome(
             &session_id,
             command_id,
@@ -1116,6 +1353,11 @@ impl Broker {
         } else {
             snapshot.pending_prompt_count = worker.snapshot.pending_prompt_count;
         }
+        if snapshot.last_runtime_seq < worker.snapshot.last_runtime_seq {
+            snapshot.background_tasks = worker.snapshot.background_tasks;
+            snapshot.worker_pinned_background_tasks =
+                worker.snapshot.worker_pinned_background_tasks;
+        }
         snapshot.exit_detail = None;
         if let Some((term_seq, term_state, ref detail)) = worker.validated_terminal_detail {
             if snapshot.last_runtime_seq <= term_seq {
@@ -1133,6 +1375,9 @@ impl Broker {
     pub(super) fn carry_same_epoch_peer_state(old: &WorkerPeer, new_peer: &mut WorkerPeer) {
         new_peer.pending_prompt_watermark_seq = old.pending_prompt_watermark_seq;
         new_peer.snapshot.pending_prompt_count = old.snapshot.pending_prompt_count;
+        new_peer.snapshot.background_tasks = old.snapshot.background_tasks;
+        new_peer.snapshot.worker_pinned_background_tasks =
+            old.snapshot.worker_pinned_background_tasks;
         new_peer.validated_terminal_detail = old.validated_terminal_detail.clone();
         if old.validated_terminal_detail.is_some() || old.snapshot.state == WorkerState::Exited {
             new_peer.snapshot.state = old.snapshot.state;

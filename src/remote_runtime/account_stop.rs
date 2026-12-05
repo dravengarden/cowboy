@@ -294,6 +294,7 @@ mod tests {
         super::super::handle_frame(
             &runtime.shared,
             Frame::CommandAck {
+                busy: None,
                 session_id: session.into(),
                 command_id: command.into(),
                 accepted,

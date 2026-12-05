@@ -158,6 +158,7 @@ impl Broker {
                 // answering the broker's replayed DrainCrashedWorker (R16-M4).
                 if let Some(cid) = aborted_pending_command_id {
                     let _ = ctrl.tx.send(Frame::CommandAck {
+                        busy: None,
                         session_id: session_id.to_owned(),
                         command_id: cid,
                         accepted: false,
@@ -583,6 +584,8 @@ impl Broker {
                 drain_requested: false,
                 exit_detail,
                 background_tasks: None,
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: self.reported_lineage(session_id),
@@ -919,6 +922,7 @@ impl Broker {
             }
             if let Some(command_id) = ack_command_id {
                 self.send_controller(Frame::CommandAck {
+                    busy: None,
                     session_id: session_id.to_owned(),
                     command_id,
                     accepted: true,
@@ -1292,6 +1296,8 @@ impl Broker {
                 drain_requested: false,
                 exit_detail,
                 background_tasks: None,
+                reports_worker_pins: false,
+                worker_pinned_background_tasks: None,
                 native_cycle_id: None,
                 native_cycle_active: false,
                 incarnation: self.reported_lineage(session_id),

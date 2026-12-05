@@ -302,6 +302,20 @@ async fn try_handle_new_worker_event(
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
 ) -> Result<EventAttempt> {
+    let observes_task = super::worker_tasks::records_observation(event);
+    let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
+    if (observes_task || records_delivery)
+        && native_admission::event(shared, &key.0, &key.1, || {}).await
+            == native_admission::EventAdmission::Admitted
+        && highwaters.get(key).is_none_or(|seen| runtime_seq > seen)
+    {
+        if observes_task {
+            super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event).await?;
+        }
+        if records_delivery {
+            super::subagent_delivery::record_event(shared, &key.0, &key.1, event).await?;
+        }
+    }
     let mut undelivered_ack = None;
     let mut already_seen = false;
     let mut advanced_in_fence = false;

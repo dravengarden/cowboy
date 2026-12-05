@@ -27,6 +27,12 @@
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+#[path = "acp_background_pins.rs"]
+mod background_pins;
+use background_pins::{SessionActivity, handle_native_background_tasks, report_background_tasks};
+#[path = "acp_direct_native.rs"]
+mod direct_native;
+
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -37,7 +43,8 @@ use std::time::{Duration, Instant};
 // not change that protocol version. `ProtocolVersion` stays at the
 // version-agnostic schema root and the `Agent`/`Client` traits at the crate root.
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientNotification, ClientSessionCapabilities,
     CompactionCapabilities, CompleteElicitationNotification, ContentBlock,
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAction,
@@ -52,8 +59,8 @@ use agent_client_protocol::schema::v1::{
     SubagentCapabilities,
 };
 use agent_client_protocol::{
-    Agent, ByteStreams, Client, ConnectionTo, Error, ErrorCode, JsonRpcNotification,
-    JsonRpcRequest, JsonRpcResponse,
+    Agent, ByteStreams, Client, ConnectionTo as WireConnection, Error, ErrorCode,
+    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
 };
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -544,7 +551,7 @@ fn grok_session_usage(
 }
 
 async fn run_grok_usage_refresh_queue(
-    cx: ConnectionTo<Agent>,
+    cx: WireConnection<Agent>,
     sink: Arc<dyn AgentSink>,
     session_id: String,
     acp_id: SessionId,
@@ -689,7 +696,7 @@ where
 }
 
 async fn run_config_queue(
-    cx: ConnectionTo<Agent>,
+    cx: WireConnection<Agent>,
     state: Arc<ClientState>,
     acp_id: SessionId,
     changes: mpsc::UnboundedReceiver<TrackedConfig<ConfigChange>>,
@@ -727,7 +734,7 @@ async fn run_config_queue(
             };
             let request =
                 SetSessionConfigOptionRequest::new(acp_id, config_id.clone(), config_value);
-            match cx.send_request(request).block_task().await {
+            match v2_protocol::set_config(&cx, request).await {
                 Ok(response) => {
                     if config_id == CODEX_FULL_ACCESS_CONFIG_ID {
                         let selected = codex_full_access_selected(&response.config_options);
@@ -794,7 +801,7 @@ fn is_absent_config_option(error: &Error) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_grok_config_queue(
-    cx: ConnectionTo<Agent>,
+    cx: WireConnection<Agent>,
     sink: Arc<dyn AgentSink>,
     session_id: String,
     acp_id: SessionId,
@@ -1030,7 +1037,7 @@ fn finish_prompt_state(
     prompt: &Arc<ActivePrompt>,
     sink: &dyn crate::agent_sink::AgentSink,
     sid: &str,
-    response: &Result<agent_client_protocol::schema::v1::PromptResponse, Error>,
+    response: &Result<agent_client_protocol::v1::schema::PromptResponse, Error>,
     recycled_by_watchdog: bool,
     no_backoff: bool,
 ) {
@@ -1076,12 +1083,12 @@ fn projected_auth_error(
     // `InitializeResponse.auth_methods` advertises supported login mechanisms
     // even for an authenticated Agent. Only ACP's AuthRequired error is an
     // authoritative rejection of the projected Service credentials.
-    if !service_auth_projected || error.code != ErrorCode::AuthRequired {
+    if !service_auth_projected || error.code != ErrorCode::AUTH_REQUIRED {
         return error;
     }
     let diagnostic = error.data.unwrap_or_else(|| error.message.into());
     Error::new(
-        i32::from(ErrorCode::AuthRequired),
+        i32::from(ErrorCode::AUTH_REQUIRED),
         crate::provider::provider_auth_required_detail(provider_id, session_can_rebind),
     )
     .data(diagnostic)
@@ -1357,6 +1364,16 @@ fn load_session_request(
 #[path = "acp_process.rs"]
 mod process;
 
+#[path = "acp_session_setup.rs"]
+mod session_setup;
+
+#[path = "acp_client_requests.rs"]
+mod requests;
+#[path = "acp_v1_connection.rs"]
+mod v1_connection;
+#[path = "acp_v2.rs"]
+mod v2_protocol;
+
 #[path = "acp_subagents.rs"]
 mod subagents;
 
@@ -1371,9 +1388,7 @@ mod model_usage;
 
 #[path = "acp_background_tasks.rs"]
 mod background_tasks;
-use background_tasks::{
-    handle_native_background_tasks, report_background_tasks, take_codex_background_tasks,
-};
+use background_tasks::take_codex_background_tasks;
 
 #[path = "acp_prompt_finish.rs"]
 mod prompt_finish;
@@ -1402,7 +1417,7 @@ mod startup_mode_tests {
         select_resume_method, session_config_value, startup_full_access_mode, turn_is_wedged,
     };
     use agent_client_protocol::JsonRpcMessage as _;
-    use agent_client_protocol::schema::v1::{
+    use agent_client_protocol::v1::schema::{
         PermissionOption, PermissionOptionKind, SessionConfigOption, SessionConfigOptionValue,
         SessionConfigSelectOption, SessionId,
     };
@@ -1436,7 +1451,7 @@ mod startup_mode_tests {
 
     #[test]
     fn a_form_elicitation_is_presented_and_answered_as_a_permission() {
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "form",
                 "sessionId": "s",
@@ -1496,7 +1511,7 @@ mod startup_mode_tests {
 
     #[test]
     fn a_url_elicitation_offers_done_and_accepts_without_content() {
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "url",
                 "requestId": 7,
@@ -1524,7 +1539,7 @@ mod startup_mode_tests {
         // single-select (`oneOf`), multi-select (`items.anyOf`), companion
         // `qN_other` free-form string, and free-form-only question; `required`
         // is omitted.
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "sessionId": "agy-sess-1",
                 "toolCallId": "call_2211613383716556954",
@@ -1615,7 +1630,7 @@ mod startup_mode_tests {
         let rejected = Error::auth_required().data("no auth method id provided");
         let detail = projected_auth_error("grok", true, true, rejected);
 
-        assert_eq!(detail.code, ErrorCode::AuthRequired);
+        assert_eq!(detail.code, ErrorCode::AUTH_REQUIRED);
         assert!(crate::provider_behavior::is_provider_auth_required_error(
             &detail.to_string()
         ));
@@ -1626,7 +1641,7 @@ mod startup_mode_tests {
         );
         assert_eq!(
             projected_auth_error("grok", true, true, Error::internal_error()).code,
-            ErrorCode::InternalError
+            ErrorCode::INTERNAL_ERROR
         );
         assert!(
             projected_auth_error("grok", true, false, Error::auth_required())
@@ -1756,7 +1771,7 @@ mod startup_mode_tests {
     fn elicitation_payloads_keep_option_previews_and_codex_auto_resolution() {
         // Shapes from claude-agent-acp 0.99.1 `askUserQuestionsToCreateRequest`
         // and codex-acp 2.5.0 `buildUserInputRequest`.
-        let request: agent_client_protocol::schema::v1::CreateElicitationRequest =
+        let request: agent_client_protocol::v1::schema::CreateElicitationRequest =
             serde_json::from_value(serde_json::json!({
                 "mode": "form",
                 "sessionId": "native",
@@ -1995,7 +2010,7 @@ mod startup_mode_tests {
 
     #[test]
     fn grok_session_metadata_becomes_standard_model_and_reasoning_options() {
-        let mut meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut meta = agent_client_protocol::v1::schema::Meta::new();
         meta.insert(
             "x.ai/sessionConfig".to_owned(),
             serde_json::json!({ "options": [
@@ -2102,7 +2117,7 @@ mod startup_mode_tests {
 
     #[test]
     fn released_grok_initialize_metadata_supplies_model_and_effort_options() {
-        let mut meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut meta = agent_client_protocol::v1::schema::Meta::new();
         meta.insert(
             "modelState".to_owned(),
             serde_json::json!({
@@ -2158,7 +2173,7 @@ mod startup_mode_tests {
 
     #[test]
     fn grok_reasoning_menu_id_maps_to_the_canonical_wire_value() {
-        let mut initialize_meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut initialize_meta = agent_client_protocol::v1::schema::Meta::new();
         initialize_meta.insert(
             "modelState".to_owned(),
             serde_json::json!({
@@ -2178,7 +2193,7 @@ mod startup_mode_tests {
                 }]
             }),
         );
-        let mut session_meta = agent_client_protocol::schema::v1::Meta::new();
+        let mut session_meta = agent_client_protocol::v1::schema::Meta::new();
         session_meta.insert(
             "x.ai/sessionConfig".to_owned(),
             serde_json::json!({ "options": [
@@ -2643,14 +2658,14 @@ fn session_config_value(
 }
 
 async fn set_startup_config_option(
-    cx: &ConnectionTo<Agent>,
+    cx: &WireConnection<Agent>,
     session_id: &str,
     acp_id: &SessionId,
     config_id: &str,
     value: &str,
 ) -> Option<Vec<SessionConfigOption>> {
     let req = SetSessionConfigOptionRequest::new(acp_id.clone(), config_id.to_owned(), value);
-    match cx.send_request(req).block_task().await {
+    match v2_protocol::set_config(cx, req).await {
         Ok(resp) => Some(resp.config_options),
         Err(e) => {
             tracing::warn!(
@@ -2705,6 +2720,10 @@ pub enum AgentCommand {
         target: crate::send_delivery::DeliveryTarget,
         cmid: String,
     },
+    CancelAcpTerminal {
+        command_id: String,
+        target: crate::runtime_wire::worker_task::TerminalTarget,
+    },
     /// Answer a pending permission request (`None` = cancelled / no choice).
     Permission {
         request_id: String,
@@ -2739,57 +2758,21 @@ struct SteeringRequest {
     meta: serde_json::Value,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
-struct SteeringResponse {
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+#[request(method = "_cowboy/cancelTurn", response = ConfirmedCancelResponse)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmedCancelRequest {
+    session_id: SessionId,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
+struct ConfirmedCancelResponse {
     outcome: String,
 }
 
-/// A prompt response and native execution are independent lifetimes. Claude
-/// can finish the former, then resume the latter on a background shell result.
-/// Keep terminal/startup states authoritative and never end a pending prompt
-/// merely because an earlier SDK turn's trailing idle arrived late.
-struct SessionActivity {
-    native_session_id: Option<String>,
-    prompt_status: Status,
-    prompt_failed: bool,
-    native_busy: bool,
-    /// Live background work guards hibernation independently of prompt status.
-    background_tasks: u32,
-    /// The provider's own level, before subagents are folded in.
-    native_background_tasks: u32,
-    /// Subagents whose work is in progress. A subagent can outlive the
-    /// prompt that launched it; while it works, the session is not settled.
-    working_subagents: u32,
-}
-
-impl Default for SessionActivity {
-    fn default() -> Self {
-        Self {
-            native_session_id: None,
-            prompt_status: Status::Starting,
-            prompt_failed: false,
-            native_busy: false,
-            background_tasks: 0,
-            native_background_tasks: 0,
-            working_subagents: 0,
-        }
-    }
-}
-
-impl SessionActivity {
-    /// The reported background level. The SDK may already count a
-    /// subagent's task, so the two levels are not added.
-    fn reported_background_tasks(&self) -> u32 {
-        self.native_background_tasks.max(self.working_subagents)
-    }
-
-    fn status(&self) -> Status {
-        if self.prompt_status == Status::Running && !self.prompt_failed && self.native_busy {
-            Status::Busy
-        } else {
-            self.prompt_status
-        }
-    }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
+struct SteeringResponse {
+    outcome: String,
 }
 
 /// Per-session client state shared by the connection's handler closures and the
@@ -2959,6 +2942,7 @@ impl ClientState {
 /// Detached-worker entry point. The ACP connection and all pending request
 /// futures remain in this process; output crosses only the [`AgentSink`]
 /// boundary, which can survive a Cowboy control-plane restart.
+#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 pub fn run_agent_with_sink(
     spec: &LaunchSpec,
     session_id: &str,
@@ -2994,50 +2978,50 @@ pub fn run_agent_with_sink(
     let recycle_error_detail = Arc::new(Mutex::new(None));
     let undispatched_prompts = Arc::new(crate::acp_wrap_up::UndispatchedPrompts::default());
     let result = rt.block_on(async {
-        let mut result = agent_main(
-            spec,
-            session_id,
-            cwd.clone(),
-            start.clone(),
-            service_auth_projected,
-            &mut cmd_rx,
-            Arc::clone(sink),
-            Arc::clone(&recycle_requested),
-            Arc::clone(&recycle_error_detail),
-            Arc::clone(&undispatched_prompts),
-        )
-        .await;
-        let retryable_startup_stall = result
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<StartupTimeout>())
-            .is_some_and(StartupTimeout::retryable);
-        if retryable_startup_stall {
-            tracing::warn!(
-                session = session_id,
-                "ACP initialize stalled; auto-retrying spawn once"
-            );
-            // Stay in `Starting` (a spinner), not `Crashed`: this blip is
-            // expected to self-heal, so don't flash an error for it.
-            sink.set_status(
-                session_id,
-                Status::Starting,
-                Some("agent slow to start — retrying…".to_owned()),
-            );
-            result = agent_main(
+        let mut v2_session = v2_protocol::offer_for(spec, sink, session_id)
+            .then(|| Arc::new(v2_protocol::Session::default()));
+        let mut retried_stall = false;
+        let mut resumed_run = None;
+        let mut start = start;
+        let result = loop {
+            let result = agent_main(
                 spec,
                 session_id,
-                cwd,
-                start,
+                cwd.clone(),
+                start.clone(),
                 service_auth_projected,
                 &mut cmd_rx,
                 Arc::clone(sink),
                 Arc::clone(&recycle_requested),
                 Arc::clone(&recycle_error_detail),
                 Arc::clone(&undispatched_prompts),
-            )
-            .await;
-        }
+                v2_session.clone(),
+            ).await;
+            let Err(error) = &result else { break result };
+            let has_pending = v2_session.as_ref().is_some_and(|runtime| runtime.has_pending());
+            if !has_pending && error.is::<v2_protocol::UseFreshV1>() && v2_session.take().is_some() {
+                tracing::info!(session = session_id, "Starting a fresh ACP v1 connection after version negotiation");
+                continue;
+            }
+            if error.is::<v2_protocol::ResumeOpenRun>()
+                && let Some((run, resume)) = v2_session.as_ref().and_then(|runtime| runtime.resume_target(sink.as_ref(), session_id))
+                && resumed_run.as_ref() != Some(&run)
+            {
+                resumed_run = Some(run);
+                start = resume;
+                continue;
+            }
+            if !retried_stall && error.downcast_ref::<StartupTimeout>().is_some_and(StartupTimeout::retryable) {
+                retried_stall = true;
+                tracing::warn!(session = session_id, "ACP initialize stalled; auto-retrying spawn once");
+                sink.set_status(session_id, Status::Starting, Some("agent slow to start — retrying…".to_owned()));
+                continue;
+            }
+            if has_pending {
+                sink.record_unconfirmed_exit_if_sandboxed(session_id);
+            }
+            break result;
+        };
         match &result {
             Ok(()) => {
                 salvage_session_prompts(
@@ -3124,6 +3108,7 @@ async fn agent_main(
     recycle_requested: Arc<AtomicBool>,
     recycle_error_detail: Arc<Mutex<Option<String>>>,
     undispatched_prompts: Arc<crate::acp_wrap_up::UndispatchedPrompts>,
+    v2_session: Option<Arc<v2_protocol::Session>>,
 ) -> Result<()> {
     let cwd =
         std::path::absolute(&cwd).with_context(|| format!("resolving cwd {}", cwd.display()))?;
@@ -3195,7 +3180,7 @@ async fn agent_main(
         undispatched_prompts,
         recycle_notify: tokio::sync::Notify::new(),
         steering_gate: tokio::sync::Mutex::new(()),
-        activity: Mutex::new(SessionActivity::default()),
+        activity: Mutex::new(direct_native::session_activity(spec)),
         native_cycle: Mutex::new(None),
         prompt_cancellation,
         codex_full_access: AtomicBool::new(false),
@@ -3211,233 +3196,27 @@ async fn agent_main(
         model_usage: Mutex::new(model_usage::ModelUsage::default()),
     });
 
-    let notif_state = state.clone();
-    let activity_state = state.clone();
-    let perm_state = state.clone();
-    let elicit_state = state.clone();
-    let exit_state = state.clone();
-    let complete_state = state.clone();
-    let main_state = state.clone();
-
-    // `run_session` advances this marker before every startup request. The
-    // watchdog resets its deadline at each transition and pends permanently
-    // once the session is Running.
+    let exit_state = Arc::clone(&state);
     let (startup_phase, startup_progress) = watch::channel(StartupPhase::Initialize);
     let run_progress = startup_phase.clone();
-
-    let conn = Client
-        .builder()
-        .name("cowboy")
-        .on_receive_notification(
-            async move |notif: SessionNotification,
-                        _cx: ConnectionTo<Agent>|
-                        -> Result<(), Error> {
-                handle_session_notification(&notif_state, &notif);
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_notification(
-            async move |notif: ClaudeSdkMessageNotification,
-                        _cx: ConnectionTo<Agent>|
-                        -> Result<(), Error> {
-                handle_native_activity(&activity_state, &notif);
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_notification(
-            async move |notif: CompleteElicitationNotification,
-                        _cx: ConnectionTo<Agent>|
-                        -> Result<(), Error> {
-                complete_url_elicitation(&complete_state, notif.elicitation_id.0.as_ref());
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |req: RequestPermissionRequest,
-                        responder,
-                        cx: ConnectionTo<Agent>|
-                        -> Result<(), Error> {
-                // System sessions have no human to answer. Also absorb
-                // permission requests that survive an explicitly unrestricted
-                // Codex/Grok mode. Restricted user sessions continue through
-                // the human permission path below.
-                let system_session = perm_state.sink.session_is_system(&perm_state.session_id);
-                let codex_full_access = perm_state.codex_full_access.load(Ordering::SeqCst);
-                let grok_permission_mode = *perm_state.grok_permission_mode.lock();
-                let auto_approve = permission_auto_approve_enabled(
-                    &perm_state.provider_id,
-                    system_session,
-                    codex_full_access,
-                    grok_permission_mode,
-                );
-                let tool_call =
-                    serde_json::to_value(&req.tool_call).unwrap_or(serde_json::Value::Null);
-                // A permission request proves the turn reached a tool boundary,
-                // even when Full Access auto-answers it without a UI event.
-                // Never replay that prompt as an empty-stream recovery.
-                if let Some(prompt) = perm_state.current_prompt() {
-                    prompt.visible_update.store(true, Ordering::SeqCst);
-                }
-                if perm_state.sink.session_is_managed_read_only(&perm_state.session_id) {
-                    return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
-                }
-                if auto_approve {
-                    let allow = preferred_allow_option(&req.options);
-                    let outcome = match allow {
-                        Some(opt) => {
-                            tracing::info!(
-                                option = %opt.name,
-                                session = %perm_state.session_id,
-                                system_session,
-                                codex_full_access,
-                                grok_always_approve = crate::provider::uses_xai_session_extensions(&perm_state.provider_id)
-                                    && grok_permission_mode == GrokPermissionMode::AlwaysApprove,
-                                "auto-approving permission"
-                            );
-                            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                                opt.option_id.clone(),
-                            ))
-                        }
-                        None => RequestPermissionOutcome::Cancelled,
-                    };
-                    return responder.respond(RequestPermissionResponse::new(outcome));
-                }
-                // The SDK exposes the actual JSON-RPC request id. Keep its JSON
-                // representation as Cowboy's opaque UI key so numeric `1` and
-                // string `"1"` cannot collide and cancellation/response
-                // correlation remains tied to the wire request.
-                let request_id = serde_json::to_string(responder.id())
-                    .unwrap_or_else(|_| responder.id().to_string());
-                let options = serde_json::to_value(&req.options).unwrap_or(serde_json::Value::Null);
-                let mut tool_call = tool_call;
-                tag_subagent_request(&perm_state, req.session_id.0.as_ref(), &mut tool_call);
-
-                let (tx, rx) = oneshot::channel::<Option<String>>();
-                perm_state.pending.lock().insert(request_id.clone(), tx);
-                track_permission_tool(&perm_state, &request_id, &req);
-                perm_state.sink.push(
-                    &perm_state.session_id,
-                    Event::PermissionRequest {
-                        request_id: request_id.clone(),
-                        tool_call,
-                        options,
-                    },
-                );
-
-                // Defer the actual response: blocking the dispatch loop here
-                // would stall every other incoming message (e.g. a concurrent
-                // cancel) until the user answers. SDK 2 exposes JSON-RPC
-                // request cancellation directly, so an upstream cancellation
-                // also clears the pending Cowboy prompt immediately.
-                let cancellation = responder.cancellation();
-                let cancelled_state = Arc::clone(&perm_state);
-                let cancelled_request_id = request_id.clone();
-                cx.spawn(async move {
-                    let chosen = tokio::select! {
-                        chosen = rx => chosen.unwrap_or(None),
-                        () = cancellation.cancelled() => {
-                            cancelled_state.pending.lock().remove(&cancelled_request_id);
-                            cancelled_state.pending_tools.lock().remove(&cancelled_request_id);
-                            cancelled_state.sink.push(
-                                &cancelled_state.session_id,
-                                Event::PermissionResolved {
-                                    request_id: cancelled_request_id,
-                                    option_id: None,
-                                },
-                            );
-                            responder.respond_with_error(Error::request_cancelled())?;
-                            return Ok(());
-                        }
-                    };
-                    let outcome = match chosen {
-                        Some(option_id) => RequestPermissionOutcome::Selected(
-                            SelectedPermissionOutcome::new(PermissionOptionId::new(option_id)),
-                        ),
-                        None => RequestPermissionOutcome::Cancelled,
-                    };
-                    responder.respond(RequestPermissionResponse::new(outcome))?;
-                    Ok(())
-                })?;
-                Ok(())
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .on_receive_request(
-            async move |req: CreateElicitationRequest,
-                        responder,
-                        cx: ConnectionTo<Agent>|
-                        -> Result<(), Error> {
-                // Nobody answers a system or managed session, and a managed
-                // call must not wait on a person.
-                if elicit_state.sink.session_is_system(&elicit_state.session_id)
-                    || elicit_state
-                        .sink
-                        .session_is_managed_read_only(&elicit_state.session_id)
-                {
-                    return responder.respond(elicitation_response(None));
-                }
-                if let Some(prompt) = elicit_state.current_prompt() {
-                    prompt.visible_update.store(true, Ordering::SeqCst);
-                }
-                let request_id = serde_json::to_string(responder.id())
-                    .unwrap_or_else(|_| responder.id().to_string());
-                let (mut tool_call, options) = elicitation_permission(&request_id, &req);
-                if let Some(session) = elicitation_session_id(&req) {
-                    tag_subagent_request(&elicit_state, session, &mut tool_call);
-                }
-                let (tx, rx) = oneshot::channel::<Option<String>>();
-                elicit_state.pending.lock().insert(request_id.clone(), tx);
-                elicit_state.elicitations.lock().insert(request_id.clone());
-                track_elicitation_tool(&elicit_state, &request_id, &req);
-                if let ElicitationMode::Url(url) = &req.mode {
-                    elicit_state
-                        .url_elicitations
-                        .lock()
-                        .insert(url.elicitation_id.0.to_string(), request_id.clone());
-                }
-                elicit_state.sink.push(
-                    &elicit_state.session_id,
-                    Event::PermissionRequest {
-                        request_id: request_id.clone(),
-                        tool_call,
-                        options,
-                    },
-                );
-                let cancellation = responder.cancellation();
-                let cancelled_state = Arc::clone(&elicit_state);
-                cx.spawn(async move {
-                    let answer = tokio::select! {
-                        answer = rx => answer.unwrap_or(None),
-                        () = cancellation.cancelled() => {
-                            cancelled_state.pending.lock().remove(&request_id);
-                            cancelled_state.elicitations.lock().remove(&request_id);
-                            cancelled_state.pending_tools.lock().remove(&request_id);
-                            forget_url_elicitation(&cancelled_state, &request_id);
-                            cancelled_state.sink.push(
-                                &cancelled_state.session_id,
-                                Event::PermissionResolved {
-                                    request_id,
-                                    option_id: None,
-                                },
-                            );
-                            responder.respond_with_error(Error::request_cancelled())?;
-                            return Ok(());
-                        }
-                    };
-                    responder.respond(elicitation_response(answer.as_deref()))?;
-                    Ok(())
-                })?;
-                Ok(())
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
-            run_session(
-                &main_state,
-                cx,
+    let downgrade = AtomicBool::new(false);
+    let conn = async {
+        if let Some(runtime) = v2_session.clone() {
+            v2_protocol::connect(
+                transport,
+                &state,
+                start,
+                cwd,
+                cmd_rx,
+                &run_progress,
+                runtime,
+                &downgrade,
+            )
+            .await
+        } else {
+            v1_connection::connect(
+                transport,
+                &state,
                 start,
                 cwd,
                 cmd_rx,
@@ -3445,7 +3224,8 @@ async fn agent_main(
                 &run_progress,
             )
             .await
-        });
+        }
+    };
 
     // Race the connection against the subprocess's OWN exit. The connection
     // future only resolves when `run_session` returns (its cmd channel closed),
@@ -3465,19 +3245,31 @@ async fn agent_main(
     // stalled instead of attributing every startup timeout to process launch.
     let watchdog = startup_watchdog(startup_progress);
     tokio::pin!(conn);
+    let mut process_closed = false;
+    let open_v2 = || {
+        v2_session
+            .as_ref()
+            .is_some_and(|runtime| runtime.has_pending() || runtime.has_open_run())
+    };
     let result = tokio::select! {
         biased;
         r = &mut conn => {
-            exit_state.record_unconfirmed_if_prompt_open();
+            if !open_v2() {
+                exit_state.record_unconfirmed_if_prompt_open();
+            }
             if exit_state.current_prompt().is_none()
                 && exit_state.recycle_requested.load(Ordering::Acquire)
             {
                 Ok(())
             } else {
-                r.map_err(|e| anyhow::anyhow!("acp connection: {e}"))
+                r.map_err(|error| {
+                    let detail = format!("acp connection: {error}");
+                    anyhow::Error::new(error).context(detail)
+                })
             }
         }
         (clean_exit, status) = process.exited() => {
+            process_closed = true;
             crate::acp_wrap_up::settle_subprocess_exit(
                 &mut conn,
                 clean_exit,
@@ -3485,7 +3277,11 @@ async fn agent_main(
                 || exit_state.current_prompt().is_some(),
                 &exit_state.recycle_requested,
                 &exit_state.last_prompt_terminal_reply,
-                || exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id),
+                || {
+                    if !open_v2() {
+                        exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
+                    }
+                },
             )
             .await
         }
@@ -3502,7 +3298,24 @@ async fn agent_main(
     // stopped and confirmed by its daemon.
     process.shutdown();
     stderr_task.abort();
-    result
+    if downgrade.load(Ordering::Acquire) {
+        Err(anyhow::Error::new(v2_protocol::UseFreshV1))
+    } else if open_v2()
+        && !exit_state.recycle_requested.load(Ordering::Acquire)
+        && (process_closed
+            || v2_session
+                .as_ref()
+                .is_some_and(|runtime| runtime.transport_closed())
+            || result
+                .as_ref()
+                .err()
+                .and_then(|err| err.downcast_ref::<Error>())
+                .is_some_and(v2_protocol::local_transport_loss))
+    {
+        Err(anyhow::Error::new(v2_protocol::ResumeOpenRun))
+    } else {
+        result
+    }
 }
 
 /// Translate one incoming agent `SessionUpdate` into a Hub event.
@@ -3697,7 +3510,7 @@ fn turn_appears_stuck(state: &ClientState) -> bool {
 
 async fn await_prompt_with_idle_watchdog<R>(
     prompt: impl Future<Output = R>,
-    cx: &ConnectionTo<Agent>,
+    cx: &WireConnection<Agent>,
     acp_id: &SessionId,
     state: &ClientState,
     cancellation: &mut watch::Receiver<u64>,
@@ -3829,16 +3642,17 @@ const NATIVE_CYCLE_SUBTYPE: &str = "cowboy_native_cycle";
 fn handle_native_cycle(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
     let cycle = notif.message["cycle_id"]
         .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 128)
-        .map(str::to_owned);
+        .filter(|id| !id.is_empty() && id.len() <= 128);
+    update_native_cycle(state, cycle);
+}
+
+fn update_native_cycle(state: &ClientState, cycle: Option<&str>) {
     let mut current = state.native_cycle.lock();
-    if *current == cycle {
+    if current.as_deref() == cycle {
         return;
     }
-    current.clone_from(&cycle);
-    state
-        .sink
-        .set_native_cycle(&state.session_id, cycle.as_deref());
+    *current = cycle.map(str::to_owned);
+    state.sink.set_native_cycle(&state.session_id, cycle);
 }
 
 fn visible_config_options(
@@ -4068,7 +3882,7 @@ fn echo_prompt_blocks(
 /// drives prompts/cancels/permissions/config changes until the command channel
 /// closes (the supervisor dropped the agent).
 #[allow(clippy::too_many_lines)] // one cohesive handshake + command loop
-async fn run_session(
+async fn run_v1_session(
     state: &Arc<ClientState>,
     cx: ConnectionTo<Agent>,
     start: NativeStart,
@@ -4077,7 +3891,6 @@ async fn run_session(
     provider_id: &str,
     startup_phase: &watch::Sender<StartupPhase>,
 ) -> Result<(), Error> {
-    let session_id = state.session_id.clone();
     let service_auth_projected = state.service_auth_projected;
 
     let init = cx
@@ -4092,7 +3905,44 @@ async fn run_session(
                 error,
             )
         })?;
-    let initialize_meta = init.meta.clone();
+    run_session(
+        state,
+        cx.into_raw(),
+        start,
+        cwd,
+        cmd_rx,
+        provider_id,
+        startup_phase,
+        SessionProtocol::V1(Box::new(init)),
+    )
+    .await
+}
+
+enum SessionProtocol {
+    V1(Box<agent_client_protocol::v1::schema::InitializeResponse>),
+    V2(
+        Box<agent_client_protocol::v2::schema::InitializeResponse>,
+        Arc<v2_protocol::Session>,
+    ),
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn run_session(
+    state: &Arc<ClientState>,
+    cx: WireConnection<Agent>,
+    start: NativeStart,
+    cwd: PathBuf,
+    cmd_rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    provider_id: &str,
+    startup_phase: &watch::Sender<StartupPhase>,
+    protocol: SessionProtocol,
+) -> Result<(), Error> {
+    let session_id = state.session_id.clone();
+    let service_auth_projected = state.service_auth_projected;
+    let initialize_meta = match &protocol {
+        SessionProtocol::V1(init) => init.meta.clone(),
+        SessionProtocol::V2(init, _) => init.meta.clone().map(v2_protocol::cast).transpose()?,
+    };
     let (cap_update, wrap_up_elig) = crate::acp_wrap_up::initialize_capabilities_and_diagnostics(
         provider_id,
         initialize_meta.as_ref(),
@@ -4104,163 +3954,49 @@ async fn run_session(
     state
         .sink
         .push(&session_id, Event::Update { update: cap_update });
-    let agent_can_load = init.agent_capabilities.load_session;
-    let agent_can_resume = init
-        .agent_capabilities
-        .session_capabilities
-        .resume
-        .is_some();
-    let resume_method = select_resume_method(agent_can_resume, agent_can_load);
-    let agent_can_fork = init.agent_capabilities.session_capabilities.fork.is_some();
-    let memory_servers = state.memory.as_ref().map_or_else(Vec::new, |memory| {
-        memory.mcp_servers(init.agent_capabilities.mcp_capabilities.http)
-    });
-    let (resume, fork) = match start {
-        NativeStart::New => (None, None),
-        NativeStart::Resume(id) => (Some(id), None),
-        NativeStart::Fork(fork) => (None, Some(fork)),
-    };
-
-    // Establish the agent session. Prefer `session/resume`: unlike
-    // `session/load`, ACP defines it to restore native state without replaying
-    // prior messages that Cowboy already persists. Retain `session/load` only
-    // for older agents. A requested resume is strict: silently falling back to
-    // session/new would preserve the Cowboy row while losing the native thread.
-    let mut acp_id: Option<SessionId> = None;
-    let mut modes = None;
-    let mut session_meta = None;
-    // Agents may return their initial config options (mode / model / effort) IN the
-    // session-creation response (codex does this) rather than only via a later
-    // `config_option_update` notification (claude does that). We capture + surface
-    // both, so codex's Model / approval chips render like claude's.
-    let mut config_options = None;
-    if fork.is_some() && !agent_can_fork {
-        // A fork is strict too: `session/new` would present an empty thread
-        // as a copy of the source conversation.
-        return Err(anyhow::anyhow!(
-            "agent does not support session/fork; refusing to start the fork as an empty session"
-        )
-        .into());
-    }
-    if resume.is_some() && resume_method.is_none() {
-        return Err(anyhow::anyhow!(
-            "agent supports neither session/resume nor session/load; refusing to replace the existing native thread"
-        )
-        .into());
-    }
-    if let Some(resume_id) = resume {
-        let resume_id = SessionId::new(resume_id.as_str());
-        match resume_method.expect("resume support checked above") {
-            ResumeMethod::Resume => {
-                startup_phase.send_replace(StartupPhase::Resume);
-                match cx
-                    .send_request(
-                        resume_session_request(provider_id, resume_id.clone(), cwd.clone())
-                            .mcp_servers(memory_servers.clone()),
-                    )
-                    .block_task()
-                    .await
-                {
-                    Ok(resp) => {
-                        tracing::info!(session = %session_id, acp_id = %resume_id.0, "session resumed via session/resume");
-                        acp_id = Some(resume_id);
-                        modes = resp.modes;
-                        config_options = resp.config_options;
-                        session_meta = resp.meta;
-                    }
-                    Err(e) => {
-                        let e = projected_auth_error(provider_id, service_auth_projected, false, e);
-                        tracing::error!(session = %session_id, error = ?e, "session/resume failed; preserving native thread identity");
-                        return Err(e);
-                    }
-                }
-            }
-            ResumeMethod::Load => {
-                startup_phase.send_replace(StartupPhase::Load);
-                state.suppress_updates.store(true, Ordering::SeqCst);
-                let loaded = cx
-                    .send_request(
-                        load_session_request(provider_id, resume_id.clone(), cwd.clone())
-                            .mcp_servers(memory_servers.clone()),
-                    )
-                    .block_task()
-                    .await;
-                state.suppress_updates.store(false, Ordering::SeqCst);
-                match loaded {
-                    Ok(resp) => {
-                        tracing::info!(session = %session_id, acp_id = %resume_id.0, "session resumed via session/load compatibility fallback");
-                        acp_id = Some(resume_id);
-                        modes = resp.modes;
-                        config_options = resp.config_options;
-                        session_meta = resp.meta;
-                    }
-                    Err(e) => {
-                        let e = projected_auth_error(provider_id, service_auth_projected, false, e);
-                        tracing::error!(session = %session_id, error = ?e, "session/load failed; preserving native thread identity");
-                        return Err(e);
-                    }
-                }
-            }
+    let session_setup::EstablishedSession {
+        id: acp_id,
+        modes,
+        mut config_options,
+        meta: session_meta,
+    } = match &protocol {
+        SessionProtocol::V1(init) => {
+            session_setup::establish_v1(
+                state,
+                &cx,
+                start,
+                cwd.clone(),
+                provider_id,
+                startup_phase,
+                init.agent_capabilities.clone(),
+            )
+            .await?
         }
-    }
-    if let Some(fork) = fork {
-        startup_phase.send_replace(StartupPhase::Fork);
-        let forked = cx
-            .send_request(
-                fork_session_request(provider_id, &fork, cwd.clone())
-                    .mcp_servers(memory_servers.clone()),
+        SessionProtocol::V2(init, runtime) => {
+            session_setup::establish_v2(
+                state,
+                &cx,
+                start,
+                cwd.clone(),
+                provider_id,
+                startup_phase,
+                init.capabilities.clone(),
+                runtime,
             )
-            .block_task()
-            .await
-            .map_err(|error| {
-                projected_auth_error(provider_id, service_auth_projected, false, error)
-            })?;
-        // The fork holds the copied history already: persist it as a
-        // resumable thread before any prompt.
-        state
-            .sink
-            .set_forked_agent_session_id(&session_id, forked.session_id.0.to_string());
-        tracing::info!(
-            session = %session_id,
-            source_acp_id = %fork.agent_session_id,
-            acp_id = %forked.session_id.0,
-            at_message = fork.message_id.is_some(),
-            "session forked via session/fork"
-        );
-        acp_id = Some(forked.session_id);
-        modes = forked.modes;
-        config_options = forked.config_options;
-        session_meta = forked.meta;
-    }
-    let acp_id = if let Some(id) = acp_id {
-        id
-    } else {
-        startup_phase.send_replace(StartupPhase::New);
-        let session = cx
-            .send_request(
-                new_session_request(provider_id, cwd.clone()).mcp_servers(memory_servers.clone()),
-            )
-            .block_task()
-            .await
-            .map_err(|error| {
-                projected_auth_error(provider_id, service_auth_projected, true, error)
-            })?;
-        // Persist the agent's own id so a future revive can resume this exact
-        // conversation rather than opening a blank one.
-        state
-            .sink
-            .set_agent_session_id(&session_id, session.session_id.0.to_string());
-        tracing::info!(session = %session_id, acp_id = %session.session_id.0, "session created");
-        modes = session.modes;
-        config_options = session.config_options;
-        session_meta = session.meta;
-        session.session_id
+            .await?
+        }
+    };
+    let v2_session = match protocol {
+        SessionProtocol::V2(_, runtime) => Some(runtime),
+        SessionProtocol::V1(_) => None,
     };
     {
         // Reset the previous worker's level when attaching the native session.
         let mut activity = state.activity.lock();
         activity.native_session_id = Some(acp_id.0.to_string());
-        activity.native_background_tasks = 0;
+        if v2_session.is_none() {
+            activity.native_background_tasks = 0;
+        }
         report_background_tasks(state, &mut activity);
     }
     startup_phase.send_replace(StartupPhase::Configure);
@@ -4412,7 +4148,31 @@ async fn run_session(
             .set_config_options(&session_id, visible_config_options(state, v)),
         Err(e) => tracing::warn!(error = %e, "serializing startup config options"),
     }
-    state.set_status(Status::Running, None);
+    if let Some(runtime) = &v2_session
+        && let Some(run_id) = runtime.restore_prompt(state)
+    {
+        let state = Arc::clone(state);
+        let runtime = Arc::clone(runtime);
+        let connection = cx.clone();
+        let acp = acp_id.clone();
+        let mut cancellation = state.prompt_cancellation.subscribe();
+        let generation = *cancellation.borrow_and_update();
+        cx.spawn(async move {
+            let result = await_prompt_with_idle_watchdog(
+                runtime.wait_for_idle(&run_id),
+                &connection,
+                &acp,
+                &state,
+                &mut cancellation,
+                generation,
+            )
+            .await;
+            runtime.settle(&state, result);
+            Ok(())
+        })?;
+    } else {
+        state.set_status(Status::Running, None);
+    }
     startup_phase.send_replace(StartupPhase::Ready);
 
     let grok_usage_tx = if crate::provider::uses_xai_session_extensions(provider_id) {
@@ -4642,6 +4402,7 @@ async fn run_session(
                 );
                 let mut cancellation = state.prompt_cancellation.subscribe();
                 let cancellation_generation = *cancellation.borrow_and_update();
+                let v2_session = v2_session.clone();
                 config_fences.retain(|_, fence| !config_fence_failed(fence));
                 let fences = config_fences
                     .values()
@@ -4650,6 +4411,9 @@ async fn run_session(
                     .collect();
                 cx.clone().spawn(async move {
                     let _prompt_guard = state.prompt_lock.lock().await;
+                    if let Some(runtime) = &v2_session {
+                        runtime.allow_prompt().await?;
+                    }
                     prompt_finish::await_prior_turn_settlement(sink.as_ref(), &sid).await;
                     if state.recycle_requested.load(Ordering::Acquire) {
                         return Ok(());
@@ -4742,6 +4506,36 @@ async fn run_session(
                         .last_prompt_terminal_reply
                         .store(false, Ordering::Release);
                     sink.prompt_started(&sid, cmid.as_deref());
+                    if let Some(runtime) = v2_session {
+                        let (attempt_nonce, active_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(&prompt.wrap_up, wrap_up_elig.0, wrap_up_elig.1);
+                        sink.set_active_turn_nonce(&sid, active_nonce);
+                        let request = crate::acp_wrap_up::attach_prompt_meta(
+                            PromptRequest::new(acp.clone(), blocks),
+                            managed_meta.as_ref().ok().and_then(Option::as_ref),
+                            attempt_nonce.as_deref(),
+                        );
+                        let run_id = prompt_turn_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        let command_id = prompt_command_id.unwrap_or_else(|| run_id.clone());
+                        let sent = runtime.send_prompt(&cx, request, v2_protocol::PendingPrompt {
+                            run_id, command_id, turn_id: prompt_turn_id, cmid,
+                            prompt: Arc::clone(&prompt), completion,
+                        });
+                        drop(steering_gate);
+                        let result = match sent {
+                            Ok((withdraw, response)) => {
+                                if *cancellation.borrow_and_update() != cancellation_generation {
+                                    runtime.mark_cancel_requested();
+                                    let _ = withdraw.cancel();
+                                }
+                                await_prompt_with_idle_watchdog(
+                                    response, &cx, &acp, &state, &mut cancellation, cancellation_generation,
+                                ).await
+                            }
+                            Err(error) => PromptWait { response: Err(error), cancelled: false, recycled: false, backoff: None },
+                        };
+                        runtime.settle(&state, result);
+                        return Ok(());
+                    }
                     let response = loop {
                         let gate = match steering_gate.take() {
                             Some(gate) => gate,
@@ -4852,6 +4646,7 @@ async fn run_session(
                 );
                 let connection = cx.clone();
                 let state = Arc::clone(state);
+                let v2_session = v2_session.clone();
                 let acp_id = acp_id.clone();
                 let session_id = session_id.clone();
                 cx.clone().spawn(async move {
@@ -4864,17 +4659,38 @@ async fn run_session(
                         && state.sink.delivery_target_is_current(&session_id, &target)
                         && !state.sink.session_is_managed_read_only(&session_id)
                     {
+                        if let Some(runtime) = v2_session {
+                            runtime.mark_cancel_requested();
+                        }
                         state.sink.set_active_turn_nonce(&session_id, None);
-                        state
-                            .prompt_cancellation
-                            .send_modify(|generation| *generation = generation.wrapping_add(1));
-                        if connection
-                            .send_notification(CancelNotification::new(acp_id))
-                            .is_ok()
+                        if state.provider_id == "antigravity"
+                            && cmid.starts_with("subagent-cancel-")
                         {
-                            "cancel_requested"
+                            let request = connection
+                                .send_request(ConfirmedCancelRequest { session_id: acp_id })
+                                .block_task();
+                            match tokio::time::timeout(Duration::from_secs(5), request).await {
+                                Ok(Ok(reply)) if reply.outcome == "delivered" => "delivered",
+                                Ok(Ok(reply)) if reply.outcome == "not_delivered" => {
+                                    "not_delivered"
+                                }
+                                Ok(Err(error)) if error.code == ErrorCode::METHOD_NOT_FOUND => {
+                                    "not_delivered"
+                                }
+                                _ => "unknown",
+                            }
                         } else {
-                            "unknown"
+                            state
+                                .prompt_cancellation
+                                .send_modify(|generation| *generation = generation.wrapping_add(1));
+                            if connection
+                                .send_notification(CancelNotification::new(acp_id))
+                                .is_ok()
+                            {
+                                "cancel_requested"
+                            } else {
+                                "unknown"
+                            }
                         }
                     } else {
                         "not_delivered"
@@ -4892,6 +4708,9 @@ async fn run_session(
                 })?;
             }
             AgentCommand::Cancel => {
+                if let Some(runtime) = &v2_session {
+                    runtime.mark_cancel_requested();
+                }
                 crate::acp_wrap_up::fence_cancel_session(
                     state.current_prompt().as_ref().map(|p| &p.wrap_up),
                     || state.sink.set_active_turn_nonce(&session_id, None),
@@ -4926,6 +4745,30 @@ async fn run_session(
                         "This subagent can no longer be stopped.".to_owned(),
                     );
                 }
+            }
+            AgentCommand::CancelAcpTerminal { command_id, target } => {
+                let connection = cx.clone();
+                let state = Arc::clone(state);
+                let runtime = v2_session.clone();
+                cx.spawn(async move {
+                    let outcome = match runtime {
+                        Some(runtime) => {
+                            runtime.cancel_terminal(&state, &connection, &target).await
+                        }
+                        None => "not_delivered",
+                    };
+                    state.sink.push(
+                        &state.session_id,
+                        Event::Update {
+                            update: serde_json::json!({
+                                "sessionUpdate": crate::runtime_wire::STEERING_RESULT_UPDATE,
+                                "cmid": command_id,
+                                "outcome": outcome,
+                            }),
+                        },
+                    );
+                    Ok(())
+                })?;
             }
             AgentCommand::Permission {
                 request_id,
@@ -5137,6 +4980,9 @@ async fn run_session(
 /// `try-agent` debug command to verify a provider end-to-end. Auto-approves the
 /// first allow-style permission option.
 pub async fn run_oneshot(spec: &LaunchSpec, cwd: PathBuf, prompt: String) -> Result<()> {
+    if spec.id == "codex" {
+        return v2_protocol::oneshot_cli::run(spec.clone(), cwd, prompt).await;
+    }
     let cwd =
         std::path::absolute(&cwd).with_context(|| format!("resolving cwd {}", cwd.display()))?;
     tracing::info!(provider = spec.id, cwd = %cwd.display(), "spawning agent");
@@ -5166,7 +5012,7 @@ pub async fn run_oneshot(spec: &LaunchSpec, cwd: PathBuf, prompt: String) -> Res
     let provider_id = &spec.id;
 
     let result = Client
-        .builder()
+        .v1()
         .name("cowboy-oneshot")
         .on_receive_notification(
             async move |notif: SessionNotification,

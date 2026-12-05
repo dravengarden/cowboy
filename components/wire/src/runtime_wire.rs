@@ -12,8 +12,13 @@
     clippy::must_use_candidate
 )]
 
+pub use crate::worker_task::{
+    self, background_tasks_count, background_tasks_update, worker_pins_count,
+};
+
 use std::io;
 
+pub mod account_admission;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -38,7 +43,9 @@ pub const CRASHED_DRAIN_ALREADY_IN_PROGRESS_PREFIX: &str =
     "crashed_worker_drain_already_in_progress";
 pub const CRASHED_DRAIN_ALREADY_IN_PROGRESS_REASON: &str =
     "crashed_worker_drain_already_in_progress: crashed worker drain already in progress";
-pub const PROTOCOL_VERSION: u16 = 10;
+/// Terminal cancellation addressed to an exact background assignment.
+pub const ACP_TERMINAL_CANCEL_PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = ACP_TERMINAL_CANCEL_PROTOCOL_VERSION;
 pub use crate::post_edit_inspect::{
     POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
     PostEditInspectRequest,
@@ -147,6 +154,12 @@ pub struct WorkerSnapshot {
     /// observe them. Restores the level after a Controller reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
+    /// The worker's negotiated capability, stamped by its Machine broker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_worker_pins: bool,
+    /// The live aggregate over worker-owned sources. None is unsynchronized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pinned_background_tasks: Option<u32>,
     /// The cycle the agent is running on its own, with no Cowboy turn (see
     /// [`native_cycle_update`]). Restores the level after a reconnect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,41 +216,9 @@ pub struct AccountUnitHandle {
     pub boot_id: String,
 }
 
-/// Cowboy-owned `sessionUpdate` carrying the native background-task level.
-///
-/// A Provider can end its prompt turn while background work it will resume on
-/// (a backgrounded shell, a Monitor) is still running. The level is carried as
-/// an update rather than a new [`RuntimeEvent`] variant so peers that predate
-/// it still decode the frame. The Controller projects it onto session
-/// metadata and never stores it in the transcript.
-pub const BACKGROUND_TASKS_UPDATE: &str = "cowboy_background_tasks";
-
-/// Cowboy-owned `sessionUpdate` naming the cycle the agent is running on its
-/// own, or `null` when it runs none.
-///
-/// Claude resumes by itself after a background task ends, while Cowboy holds
-/// no turn for it. The worker names each such cycle once so current-turn
-/// delivery can address exactly that cycle and never a later one. Like
-/// [`BACKGROUND_TASKS_UPDATE`] it is session metadata carried as an update so
-/// older peers still decode the frame; it is never a transcript row and never
-/// a turn edge.
-pub const NATIVE_CYCLE_UPDATE: &str = "cowboy_native_cycle";
-
-#[must_use]
-pub fn native_cycle_update(cycle_id: Option<&str>) -> serde_json::Value {
-    serde_json::json!({ "sessionUpdate": NATIVE_CYCLE_UPDATE, "cycleId": cycle_id })
-}
-
-/// The cycle carried by a [`NATIVE_CYCLE_UPDATE`]: `Some(None)` when it ended.
-#[must_use]
-pub fn native_cycle(update: &serde_json::Value) -> Option<Option<String>> {
-    (update.get("sessionUpdate")?.as_str()? == NATIVE_CYCLE_UPDATE).then(|| {
-        update
-            .get("cycleId")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    })
-}
+pub use crate::worker_task::{
+    BACKGROUND_TASKS_UPDATE, NATIVE_CYCLE_UPDATE, native_cycle, native_cycle_update,
+};
 
 /// Cowboy-owned `sessionUpdate` presenting one ACP subagent (a child session
 /// the agent announced with `subagent_update`) in its root session.
@@ -425,30 +406,28 @@ pub fn wrap_up_steering_support(update: &serde_json::Value) -> Option<bool> {
         .flatten()
 }
 
-#[must_use]
-pub fn background_tasks_update(count: u32) -> serde_json::Value {
-    serde_json::json!({ "sessionUpdate": BACKGROUND_TASKS_UPDATE, "count": count })
-}
-
-/// The level carried by a [`BACKGROUND_TASKS_UPDATE`], if `update` is one.
-#[must_use]
-pub fn background_tasks_count(update: &serde_json::Value) -> Option<u32> {
-    if update
-        .get("sessionUpdate")
-        .and_then(serde_json::Value::as_str)
-        != Some(BACKGROUND_TASKS_UPDATE)
-    {
-        return None;
-    }
-    Some(
-        update
-            .get("count")
-            .and_then(serde_json::Value::as_u64)
-            .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
-    )
-}
-
 impl WorkerSnapshot {
+    #[must_use]
+    pub fn effective_worker_pins(&self, peer_reports_worker_pins: bool) -> Option<u32> {
+        if peer_reports_worker_pins {
+            self.worker_pinned_background_tasks
+        } else {
+            self.background_tasks
+        }
+    }
+
+    #[must_use]
+    pub fn has_worker_pins(&self) -> bool {
+        self.effective_worker_pins(self.reports_worker_pins) != Some(0)
+    }
+
+    pub fn apply_background_tasks_update(&mut self, update: &serde_json::Value) {
+        self.background_tasks = background_tasks_count(update);
+        if self.reports_worker_pins {
+            self.worker_pinned_background_tasks = worker_pins_count(update).flatten();
+        }
+    }
+
     /// What current-turn delivery addresses: the Cowboy turn, or else the
     /// cycle the agent started on its own.
     #[must_use]
@@ -781,6 +760,11 @@ pub enum CoreCommand {
         command_id: String,
         subagent_session_id: String,
     },
+    CancelAcpTerminal {
+        session_id: String,
+        command_id: String,
+        target: worker_task::TerminalTarget,
+    },
     /// Best-effort, payload-free hint asking a verified P2 Antigravity turn to
     /// wrap up its current step so a front-queued Owner prompt runs next.
     WrapUpHint {
@@ -871,6 +855,7 @@ impl CoreCommand {
             | Self::Prompt { session_id, .. }
             | Self::Cancel { session_id, .. }
             | Self::CancelSubagent { session_id, .. }
+            | Self::CancelAcpTerminal { session_id, .. }
             | Self::WrapUpHint { session_id, .. }
             | Self::Permission { session_id, .. }
             | Self::SetConfigOption { session_id, .. }
@@ -942,6 +927,10 @@ pub enum WorkerCommand {
         command_id: String,
         subagent_session_id: String,
     },
+    CancelAcpTerminal {
+        command_id: String,
+        target: worker_task::TerminalTarget,
+    },
     /// See [`CoreCommand::WrapUpHint`].
     WrapUpHint {
         session_id: String,
@@ -1011,7 +1000,7 @@ impl TurnUsage {
     /// inclusive input. Require the reported totals to reconcile before
     /// projecting a common representation; never count reasoning twice.
     #[must_use]
-    pub fn from_acp(usage: &agent_client_protocol::schema::v1::Usage) -> Option<Self> {
+    pub fn from_acp(usage: &agent_client_protocol::v1::schema::Usage) -> Option<Self> {
         let total = usage.total_tokens;
         let output = usage.output_tokens;
         let input = total.checked_sub(output)?;
@@ -1047,7 +1036,7 @@ impl TurnUsage {
     #[must_use]
     pub fn from_acp_for_provider(
         provider: &str,
-        usage: &agent_client_protocol::schema::v1::Usage,
+        usage: &agent_client_protocol::v1::schema::Usage,
     ) -> Option<Self> {
         let mut projected = Self::from_acp(usage)?;
         if projected.cache_write_tokens == Some(0)
@@ -1179,6 +1168,8 @@ pub enum Frame {
         /// the ownership fence BEFORE welcoming or flushing commands (R7-H4).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accepted_crashed_drain: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reports_worker_pins: bool,
     },
     Welcome {
         protocol: u16,
@@ -1222,6 +1213,8 @@ pub enum Frame {
         after_runtime_seq: u64,
     },
     CommandAck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         session_id: String,
         command_id: String,
         accepted: bool,
@@ -1522,6 +1515,8 @@ mod tests {
             drain_requested: false,
             exit_detail: None,
             background_tasks: None,
+            reports_worker_pins: false,
+            worker_pinned_background_tasks: None,
             native_cycle_id: None,
             native_cycle_active: false,
             incarnation: None,
@@ -2060,7 +2055,7 @@ mod tests {
     #[test]
     fn turn_usage_for_provider_nulls_unmetered_zero_cache_write_and_keeps_positive_and_claude_zero()
     {
-        let zero_write = agent_client_protocol::schema::v1::Usage::new(100, 90, 10)
+        let zero_write = agent_client_protocol::v1::schema::Usage::new(100, 90, 10)
             .cached_read_tokens(50)
             .cached_write_tokens(0);
         assert_eq!(
@@ -2088,7 +2083,7 @@ mod tests {
             assert_eq!(projected.uncached_input_tokens, Some(40), "{provider}");
             assert_eq!(projected.cache_write_tokens, None, "{provider}");
         }
-        let positive_write = agent_client_protocol::schema::v1::Usage::new(100, 90, 10)
+        let positive_write = agent_client_protocol::v1::schema::Usage::new(100, 90, 10)
             .cached_read_tokens(50)
             .cached_write_tokens(20);
         for provider in ["claude-code", "codex", "antigravity", "grok"] {

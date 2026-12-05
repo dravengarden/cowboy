@@ -122,6 +122,7 @@ async fn telemetry_binding_commit_replies_cannot_substitute_query_or_command_res
             control.record_remote(
                 &connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: request_id.clone(),
                     accepted: true,
                     detail: None,
@@ -287,6 +288,7 @@ async fn telemetry_binding_query_keeps_reply_kinds_separate_and_validates_missin
             control.record_remote(
                 &connection,
                 MachineEvent::CommandResult {
+                    busy: None,
                     request_id: request_id.clone(),
                     accepted: true,
                     detail: None,

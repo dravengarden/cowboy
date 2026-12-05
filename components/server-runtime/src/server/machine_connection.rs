@@ -1,7 +1,8 @@
 //! The authenticated Machine connection: handshake, writer and runtime tunnel
 //! tasks, per-frame handling, provider authentication sync and presence.
 
-pub use super::*;
+pub mod serialized_admission;
+use super::*;
 use crate::config::schema::PROJECTS_PICKER_HIDDEN;
 use tokio::net::UnixStream;
 
@@ -1282,6 +1283,7 @@ fn spawn_machine_reconnect_sync(
     ));
     background_commands::reconcile::on_machine_connected(state, hello.machine_id.clone());
     state.automations.on_machine_connected(&hello.machine_id);
+    super::colocated_preparation::recover(state, Some(hello.machine_id.clone()));
     let sync_state = Arc::clone(state);
     let machine_id = hello.machine_id.clone();
     tokio::spawn(async move {
@@ -1328,12 +1330,14 @@ async fn register_current_machine_connection(
         );
         return None;
     }
-    let connection = state.machine_control.install(
+    let admission = serialized_admission::latch_hello(handshake).await?;
+    let connection = state.machine_control.install_with_account_admission(
         hello.machine_id.clone(),
         handshake.challenge_id.clone(),
         colocated,
         handshake.protocol,
         machine_command_tx,
+        admission,
     );
     if hibernation_epoch {
         state
@@ -1407,6 +1411,11 @@ fn install_machine_runtime(
         hello.encryption_public_key.clone(),
     );
     runtime.attach_connection(connection.clone());
+    runtime.attach_account_admission(
+        state
+            .machine_control
+            .account_admission_capabilities(connection)?,
+    );
     runtime.attach_highwaters(router.highwaters_for(&machine_id, signing_public_key));
     runtime.set_hibernation_epoch_supported(hibernation_epoch);
     runtime.attach_telemetry(machine_id.clone(), runtime_telemetry);

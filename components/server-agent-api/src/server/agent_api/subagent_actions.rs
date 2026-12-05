@@ -10,9 +10,8 @@ use super::super::AppState;
 use super::super::capability_exposure::{self, Capability};
 use super::super::subagents::{
     DefineSubagentRequest, MAX_SUBAGENT_READ_WAIT_SECS, SendSubagentRequest, StartSubagentRequest,
-    SubagentError, SubagentView, define_subagent, kill_subagents,
-    parent_supports_subagent_worktrees, read_subagent, send_subagent_message, start_subagent,
-    stop_subagent,
+    SubagentError, define_subagent, kill_subagents, parent_supports_subagent_worktrees,
+    read_subagent, send_subagent_message, start_subagent, stop_subagent_turn, subagent_view,
 };
 use super::{arg_str, only_keys};
 use crate::core::SessionMeta;
@@ -22,7 +21,12 @@ fn success(value: Value) -> Value {
 }
 
 fn refused(err: SubagentError) -> Value {
-    json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}})
+    let mut value =
+        json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}});
+    if err.code == "account_busy" {
+        value["error"]["retryable"] = json!(true);
+    }
+    value
 }
 
 fn creation_refusal(state: &AppState, meta: &SessionMeta) -> Option<Value> {
@@ -56,10 +60,15 @@ pub(super) async fn read_list(
         .list_subagent_definitions(&meta.id)
         .await
         .map_err(|_| "unavailable".to_owned())?;
-    Ok(json!({
-        "subagents": subagents.iter().map(SubagentView::from_record).collect::<Vec<_>>(),
-        "definitions": definitions,
-    }))
+    let mut views = Vec::with_capacity(subagents.len());
+    for subagent in &subagents {
+        views.push(
+            subagent_view(store, subagent)
+                .await
+                .map_err(|_| "unavailable".to_owned())?,
+        );
+    }
+    Ok(json!({ "subagents": views, "definitions": definitions }))
 }
 
 /// Strictly read-only, side-effect-free subagent read (`cowboy_read`; never
@@ -77,7 +86,10 @@ pub(super) async fn read_one(
         .await
         .map_err(|_| "unavailable".to_owned())?
         .ok_or_else(|| "not_found".to_owned())?;
-    serde_json::to_value(SubagentView::from_record(&rec)).map_err(|_| "unavailable".to_owned())
+    let view = subagent_view(store, &rec)
+        .await
+        .map_err(|_| "unavailable".to_owned())?;
+    serde_json::to_value(view).map_err(|_| "unavailable".to_owned())
 }
 
 pub(super) async fn execute_define(
@@ -158,6 +170,7 @@ pub(super) async fn execute_read(
 #[serde(deny_unknown_fields)]
 struct StopActionArgs {
     subagent_id: String,
+    expected_target: crate::store::subagents::SubagentStopTarget,
     #[serde(default)]
     #[allow(dead_code)]
     reason: Option<String>,
@@ -167,9 +180,18 @@ pub(super) async fn execute_stop(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
+    operation: &str,
 ) -> Result<Value, &'static str> {
     let req: StopActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    match stop_subagent(state, &meta.id, &req.subagent_id).await {
+    match stop_subagent_turn(
+        state,
+        &meta.id,
+        &req.subagent_id,
+        &req.expected_target,
+        operation,
+    )
+    .await
+    {
         Ok(view) => Ok(success(json!({"subagent": view}))),
         Err(err) => Ok(refused(err)),
     }
@@ -201,7 +223,7 @@ mod tests {
     use super::*;
     use crate::server::capability_exposure::test_support::Fixture;
     use crate::store::subagents::{
-        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode,
+        AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode, cancel_command_id,
     };
 
     #[tokio::test]
@@ -264,6 +286,22 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+        assert!(
+            store
+                .mark_subagent_running("sub-existing", 1, None, None, 1_000_001)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store
+            .record_subagent_turn_delivery(
+                &child.id,
+                "subagent-turn:sub-existing:1",
+                "worker-existing",
+                "turn-existing",
+            )
+            .await
+            .unwrap();
         assert_eq!(
             read_list(state, &parent, &json!({})).await.unwrap()["subagents"]
                 .as_array()
@@ -271,16 +309,42 @@ mod tests {
                 .len(),
             1
         );
+        let existing = read_one(state, &parent, &json!({"subagent_id":"sub-existing"}))
+            .await
+            .unwrap();
+        assert_eq!(existing["subagent_id"], "sub-existing");
         assert_eq!(
-            read_one(state, &parent, &json!({"subagent_id":"sub-existing"}))
-                .await
-                .unwrap()["subagent_id"],
-            "sub-existing"
+            existing["stop_target"],
+            json!({"turn_seq":1,"delivery_worker_epoch":"worker-existing","delivery_turn_id":"turn-existing"})
         );
+        let stop = json!({"subagent_id":"sub-existing","expected_target":existing["stop_target"]});
+        let operation = "old-stop";
+        // This Controller-only fixture has no live worker. Policy must allow
+        // the Stop to be durably admitted without reporting unconfirmed ACP
+        // delivery as success.
+        let unconfirmed = execute_stop(state, &parent, stop.clone(), operation)
+            .await
+            .unwrap();
+        assert_eq!(unconfirmed["error"]["code"], "not_delivered");
+        let turn = store
+            .subagent_turn("sub-existing", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(turn.cancel_operation_id.as_deref(), Some(operation));
+        // A confirmed worker receipt makes the identical operation replayable
+        // even though native-first policy refuses new subagent work.
+        store
+            .record_subagent_cancel_outcome(
+                &child.id,
+                &cancel_command_id(&parent.id, "sub-existing", 1, operation),
+                "accepted",
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(
-            execute_stop(state, &parent, json!({"subagent_id":"sub-existing"}))
-                .await
-                .unwrap()["state"],
+            execute_stop(state, &parent, stop, operation).await.unwrap()["state"],
             "ok"
         );
         assert_eq!(

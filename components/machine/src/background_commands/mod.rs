@@ -6,6 +6,7 @@
 //! `cowboy-background.slice/cowboy-bg-<id>.service` transient unit.
 
 pub mod init;
+mod progress;
 pub(crate) mod raw;
 pub mod runner;
 pub mod storage;
@@ -86,6 +87,7 @@ struct LiveJob {
     session_id: String,
     account_id: String,
     terminal_notify: Arc<Notify>,
+    progress_until: Option<tokio::time::Instant>,
 }
 
 struct LiveState {
@@ -423,6 +425,7 @@ impl Manager {
                                 session_id: manifest.session_id.clone(),
                                 account_id: manifest.account_id.clone(),
                                 terminal_notify: Arc::clone(&notify),
+                                progress_until: None,
                             },
                         );
                         self.spawn_unit_watcher(id, manifest.unit_name, notify, events.clone());
@@ -532,6 +535,10 @@ impl Manager {
                 self.handle_read(&command_id, offset, max_bytes, wait_ms)
                     .await
             }
+            Command::WatchProgress {
+                command_id,
+                session_id,
+            } => self.watch_progress(command_id, session_id, events),
             Command::Stop { command_id, reason } => {
                 self.handle_stop(&command_id, &reason, &events).await
             }
@@ -787,6 +794,7 @@ impl Manager {
                 session_id,
                 account_id,
                 terminal_notify: Arc::clone(&notify),
+                progress_until: None,
             },
         );
         self.spawn_unit_watcher(command_id.clone(), unit, notify, events);
@@ -1000,10 +1008,10 @@ impl Manager {
             Ok(None) => return refused("not_found", "background command not found"),
             Err(err) => return refused("storage_error", &format!("{err:#}")),
         };
-        let (output, len) = self
+        let (output, len, next_offset) = self
             .store
-            .read_output_slice(command_id, offset, max_bytes)
-            .unwrap_or_default();
+            .read_output_slice_cursor(command_id, offset, max_bytes)
+            .unwrap_or_else(|_| (String::new(), 0, offset));
         let truncated = manifest
             .terminal
             .as_ref()
@@ -1015,6 +1023,7 @@ impl Manager {
             output,
             offset,
             total_bytes: len,
+            next_offset: Some(next_offset),
             truncated,
         }
     }

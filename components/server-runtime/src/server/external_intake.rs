@@ -655,7 +655,7 @@ fn settle_trigger_session(
                 && info.meta.trashed_at_ms.is_none()
                 && !info.meta.closing
                 && info.meta.status == crate::core::Status::Running
-                && info.meta.background_tasks == 0
+                && state.hub.worker_pins(&sid) == Some(0)
                 && info.queue_count == 0
         });
         if should_hibernate && let Err(reason) = state.supervisor.hibernate_session(&sid) {

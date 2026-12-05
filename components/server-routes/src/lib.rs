@@ -436,6 +436,7 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             post(managed_calls::decide_approval),
         )
         .merge(session_tool_routes(state))
+        .merge(cowboy_server_runtime::server::session_tasks::routes())
         .route("/api/agent-tools", get(agent_tools::list))
         .route(
             "/api/folders",

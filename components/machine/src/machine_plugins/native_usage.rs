@@ -67,6 +67,9 @@ impl Invocation {
     }
 
     fn remaining(&self) -> Result<Duration> {
+        if let Some(lease) = crate::account_admission::current() {
+            lease.check()?;
+        }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         ensure!(
             self.connected.load(Ordering::Acquire) && !remaining.is_zero(),
@@ -368,7 +371,7 @@ impl MachinePluginStore {
             .command
             .split_first()
             .context("native_usage_collector_unavailable")?;
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             arguments,
             &serde_json::to_vec(&payload)?,
@@ -380,8 +383,13 @@ impl MachinePluginStore {
             },
         )
         .await
-        .map_err(|error| error.error)
-        .context("native_usage_collector_failed")?;
+        .map_err(|failure| {
+            if failure.error.to_string() == "containment_unavailable" {
+                failure.error
+            } else {
+                failure.error.context("native_usage_collector_failed")
+            }
+        })?;
         if lifecycle.is_none() {
             lifecycle = Some(
                 tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
@@ -532,6 +540,14 @@ impl MachinePluginStore {
         }
         before_expiry(&invocation, dispatch)?;
         let (report, identity_started) = run_unstarted(&checked, &check).await?;
+        if let Some(lease) = crate::account_admission::current() {
+            // The spend cannot start while the identity collector's tree is
+            // still alive. Keep the account reservation between stages.
+            lease
+                .advance(self)
+                .await
+                .context("account_exit_unconfirmed")?;
+        }
         verify_reported_identity(&checked.environment, &report)?;
         // The spend is the reset's second paced start: wait for its slot and
         // a full spacing after the identity read's process actually spawned
@@ -541,7 +557,7 @@ impl MachinePluginStore {
             // Never hold the installation lifecycle across the paced wait;
             // after it, the exact selected release must still be active.
             drop(lifecycle.take());
-            tokio::time::sleep(wait).await;
+            wait_for_reset_pacing(wait).await?;
             let remaining =
                 u64::try_from(dispatch.expires_at_ms.saturating_sub(unix_ms())).unwrap_or(0);
             lifecycle = Some(
@@ -582,7 +598,7 @@ impl MachinePluginStore {
             .command
             .split_first()
             .context("native_usage_collector_unavailable")?;
-        let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+        let output = crate::account_admission::run_plugin(
             program,
             arguments,
             &serde_json::to_vec(&payload).map_err(anyhow::Error::from)?,
@@ -595,6 +611,8 @@ impl MachinePluginStore {
             // A spend that provably never spawned is a pre-start refusal.
             error: anyhow::anyhow!(if failure.started {
                 "native_reset_outcome_unknown"
+            } else if failure.error.to_string() == "containment_unavailable" {
+                "containment_unavailable"
             } else {
                 "native_reset_preflight_failed"
             }),
@@ -713,6 +731,26 @@ fn spend_wait(
     Ok(wait)
 }
 
+/// Stop revokes the reset before its irreversible second start. Keep the
+/// ordinary pacing path unchanged when there is no serialized reservation.
+async fn wait_for_reset_pacing(wait: Duration) -> Result<()> {
+    if let Some(lease) = crate::account_admission::current() {
+        let mut cancelled = lease.cancelled();
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                bail!("native_reset_preflight_failed");
+            }
+            () = tokio::time::sleep(wait) => {
+                lease.check().context("native_reset_preflight_failed")?;
+            }
+        }
+    } else {
+        tokio::time::sleep(wait).await;
+    }
+    Ok(())
+}
+
 /// Refuse to start anything once the invocation or the Controller's dispatch
 /// expiry has passed.
 fn before_expiry(
@@ -749,7 +787,7 @@ async fn run_unstarted(
         .context("native_usage_collector_unavailable")?;
     // Captured when the process actually spawned; the spacing runs from it.
     let mut started = None;
-    let output = crate::plugin_process::run_plugin_command_with_environment_on_started(
+    let output = crate::account_admission::run_plugin(
         program,
         arguments,
         &serde_json::to_vec(payload)?,
@@ -757,7 +795,13 @@ async fn run_unstarted(
         || started = Some(std::time::Instant::now()),
     )
     .await
-    .map_err(|_| anyhow::anyhow!("native_reset_preflight_failed"))?;
+    .map_err(|failure| {
+        anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
+            "containment_unavailable"
+        } else {
+            "native_reset_preflight_failed"
+        })
+    })?;
     let started = started.context("native_reset_preflight_failed")?;
     // An authentication failure keeps its category so the Service backs off.
     decode_host_response(&output)
@@ -879,6 +923,63 @@ fn native_only_environment(environment: &BTreeMap<String, String>) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn account_admission_stop_interrupts_reset_pacing_before_spend() {
+        use crate::machine_protocol::account_admission::HolderKind;
+        let temp = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(temp.path());
+        let account = ProviderAccountId::default();
+        store
+            .admissions
+            .mark_serialized_for_test("fixture", &account);
+        let lease = store
+            .admissions
+            .reserve("fixture", &account, HolderKind::Usage, "reset", None)
+            .unwrap()
+            .unwrap();
+        let wait = crate::account_admission::finite(
+            Some(lease),
+            &store,
+            wait_for_reset_pacing(Duration::from_hours(1)),
+        );
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        let now = tokio::time::Instant::now();
+        let ticket = store
+            .admissions
+            .begin_stop(
+                &store
+                    .admissions
+                    .query("fixture", &account)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        let (result, stopped) = tokio::join!(wait, async {
+            ticket.stop_processes(&store).await?;
+            ticket.finish(&store).await
+        });
+        stopped.unwrap();
+        let failure = PluginHostInvocationFailure::from(result.unwrap_err());
+        assert!(!failure.started);
+        assert!(crate::machine_protocol::reset_refusal_unsent(
+            Some(failure.started),
+            &failure.error.to_string()
+        ));
+        assert_eq!(
+            tokio::time::Instant::now(),
+            now,
+            "stop must not wait for the pacing slot"
+        );
+        assert!(
+            store
+                .admissions
+                .query("fixture", &account)
+                .unwrap()
+                .is_none()
+        );
+    }
     #[tokio::test]
     async fn native_home_guard_blocks_its_account_but_not_other_accounts_or_installations() {
         let dir = tempfile::tempdir().unwrap();

@@ -44,6 +44,7 @@ function harness({
   ready = true,
   backend = { class: "ok", successes: 1, barrier: true, refusals: [] },
   memory = null,
+  agentDelivery,
   managed = false,
   urlFetchConfined = false,
   managedResumeSessionId = null,
@@ -118,6 +119,12 @@ function harness({
   };
   const proxy = new AcpProxy({
     agent: (message) => agent.push(message),
+    agentDelivery:
+      agentDelivery &&
+      ((message) => {
+        agent.push(message);
+        return agentDelivery();
+      }),
     client: (message) => client.push(message),
     runtime: ready ? Promise.resolve(runtime) : Promise.reject(new Error("policy file missing")),
     stepRetryDelaysMs,
@@ -128,6 +135,44 @@ function harness({
 }
 
 const request = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
+
+test("turn cancel receipts wait for the native write and deduplicate a replay", async () => {
+  let confirm;
+  const { proxy, agent, client } = harness({
+    agentDelivery: () =>
+      new Promise((resolve) => {
+        confirm = resolve;
+      }),
+  });
+  await proxy.fromClient(request(1, "session/prompt", { sessionId: "s", prompt: [] }));
+  const stop = proxy.fromClient(request(2, "_cowboy/cancelTurn", { sessionId: "s" }));
+  const replay = proxy.fromClient(request(3, "_cowboy/cancelTurn", { sessionId: "s" }));
+  assert.equal(
+    client.some(({ id }) => id === 2 || id === 3),
+    false,
+  );
+  const frames = agent.filter(({ method }) => method === "session/cancel");
+  assert.deepEqual(frames, [
+    { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } },
+  ]);
+  confirm("delivered");
+  await Promise.all([stop, replay]);
+  assert.deepEqual(
+    client.slice(-2).map(({ result }) => result.outcome),
+    ["delivered", "delivered"],
+  );
+});
+
+test("turn cancel without a native write never reports delivery", async () => {
+  const { proxy, client } = harness({ agentDelivery: async () => "not_delivered" });
+  await proxy.fromClient(request(1, "session/prompt", { sessionId: "s", prompt: [] }));
+  await proxy.fromClient(request(2, "_cowboy/cancelTurn", { sessionId: "other" }));
+  await proxy.fromClient(request(3, "_cowboy/cancelTurn", { sessionId: "s" }));
+  assert.deepEqual(
+    client.slice(-2).map(({ result }) => result.outcome),
+    ["not_delivered", "not_delivered"],
+  );
+});
 
 test("runtime mode refuses authentication, logout and unknown methods", async () => {
   const { proxy, agent, client } = harness();
@@ -1577,7 +1622,14 @@ test("UpdatePlan is shown as the session's plan, not as a tool call", async () =
     [
       {
         sessionUpdate: "plan",
-        entries: [{ content: "Fix it", priority: "medium", status: "in_progress" }],
+        entries: [
+          {
+            content: "Fix it",
+            priority: "medium",
+            status: "in_progress",
+            _meta: { cowboy: { step_status: "in_progress" } },
+          },
+        ],
       },
     ],
   );

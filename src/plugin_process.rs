@@ -116,6 +116,37 @@ pub async fn run_plugin_command_with_environment(
     .await
 }
 
+/// Opt-in pre-exec containment supplied by the Machine's durable account
+/// admission owner. The owner must persist the identity and fence dispatch
+/// before spawning; this runner never falls back to the legacy process group.
+pub trait ContainedPluginSpawn: Sync {
+    fn spawn_contained(
+        &self,
+        command: &mut Command,
+    ) -> Result<tokio::process::Child, anyhow::Error>;
+}
+
+#[cfg(feature = "machine-host")]
+pub async fn run_plugin_command_with_containment_on_started(
+    program: &str,
+    args: &[String],
+    input: &[u8],
+    environment: &BTreeMap<String, String>,
+    containment: Option<&dyn ContainedPluginSpawn>,
+    on_started: impl FnOnce(),
+) -> Result<PluginCommandOutput, PluginCommandFailure> {
+    run_plugin_command_admitted(
+        program,
+        args,
+        input,
+        PLUGIN_COMMAND_TIMEOUT,
+        Some(environment),
+        containment,
+        on_started,
+    )
+    .await
+}
+
 /// Release admission authority only after spawn succeeded. Nothing awaits
 /// between command setup, spawn and this callback; failed spawns never admit.
 #[cfg(feature = "machine-host")]
@@ -132,6 +163,7 @@ pub async fn run_plugin_command_with_environment_on_started(
         input,
         PLUGIN_COMMAND_TIMEOUT,
         Some(environment),
+        None,
         on_started,
     )
     .await
@@ -154,7 +186,7 @@ async fn run_plugin_command_with_timeout_and_environment(
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
-    run_plugin_command_admitted(program, args, input, timeout, environment, || {}).await
+    run_plugin_command_admitted(program, args, input, timeout, environment, None, || {}).await
 }
 
 async fn run_plugin_command_admitted(
@@ -163,6 +195,7 @@ async fn run_plugin_command_admitted(
     input: &[u8],
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
+    containment: Option<&dyn ContainedPluginSpawn>,
     on_started: impl FnOnce(),
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
     if input.len() > MAX_PLUGIN_COMMAND_INPUT_BYTES {
@@ -187,12 +220,20 @@ async fn run_plugin_command_admitted(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.as_std_mut().process_group(0);
-    let mut child = command.spawn().map_err(|error| PluginCommandFailure {
+    let mut child = match containment {
+        Some(owner) => owner.spawn_contained(&mut command),
+        None => command.spawn().context("spawn plugin command"),
+    }
+    .map_err(|error| PluginCommandFailure {
         started: false,
         timed_out: false,
-        error: anyhow::Error::new(error).context("spawn plugin command"),
+        error,
     })?;
-    let _process_group = child.id().map(PluginProcessGroup::new);
+    let _process_group = if containment.is_none() {
+        child.id().map(PluginProcessGroup::new)
+    } else {
+        None
+    };
     on_started();
     let run = async move {
         let mut stdin = child.stdin.take().context("plugin command stdin")?;
@@ -546,6 +587,7 @@ mod tests {
             b"",
             Duration::from_secs(1),
             None,
+            None,
             || admitted.set(true),
         )
         .await
@@ -557,6 +599,7 @@ mod tests {
             &["10".to_owned()],
             b"",
             Duration::from_millis(20),
+            None,
             None,
             || admitted.set(true),
         )

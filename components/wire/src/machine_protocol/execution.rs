@@ -360,7 +360,7 @@ mod tests {
             command.minimum_receive_protocol(),
             MANAGED_PREFLIGHT_PROTOCOL_VERSION
         );
-        assert_eq!(MACHINE_PROTOCOL_VERSION, 64);
+        assert_eq!(MANAGED_PREFLIGHT_PROTOCOL_VERSION, 64);
         assert_eq!(negotiate(1, MACHINE_PROTOCOL_VERSION, 1, 63), Some(63));
         assert_eq!(negotiate(1, MACHINE_PROTOCOL_VERSION, 1, 64), Some(64));
 

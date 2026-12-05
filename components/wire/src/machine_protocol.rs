@@ -35,7 +35,6 @@ pub mod workflow;
 mod challenge_proof;
 mod convergence;
 pub use challenge_proof::{challenge_proof_v1, challenge_proof_v2, challenge_proof_v3};
-use convergence::deserialize_provider_contracts;
 pub use convergence::{ComponentConvergence, ComponentConvergenceState, PluginLifecycleOwner};
 
 /// An owner-confirmed or owner-scheduled reset of a named native account's
@@ -79,7 +78,12 @@ pub const AUTOMATION_EXECUTION_PROTOCOL_VERSION: u16 = 60;
 pub const WORKFLOWS_PROTOCOL_VERSION: u16 = 61;
 pub use crate::experiment_wire::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION;
 pub const MANAGED_PREFLIGHT_PROTOCOL_VERSION: u16 = 64;
-pub const MACHINE_PROTOCOL_VERSION: u16 = MANAGED_PREFLIGHT_PROTOCOL_VERSION;
+pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 65;
+pub const COLOCATED_WORKSPACE_PROTOCOL_VERSION: u16 = 66;
+pub const SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION: u16 = 67;
+pub const MACHINE_PROTOCOL_VERSION: u16 = SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION;
+pub mod account_admission;
+pub mod colocated;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -301,72 +305,7 @@ pub struct ComponentUpdate {
     pub installable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MachineHello {
-    pub machine_id: String,
-    pub display_name: String,
-    pub platform: Platform,
-    pub arch: String,
-    pub connection_mode: ConnectionMode,
-    pub min_protocol: u16,
-    pub max_protocol: u16,
-    pub min_runtime_protocol: u16,
-    pub max_runtime_protocol: u16,
-    pub host_build: String,
-    /// Fresh value signed by the enrolled machine credential at the transport
-    /// handshake. Local UDS connections leave both fields absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub challenge_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub challenge_signature: Option<String>,
-    /// X25519 public key used only to seal Service-scoped Provider credential
-    /// replicas to this Machine. It is enrolled and challenge-bound separately
-    /// from the Ed25519 signing identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub encryption_public_key: Option<String>,
-    #[serde(default)]
-    pub components: Vec<ComponentInventory>,
-    /// Product-level Plugin installations. Internal components remain a
-    /// developer diagnostic and never define ordinary scheduling.
-    #[serde(default, alias = "providers")]
-    pub plugins: Vec<PluginInventory>,
-    /// Signed capability inventory used by the Controller to select only
-    /// Agent Plugin bindings this exact Machine can decode and activate. An absent
-    /// inventory is a legacy Machine and fails closed for install/upgrade.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_provider_contracts"
-    )]
-    pub provider_contracts: Option<cowboy_provider_sdk::ProviderContractInventory>,
-    /// Generic outer Plugin/package/release/host decoder capabilities. This
-    /// is distinct from the narrower Agent Provider payload contract above.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_contracts: Option<cowboy_plugin_sdk::PluginContractInventory>,
-    /// Explicit launch roots exported by the Machine. Cowboy never sends an
-    /// arbitrary controller-side path to a remote host.
-    #[serde(default)]
-    pub workspaces: Vec<MachineWorkspace>,
-    /// Machine-owned identity of the object behind each advertised root.
-    #[serde(default)]
-    pub workspace_identities: Vec<WorkspaceRootIdentity>,
-    /// Revision of the owner that produced `workspaces` (host or Cowboy).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_revision: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_owner: Option<projects::Owner>,
-    /// Scheduling envelope declared by the stable host. Active usage is
-    /// controller-derived so a reconnect cannot under-report existing
-    /// session leases.
-    #[serde(default)]
-    pub capacity: MachineCapacity,
-    /// Whether this Machine can run owner-operated browsers and with which
-    /// installed Plugin generation. Absent on Machines without the Plugin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser: Option<machine_browser::Capability>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background_commands: Option<background_command::Capability>,
-}
+pub use account_admission::MachineHello;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineCapabilities {
@@ -813,6 +752,17 @@ pub enum ArtifactFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum MachineCommand {
+    QueryAccountAdmission {
+        request_id: String,
+        provider: String,
+        account_id: crate::provider_account::ProviderAccountId,
+    },
+    StopAccountAdmission {
+        request_id: String,
+        provider: String,
+        account_id: crate::provider_account::ProviderAccountId,
+        operation_id: String,
+    },
     Execution {
         request_id: String,
         request: Box<execution::Request>,
@@ -894,6 +844,10 @@ pub enum MachineCommand {
     PurgeNativeConversation {
         request_id: String,
         purge: crate::provider_account::NativeConversationPurgeRequest,
+    },
+    PrepareColocatedWorkspace {
+        request_id: String,
+        pending: crate::execution_environment::ColocatedPendingV1,
     },
     /// Controller-owned Target Machine background command RPC (Machine 57+).
     BackgroundCommand {
@@ -1232,6 +1186,12 @@ fn not_applicable_provider_usage_dimension() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum MachineEvent {
+    AccountAdmissionObserved {
+        request_id: String,
+        holder: Option<account_admission::Holder>,
+        stopped: bool,
+        detail: Option<String>,
+    },
     McpTransportResponse {
         request_id: String,
         response: serde_json::Value,
@@ -1314,6 +1274,8 @@ pub enum MachineEvent {
         profile: Option<Box<crate::provider_account::NativeProfileReceipt>>,
     },
     NativeLogoutObserved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         request_id: String,
         observation: Option<crate::provider_account::NativeLogoutObservation>,
     },
@@ -1341,12 +1303,25 @@ pub enum MachineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    ColocatedWorkspacePrepared {
+        request_id: String,
+        preparation_id: String,
+        session_id: String,
+        outcome: colocated::Outcome,
+    },
     /// Receipt for `MachineCommand::PurgeNativeConversation`.
     NativeConversationPurged {
         request_id: String,
         observation: Option<crate::provider_account::NativeConversationPurgeObservation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+    },
+    /// Passive, lease-bound output availability from the command's Target.
+    BackgroundCommandProgress {
+        command_id: String,
+        session_id: String,
+        total_bytes: u64,
+        output_evicted: bool,
     },
     /// Reply to `MachineCommand::BackgroundCommand` (Machine 57+).
     BackgroundCommandResponse {
@@ -1431,6 +1406,8 @@ pub enum MachineEvent {
         bundle: std::collections::BTreeMap<String, String>,
     },
     CommandResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         request_id: String,
         accepted: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1480,6 +1457,8 @@ pub enum MachineEvent {
     /// Sensitive Plugin output is correlated directly to the requester and
     /// must not enter the ordinary Machine event history.
     PluginHostResponse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         request_id: String,
         accepted: bool,
         /// False only when the Machine can prove no Plugin process started.
@@ -1507,6 +1486,8 @@ pub enum MachineEvent {
         expires_at_ms: i64,
     },
     LoginState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<account_admission::AccountBusy>,
         request_id: String,
         provider: String,
         state: AuthState,
@@ -1979,6 +1960,7 @@ mod tests {
     fn hello_contract_omits_remote_auth_for_local_uds() {
         let frame = MachineFrame::Hello {
             hello: MachineHello {
+                serialized_accounts: Vec::new(),
                 machine_id: "local".to_owned(),
                 display_name: "Hawk".to_owned(),
                 platform: Platform::Linux,

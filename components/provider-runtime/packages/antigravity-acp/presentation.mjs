@@ -321,7 +321,7 @@ export function resultContent(tool, input, result, root) {
 }
 
 /** Plan step statuses, as `UpdatePlan` and ACP's `plan` entries name them. */
-const PLAN_STATUSES = new Set(["pending", "in_progress", "completed"]);
+const PLAN_STATUSES = new Set(["pending", "in_progress", "completed", "skipped", "failed"]);
 
 /** The ACP `plan` update for one `UpdatePlan` input, or `undefined`. */
 export function planUpdate(input) {
@@ -331,7 +331,13 @@ export function planUpdate(input) {
   for (const item of plan) {
     const step = isObject(item) ? text(item.step)?.trim() : undefined;
     if (!step || step.length > 1000 || !PLAN_STATUSES.has(item.status)) return undefined;
-    entries.push({ content: step, priority: "medium", status: item.status });
+    const terminalWithoutSuccess = item.status === "failed" || item.status === "skipped";
+    entries.push({
+      content: terminalWithoutSuccess ? `[${item.status.toUpperCase()}] ${step}` : step,
+      priority: "medium",
+      status: terminalWithoutSuccess ? "completed" : item.status,
+      _meta: { cowboy: { step_status: item.status } },
+    });
   }
   return { sessionUpdate: "plan", entries };
 }

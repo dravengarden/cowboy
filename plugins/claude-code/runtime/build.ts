@@ -1,8 +1,18 @@
 // The existing Agent Plugin owns its native integration. All upstream binaries
 // and npm dependencies still pass the shared immutable runtime builder.
 import { readdirSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import {
+  chmod,
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -19,6 +29,7 @@ if (!base.startsWith("https://") || base.includes("latest")) {
 }
 const output = `${repository}/dist/plugins/claude-code/runtime`;
 const matrixPath = `${output}/runtime-artifacts.json`;
+const cache = `${repository}/dist/plugins/.runtime-cache`;
 const manifest = JSON.parse(await readFile(`${root}/../provider.json`, "utf8"));
 if (
   manifest.runtime.dependencies.find((item: { id: string }) => item.id === "anthropic-claude-code")
@@ -31,12 +42,37 @@ for (const name of ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"
   const value = process.env[name];
   if (value !== undefined) environment[name] = value;
 }
+await mkdir(cache, { recursive: true });
+environment.npm_config_cache = join(cache, "claude-source-npm");
 const stage = await mkdtemp(join(`${repository}/dist`, "claude-runtime-"));
 environment.HOME = `${stage}/home`;
 environment.XDG_CONFIG_HOME = `${stage}/home/.config`;
 await mkdir(environment.HOME);
 let complete = false;
 try {
+  const sourceRoot = `${stage}/source`;
+  const adapter = JSON.parse(
+    await output_of(process.execPath, [
+      "tools/third-party.ts",
+      "prepare",
+      "claude-agent-acp",
+      sourceRoot,
+      cache,
+    ]),
+  );
+  const dependency = manifest.runtime.dependencies.find(
+    (item: { id: string }) => item.id === "claude-agent-acp",
+  );
+  if (adapter.upstream.version !== dependency?.version || adapter.series.length === 0) {
+    throw new Error("Cowboy Claude source does not match the exact Provider pin");
+  }
+  await run(
+    "npm",
+    ["ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+    sourceRoot,
+  );
+  await run("npm", ["run", "build"], sourceRoot);
+  await run("npm", ["run", "test:run"], sourceRoot);
   await run(
     process.execPath,
     [
@@ -66,6 +102,14 @@ try {
     const archive = `${output}/${name}/claude-agent-acp.tar.gz`;
     await mkdir(destination, { recursive: true });
     await run("tar", ["-xzf", archive, "-C", destination]);
+    await cp(
+      `${sourceRoot}/dist`,
+      `${destination}/app/node_modules/@agentclientprotocol/claude-agent-acp/dist`,
+      {
+        recursive: true,
+        filter: (file) => basename(file) !== "tests" && !basename(file).startsWith("binary-entry."),
+      },
+    );
     const sources = [
       "launch.mjs",
       "steering.mjs",
@@ -79,6 +123,7 @@ try {
       "context-mod.js",
       "hook-proxy.mjs",
       "task-wait.mjs",
+      "keeper-mirrors.mjs",
       "instructions.mjs",
       "skills.mjs",
       "mcp.mjs",
@@ -189,6 +234,11 @@ try {
         {
           schema: "cowboy.claude-execution/v1",
           native_version: "2.1.333",
+          adapter: {
+            upstream: adapter.upstream.commit,
+            archive_sha256: adapter.upstream.archive_sha256,
+            deltas: adapter.series,
+          },
           sources: digests,
         },
         null,
