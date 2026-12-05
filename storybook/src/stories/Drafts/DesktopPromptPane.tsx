@@ -775,79 +775,46 @@ export function DesktopPromptPane({
             <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
               {activeBuffer.kind === "prompt" ? (
                 <>
-                  <ShortcutTooltip
+                  {/* Tight toolbar: stacked controls keep every key visible in ~34px each. */}
+                  <ChromeAction
+                    layout="stacked"
                     label="Save as Draft"
+                    icon={<EditNoteOutlined sx={{ fontSize: "0.95rem" }} />}
                     shortcut="⌘S"
-                    detail="Move editor text into Session Drafts"
-                  >
-                    <ButtonBase
-                      data-ui-draft-btn="true"
-                      aria-label="Save as Draft (⌘S)"
-                      onClick={() => {
-                        if (!draftText.trim()) return;
-                        setDraftItems((prev) => [
-                          {
-                            id: mock.nextPreviewId("draft"),
-                            kind: "draft",
-                            text: draftText.trim(),
-                            meta: "Saved just now",
-                          },
-                          ...prev,
-                        ]);
-                        onChangeDraftText("");
-                        setCompanionTab("drafts");
-                        onNotify(`Saved prompt to ${targetMeta.shortLabel} Drafts`);
-                      }}
-                      sx={secondaryFooterBtnSx(28)}
-                    >
-                      <EditNoteOutlined sx={{ fontSize: "0.9rem" }} />
-                      <span>Draft</span>
-                      <Keycap keys="⌘S" size="xs" />
-                    </ButtonBase>
-                  </ShortcutTooltip>
-                  <ShortcutTooltip
+                    onClick={() => {
+                      if (!draftText.trim()) return;
+                      setDraftItems((prev) => [
+                        {
+                          id: mock.nextPreviewId("draft"),
+                          kind: "draft",
+                          text: draftText.trim(),
+                          meta: "Saved just now",
+                        },
+                        ...prev,
+                      ]);
+                      onChangeDraftText("");
+                      setCompanionTab("drafts");
+                      onNotify(`Saved prompt to ${targetMeta.shortLabel} Drafts`);
+                    }}
+                  />
+                  <ChromeAction
+                    layout="stacked"
                     label="Schedule send"
+                    icon={<ScheduleOutlined sx={{ fontSize: "0.95rem" }} />}
                     shortcut="␣H"
-                    detail="Schedule this prompt for a later run"
-                  >
-                    <ButtonBase
-                      data-ui-schedule-btn="true"
-                      aria-label="Schedule draft (␣H)"
-                      onClick={() =>
-                        onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC")
-                      }
-                      sx={secondaryFooterBtnSx(28)}
-                    >
-                      <ScheduleOutlined sx={{ fontSize: "0.88rem" }} />
-                      <Keycap keys="␣H" size="xs" />
-                    </ButtonBase>
-                  </ShortcutTooltip>
+                    onClick={() =>
+                      onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC")
+                    }
+                  />
                   {onToggleBtw ? (
-                    <ShortcutTooltip
-                      label="Side question"
+                    <ChromeAction
+                      layout="stacked"
+                      label={`Side question about ${targetMeta.shortLabel} (never enters the transcript)`}
+                      icon={<QuickreplyOutlined sx={{ fontSize: "0.95rem" }} />}
                       shortcut="␣?"
-                      detail={`Quick read-only question about ${targetMeta.shortLabel} · never enters the transcript`}
-                    >
-                      <ButtonBase
-                        data-ui-btw-trigger="true"
-                        aria-label="Side question (␣?)"
-                        aria-pressed={btwOpen}
-                        onClick={onToggleBtw}
-                        sx={[
-                          secondaryFooterBtnSx(28),
-                          btwOpen
-                            ? {
-                                bgcolor: tokens.accent.softBg,
-                                color: tokens.accent.main,
-                                borderColor: tokens.accent.softBorder,
-                              }
-                            : {},
-                        ]}
-                      >
-                        <QuickreplyOutlined sx={{ fontSize: "0.9rem" }} />
-                        <Keycap keys="␣?" size="xs" state={btwOpen ? "active" : "available"} />
-                      </ButtonBase>
-                    </ShortcutTooltip>
+                      active={btwOpen}
+                      onClick={onToggleBtw}
+                    />
                   ) : null}
                 </>
               ) : (

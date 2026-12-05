@@ -3,6 +3,8 @@ import { Box, ButtonBase, GlobalStyles, useTheme } from "@mui/material";
 import {
   AutoAwesomeOutlined,
   CallSplitOutlined,
+  DataUsageOutlined,
+  QuickreplyOutlined,
   CodeOutlined,
   DeleteOutlineOutlined,
   DescriptionOutlined,
@@ -2458,7 +2460,7 @@ function DesktopCockpitInner({
                       group: "Side Questions",
                       title: "Toggle Ephemeral BTW Quick-Ask Overlay",
                       subtitle: "Read-only snapshot · no tools · Promote → Fork anytime",
-                      icon: <HelpOutlineOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <QuickreplyOutlined sx={{ fontSize: "1rem" }} />,
                       shortcut: "␣?",
                     },
                     {
@@ -2466,29 +2468,30 @@ function DesktopCockpitInner({
                       group: "Tiling Stage",
                       title: "Switch Work Stage to 1+2 (Main + 2 Workers)",
                       subtitle: "Master left + Cardea M1 & M2a stacked right",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
-                      shortcut: "␣W=",
+                      icon: <LayoutWireframeIcon kind="1+2" active={false} />,
+                      shortcut: "␣WL4",
                     },
                     {
                       id: "layout-2x2",
                       group: "Tiling Stage",
                       title: "Switch Work Stage to 2×2 Quad Grid",
                       subtitle: "4 equal panes · auto-folds Sidebar under 1520px",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <LayoutWireframeIcon kind="2x2" active={false} />,
+                      shortcut: "␣WL5",
                     },
                     {
                       id: "split-v",
                       group: "Tiling Stage",
                       title: "Toggle 1×2 Left/Right Tiling",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
-                      shortcut: "␣WV",
+                      icon: <LayoutWireframeIcon kind="1x2" active={false} />,
+                      shortcut: "␣WL2",
                     },
                     {
                       id: "split-h",
                       group: "Tiling Stage",
                       title: "Toggle 2×1 Top/Bottom Tiling",
-                      icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />,
-                      shortcut: "␣WS",
+                      icon: <LayoutWireframeIcon kind="2x1" active={false} />,
+                      shortcut: "␣WL3",
                     },
                     {
                       id: "runconfig",
@@ -2511,7 +2514,7 @@ function DesktopCockpitInner({
                       group: "Telemetry",
                       title: "Inspect Account Quotas & Usage",
                       subtitle: "Husky · Lark · Pika · Finch 5h & Weekly windows",
-                      icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />,
+                      icon: <DataUsageOutlined sx={{ fontSize: "1rem" }} />,
                       shortcut: "␣TU",
                     },
                     {
@@ -2520,7 +2523,7 @@ function DesktopCockpitInner({
                       title: "Open Settings & Workspace Inspector",
                       subtitle: "Instant-apply Themes · Usage · Keys · Machines",
                       icon: <SettingsOutlined sx={{ fontSize: "1rem" }} />,
-                      shortcut: "⌘,",
+                      shortcut: "␣,",
                     },
                     {
                       id: "plan",
@@ -2554,7 +2557,7 @@ function DesktopCockpitInner({
                       group: "Modals",
                       title: "Open Keyboard Confirm Dialog (Trash)",
                       icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />,
-                      shortcut: "d",
+                      shortcut: "X",
                     },
                   ]}
                   onClose={() => setActiveModal("none")}

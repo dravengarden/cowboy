@@ -596,14 +596,27 @@ handled by a layer underneath the current modal. Its groups should follow task
 order—Navigate, Page, Jump, Commit/Close—and may scroll horizontally instead of
 wrapping into a second toolbar.
 
-**One chrome button family.** Every icon action in chrome — pane headers
-(Reload `␣TL`, Zoom `␣WZ`, Swap `␣WM`, Detach `␣WD`, Close `␣WX`), top-bar
-utilities (Settings `␣,`) and Prompt side tools (side question `␣?`) — is a
-`ChromeAction`: icon + keycap at one height, ghost at rest, tinted when
-active. Text buttons and icon buttons never mix within one bar. In repeated
-pane headers the keycap is `available` only in the focused pane and
-`inactive` elsewhere. A solid primary button keeps its keycap visible with
-`Keycap surface="onSolid"` (Send `⌘↵`).
+**One chrome control family.** A key never floats apart from what it runs:
+every chrome action is a `ChromeAction` — icon and keycap inside one visible
+chip (quiet panel fill, hairline border, control radius), the same chip as a
+`ChoiceMenu` trigger and the Plan/Queue/Drafts tabs. Active = accent tint.
+This covers pane headers (Reload `␣TL`, Zoom `␣WZ`, Swap `␣WM`, Detach `␣WD`,
+Close `␣WX`), the top bar (Settings `␣,`), list headers (Filter `/`), and
+panel actions (Plan as tab `␣WP`). Text buttons and icon buttons never mix
+within one bar. In repeated pane headers the keycap is `available` only in
+the focused pane and `inactive` elsewhere. A solid primary button keeps its
+keycap visible with `Keycap surface="onSolid"` (Send `⌘↵`).
+
+**Tight toolbars stack.** When a toolbar runs out of width, controls switch
+to `layout="stacked"` (keycap under the icon, ~34px wide) instead of hiding
+keys or labels: the Prompt action row draws Draft `⌘S`, Schedule `␣H` and
+Side question `␣?` this way next to Stop and Send.
+
+**Icons identify, never repeat.** Within one list, menu, palette or toolbar,
+an icon belongs to exactly one item. If several items would share a glyph,
+give each its own (layouts use their wireframe) or move the shared glyph to
+the group header and leave the rows without one. A generic icon repeated
+down a list is noise, not information.
 
 **Status is a glyph.** Status words (`Doing`, `Done`, `Failed`, `Fork`,
 `Spawned`, `← TARGET`) never take a pill in tabs, pane headers, rows or

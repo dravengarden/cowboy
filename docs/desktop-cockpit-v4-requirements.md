@@ -60,6 +60,10 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L24 | Status-line quotas: one number per account (tightest window) + two-line meter; detail with reset times in the tooltip / `␣TU`. No single-letter group codes (they collided: C = Claude/Codex/Claude-GPT, G = Gemini/Grok). | Decided | 2026-12-05 |
 | L25 | `⧉ ␣WP` = open the Plan as a work-pane tab; drawn as a `ChromeAction`. | Decided | 2026-12-05 |
 
+| L26 | Chrome controls are one chip family: icon + keycap inside one visible chip (`ChromeAction`), matching `ChoiceMenu` triggers and companion tabs; the Filter `/` trigger included. | Decided | 2026-12-05 |
+| L27 | Tight toolbars stack keycap under icon (`layout="stacked"`) instead of dropping keys: Prompt row = Draft `⌘S` · Schedule `␣H` · Side question `␣?` · Stop · Send. | Decided | 2026-12-05 |
+| L28 | Icons never repeat within one list/menu/palette/toolbar; give each item its own glyph or move it to the group header. Palette fixed (layout wireframes, Usage ≠ Settings) and its stale chords updated (`␣WL1–5`, `␣,`, `␣?`). | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

@@ -4,6 +4,7 @@ import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
+import { ChromeAction } from "./ChromeAction";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface NavigatorViewTab {
@@ -174,29 +175,12 @@ function NavigatorHeaderRow({
       </Text>
       <Box sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
         {onFilterOpenChange ? (
-          <ButtonBase
-            data-ui-navigator-filter-trigger="true"
-            aria-label={`Filter ${title.toLowerCase()} (${filterShortcut})`}
-            title={`Filter ${title.toLowerCase()} (${filterShortcut})`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onFilterOpenChange(true);
-            }}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "4px",
-              height: "22px",
-              px: "5px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              color: tokens.text.muted,
-              transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-              "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-            }}
-          >
-            {filterIcon ?? <DefaultSearchGlyph />}
-            <Keycap keys={filterShortcut} size="xs" />
-          </ButtonBase>
+          <ChromeAction
+            label={`Filter ${title.toLowerCase()}`}
+            icon={filterIcon ?? <DefaultSearchGlyph />}
+            shortcut={filterShortcut}
+            onClick={() => onFilterOpenChange(true)}
+          />
         ) : null}
         {headerActions}
       </Box>
