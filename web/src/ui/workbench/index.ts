@@ -1,4 +1,10 @@
 export {
+  ChoiceMenu,
+  type ChoiceMenuAction,
+  type ChoiceMenuOption,
+  type ChoiceMenuProps,
+} from "./ChoiceMenu";
+export {
   ChromeBar,
   StatusSegment,
   type ChromeBarProps,

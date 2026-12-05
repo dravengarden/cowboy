@@ -25,6 +25,7 @@ import {
   ChromeBar,
   CommandMenu,
   DEFAULT_ACCENT_THEME_ID,
+  ChoiceMenu,
   FuzzyPicker,
   ModalLayer,
   PaneGroup,
@@ -119,12 +120,12 @@ const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min
 
 const LAYOUT_CYCLE: readonly WorkStageLayout[] = ["1", "1x2", "1+2", "2x2"];
 
-const LAYOUT_OPTIONS: readonly { id: WorkStageLayout; title: string; shortcut: string; detail: string }[] = [
-  { id: "1", title: "Single Pane", shortcut: "␣W=", detail: "Focus one full-width surface" },
-  { id: "1x2", title: "Split Left / Right", shortcut: "␣WV", detail: "Two side-by-side panes (1×2)" },
-  { id: "2x1", title: "Split Top / Bottom", shortcut: "␣WS", detail: "Two stacked panes (2×1)" },
-  { id: "1+2", title: "Master + 2 Stack", shortcut: "␣W=", detail: "Left master + two right panes (1+2)" },
-  { id: "2x2", title: "Quad Grid", shortcut: "␣W=", detail: "Four equal workspace panes (2×2)" },
+const LAYOUT_OPTIONS: readonly { id: WorkStageLayout; title: string; short: string; detail: string }[] = [
+  { id: "1", title: "Single pane", short: "1", detail: "One full-width surface" },
+  { id: "1x2", title: "Split left / right", short: "1×2", detail: "Two side-by-side panes" },
+  { id: "2x1", title: "Split top / bottom", short: "2×1", detail: "Two stacked panes" },
+  { id: "1+2", title: "Master + 2 stack", short: "1+2", detail: "Left master, two panes stacked right" },
+  { id: "2x2", title: "Quad grid", short: "2×2", detail: "Four equal panes" },
 ];
 
 /**
@@ -342,6 +343,7 @@ function DesktopCockpitInner({
   const [activeSplitter, setActiveSplitter] = useState<CockpitSplitterId | null>(null);
   const [detachedIds, setDetachedIds] = useState<PromptTarget[]>([]);
   const [btwOpen, setBtwOpen] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChordRef = useRef<"g" | "w" | "t" | "u" | null>(null);
@@ -990,6 +992,7 @@ function DesktopCockpitInner({
     pendingChordRef.current = null;
     setLeaderOpen(false);
     if (action === "btw") setBtwOpen((v) => !v);
+    else if (action === "layout-menu") setLayoutMenuOpen(true);
     else if (action === "layout-cycle") {
       const idx = LAYOUT_CYCLE.indexOf(workLayout);
       const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length] ?? "1";
@@ -1177,7 +1180,8 @@ function DesktopCockpitInner({
         if (pendingChordRef.current === "w") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
-          if (k === "=") runLeaderAction("layout-cycle");
+          if (k === "l") setLayoutMenuOpen(true);
+          else if (k === "=") runLeaderAction("layout-cycle");
           else if (k === "v") runLeaderAction("split-v");
           else if (k === "s") runLeaderAction("split-h");
           else if (k === "z") runLeaderAction("zoom");
@@ -1515,66 +1519,24 @@ function DesktopCockpitInner({
                   onInspect={() => setActiveModal("usage")}
                 />
               ) : null}
-              <Box
-                data-ui-layout-picker="true"
-                sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "2px",
-                  p: "2px",
-                  borderRadius: `${String(UI_RADIUS.control)}px`,
-                  bgcolor: tokens.surface.panel,
-                  border: `1px solid ${tokens.border.subtle}`,
+              <ChoiceMenu
+                label="Layout"
+                chord="␣WL"
+                options={LAYOUT_OPTIONS.map((opt) => ({
+                  ...opt,
+                  icon: <LayoutWireframeIcon kind={opt.id} active={workLayout === opt.id} />,
+                }))}
+                value={workLayout}
+                onChange={(next) => applyLayout(next)}
+                open={layoutMenuOpen}
+                onOpenChange={setLayoutMenuOpen}
+                actions={[
+                  { id: "zen", title: "Zen fullscreen", key: "z", chord: "␣UZ", icon: <FullscreenOutlined sx={{ fontSize: "1rem" }} />, active: zenMode },
+                ]}
+                onAction={(id) => {
+                  if (id === "zen") setZenMode((v) => !v);
                 }}
-              >
-                {LAYOUT_OPTIONS.map((opt) => {
-                  const active = zoomedSlotId === null && workLayout === opt.id;
-                  return (
-                    <ShortcutTooltip
-                      key={opt.id}
-                      label={opt.title}
-                      shortcut={opt.shortcut}
-                      detail={opt.detail}
-                      placement="bottom"
-                    >
-                      <ButtonBase
-                        data-ui-layout-btn={opt.id}
-                        aria-label={`${opt.title} (${opt.shortcut})`}
-                        aria-pressed={active}
-                        onClick={() => applyLayout(opt.id)}
-                        sx={{
-                          width: "24px",
-                          height: "20px",
-                          borderRadius: `${String(UI_RADIUS.inset)}px`,
-                          bgcolor: active ? tokens.accent.softBg : "transparent",
-                          color: active ? tokens.accent.main : tokens.text.muted,
-                          border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
-                          "&:hover": { color: tokens.text.primary, bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
-                        }}
-                      >
-                        <LayoutWireframeIcon kind={opt.id} active={active} />
-                      </ButtonBase>
-                    </ShortcutTooltip>
-                  );
-                })}
-                <Box sx={{ width: "1px", height: "12px", bgcolor: tokens.border.subtle, mx: "2px" }} />
-                <ShortcutTooltip label="Stage Zen Fullscreen" shortcut="␣UZ" placement="bottom">
-                  <ButtonBase
-                    data-ui-zen-btn="true"
-                    aria-label="Enter Stage Zen (␣UZ)"
-                    onClick={() => setZenMode(true)}
-                    sx={{
-                      width: "22px",
-                      height: "20px",
-                      borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      color: tokens.text.muted,
-                      "&:hover": { color: tokens.accent.main, bgcolor: tokens.surface.hover },
-                    }}
-                  >
-                    <FullscreenOutlined sx={{ fontSize: "0.92rem" }} />
-                  </ButtonBase>
-                </ShortcutTooltip>
-              </Box>
+              />
               <Box component="span" data-ui-btw-trigger="true" sx={{ display: "inline-flex" }}>
                 <ShortcutTooltip
                   label="BTW Side Question"

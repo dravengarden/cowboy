@@ -1109,6 +1109,7 @@ export function DesktopLeaderHud({
   const tokens = useUiTokens();
   const entries = [
     { keys: "?", label: "BTW Side Question", action: "btw" },
+    { keys: "WL", label: "Layout menu (then 1–5, Z zen)", action: "layout-menu" },
     { keys: "W=", label: "Cycle Grid (1/2/3/4)", action: "layout-cycle" },
     { keys: "WV", label: "Split Left/Right (1×2)", action: "split-v" },
     { keys: "WS", label: "Split Top/Bottom (2×1)", action: "split-h" },
