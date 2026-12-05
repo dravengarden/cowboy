@@ -43,6 +43,11 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L10 | The Prompt target and its pin are one control: a `ChoiceMenu` chip (`␣WT`, then `1`–`9` target, `P` pin/unpin). Pinned = warning tint + lock glyph; status line reads `PROMPT → MAIN (PIN)`. Hidden when only one target exists. No "Follow" wording; `␣L` stays Plan (FOCUS.md). | Decided | 2026-12-05 |
 | L11 | List rows that report a metric label it and use the same slots on every row (Machines: labelled `RAM nn%` meter + status badge on every machine), never an unlabelled ring on one row. | Decided | 2026-12-05 |
 
+| L12 | Sidebar rows carry no text badges: leading glyph = kind/run state, attention words (`Interrupted`, `Armed`) lead the second line in tone, healthy states are wordless, trailing slot = one borderless affordance (child counter `↳2 ⑂1 ›` or cursor `↵`). | Decided | 2026-12-05 |
+| L13 | Row highlight is fill only: open item = accent tint, Vim cursor = neutral raised fill, both = deeper tint. No outline on rows (owner dislikes bordered highlights in the sidebar). | Decided | 2026-12-05 |
+| L14 | Sidebar views move to a top activity bar (VS Code style), icons + leader slots only, Workspace first: `␣S1` Workspace, `␣S2` Automations, `␣S3` Trash; the bottom Auto/Trash bar is removed. | Decided | 2026-12-05 |
+| L15 | Solid primary buttons keep their keycap visible (`Keycap surface="onSolid"`), e.g. Send `⌘↵`. | Decided | 2026-12-05 |
+
 ## 3. Navigation and focus
 
 | # | Requirement | State | Date |

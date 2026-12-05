@@ -736,7 +736,7 @@ export function DesktopPromptPane({
                   >
                     <SendRounded sx={{ fontSize: "0.88rem" }} />
                     <span>Send</span>
-                    <Keycap keys="⌘↵" size="xs" state="active" />
+                    <Keycap keys="⌘↵" size="xs" surface="onSolid" />
                   </ButtonBase>
                 </ShortcutTooltip>
               ) : (

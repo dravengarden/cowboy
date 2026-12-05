@@ -120,6 +120,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣P` | Focus the Prompt canvas as it was (active buffer, Vim mode, and caret kept) |
 | `␣I` | Return to New Prompt in Insert at its caret, ready to type (Vim's `i`; without Vim, focus) |
 | `␣C` | Focus Conversation |
+| `␣S` + `1/2/3` | Sidebar views: Workspace, Automations, Trash (focuses the sidebar) |
 | `␣S` + `S/Z/N/M/P/U` | Sessions group: focus the sidebar, fold (the button beside Create), new folder, move session, organize by project; `U` is Undo history, this device's undoable changes from the last 24 hours (LazyVim's `<leader>su`) |
 | `␣T` + `R/U/A/N/L/T` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` starts a new draft when empty) |
@@ -1132,11 +1133,26 @@ nested inside those surfaces use `DESKTOP_INSET_RADIUS`. Never apply the inset
 radius to a whole selectable row; changing geometry must happen in the shared
 Desktop primitive rather than in a component-local override.
 
-Session rows deliberately separate two states while Sessions owns focus: the
-currently open session uses a tinted fill, while the transient keyboard cursor
-uses a crisp outline. When both states coincide, both signals remain visible.
-Do not add a heavy leading rail or reuse the same fill treatment for current
-state and J/K focus. When Conversation or Prompt owns focus, session rows stay
+Session rows deliberately separate two states while Sessions owns focus, with
+fill alone: the currently open session uses an accent tint, the transient
+keyboard cursor a neutral raised fill (`surface.selected`) plus its `↵` slot,
+and when both coincide a deeper accent tint. Rows never use outlines, leading
+rails or edge stripes for state; the focused region's perimeter is the only
+outline in the sidebar.
+
+**Row status without badge columns.** Narrow lists (Sessions, Queue, Drafts,
+children) do not spend a trailing column on text badges. The leading glyph
+carries kind and run state (spinner while running, tone dot otherwise, kind
+icon for drafts, remotes and databases). Only states that need attention
+earn words, and they lead the second line in their tone (`Interrupted ·`,
+`Armed ·`); healthy states (Ready, Idle, Live, Doc) stay wordless. The
+trailing slot holds at most one compact, borderless affordance — a child
+counter (`↳2 ⑂1 ›`) or the cursor's `↵` — so titles keep the width.
+
+**Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
+style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,
+`␣S3` Trash); the current view is a tinted fill and the panel below shows it.
+No bottom utility bar. When Conversation or Prompt owns focus, session rows stay
 unmarked so the tab or editor is the only highlighted selection; the live
 session remains identifiable from its status mark and the open transcript.
 

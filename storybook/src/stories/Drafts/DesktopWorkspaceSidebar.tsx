@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
-  ArrowBackOutlined,
   CallSplitOutlined,
   ChevronRightOutlined,
   DeleteOutlineOutlined,
@@ -22,6 +21,7 @@ import {
   LoadingMark,
   Navigator,
   Stack,
+  Keycap,
   StatusBadge,
   StatusDot,
   Text,
@@ -60,8 +60,13 @@ function itemKindGlyph(kind: WorkspaceItemKind, running?: boolean, tone?: Worksp
   return <StorageOutlined sx={{ fontSize: "0.9rem" }} />;
 }
 
+export type SidebarView = "workspaces" | "automations" | "trash";
+
 export interface DesktopWorkspaceSidebarProps {
   focused: boolean;
+  /** Activity-bar view (`␣S1` Workspace, `␣S2` Automations, `␣S3` Trash). */
+  view: SidebarView;
+  onViewChange: (view: SidebarView) => void;
   workspaces: readonly WorkspaceGroup[];
   automations: readonly AutomationFixture[];
   trashItems: readonly TrashItemFixture[];
@@ -105,6 +110,8 @@ export interface DesktopWorkspaceSidebarProps {
  */
 export function DesktopWorkspaceSidebar({
   focused,
+  view: utilityMode,
+  onViewChange: setUtilityMode,
   workspaces,
   automations,
   trashItems,
@@ -126,7 +133,6 @@ export function DesktopWorkspaceSidebar({
   onNotify,
 }: DesktopWorkspaceSidebarProps): React.JSX.Element {
   const tokens = useUiTokens();
-  const [utilityMode, setUtilityMode] = useState<"workspaces" | "automations" | "trash">("workspaces");
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const effectiveCursorId = cursorItemId ?? activeItemId;
@@ -332,6 +338,13 @@ export function DesktopWorkspaceSidebar({
     <Navigator
       focused={focused}
       onActivate={onActivate}
+      views={[
+        { id: "workspaces", label: "Workspace", icon: <FolderOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S1" },
+        { id: "automations", label: "Automations", icon: <ScheduleOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S2", count: automations.length },
+        { id: "trash", label: "Trash", icon: <DeleteOutlineOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣S3", count: trashItems.length },
+      ]}
+      activeViewId={utilityMode}
+      onViewChange={(id) => setUtilityMode(id as SidebarView)}
       title={
         utilityMode === "workspaces"
           ? focusWorkspaceId
@@ -355,27 +368,7 @@ export function DesktopWorkspaceSidebar({
       }
       onFilterQueryChange={onFilterQueryChange}
       headerActions={
-        utilityMode !== "workspaces" ? (
-          <ButtonBase
-            data-ui-utility-back="true"
-            onClick={() => setUtilityMode("workspaces")}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "3px",
-              height: "22px",
-              px: "6px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              color: tokens.accent.main,
-              fontSize: "0.68rem",
-              fontWeight: 620,
-              "&:hover": { bgcolor: tokens.accent.softBg },
-            }}
-          >
-            <ArrowBackOutlined sx={{ fontSize: "0.82rem" }} />
-            <span>Back</span>
-          </ButtonBase>
-        ) : focusWorkspaceId ? (
+        utilityMode !== "workspaces" ? undefined : focusWorkspaceId ? (
           <ButtonBase
             onClick={() => setFocusWorkspaceId(null)}
             sx={{
@@ -391,67 +384,6 @@ export function DesktopWorkspaceSidebar({
             All
           </ButtonBase>
         ) : undefined
-      }
-      footer={
-        /* Bottom Fixed Workspace Utility Bar: Automations · Trash (global Settings lives on always-visible TopBar) */
-        <Box
-          data-ui-sidebar-utility-bar="true"
-          sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px", minWidth: 0 }}
-        >
-          <ButtonBase
-            data-ui-utility-btn="automations"
-            aria-pressed={utilityMode === "automations"}
-            onClick={() => setUtilityMode((m) => (m === "automations" ? "workspaces" : "automations"))}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "5px",
-              height: "24px",
-              px: "6px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              bgcolor: utilityMode === "automations" ? tokens.accent.softBg : "transparent",
-              border: `1px solid ${utilityMode === "automations" ? tokens.accent.softBorder : "transparent"}`,
-              color: utilityMode === "automations" ? tokens.accent.main : tokens.text.secondary,
-              fontSize: "0.7rem",
-              fontWeight: utilityMode === "automations" ? 650 : 540,
-              "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-            }}
-          >
-            <ScheduleOutlined sx={{ fontSize: "0.86rem" }} />
-            <span>Auto</span>
-            <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.62rem", opacity: 0.78 }}>
-              {String(automations.length)}
-            </Box>
-          </ButtonBase>
-
-          <ButtonBase
-            data-ui-utility-btn="trash"
-            aria-pressed={utilityMode === "trash"}
-            onClick={() => setUtilityMode((m) => (m === "trash" ? "workspaces" : "trash"))}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: "5px",
-              height: "24px",
-              px: "6px",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              bgcolor: utilityMode === "trash" ? tokens.tones.warning.bg : "transparent",
-              border: `1px solid ${utilityMode === "trash" ? tokens.tones.warning.border : "transparent"}`,
-              color: utilityMode === "trash" ? tokens.tones.warning.fg : tokens.text.secondary,
-              fontSize: "0.7rem",
-              fontWeight: utilityMode === "trash" ? 650 : 540,
-              "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-            }}
-          >
-            <DeleteOutlineOutlined sx={{ fontSize: "0.86rem" }} />
-            <span>Trash</span>
-            <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: "0.62rem", opacity: 0.78 }}>
-              {String(trashItems.length)}
-            </Box>
-          </ButtonBase>
-        </Box>
       }
     >
       {utilityMode === "automations" ? (
@@ -689,26 +621,24 @@ export function DesktopWorkspaceSidebar({
                       const showAfter = dropCue?.kind === "after" && dropCue.itemId === item.id;
                       const showCopy = dropCue?.kind === "copy-to-session" && dropCue.itemId === item.id;
 
+                      // FOCUS.md "Visual hierarchy": state is fill only — the open item
+                      // is an accent tint, the Vim cursor a neutral raised fill, both a
+                      // deeper tint. No outlines, rails or edge stripes on rows.
                       const rowBg = showCopy
                         ? tokens.tones.warning.bg
                         : isSelected && isCursor
-                          ? tokens.mode === "dark"
-                            ? `color-mix(in srgb, ${tokens.accent.main} 16%, ${tokens.surface.elevated})`
-                            : `color-mix(in srgb, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
+                          ? `color-mix(in srgb, ${tokens.accent.main} ${tokens.mode === "dark" ? 22 : 16}%, ${tokens.surface.subtle})`
                           : isSelected
                             ? tokens.accent.softBg
                             : isCursor
-                              ? tokens.accent.focusFill
+                              ? tokens.surface.selected
                               : "transparent";
-
-                      // FOCUS.md "Visual hierarchy": the open item is a tinted fill, the
-                      // Vim cursor a crisp outline, both when they coincide. Never an
-                      // edge stripe/rail.
-                      const rowShadow = showCopy
-                        ? `inset 0 0 0 1px ${tokens.tones.warning.border}`
-                        : isCursor
-                          ? `inset 0 0 0 1px ${isSelected ? tokens.accent.softBorder : tokens.border.focusItem}`
-                          : "none";
+                      const rowShadow = showCopy ? `inset 0 0 0 1px ${tokens.tones.warning.border}` : "none";
+                      // Only states that need attention earn words; they lead the
+                      // second line in their tone instead of taking a badge column.
+                      const attention = item.tone === "warning" && item.badge ? item.badge : null;
+                      const workers = item.attachedChildren?.filter((c) => c.relation === "spawned").length ?? 0;
+                      const forks = item.attachedChildren?.filter((c) => c.relation === "forked").length ?? 0;
 
                       return (
                         <Box
@@ -791,8 +721,8 @@ export function DesktopWorkspaceSidebar({
                               data-dnd-grip=""
                               sx={{
                                 fontSize: "0.78rem",
-                                color: isCursor ? tokens.accent.main : tokens.text.muted,
-                                opacity: isCursor ? 0.9 : 0.2,
+                                color: tokens.text.muted,
+                                opacity: isCursor ? 0.55 : 0,
                                 flexShrink: 0,
                               }}
                             />
@@ -804,7 +734,11 @@ export function DesktopWorkspaceSidebar({
                                 justifyContent: "center",
                                 width: "15px",
                                 flexShrink: 0,
-                                color: isSelected || isCursor ? tokens.accent.main : tokens.text.muted,
+                                color: attention
+                                  ? tokens.tones.warning.fg
+                                  : isSelected
+                                    ? tokens.accent.main
+                                    : tokens.text.muted,
                               }}
                             >
                               {itemKindGlyph(item.kind, item.running, item.tone)}
@@ -814,31 +748,15 @@ export function DesktopWorkspaceSidebar({
                                 {item.title}
                               </Text>
                               <Text role="micro" tone="muted" truncate>
+                                {attention ? (
+                                  <Box component="span" sx={{ color: tokens.tones.warning.fg, fontWeight: 620 }}>
+                                    {`${attention.charAt(0)}${attention.slice(1).toLowerCase()} · `}
+                                  </Box>
+                                ) : null}
                                 {item.subtitle}
                               </Text>
                             </Box>
-                            {isCursor && !isSelected ? (
-                              <Box
-                                component="span"
-                                data-ui-cursor-hint="true"
-                                sx={{
-                                  px: "4px",
-                                  height: "16px",
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  borderRadius: `${String(UI_RADIUS.tail)}px`,
-                                  bgcolor: tokens.surface.elevated,
-                                  border: `1px solid ${tokens.accent.softBorder}`,
-                                  color: tokens.accent.main,
-                                  fontFamily: UI_FONT_FAMILY.mono,
-                                  fontSize: "0.6rem",
-                                  fontWeight: 700,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                ↵
-                              </Box>
-                            ) : null}
+                            {isCursor && !isSelected ? <Keycap keys="↵" size="xs" state="active" /> : null}
                             {showCopy && dropCue?.kind === "copy-to-session" ? (
                               <StatusBadge label={dropCue.label} tone="warning" size="xs" />
                             ) : item.attachedChildren && item.attachedChildren.length > 0 ? (
@@ -847,6 +765,7 @@ export function DesktopWorkspaceSidebar({
                                 role="button"
                                 tabIndex={0}
                                 data-ui-attached-toggle={item.id}
+                                aria-label={`${String(workers)} workers, ${String(forks)} forks`}
                                 aria-expanded={Boolean(expandedParents[item.id])}
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -862,29 +781,33 @@ export function DesktopWorkspaceSidebar({
                                 sx={{
                                   display: "inline-flex",
                                   alignItems: "center",
-                                  gap: "2px",
-                                  px: "5px",
-                                  height: "17px",
+                                  gap: "3px",
+                                  px: "3px",
+                                  height: "18px",
                                   borderRadius: `${String(UI_RADIUS.tail)}px`,
-                                  bgcolor: tokens.accent.softBg,
-                                  border: `1px solid ${tokens.accent.softBorder}`,
-                                  color: tokens.accent.main,
+                                  color: tokens.text.muted,
                                   fontFamily: UI_FONT_FAMILY.mono,
-                                  fontSize: "0.6rem",
-                                  fontWeight: 680,
+                                  fontSize: "0.62rem",
+                                  fontWeight: 620,
                                   flexShrink: 0,
-                                  "&:hover": { filter: "brightness(1.1)" },
+                                  "& svg": { fontSize: "0.72rem" },
+                                  "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
                                 }}
                               >
-                                <span>{item.badge ?? `${String(item.attachedChildren.length)} linked`}</span>
-                                {expandedParents[item.id] ? (
-                                  <ExpandMoreOutlined sx={{ fontSize: "0.78rem" }} />
-                                ) : (
-                                  <ChevronRightOutlined sx={{ fontSize: "0.78rem" }} />
-                                )}
+                                {workers > 0 ? (
+                                  <>
+                                    <SubdirectoryArrowRightOutlined />
+                                    <span>{String(workers)}</span>
+                                  </>
+                                ) : null}
+                                {forks > 0 ? (
+                                  <>
+                                    <CallSplitOutlined />
+                                    <span>{String(forks)}</span>
+                                  </>
+                                ) : null}
+                                {expandedParents[item.id] ? <ExpandMoreOutlined /> : <ChevronRightOutlined />}
                               </Box>
-                            ) : item.badge ? (
-                              <StatusBadge label={item.badge} tone={item.tone} size="xs" />
                             ) : null}
                           </ButtonBase>
 
@@ -912,8 +835,7 @@ export function DesktopWorkspaceSidebar({
                                     pl: "6px",
                                     pr: "4px",
                                     py: "3px",
-                                    borderLeft: `1px solid ${tokens.border.subtle}`,
-                                    borderRadius: `0 ${String(UI_RADIUS.tail)}px ${String(UI_RADIUS.tail)}px 0`,
+                                    borderRadius: `${String(UI_RADIUS.tail)}px`,
                                     "&:hover": { bgcolor: tokens.surface.hover },
                                   }}
                                 >
@@ -939,7 +861,11 @@ export function DesktopWorkspaceSidebar({
                                     <Text role="micro" weight={600} truncate sx={{ flex: 1, color: tokens.text.secondary }}>
                                       {child.title}
                                     </Text>
-                                    <StatusBadge label={child.badge} tone={child.tone} size="xs" />
+                                    {child.tone === "warning" ? (
+                                      <Text role="micro" weight={620} sx={{ color: tokens.tones.warning.fg, flexShrink: 0 }}>
+                                        {child.badge}
+                                      </Text>
+                                    ) : null}
                                   </ButtonBase>
                                   {onDetachChildToWorkspace ? (
                                     <ButtonBase

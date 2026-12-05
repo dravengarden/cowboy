@@ -251,9 +251,9 @@ export function Navigator({
           sx={{
             display: "flex",
             alignItems: "center",
-            gap: "3px",
-            px: "8px",
-            height: "36px",
+            gap: "2px",
+            px: "6px",
+            height: "34px",
             borderBottom: `1px solid ${tokens.border.subtle}`,
             flexShrink: 0,
             overflowX: "auto",
@@ -264,12 +264,15 @@ export function Navigator({
         >
           {views.map((view) => {
             const active = view.id === activeViewId;
+            // Activity bar (VS Code style): icon + its leader slot, nothing else.
+            // The current view is a tinted fill — never an outline or edge stripe.
             return (
               <ButtonBase
                 key={view.id}
                 role="tab"
                 aria-selected={active}
-                aria-label={view.label}
+                aria-label={view.count ? `${view.label} (${String(view.count)})` : view.label}
+                title={view.shortcut ? `${view.label} · ${view.shortcut}` : view.label}
                 onClick={() => onViewChange(view.id)}
                 sx={{
                   display: "inline-flex",
@@ -277,10 +280,9 @@ export function Navigator({
                   flexShrink: 0,
                   gap: "5px",
                   height: "26px",
-                  px: active ? "8px" : "7px",
+                  px: "6px",
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: active ? tokens.accent.softBg : "transparent",
-                  border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                   color: active ? tokens.accent.main : tokens.text.muted,
                   transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
                   "&:hover": {
@@ -292,25 +294,7 @@ export function Navigator({
                 <Box component="span" sx={{ display: "inline-flex", fontSize: "0.95rem" }}>
                   {view.icon}
                 </Box>
-                {active ? (
-                  <Box component="span" sx={{ fontSize: "0.73rem", fontWeight: 640, whiteSpace: "nowrap" }}>
-                    {view.label}
-                  </Box>
-                ) : null}
-                {view.count !== undefined && view.count > 0 ? (
-                  <Box
-                    component="span"
-                    sx={{
-                      fontFamily: UI_FONT_FAMILY.mono,
-                      fontSize: "0.64rem",
-                      fontWeight: 650,
-                      color: active ? tokens.accent.main : tokens.text.muted,
-                    }}
-                  >
-                    {String(view.count)}
-                  </Box>
-                ) : null}
-                {active && view.shortcut ? <Keycap keys={view.shortcut} size="xs" state="active" /> : null}
+                {view.shortcut ? <Keycap keys={view.shortcut} size="xs" state={active ? "active" : "available"} /> : null}
               </ButtonBase>
             );
           })}

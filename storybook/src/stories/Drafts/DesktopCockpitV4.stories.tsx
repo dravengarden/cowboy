@@ -92,7 +92,7 @@ import {
   DesktopToolInspectorModal,
   type InspectorPayload,
 } from "./DesktopToolInspectorModal";
-import { DesktopWorkspaceSidebar } from "./DesktopWorkspaceSidebar";
+import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSidebar";
 import {
   PrototypeDevWidget,
   type QuotaPlacementMode,
@@ -359,9 +359,10 @@ function DesktopCockpitInner({
   const [btwOpen, setBtwOpen] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const [sidebarView, setSidebarView] = useState<SidebarView>("workspaces");
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingChordRef = useRef<"g" | "w" | "t" | "u" | null>(null);
+  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | null>(null);
 
   const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() => projectWorkspaces(snapshot));
   const workspaces = refreshWorkspaceReadings(workspaceLayout, snapshot);
@@ -1033,6 +1034,11 @@ function DesktopCockpitInner({
     if (action === "btw") setBtwOpen((v) => !v);
     else if (action === "layout-menu") setLayoutMenuOpen(true);
     else if (action === "target-menu") setTargetMenuOpen(true);
+    else if (action.startsWith("view-")) {
+      setShowSidebar(true);
+      setSidebarView(action.slice(5) as SidebarView);
+      setFocusedPaneId("nav");
+    }
     else if (action === "layout-cycle") {
       const idx = LAYOUT_CYCLE.indexOf(workLayout);
       const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length] ?? "1";
@@ -1249,21 +1255,37 @@ function DesktopCockpitInner({
           else if (k === "t") runLeaderAction("topbar");
           return;
         }
+        if (pendingChordRef.current === "s") {
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          const views: Record<string, SidebarView> = { "1": "workspaces", "2": "automations", "3": "trash" };
+          const view = views[k];
+          if (view) {
+            setShowSidebar(true);
+            setSidebarView(view);
+            setFocusedPaneId("nav");
+          } else if (k === "s") {
+            setShowSidebar(true);
+            setFocusedPaneId("nav");
+          }
+          return;
+        }
         if (pendingChordRef.current === "u") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "z") runLeaderAction("zen");
+          else if (k === "b") runLeaderAction("statusbar");
           else if (k === "u") runLeaderAction("usage");
           return;
         }
         if (k === "w") { pendingChordRef.current = "w"; return; }
         if (k === "t") { pendingChordRef.current = "t"; return; }
         if (k === "u") { pendingChordRef.current = "u"; return; }
+        if (k === "s") { pendingChordRef.current = "s"; return; }
         if (event.key === "?") runLeaderAction("btw");
         else if (k === " ") runLeaderAction("picker");
         else if (k === "b") runLeaderAction("sidebar");
         else if (k === "h") runLeaderAction("schedule");
-        else if (k === "s") runLeaderAction("statusbar");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
         else if (k === "a") runLeaderAction("approval");
@@ -1694,6 +1716,8 @@ function DesktopCockpitInner({
             <Box data-ui-sidebar-pane="true" sx={{ width: `${String(effectiveSidebarW)}px`, flexShrink: 0, height: "100%" }}>
               <DesktopWorkspaceSidebar
                 focused={focusedPaneId === "nav"}
+                view={sidebarView}
+                onViewChange={setSidebarView}
                 workspaces={workspaces}
                 automations={DESKTOP_AUTOMATIONS}
                 trashItems={trashItems}

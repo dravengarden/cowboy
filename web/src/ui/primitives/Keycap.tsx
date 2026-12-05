@@ -4,11 +4,18 @@ import { useUiTokens } from "./useUiTokens";
 
 export type KeycapState = "available" | "active" | "inactive";
 
+/**
+ * `default` sits on neutral chrome; `onSolid` sits inside a solid accent
+ * button (Send), where the accent-tinted `active` cap would vanish.
+ */
+export type KeycapSurface = "default" | "onSolid";
+
 export interface KeycapProps {
   /** Key sequence displayed inside the machined cap, e.g. `␣V`, `⌘K`, `gt`. */
   keys: string;
   state?: KeycapState | undefined;
   size?: "xs" | "sm" | undefined;
+  surface?: KeycapSurface | undefined;
   sx?: SxProps<Theme> | undefined;
 }
 
@@ -20,6 +27,7 @@ export function Keycap({
   keys,
   state = "available",
   size = "sm",
+  surface = "default",
   sx,
 }: KeycapProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -65,6 +73,15 @@ export function Keycap({
               ? "inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 0 rgba(0,0,0,0.45)"
               : "0 1px 0 rgba(16,18,28,0.12)",
           opacity: isInactive ? 0.48 : 1,
+          ...(surface === "onSolid"
+            ? {
+                color: tokens.accent.contrastText,
+                bgcolor: "rgba(0, 0, 0, 0.16)",
+                border: "1px solid rgba(0, 0, 0, 0.18)",
+                boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)",
+                opacity: 0.92,
+              }
+            : {}),
           transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, color ${UI_MOTION.fast}`,
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
