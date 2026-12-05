@@ -112,3 +112,18 @@ export function claimDirectNativePermission(proxy, id) {
   proxy.directNativePermissionIds.add(key);
   return true;
 }
+
+// A fresh announcement establishes new provenance. Updates can omit the name
+// and arguments, but an explicit name change cannot inherit another tool's input.
+export function directNativeToolProvenance(update, previous) {
+  const prior = update.sessionUpdate === "tool_call_update" ? previous : undefined;
+  const name = typeof update.name === "string" ? update.name : prior?.name;
+  return {
+    name,
+    rawInput: Object.hasOwn(update, "rawInput")
+      ? update.rawInput
+      : prior && name === prior.name
+        ? prior.rawInput
+        : undefined,
+  };
+}

@@ -110,13 +110,14 @@ test("direct-native hook validates and reads live policy without overwriting arg
   assert.equal(check("manage_task", { action: "stop" }).reason, "plan_mode_refused");
 });
 
-test("direct-native proxy fences permissions by generation and pins execution outside replay", async (t) => {
+async function proxyFixture(t, { urlFetchConfined = false } = {}) {
   const { file, shim } = policy(t);
   file.validate(hooks, shim, env);
   const wire = [];
   const logs = [];
   const runtime = Promise.resolve({
-    facade: { beginTurn() {} },
+    facade: { beginTurn() {}, async endTurn() {} },
+    urlFetchConfined,
     sessionCwd: (cwd) => cwd,
     projection: async () => "",
     checkMirror() {},
@@ -146,6 +147,31 @@ test("direct-native proxy fences permissions by generation and pins execution ou
   const pins = () => wire.filter(([, frame]) => frame.method === "_cowboy/direct_native_activity");
   const replies = (id) => wire.filter(([side, frame]) => side === "agent" && frame.id === id);
 
+  const open = async (mode) => {
+    await client("new", "session/new", { cwd: "/repo" });
+    await result("new", { sessionId, modes: { currentModeId: mode } });
+  };
+  const prompt = () =>
+    client("prompt", "session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
+  return {
+    proxy,
+    wire,
+    logs,
+    state,
+    sessionId,
+    client,
+    result,
+    update,
+    pins,
+    replies,
+    open,
+    prompt,
+  };
+}
+
+test("direct-native proxy fences permissions by generation and pins execution outside replay", async (t) => {
+  const { proxy, wire, logs, state, sessionId, client, result, update, pins, replies } =
+    await proxyFixture(t);
   assert.equal(state().mode, "plan");
   await client("new", "session/new", { cwd: "/repo" });
   await update("agent_message_chunk", { content: { type: "text", text: "replay" } });
@@ -233,7 +259,7 @@ test("direct-native proxy fences permissions by generation and pins execution ou
   await permission("native-3");
   assert.equal(replies("native-3")[0][1].result.outcome.outcome, "cancelled");
   await result("switch", {});
-  assert.equal(state().mode, "plan");
+  assert.equal(state().mode, "writable");
   await update("current_mode_update", { currentModeId: "auto" });
   assert.equal(state().mode, "writable");
   assert.ok(pins().every(([, frame]) => frame.params.state === "active"));
@@ -266,4 +292,162 @@ test("read-only children require separate confinement before creating work", asy
       { fs: "read_only_separate", mcp: "disabled" },
     ],
   );
+});
+
+test("direct-native observes approved native completions and confined URL calls", async (t) => {
+  const { proxy, wire, state, sessionId, update, replies, open, prompt } = await proxyFixture(t, {
+    urlFetchConfined: true,
+  });
+  await open("default");
+  await prompt();
+  const turn = proxy.turns.get(sessionId);
+  for (const [name, rawInput] of [
+    ["write_file", { path: "/repo/file", content: "original" }],
+    ["edit_file", { path: "/repo/file", old: "original", new: "updated" }],
+    ["run_command", { command: "echo ok" }],
+  ]) {
+    const toolCallId = `tool-${name}`;
+    await update("tool_call", { name, rawInput, toolCallId, status: "in_progress" });
+    const id = `permission-${name}`;
+    await proxy.fromAgent({
+      id,
+      method: "session/request_permission",
+      params: {
+        sessionId,
+        toolCall: { name, rawInput, toolCallId },
+        options: [{ kind: "allow_once", optionId: "once" }],
+      },
+    });
+    const ownerRequest = wire.at(-1)[1];
+    assert.equal(ownerRequest.method, "session/request_permission");
+    await proxy.fromClient({
+      id: ownerRequest.id,
+      result: { outcome: { outcome: "selected", optionId: "once" } },
+    });
+    assert.equal(replies(id)[0][1].result.outcome.optionId, "once");
+    await update("tool_call_update", { toolCallId, status: "completed" });
+    assert.equal(turn.violation, undefined);
+    assert.deepEqual(turn.tools.get(toolCallId), { name, rawInput });
+  }
+
+  // Both announcements and updates can supply arguments. A later completion
+  // omitting them must retain the most recent input for the same tool.
+  for (const supplyOnUpdate of [false, true]) {
+    const toolCallId = `url-${supplyOnUpdate}`;
+    const rawInput = { Url: "https://example.org" };
+    await update("tool_call", {
+      name: "read_url_content",
+      toolCallId,
+      status: "in_progress",
+      ...(supplyOnUpdate ? {} : { rawInput }),
+    });
+    if (supplyOnUpdate) await update("tool_call_update", { toolCallId, rawInput });
+    await update("tool_call_update", { toolCallId, status: "completed" });
+    assert.deepEqual(turn.tools.get(toolCallId), { name: "read_url_content", rawInput });
+    assert.equal(turn.violation, undefined);
+  }
+  assert.equal(state().mode, "writable");
+  assert.equal(
+    wire.some(([, frame]) => frame.method === "session/cancel"),
+    false,
+  );
+});
+
+test("direct-native keeps stale replay input separate and denies actual plan-mode execution", async (t) => {
+  const { proxy, wire, sessionId, update, open, prompt } = await proxyFixture(t, {
+    urlFetchConfined: true,
+  });
+  await open("plan");
+  await prompt();
+  const turn = proxy.turns.get(sessionId);
+  const rawInput = { Url: "https://example.org" };
+  proxy.observeStaleReplayTool(sessionId, {
+    sessionUpdate: "tool_call",
+    toolCallId: "replay-url",
+    name: "read_url_content",
+    status: "in_progress",
+  });
+  proxy.observeStaleReplayTool(sessionId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "replay-url",
+    rawInput,
+  });
+  assert.deepEqual(proxy.staleReplayTools.get(turn).get("replay-url"), {
+    name: "read_url_content",
+    rawInput,
+  });
+  const childId = "child";
+  const childTurn = { tools: new Map() };
+  proxy.subagents.children.set(childId, { parent: sessionId });
+  proxy.turns.set(childId, childTurn);
+  proxy.observeStaleReplayTool(childId, {
+    sessionUpdate: "tool_call",
+    toolCallId: "child-url",
+    name: "read_url_content",
+    rawInput,
+    status: "in_progress",
+  });
+  proxy.observeStaleReplayTool(childId, {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "child-url",
+    status: "completed",
+  });
+  assert.equal(childTurn.violation, undefined);
+  proxy.subagents.children.delete(childId);
+  proxy.turns.delete(childId);
+  await update("tool_call_update", { toolCallId: "replay-url", status: "completed" });
+  assert.equal(turn.violation, undefined);
+  assert.equal(turn.tools.has("replay-url"), false);
+  assert.equal(proxy.staleReplayTools.get(turn).has("replay-url"), false);
+  await update("tool_call", {
+    name: "run_command",
+    toolCallId: "forbidden",
+    rawInput: { command: "echo bad" },
+    status: "in_progress",
+  });
+  assert.equal(turn.violation, undefined);
+  await update("tool_call_update", { toolCallId: "forbidden", status: "completed" });
+  assert.equal(turn.violation, "run_command");
+  assert.ok(wire.some(([side, frame]) => side === "agent" && frame.method === "session/cancel"));
+});
+
+test("direct-native closing session cannot re-enable writable mode via late notifications", async (t) => {
+  const { proxy, state, sessionId, client, result, update, replies, open } = await proxyFixture(t);
+  await open("default");
+  assert.equal(state().mode, "writable");
+  await client("close", "session/close", { sessionId });
+  assert.equal(replies("close")[0][1].method, "session/close");
+  assert.equal(proxy.directNativeModeFile.owner, undefined);
+  assert.equal(state().mode, "plan");
+  await update("current_mode_update", { currentModeId: "default" });
+  assert.equal(state().mode, "plan");
+  await result("close", {});
+  await update("config_option_update", { configOptions: [{ id: "mode", currentValue: "auto" }] });
+  assert.equal(state().mode, "plan");
+});
+
+test("direct-native set_mode acknowledges empty successful replies, but empty config option replies stay restricted", async (t) => {
+  for (const precedingUpdate of [false, true]) {
+    const { state, sessionId, client, result, update, open } = await proxyFixture(t);
+    await open("plan");
+    await client("switch", "session/set_mode", { sessionId, modeId: "default" });
+    assert.equal(state().mode, "plan");
+    if (precedingUpdate) {
+      await update("current_mode_update", { currentModeId: "default" });
+      assert.equal(state().mode, "plan");
+    }
+    await result("switch", {});
+    assert.equal(state().mode, "writable");
+  }
+  const { state, sessionId, client, result, update, open } = await proxyFixture(t);
+  await open("plan");
+  await client("switch", "session/set_config_option", {
+    sessionId,
+    configId: "mode",
+    value: "default",
+  });
+  await update("current_mode_update", { currentModeId: "default" });
+  assert.equal(state().mode, "plan");
+  await result("switch", {});
+  assert.equal(state().mode, "plan");
 });

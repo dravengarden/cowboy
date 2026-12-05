@@ -15,6 +15,7 @@ import {
   directNativePermission,
   directNativePermissionOptions,
   directNativeSwitchRefused,
+  directNativeToolProvenance,
 } from "./direct-native-policy.mjs";
 import {
   beginDirectNativeSessionOpen,
@@ -1623,12 +1624,20 @@ export class AcpProxy {
     if (!turn) return;
     const id = update.toolCallId;
     let map = this.staleReplayTools.get(turn);
-    const prevName = typeof id === "string" ? map?.get(id) : undefined;
-    const resolvedName = typeof update.name === "string" ? update.name : prevName;
+    const previous = typeof id === "string" ? map?.get(id) : undefined;
+    const provenance = this.directNative ? directNativeToolProvenance(update, previous) : undefined;
+    const resolvedName = this.directNative
+      ? provenance.name
+      : typeof update.name === "string"
+        ? update.name
+        : previous;
     if (typeof id === "string") {
       if (TERMINAL.has(update.status)) {
         map?.delete(id);
-      } else if (typeof update.name === "string") {
+      } else if (
+        typeof update.name === "string" ||
+        (this.directNative && typeof resolvedName === "string" && Object.hasOwn(update, "rawInput"))
+      ) {
         if (!map) {
           map = new Map();
           this.staleReplayTools.set(turn, map);
@@ -1637,7 +1646,7 @@ export class AcpProxy {
         if (map.size >= MAX_TOOL_CALLS) {
           map.delete(map.keys().next().value);
         }
-        map.set(id, update.name);
+        map.set(id, this.directNative ? provenance : update.name);
       } else if (update.sessionUpdate === "tool_call") {
         map?.delete(id);
       }
@@ -1647,7 +1656,7 @@ export class AcpProxy {
       EXECUTED.has(update.status) &&
       !(update.sessionUpdate === "tool_call" && update.status === "in_progress") &&
       typeof resolvedName === "string" &&
-      !this.allows(resolvedName, sessionId, update.rawInput)
+      !this.allows(resolvedName, sessionId, provenance?.rawInput)
     ) {
       this.recordViolation(sessionId, turn, resolvedName);
     }
@@ -2573,7 +2582,7 @@ export class AcpProxy {
       if (this.foreignSession(message.params)) return this.log(`dropped ${method}`);
       return await this.cancel(message);
     }
-    if (!RUNTIME_REQUESTS.includes(method)) {
+    if (!RUNTIME_REQUESTS.includes(method) && !(this.directNative && method === "session/close")) {
       return refuseClient(id, `${method} is not available in a Cowboy Antigravity session`);
     }
     let runtime;
@@ -2633,6 +2642,8 @@ export class AcpProxy {
     if (method === "session/close" && typeof forwarded.params?.sessionId === "string") {
       if (this.directNative && this.directNativeModeFile.owner === forwarded.params.sessionId) {
         this.modes.delete(forwarded.params.sessionId);
+        this.directNativeModeFile.owner = undefined;
+        syncDirectNativeMode(this);
         this.invalidateModeFamily(forwarded.params.sessionId, "The session is closing.");
       }
       await this.subagents.killAll(forwarded.params.sessionId).catch(() => {});
@@ -3129,6 +3140,9 @@ export class AcpProxy {
     if (!turn || !["tool_call", "tool_call_update"].includes(update?.sessionUpdate)) return;
     const id = update.toolCallId;
     const replayMap = this.staleReplayTools.get(turn);
+    const provenance = this.directNative
+      ? directNativeToolProvenance(update, turn.tools.get(id) ?? replayMap?.get(id))
+      : undefined;
     // A fresh live announcement or named update claims ownership of the call ID
     // and clears any stale-replay provenance (R14-M3).
     if (
@@ -3138,7 +3152,12 @@ export class AcpProxy {
       replayMap?.delete(id);
     }
     if (typeof update.name === "string" && typeof id === "string") {
-      if (turn.tools.size < MAX_TOOL_CALLS || turn.tools.has(id)) turn.tools.set(id, update.name);
+      if (turn.tools.size < MAX_TOOL_CALLS || turn.tools.has(id)) {
+        turn.tools.set(id, this.directNative ? provenance : update.name);
+      }
+    } else if (this.directNative && typeof id === "string" && Object.hasOwn(update, "rawInput")) {
+      if (turn.tools.has(id)) turn.tools.set(id, provenance);
+      else if (replayMap?.has(id)) replayMap.set(id, provenance);
     }
     const replayName =
       typeof id === "string" &&
@@ -3150,7 +3169,11 @@ export class AcpProxy {
     if (replayName !== undefined && TERMINAL.has(update.status)) {
       replayMap?.delete(id);
     }
-    const name = typeof update.name === "string" ? update.name : (turn.tools.get(id) ?? replayName);
+    const name = this.directNative
+      ? provenance.name
+      : typeof update.name === "string"
+        ? update.name
+        : (turn.tools.get(id) ?? replayName);
     if (!EXECUTED.has(update.status)) return;
     // `agy` announces every call as an `in_progress` `tool_call` before its
     // `PreToolUse` hook decides; a denied call then fails without running
@@ -3160,7 +3183,7 @@ export class AcpProxy {
     // A tool that ran must be attributable to a facade tool. One without a
     // name, with an unknown call ID or past the per-turn name bound cannot
     // be, so it is a violation like a named built-in.
-    if (this.allows(name)) return;
+    if (this.allows(name, sessionId, provenance?.rawInput)) return;
     this.recordViolation(sessionId, turn, name);
   }
 
@@ -3777,7 +3800,7 @@ export class AcpProxy {
         record.mode.op,
         record.mode.mode,
         message.result,
-        { allowEmptyUnrestricted: !this.directNative && record.method === "session/set_mode" },
+        { allowEmptyUnrestricted: record.method === "session/set_mode" },
       );
       if (this.directNative) syncDirectNativeMode(this, record.mode.sessionId);
     }
