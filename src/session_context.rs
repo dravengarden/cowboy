@@ -171,6 +171,9 @@ pub fn without_preamble(
     cmid: Option<&str>,
     mut content: Vec<serde_json::Value>,
 ) -> Vec<serde_json::Value> {
+    if let Some(delivery) = claimed_sol_delivery(hub, id, cmid) {
+        crate::sol_delegation_delivery::strip_claimed(&mut content, &delivery);
+    }
     // Prefer exact dispatch-time generated preambles (survives source edits/deletion)
     // alongside live rollover/preamble reconstruction as fallback (Finding 11).
     let mut generated = cmid
@@ -203,6 +206,17 @@ pub fn without_preamble(
         content.remove(0);
     }
     content
+}
+
+fn claimed_sol_delivery(
+    hub: &crate::core::Hub,
+    id: &str,
+    cmid: Option<&str>,
+) -> Option<crate::sol_delegation_delivery::DeliveryState> {
+    let state: crate::sol_delegation_delivery::DeliveryState =
+        serde_json::from_value(hub.setting(&crate::sol_delegation_delivery::key(id))?).ok()?;
+    state.claim_for(cmid)?;
+    Some(state)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -538,21 +552,29 @@ pub fn prompt_content(
     hub: &crate::core::Hub,
     id: &str,
     cmid: Option<&str>,
-    mut blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let mut recorded_preambles = Vec::new();
-    // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
-    if let Some(text) = preamble(hub, id, cmid)? {
-        recorded_preambles.push(text.clone());
-        blocks.insert(
-            0,
-            agent_client_protocol::v1::schema::ContentBlock::from(text),
-        );
-    }
     let mut json_blocks: Vec<serde_json::Value> = blocks
         .into_iter()
         .map(|block| serde_json::to_value(block).expect("ACP content serializes"))
         .collect();
+    let delivery = claimed_sol_delivery(hub, id, cmid);
+    if let Some(delivery) = &delivery {
+        // A recovered payload may still contain the exact claimed suffix.
+        crate::sol_delegation_delivery::strip_claimed(&mut json_blocks, delivery);
+    }
+    let ordinary = !is_command_blocks(&json_blocks)
+        && !crate::wrap_up::is_compaction_prompt_blocks(&json_blocks);
+    // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
+    if let Some(text) = preamble(hub, id, cmid)? {
+        recorded_preambles.push(text.clone());
+        json_blocks.insert(
+            0,
+            serde_json::to_value(agent_client_protocol::v1::schema::ContentBlock::from(text))
+                .expect("ACP content serializes"),
+        );
+    }
     // A normalized slash command (including split-block `/compact`) addresses
     // the agent, not the conversation; the renewal waits for the next message.
     if !is_command_blocks(&json_blocks)
@@ -569,6 +591,12 @@ pub fn prompt_content(
         && let Some(cid) = cmid
     {
         hub.record_generated_preambles(id, cid, recorded_preambles);
+    }
+    // Only the dispatcher can claim this cmid. The native send boundary
+    // appends its exact durable text after every authored block, including
+    // image-only prompts, and after any linked-context/renewal preamble.
+    if ordinary && let Some(claim) = delivery.and_then(|state| state.claimed) {
+        json_blocks.push(serde_json::json!({"type": "text", "text": claim.text}));
     }
     Ok(json_blocks)
 }

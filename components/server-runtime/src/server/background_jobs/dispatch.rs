@@ -250,42 +250,49 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
                 return;
             }
         };
-    let dispatch_cmid =
-        match record_dispatch_provenance(&state, &session_id, cmid, dispatch_origin, trigger).await
-        {
-            Ok((dispatch_cmid, _)) => dispatch_cmid,
-            Err((retired_cmid, "prompt operation id was durably retired")) => {
-                managed_calls::after_notice_dispatch_error(
-                    &state,
-                    &session_id,
-                    Some(retired_cmid.as_str()),
-                    claim_token.as_ref(),
-                )
-                .await;
-                hub.confirm_durably_retired_cmid(&session_id, &retired_cmid);
-                hub.clear_in_flight(&session_id);
-                return;
-            }
-            Err((failed_cmid, reason)) => {
-                managed_calls::after_notice_dispatch_error(
-                    &state,
-                    &session_id,
-                    Some(failed_cmid.as_str()),
-                    claim_token.as_ref(),
-                )
-                .await;
-                retain(
-                    session_id,
-                    text,
-                    content,
-                    Some(failed_cmid),
-                    origin,
-                    initiator,
-                    reason,
-                );
-                return;
-            }
-        };
+    let (dispatch_cmid, delegation_order) = match prepare_dispatch_delivery(
+        &state,
+        &session_id,
+        cmid,
+        dispatch_origin,
+        trigger,
+        &canonical_content,
+    )
+    .await
+    {
+        Ok(delivery) => delivery,
+        Err((retired_cmid, "prompt operation id was durably retired")) => {
+            managed_calls::after_notice_dispatch_error(
+                &state,
+                &session_id,
+                Some(retired_cmid.as_str()),
+                claim_token.as_ref(),
+            )
+            .await;
+            hub.confirm_durably_retired_cmid(&session_id, &retired_cmid);
+            hub.clear_in_flight(&session_id);
+            return;
+        }
+        Err((failed_cmid, reason)) => {
+            managed_calls::after_notice_dispatch_error(
+                &state,
+                &session_id,
+                Some(failed_cmid.as_str()),
+                claim_token.as_ref(),
+            )
+            .await;
+            retain(
+                session_id,
+                text,
+                content,
+                Some(failed_cmid),
+                origin,
+                initiator,
+                reason,
+            );
+            return;
+        }
+    };
     let cmid = Some(dispatch_cmid);
     let explicit_command_id = claim_token.as_ref().map(|token| token.command_id.clone());
     let outcome = send_under_dispatch_fence(
@@ -299,6 +306,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         recovery,
         explicit_command_id,
     );
+    drop(delegation_order);
     finish_dispatch_outcome(
         &state,
         outcome,
@@ -314,6 +322,33 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         notice_rt,
     )
     .await;
+}
+
+/// Do not claim against the caller's provisional cmid: provenance may
+/// replace it on collision. Retain the claim's Clear order through handoff.
+async fn prepare_dispatch_delivery(
+    state: &AppState,
+    session_id: &str,
+    cmid: Option<String>,
+    dispatch_origin: crate::prompt_origin::DeliveryOrigin,
+    trigger: crate::prompt_origin::DeliveryOrigin,
+    content: &[serde_json::Value],
+) -> Result<
+    (
+        String,
+        Option<crate::store::session_widgets::order::ClearOrder>,
+    ),
+    (String, &'static str),
+> {
+    let (cmid, _) =
+        record_dispatch_provenance(state, session_id, cmid, dispatch_origin, trigger).await?;
+    let order = sol_delegation::delivery::claim(state, session_id, &cmid, content)
+        .await
+        .map_err(|reason| {
+            state.hub.disarm_pending_echo(session_id, &cmid);
+            (cmid.clone(), reason)
+        })?;
+    Ok((cmid, order))
 }
 
 /// Persist Controller dispatch provenance before handoff. If a client-supplied
@@ -644,6 +679,9 @@ fn finish_deferred_dispatch(
     initiator: Option<crate::prompt_origin::DeliveryOrigin>,
     explicit: bool,
 ) {
+    // All return paths go through the Hub's requeue helper, which calls
+    // without_preamble (including the exact durable Sol delegation suffix).
+    // Do not strip it here as well: a second strip could remove authored text.
     match outcome {
         // Both return the prompt for a condition that clears by itself; an
         // explicit one keeps its intent on its row.
@@ -769,4 +807,84 @@ pub fn retain_failed_dispatch(
         format!("send failed: {error}")
     };
     hub.broadcast_error(Some(session_id), message);
+}
+
+#[cfg(test)]
+mod sol_delivery_tests {
+    use super::*;
+    use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
+    use cowboy::sol_delegation_delivery::{self, DeliveryState};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn sol_delegation_delivery_claim_uses_fixed_provenance_and_deferred_send_strips_suffix() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        state
+            .hub
+            .set_config_preference(id, "model".into(), json!("opus"))
+            .unwrap();
+        sol_delegation::snapshot_on_create(state, id, Some(true), &RequestCaller::Person).await;
+        let original = vec![json!({"type":"text","text":"plan this"})];
+        let (old, _) = record_dispatch_provenance(
+            state,
+            id,
+            Some("collision".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(old, "collision");
+        let peer = DeliveryOrigin::peer("another-session");
+        let (cmid, clear_order) =
+            prepare_dispatch_delivery(state, id, Some(old.clone()), peer.clone(), peer, &original)
+                .await
+                .unwrap();
+        assert_ne!(cmid, old);
+        let key = sol_delegation_delivery::key(id);
+        let claim: DeliveryState =
+            serde_json::from_value(state.hub.setting(&key).unwrap()).unwrap();
+        assert_eq!(claim.claimed.as_ref().unwrap().cmid, cmid);
+        assert!(
+            state
+                .store
+                .as_ref()
+                .unwrap()
+                .prompt_dispatch(id, &cmid)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let sent = crate::session_context::prompt_content(
+            &state.hub,
+            id,
+            Some(&cmid),
+            vec![ContentBlock::from("plan this".to_owned())],
+        )
+        .unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["text"], claim.claimed.as_ref().unwrap().text);
+        drop(clear_order);
+
+        finish_deferred_dispatch(
+            &state.hub,
+            SyncSendOutcome::RequeueByFence,
+            id.to_owned(),
+            format!("plan this\n{}", sent[1]["text"].as_str().unwrap()),
+            sent,
+            Some(cmid.clone()),
+            None,
+            None,
+            true,
+        );
+        let (queue, _) = state.hub.queue_and_drafts(id, |_| true).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].cmid.as_deref(), Some(cmid.as_str()));
+        assert_eq!(queue[0].content, original);
+        assert_eq!(queue[0].text, "plan this");
+        assert_eq!(state.hub.setting(&key), Some(json!(claim)));
+    }
 }

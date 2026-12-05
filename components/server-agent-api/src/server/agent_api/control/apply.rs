@@ -97,10 +97,10 @@ pub(in crate::server::agent_api) async fn apply(
     // A caller disconnect must not cancel an admitted effect or its receipt.
     let task = tokio::spawn(async move {
         let _slot = slot;
-        let refusal = if delegation.is_some() {
-            match delegate::resolve_runtime(&state, &auth, &parent, &input.input).await {
-                Ok(runtime) => {
-                    input.input["body"]["runtime_machine_id"] = json!(runtime);
+        let refusal = if let Some(delegation) = &delegation {
+            match delegate::admit(&state, &auth, &parent, &mut input.input, delegation).await {
+                Ok(reservation) => {
+                    wait.set_delegation_reservation(reservation);
                     None
                 }
                 Err(refusal) => Some(refusal),
@@ -126,6 +126,9 @@ pub(in crate::server::agent_api) async fn apply(
                 Err(code) => json!({"status":"unknown","error":code}),
             }
         };
+        // Successful creation transfers the reservation to its watch inside
+        // dispatch; every other result frees the untransferred slot here.
+        wait.set_delegation_reservation(None);
         spawn::commit_turn_grant(&state, grant, &result).await;
         result["domain_operation"] = json!(domain_operation);
         let asynchronous = wait.active().then(|| result.clone());
@@ -179,5 +182,102 @@ async fn submission_reply_at(
     match tokio::time::timeout_at(deadline, task).await {
         Ok(result) => result.map_err(|_| "outcome_unknown")?,
         Err(_) => Ok(pending),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+    #[tokio::test]
+    async fn sol_gate_replayed_operations_return_the_durable_refusal_and_free_failed_slots() {
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner", "claude-code", false).await;
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+        );
+        state
+            .hub
+            .set_config_preference(&parent.id, "model".into(), json!("opus"))
+            .unwrap();
+        web::sol_delegation::set(state, &parent.id, 0, true)
+            .await
+            .unwrap();
+        let worker = serde_json::from_value(json!({
+            "session_id":parent.id, "worker_epoch":"worker-one", "generation":"worker-build",
+            "state":"running", "config_options":[{"id":"model","currentValue":"opus"}],
+            "launch":{
+                "session_id":parent.id,"provider":parent.provider,
+                "provider_version":parent.provider_version,
+                "provider_generation_digest":parent.provider_generation_digest,
+                "provider_behavior":parent.provider_behavior,"cwd":parent.cwd,
+                "generation":"worker-build"
+            }
+        }))
+        .unwrap();
+        let runtime =
+            crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        state
+            .runtime_router
+            .install(parent.machine_id.clone(), runtime);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _connection = state.machine_control.install(
+            parent.machine_id.clone(),
+            "connection".into(),
+            true,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        assert!(control_supported(state, &parent));
+        let store = state.store.as_ref().unwrap();
+        let request = json!({"name":"sessions.delegate","input":{
+            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":"Work."
+        }});
+        // No resolved named account exists. The admitted operation is
+        // definitely rejected, not a transport error or unknown effect.
+        let reply = apply(state, &parent, request.clone(), "quota", (0, false))
+            .await
+            .unwrap();
+        let durable = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(Some(value)) = store
+                    .agent_operation_receipt(OWNER_ID, &parent.id, "quota")
+                    .await
+                    .unwrap()
+                {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(durable["status"], "rejected");
+        assert_eq!(durable["error"], "codex_quota_unavailable");
+        assert!(
+            durable["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty())
+        );
+        assert!(durable.get("http_status").is_none());
+        assert!(reply == durable || reply["status"] == "pending");
+        assert_eq!(web::sol_delegation::gate::view(state, &parent)["active"], 0);
+
+        // Turning the preference off changes the live path. It cannot
+        // make an already rejected operation execute on replay.
+        web::sol_delegation::set(state, &parent.id, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            apply(state, &parent, request, "quota", (0, false))
+                .await
+                .unwrap(),
+            durable
+        );
+        assert_eq!(web::sol_delegation::gate::view(state, &parent)["active"], 0);
     }
 }

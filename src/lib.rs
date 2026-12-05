@@ -231,6 +231,8 @@ pub mod session_context;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod session_deletion_admission;
 #[cfg(feature = "full")]
+pub mod sol_delegation_delivery;
+#[cfg(feature = "full")]
 pub use cowboy_store::session_folders;
 #[cfg(feature = "machine-host")]
 pub use cowboy_store::session_workspace;

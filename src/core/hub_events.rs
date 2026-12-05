@@ -398,6 +398,8 @@ impl Hub {
                 }
                 Self::apply_canonical_hot_log(s, seq, canonical);
             }
+            self.persist_pushed_envelope_locked(session_id, s, seq, &envelope);
+            self.confirm_sol_delivery(s, &envelope);
             if self.inner.store_tx.is_some()
                 && trim_hot_log(
                     &mut s.log,
@@ -408,7 +410,6 @@ impl Hub {
             {
                 s.reached_start = false;
             }
-            self.persist_pushed_envelope_locked(session_id, s, seq, &envelope);
             if let (Some(child), Some(anchor), Event::Update { update }) =
                 (subagent_child, subagent_anchor, &envelope.event)
             {
@@ -426,6 +427,22 @@ impl Hub {
         }
         self.finish_pushed_event(session_id, envelope, attention_changed, native_wait_started);
         true
+    }
+
+    /// The carrying echo is still in the untrimmed tail. Order confirmation
+    /// after its answer in the store writer's FIFO.
+    fn confirm_sol_delivery(&self, session: &Session, envelope: &Envelope) {
+        if !session.clear_pending
+            && crate::sol_delegation_delivery::is_agent_output(&envelope.event)
+        {
+            self.update_sol_delegation_delivery(&envelope.session_id, |state| {
+                crate::sol_delegation_delivery::confirm_on_agent_output(
+                    state,
+                    &session.log,
+                    &envelope.event,
+                )
+            });
+        }
     }
 
     fn persist_pushed_envelope_locked(

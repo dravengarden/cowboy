@@ -278,7 +278,10 @@ struct LastUserPrompt {
 /// crash or restart — from its `user_message_chunk` group. The ACP worker echoes
 /// one chunk per content block, so the group is the maximal run of consecutive
 /// user chunks ending at the last one. Degrades to empty values.
-fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
+fn last_user_prompt(
+    log: &[Envelope],
+    delivery: Option<&crate::sol_delegation_delivery::DeliveryState>,
+) -> LastUserPrompt {
     let user_block = |env: &Envelope| -> Option<serde_json::Value> {
         let Event::Update { update } = &env.event else {
             return None;
@@ -301,11 +304,17 @@ fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
         .iter()
         .rposition(|env| user_block(env).is_none())
         .map_or(0, |index| index + 1);
-    let blocks: Vec<serde_json::Value> = log[start..=last]
+    let cmid = log[start..=last].iter().find_map(|env| env.cmid.clone());
+    let mut blocks: Vec<serde_json::Value> = log[start..=last]
         .iter()
         .filter_map(user_block)
         .filter(|block| !crate::context_rollover::is_renewal_block(block))
         .collect();
+    if let Some(delivery) =
+        delivery.filter(|delivery| delivery.claim_for(cmid.as_deref()).is_some())
+    {
+        crate::sol_delegation_delivery::strip_claimed(&mut blocks, delivery);
+    }
     let text: String = blocks
         .iter()
         .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
@@ -319,7 +328,7 @@ fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
     LastUserPrompt {
         text,
         content: if text_only { Vec::new() } else { blocks },
-        cmid: log[start..=last].iter().find_map(|env| env.cmid.clone()),
+        cmid,
     }
 }
 

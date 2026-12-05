@@ -714,6 +714,10 @@ async fn commit_rollover(
         // A worker started meanwhile and keeps its context.
         return Err("raced");
     }
+    // Only a successful context renewal invalidates the previous delivery.
+    // The digest/preamble remains unchanged; the dispatcher claims the
+    // separate guidance delta after recording this prompt's provenance.
+    state.hub.reset_sol_delegation_delivery(id);
     tracing::info!(
         session = id,
         idle_ms,
@@ -1022,6 +1026,63 @@ mod tests {
     };
     use crate::prompt_origin::DeliveryOrigin;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn sol_delegation_delivery_only_committed_renewal_resets_state() {
+        use super::super::super::peer_notices::tests as fixtures;
+        use crate::core::Status;
+        use cowboy::sol_delegation_delivery::{self, DeliveryState};
+
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        state.hub.set_agent_session_id(id, "native".into());
+        let key = sol_delegation_delivery::key(id);
+        let delivered = DeliveryState {
+            delivered: Some(true),
+            epoch: 4,
+            claimed: None,
+        };
+        state
+            .hub
+            .load_settings(vec![(key.clone(), serde_json::json!(delivered))]);
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        state.runtime_router.install("hawk".into(), runtime);
+        state.hub.set_status(id, Status::Running, None);
+        let meta = state.hub.session_info(id).unwrap().meta;
+        let before = state.hub.next_event_seq(id).unwrap();
+        assert!(matches!(
+            super::commit_rollover(state, &meta, Default::default(), "native", before, 60_000)
+                .await,
+            Err("raced")
+        ));
+        assert_eq!(state.hub.setting(&key), Some(serde_json::json!(delivered)));
+
+        state.hub.set_status(id, Status::Exited, None);
+        let meta = state.hub.session_info(id).unwrap().meta;
+        let before = state.hub.next_event_seq(id).unwrap();
+        super::commit_rollover(
+            state,
+            &meta,
+            crate::session_context::read(&state.hub, id).unwrap_or_default(),
+            "native",
+            before,
+            60_000,
+        )
+        .await
+        .unwrap();
+        let reset: DeliveryState =
+            serde_json::from_value(state.hub.setting(&key).unwrap()).unwrap();
+        assert_eq!(
+            reset,
+            DeliveryState {
+                epoch: 5,
+                ..DeliveryState::default()
+            }
+        );
+        assert_eq!(reset.target(true), Some(true));
+    }
 
     #[tokio::test]
     async fn rollover_hibernates_idle_delegates_at_thirty_minutes_only_without_a_watch() {

@@ -33,6 +33,7 @@ pub struct HotTurnSummary {
     pub stop_reason: String,
     pub final_text: String,
     pub tool_calls: u32,
+    pub usage: Option<crate::agent_model::TurnUsage>,
 }
 
 impl PromptProgress {
@@ -235,7 +236,7 @@ impl Hub {
         }) {
             return None;
         }
-        let Event::TurnEnd { stop_reason, .. } = &turn[end].event else {
+        let Event::TurnEnd { stop_reason, usage } = &turn[end].event else {
             return None;
         };
         let updates = turn[..end].iter().filter_map(|entry| match &entry.event {
@@ -264,6 +265,7 @@ impl Hub {
             stop_reason: stop_reason.clone(),
             final_text: answer.finish(),
             tool_calls: anonymous.saturating_add(u32::try_from(tool_ids.len()).unwrap_or(u32::MAX)),
+            usage: *usage,
         })
     }
 

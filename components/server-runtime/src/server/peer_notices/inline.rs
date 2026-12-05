@@ -15,6 +15,7 @@ pub struct Wait {
     deadline: Option<DeadlineClock>,
     parent_start: Option<u64>,
     caller: Option<Arc<oneshot::Sender<()>>>,
+    delegation_reservation: Option<super::super::sol_delegation::gate::Reservation>,
 }
 
 impl Wait {
@@ -38,7 +39,23 @@ impl Wait {
             deadline: None,
             parent_start: None,
             caller: None,
+            delegation_reservation: None,
         }
+    }
+
+    /// The admitted creator owns this slot until registration or failure;
+    /// it is independent of the caller's optional inline wait window.
+    pub fn set_delegation_reservation(
+        &mut self,
+        reservation: Option<super::super::sol_delegation::gate::Reservation>,
+    ) {
+        self.delegation_reservation = reservation;
+    }
+
+    pub(super) fn take_delegation_reservation(
+        &mut self,
+    ) -> Option<super::super::sol_delegation::gate::Reservation> {
+        self.delegation_reservation.take()
     }
 
     pub fn active(&self) -> bool {
@@ -129,9 +146,12 @@ impl Response {
             if let Some(created) = receipt.get("result") {
                 receipt["created"] = created.clone();
             }
+            receipt["next"] = result
+                .get("next")
+                .cloned()
+                .unwrap_or_else(|| json!("Read the result in this receipt."));
             receipt["result"] = result;
             receipt["notify"] = json!("delivered_inline");
-            receipt["next"] = json!("Read the result in this receipt.");
         }
         if !self.reminders.is_empty() {
             receipt["reminders"] = json!(self.reminders);
@@ -177,18 +197,31 @@ impl Window {
             deadline,
             ..
         } = self;
-        let Terminal::Notice { key, text } = terminal else {
+        let Terminal::Notice {
+            key,
+            text,
+            outcome,
+            detail,
+        } = terminal
+        else {
             return terminal;
         };
         if DeadlineClock::now() >= deadline
             || reply.is_closed()
             || caller.as_ref().is_some_and(|caller| caller.is_closed())
         {
-            return Terminal::Notice { key, text };
+            return Terminal::Notice {
+                key,
+                text,
+                outcome,
+                detail,
+            };
         }
         let record = &watch.record;
         let fallback = Terminal::Notice {
             key,
+            outcome,
+            detail,
             text: format!(
                 "{text}\nThis result may already have been returned inline to your call {operation}; ignore it if you saw it."
             ),
@@ -562,22 +595,130 @@ mod tests {
                     shutdown: &shutdown,
                 },
                 &watch,
-                Terminal::Notice {
-                    key: format!("peer:{prompt}"),
-                    text: "done".into(),
-                },
+                Terminal::notice(format!("peer:{prompt}"), "done".into()),
                 json!({"outcome":"finished"}),
             );
             let (_, terminal) = tokio::join!(caller, settlement);
             match terminal {
                 Terminal::Discard => assert!(acknowledge),
-                Terminal::Notice { key, text } => {
+                Terminal::Notice { key, text, .. } => {
                     assert!(!acknowledge);
                     assert_eq!(key, "peer:cancelled");
                     assert!(text.contains("ignore it if you saw it."));
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn sol_refusal_inline_and_fallback_share_the_same_untruncated_classification() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        fixture.add("planner", "claude-code", false).await;
+        fixture.add("executor", "codex", false).await;
+        state.hub.set_setting(
+            format!(
+                "{}executor",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX
+            ),
+            json!({"planner":"planner","task_id":"task"}),
+        );
+        let watch = Watch::new(
+            "planner".into(),
+            Some(OWNER_ID.into()),
+            "executor".into(),
+            "brief".into(),
+            true,
+        );
+        let store = state.store.as_ref().unwrap();
+        store.insert_peer_watch(&watch.record).await.unwrap();
+        state.hub.set_status("executor", Status::Busy, None);
+        state.hub.push_tagged(
+            "executor",
+            Event::Update {
+                update: json!({
+                    "sessionUpdate":"user_message_chunk","content":{"text":"brief"}
+                }),
+            },
+            Some("brief".into()),
+        );
+        state.hub.push("executor", Event::Update { update: json!({
+            "sessionUpdate":"agent_message_chunk","content":{"text":format!(
+                "This content was flagged for possible cybersecurity risk.{}", "x".repeat(1500)
+            )}
+        })});
+        state.hub.push(
+            "executor",
+            Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+        );
+        let resolved = resolve_prompt_progress(state, "executor", "brief")
+            .await
+            .unwrap();
+        let outcome = settle(resolved.progress, true, Some(Status::Running)).unwrap();
+        let (terminal, result) = completion(state, &watch, &outcome, resolved.summary.as_ref())
+            .await
+            .unwrap();
+        let result = result.unwrap();
+        assert_eq!(result["outcome"], "refused");
+        assert_eq!(result["detail"], "cyber_flag");
+        assert!(!result["reply_tail"].as_str().unwrap().contains("flagged"));
+        let mut receipt =
+            json!({"status":"accepted","notify":true,"result":{"session_id":"executor"}});
+        let mut wait = wait(5_000, 60_000);
+        let window = wait.start(&mut receipt).unwrap();
+        let caller = async {
+            wait.finish(&mut receipt).await;
+            assert_eq!(receipt["notify"], "delivered_inline");
+            assert_eq!(receipt["result"]["outcome"], "refused");
+            assert_eq!(receipt["result"]["detail"], "cyber_flag");
+            assert!(receipt["next"].as_str().unwrap().contains("do not resend"));
+            let rows = store
+                .peer_watches_before_generation("previous")
+                .await
+                .unwrap();
+            let fallback: Value =
+                serde_json::from_str(rows[0].terminal.as_deref().unwrap()).unwrap();
+            assert_eq!(fallback["outcome"], "refused");
+            assert_eq!(fallback["detail"], "cyber_flag");
+            assert!(fallback["text"].as_str().unwrap().contains("do not resend"));
+            drop(
+                state
+                    .peer_watches
+                    .inline_handoffs
+                    .lock()
+                    .remove(&("planner".into(), "planner-operation".into()))
+                    .unwrap(),
+            );
+        };
+        let (_running, shutdown) = tokio::sync::watch::channel(false);
+        let settlement = window.finish(
+            Delivery {
+                hub: &state.hub,
+                store: Some(store),
+                registry: &state.peer_watches,
+                shutdown: &shutdown,
+            },
+            &watch,
+            terminal,
+            result,
+        );
+        let (_, terminal) = tokio::join!(caller, settlement);
+        assert_eq!(json!(terminal)["outcome"], "refused");
+        let key = format!(
+            "{}planner",
+            crate::core::settings_keys::SESSION_SOL_DELEGATION_REFUSALS_PREFIX
+        );
+        assert_eq!(
+            store.get_setting(&key).await.unwrap().unwrap()["refusals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -598,15 +739,12 @@ mod tests {
                     shutdown: &shutdown,
                 },
                 &watch,
-                Terminal::Notice {
-                    key: "peer:prompt".into(),
-                    text: "done".into(),
-                },
+                Terminal::notice("peer:prompt".into(), "done".into()),
                 json!({"outcome":"finished"}),
             )
             .await;
         assert!(
-            matches!(terminal, Terminal::Notice { key, text } if key == "peer:prompt" && text == "done")
+            matches!(terminal, Terminal::Notice { key, text, .. } if key == "peer:prompt" && text == "done")
         );
     }
 
@@ -630,10 +768,7 @@ mod tests {
                     shutdown: &shutdown,
                 },
                 &watch,
-                Terminal::Notice {
-                    key: "peer:prompt".into(),
-                    text: "done".into(),
-                },
+                Terminal::notice("peer:prompt".into(), "done".into()),
                 json!({"outcome":"finished"}),
             )
             .await;
