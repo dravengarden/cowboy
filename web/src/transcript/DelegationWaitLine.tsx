@@ -1,8 +1,12 @@
 import { setActiveSessionId } from "../controlPlane";
-import { Link, Typography } from "@mui/material";
+import { Box, Link, Typography } from "@mui/material";
 import type { PeerWatch } from "../api/peerWatchesApi";
+import type { DelegatedInput } from "../delegation/delegatedInputsModel";
+import { openDelegatedTask, useDelegatedInputs } from "../delegation/useDelegatedInputs";
+import { useInputFocusFragment } from "../delegation/useInputFocusFragment";
 import { usePeerWatches } from "../usePeerWatches";
-import { useState, useEffect } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { DelegatedInputRows } from "./DelegatedInputRows";
 
 function watchLabel(watch: PeerWatch, now: number): string {
   const task = watch.task_id ?? watch.target;
@@ -62,18 +66,48 @@ export function DelegationWaitLineView({
   );
 }
 
-function LiveDelegationWaitLine({ watches }: { watches: readonly PeerWatch[] }): React.JSX.Element {
+function LiveDelegationWaitLine({
+  watches,
+  inputs,
+  focusedKey,
+  container,
+}: {
+  watches: readonly PeerWatch[];
+  inputs: readonly DelegatedInput[];
+  focusedKey: string | null;
+  container: RefObject<HTMLDivElement | null>;
+}): React.JSX.Element {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
   return (
-    <DelegationWaitLineView watches={watches} now={now} onSelectSession={setActiveSessionId} />
+    <Box ref={container} data-delegation-wait>
+      <DelegationWaitLineView watches={watches} now={now} onSelectSession={setActiveSessionId} />
+      {/* Each executor's pending owner inputs, answered here (design D11.3). */}
+      <Box sx={{ maxWidth: 720, pb: inputs.length > 0 ? 1 : 0 }}>
+        <DelegatedInputRows inputs={inputs} focusedKey={focusedKey} onOpenTask={openDelegatedTask} />
+      </Box>
+    </Box>
   );
 }
 
 export function DelegationWaitLine({ sessionId }: { sessionId: string }): React.JSX.Element | null {
   const watches = usePeerWatches(sessionId);
-  return watches.length > 0 ? <LiveDelegationWaitLine watches={watches} /> : null;
+  const inputs = useDelegatedInputs(sessionId);
+  const container = useRef<HTMLDivElement>(null);
+  // Mounted with the transcript so a notification's `#input=` waits for the
+  // watch list and is cleared even when the request was answered elsewhere.
+  const focusedKey = useInputFocusFragment(sessionId, inputs, container);
+  return watches.length > 0
+    ? (
+      <LiveDelegationWaitLine
+        watches={watches}
+        inputs={inputs}
+        focusedKey={focusedKey}
+        container={container}
+      />
+    )
+    : null;
 }

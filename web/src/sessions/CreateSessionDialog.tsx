@@ -43,6 +43,9 @@ import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { SessionMeta } from "../protocol";
 import { useProviderCatalog } from "../providerCatalog";
 import { SessionContextPicker } from "../SessionContextPicker";
+import { CreateSolDelegationToggle } from "../delegation/CreateSolDelegationToggle";
+import { createSessionModel } from "../delegation/solDelegationModel";
+import { useCreateSolDelegation } from "../delegation/useCreateSolDelegation";
 import { sessionDirectoryChoices } from "../sessionDirectoryChoices";
 import { normalizeSessionFolderName, sessionFolderById } from "../sessionFolders";
 import { announceSessionFolderCreated } from "../SessionFolderUi";
@@ -62,7 +65,7 @@ import { useProjectPlacement } from "../useProjectPlacement";
 import { newUuid } from "../uuid";
 import { WorkspacePicker } from "../WorkspacePicker";
 
-import { postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
+import { createSessionFailureMessage, postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
 export type { WorkspaceChoice, WorkspaceWorkItem };
 
 export const NO_SESSIONS: readonly SessionMeta[] = [];
@@ -160,6 +163,7 @@ export function CreateDialog({
     const availablePresets = installationPresetsForAccount(provider, placement.installation, subscription.data, subscription.value);
     const presetState = resolveCreateSessionPreset(provider, availablePresets, directoryDefaults.values, placement.installationChosen, presetOverride);
     const { inherited: inheritedPreset, override: effectivePresetOverride, selected: selectedPreset, available: presetAvailable } = presetState;
+    const solDelegation = useCreateSolDelegation(open && variant === "session", provider, createSessionModel(provider, selectedPreset, availablePresets));
     const providerAvailable = (candidate: string): boolean => Boolean(candidate && placement.ready && candidate === provider);
     const selectedWorkItem = selectedWorkspace?.active_work_items.find((item) => item.id === workItemId);
     // Editable session title. Empty on Create → renameSession no-ops → the
@@ -225,7 +229,7 @@ export function CreateDialog({
             title !== openedDefaults.current.title || draftTitle !== openedDefaults.current.draftTitle ||
             directory !== (initialFolder ?? "") || effectivePresetOverride !== undefined ||
             workItemId !== "" || contextSources.length > 0 ||
-            placement.chosen || subscription.chosen;
+            placement.chosen || subscription.chosen || solDelegation.touched;
     }
     const navbarAtBottom = useNavbarAtBottom();
     // Field geometry for the touch Create cover, whose sheet a phone has
@@ -314,6 +318,7 @@ export function CreateDialog({
                         initial_prompt: selectedWorkItem
                             ? `Resume Columbus work item ${selectedWorkItem.id}. Read its durable metadata and relevant artifact, then set the native agent goal when supported. Keep plan, progress, review, and session state in the active agent runtime.`
                             : undefined,
+                        ...solDelegation.field,
                     },
                 });
 
@@ -363,18 +368,7 @@ export function CreateDialog({
                 created = true;
                 onClose();
             } catch (error) {
-                // Creating a session is live-only (docs/offline-first-sync.md,
-                // class C): a network failure says so in place instead of
-                // surfacing the browser's "Failed to fetch".
-                const unreachable = error instanceof TypeError ||
-                    globalThis.navigator?.onLine === false;
-                setCreateError(
-                    unreachable
-                        ? "Needs a connection. A new session prepares its workspace on the Machine, so try again when Cowboy is reachable."
-                        : error instanceof Error
-                        ? error.message
-                        : "Session creation failed",
-                );
+                setCreateError(createSessionFailureMessage(error));
             } finally {
                 // A created session keeps the sheet submitted while it closes;
                 // the next open resets it. Releasing here would let a second
@@ -639,6 +633,7 @@ export function CreateDialog({
                                 />
                                 <SessionSubscription state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
                                 <SessionPresetPicker provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
+                                {solDelegation.offered && <CreateSolDelegationToggle checked={solDelegation.checked} caption={solDelegation.caption} disabled={creating || solDelegation.loading} onChange={solDelegation.setChecked} />}
                                 <SessionContextPicker value={contextSources} onChange={setContextSources} disabled={creating} />
                                 <Typography variant="caption" color="text.secondary">
                                     Git projects open in a session worktree. Other directories are shared in place.

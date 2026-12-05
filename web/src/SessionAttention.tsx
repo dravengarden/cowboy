@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Box, Button, ListItemText, Menu, MenuItem, Tooltip } from "@mui/material";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
 import { useCallApproval, useCallApprovalSessionIds } from "./callApproval";
+import { useAwaitingLive } from "./delegation/useDelegatedInputs";
 import type { SessionMeta } from "./protocol";
 import { sessionAttentionLabel } from "./sessionAttentionModel";
 import { effectiveSessionFolder, folderAncestors, projectFolderIndex, type SessionFoldersValue } from "./sessionFolders";
@@ -18,7 +19,8 @@ export function SessionActionBadgeView({ label }: { label: string | null }): Rea
 
 export function SessionActionBadge({ session }: { session: SessionMeta }): React.JSX.Element | null {
   const call = useCallApproval(session.id);
-  return <SessionActionBadgeView label={sessionAttentionLabel(session, call !== null)} />;
+  const live = useAwaitingLive();
+  return <SessionActionBadgeView label={sessionAttentionLabel(session, call !== null, live ? session.awaiting?.inputs : 0)} />;
 }
 
 /** The same persistent inbox is available globally and on a collapsed folder.
@@ -30,11 +32,12 @@ export function SessionAttentionMenu({ sessions, onPick, folder, folders }: {
   folders?: SessionFoldersValue;
 }): React.JSX.Element | null {
   const calls = useCallApprovalSessionIds();
+  const live = useAwaitingLive();
   const pending = useMemo(() => {
     const ids = new Set<string>(JSON.parse(calls));
     const projects = folders ? projectFolderIndex(folders) : undefined;
     return sessions.flatMap((session) => {
-      const label = sessionAttentionLabel(session, ids.has(session.id));
+      const label = sessionAttentionLabel(session, ids.has(session.id), live ? session.awaiting?.inputs : 0);
       if (!label) return [];
       if (folder && folders && projects) {
         const parent = effectiveSessionFolder(session, folders, projects);
@@ -42,7 +45,7 @@ export function SessionAttentionMenu({ sessions, onPick, folder, folders }: {
       }
       return [{ session, label }];
     });
-  }, [sessions, calls, folder, folders]);
+  }, [sessions, calls, folder, folders, live]);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (pending.length === 0) return null;
   return <Box component="span" onClick={(event) => event.stopPropagation()} sx={{ flexShrink: 0 }}>

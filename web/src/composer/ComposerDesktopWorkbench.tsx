@@ -3,6 +3,7 @@ import type React from "react";
 import { lazy, Suspense } from "react";
 import type { Attachment } from "../attachments";
 import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { DESKTOP_FOCUS_PLAN_SHORTCUT } from "../desktop/commands/workspaceShortcuts";
 import { haptic } from "../haptic";
 import type { useNetworkActionState } from "../NetworkActionFeedback";
@@ -339,6 +340,7 @@ export function ComposerDesktopWorkbench(props: ComposerDesktopWorkbenchProps): 
             onOpenStop={(): void => surfaces.open({ kind: "stop" })}
             beforeCanvas={
               <>
+                <DelegatedInputsStrip sessionId={sessionId} desktop />
                 <SessionContextCue sessionId={sessionId} desktop={desktop} />
                 {handedOff && <SessionHandedOffDock sessionId={sessionId} desktop={desktop} />}
               </>

@@ -8,6 +8,7 @@ import { SessionRowTitleView } from "./SessionRowTitle";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
 import { DelegationWaitLineView } from "./transcript/DelegationWaitLine";
+import { runDelegatedInputsBrowserConformance } from "./delegatedInputsBrowserConformance";
 
 const now = 14 * 60_000;
 const planner: SessionMeta = {
@@ -37,7 +38,12 @@ const second: PeerWatch = {
   attention: "approval",
 };
 
-export function runDelegationBrowserConformance(): string[] {
+export async function runDelegationBrowserConformance(): Promise<string[]> {
+  const views = runDelegationViewChecks();
+  return [...views, ...(await runDelegatedInputsBrowserConformance())];
+}
+
+function runDelegationViewChecks(): string[] {
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   const results: string[] = [];

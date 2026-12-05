@@ -8,9 +8,6 @@ import { ProviderUpdateDialog } from "./ProviderUpdateDialog";
 import { Kbd, useConfirmEnter } from "./Kbd";
 import { MobileDecisionActions } from "./MobileDecisionActions";
 import { providerName } from "./providerPresentation";
-import { SessionToolsSection } from "./AgentToolsPanel";
-import { SessionContextSettings } from "./SessionContextSettings";
-import { isManagedChild } from "./managedCalls";
 import { type TranscriptProjection } from "./explore/exploreStore";
 import { renameSession } from "./composerSheet/useComposerSheetStore";
 import { haptic } from "./haptic";
@@ -49,6 +46,7 @@ import {
   WorkspaceOptionsSection,
 } from "./composerSheet/ComposerSheetControls";
 import { SessionInfoSection } from "./composerSheet/SessionInfoSection";
+import { SessionBehaviorSections } from "./composerSheet/SessionBehaviorSections";
 import { SessionProviderSection } from "./composerSheet/SessionProviderSections";
 
 function useComposerSheetFocus(
@@ -453,15 +451,7 @@ export function ComposerSheet({
           </Box>
         </>
       )}
-      {session && !isManagedChild(session) && (
-        <>
-          {/* Right under the Agent block: model and reasoning apply in place;
-              another subscription or Provider is a Switch with Back. */}
-          <SessionContextSettings session={session} />
-          <Divider />
-          <SessionToolsSection sessionId={session.id} />
-        </>
-      )}
+      {session && <SessionBehaviorSections session={session} options={options} />}
       {session && (
         <>
           <Divider />

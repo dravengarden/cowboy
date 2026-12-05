@@ -21,6 +21,7 @@ import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
 import { setComposerDebugSetting } from "../composerDebugSetting";
+import { DelegationSettingsContent } from "../delegation/DelegationSettings";
 import { FONT_PRESETS, type FontPreset } from "../fonts";
 import { ReviewSettingsContent } from "../mobile/review/ReviewSettings";
 import { NotificationSettingsContent } from "../NotificationSettings";
@@ -494,6 +495,16 @@ export function MobileSettingsRoutesView({
             />
           </Stack>
         </Stack>
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="delegation"
+        title="Delegation"
+        description="Prefer Sol for new planning sessions"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <DelegationSettingsContent />
       </MobileSettingsRoute>
 
       <MobileSettingsSecondaryRoutes

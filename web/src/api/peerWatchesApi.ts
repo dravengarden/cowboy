@@ -1,3 +1,4 @@
+import type { PeerWatchInput } from "../protocol";
 import { apiFetch } from "./httpClient";
 
 export interface PeerWatch {
@@ -11,6 +12,9 @@ export interface PeerWatch {
   attention: "approval" | "question" | "offline" | null;
   last_reminder: { kind: "approval" | "question" | "idle"; at_ms: number } | null;
   preset: string | null;
+  /** The executor's pending owner inputs (delegated executors only); absent
+   *  on Controllers that predate them. */
+  inputs?: readonly PeerWatchInput[];
 }
 
 export async function readPeerWatches(
