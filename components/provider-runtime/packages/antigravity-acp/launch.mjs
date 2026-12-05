@@ -26,6 +26,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
+import { DIRECT_NATIVE, DIRECT_NATIVE_PROFILE_ENV } from "./direct-native-policy.mjs";
+import { DirectNativeModeFile, DIRECT_NATIVE_MODE_FILE_ENV } from "./direct-native-mode-file.mjs";
 import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
@@ -1078,10 +1080,11 @@ export async function runProxy({
   // first, and any failure starts no `agy` at all: the worker's requests
   // are refused with its error.
   let descriptor;
+  let mode;
   let launchManaged;
   let hookManaged;
   try {
-    const mode = executionMode(args);
+    mode = executionMode(args);
     launchManaged = managedArguments(args).managed;
     if (paths.direct && !environment.COWBOY_EXECUTION_DESCRIPTOR) {
       throw new Error("Antigravity ACP requires COWBOY_EXECUTION_DESCRIPTOR");
@@ -1104,6 +1107,14 @@ export async function runProxy({
       }
       await checkPolicy(environment.HOME, paths);
     } catch (error) {
+      if (mode === DIRECT_NATIVE) {
+        return await refuseAll({
+          input,
+          output,
+          error: new Error(`hook_configuration_invalid: ${error.message}`, { cause: error }),
+          status: 64,
+        });
+      }
       return await refuseAll({ input, output, error });
     }
   }
@@ -1133,6 +1144,21 @@ export async function runProxy({
       pathPrefix: hookBin,
       direct: paths.direct,
     });
+    let directNativeModeFile;
+    if (mode === DIRECT_NATIVE) {
+      try {
+        directNativeModeFile = new DirectNativeModeFile(temporary);
+        env[DIRECT_NATIVE_PROFILE_ENV] = DIRECT_NATIVE;
+        env[DIRECT_NATIVE_MODE_FILE_ENV] = directNativeModeFile.path;
+        directNativeModeFile.validate(
+          join(env.HOME, ".gemini", "config", "hooks.json"),
+          join(hookBin ?? join(paths.archive, "bin"), "agy-hook"),
+          env,
+        );
+      } catch (error) {
+        return await refuseAll({ input, output, error, status: 64 });
+      }
+    }
     const workspaceDir = join(temporary, "workspace");
     await mkdir(workspaceDir, { mode: 0o700 });
     await chmod(workspaceDir, 0o700);
@@ -1198,6 +1224,8 @@ export async function runProxy({
     };
     const proxy = new AcpProxy({
       agent: write(agy.stdin),
+      mode,
+      directNativeModeFile,
       agentDelivery: (message) =>
         new Promise((resolve) => {
           if (agy.stdin.destroyed || agy.stdin.writableEnded || !agy.stdin.writable) {

@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use url::Url;
 
+#[path = "direct_native.rs"]
+mod direct_native;
+
 const MAX_INPUT: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_millis(5000);
 const MAX_URL_LEN: usize = 8192;
@@ -149,6 +152,15 @@ fn specific_reason(name: &str) -> &'static str {
 }
 
 pub fn decide(input: Option<&str>, managed: bool, url_fetch_confined: bool) -> Value {
+    decide_with_profile(input, managed, url_fetch_confined, false)
+}
+
+fn decide_with_profile(
+    input: Option<&str>,
+    managed: bool,
+    url_fetch_confined: bool,
+    is_direct_native: bool,
+) -> Value {
     let parsed = input
         .filter(|text| text.len() <= MAX_INPUT)
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
@@ -157,6 +169,10 @@ pub fn decide(input: Option<&str>, managed: bool, url_fetch_confined: bool) -> V
         .and_then(|tc| tc.get("name"))
         .and_then(Value::as_str);
     let args = tool_call.and_then(|tc| tc.get("args"));
+
+    if is_direct_native {
+        return direct_native::decide(name, args, url_fetch_confined);
+    }
 
     if managed {
         return match name {
@@ -233,10 +249,15 @@ fn read_fd_bounded(fd: RawFd, max_bytes: usize, timeout: Duration) -> Option<Str
 }
 
 pub fn run() -> i32 {
-    let managed = std::env::var(HOOK_PROFILE_ENV).ok().as_deref() != Some(HOOK_PROFILE_ORDINARY);
+    let profile = std::env::var(HOOK_PROFILE_ENV).ok();
+    let managed = profile.as_deref() != Some(HOOK_PROFILE_ORDINARY);
     let url_fetch_confined = std::env::var(URL_FETCH_CONFINED_ENV).ok().as_deref() == Some("1");
     let input = read_fd_bounded(libc::STDIN_FILENO, MAX_INPUT, READ_TIMEOUT);
-    let decision = decide(input.as_deref(), managed, url_fetch_confined);
+    let decision = if profile.as_deref() == Some("direct-native") {
+        decide_with_profile(input.as_deref(), managed, url_fetch_confined, true)
+    } else {
+        decide(input.as_deref(), managed, url_fetch_confined)
+    };
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout, "{decision}");
     let _ = stdout.flush();
