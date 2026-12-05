@@ -23,6 +23,7 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | P4 | Prototype data must be highly realistic mock data typed against Cowboy's real wire/domain types, one coherent deterministic fixture world. | Decided | 2026-12-05 |
 | P5 | Prototype state (scenario, provider, transcript case, layout, modal) is driven from the Storybook Canvas Story Bar, not from in-app test switches. | Decided | 2026-12-05 |
 | P6 | Visual changes are verified by looking at them (screenshots / Canvas), not only by reading code. | Carried | — |
+| P7 | Visual/UX/UI design work is done by Claude directly; other work is planned (prepare-delegation), split into orthogonal one-shot tasks and delegated to Codex Sol. Sol never does frontend UX/UI design. | Decided | 2026-12-05 |
 
 ## 2. Shell and layout
 
@@ -33,6 +34,11 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L3 | Pane splitter widths adjustable by both mouse (hover affordance) and keyboard. | Carried | — |
 | L4 | Closable tabs show `×` only when selected. | Carried | — |
 | L5 | Shortcut hints always visible and visually uniform. | Carried | — |
+
+| L6 | Every control is keyboard-first: each button/toggle/choice has a keyboard path and a visible slot. Keyboard-first is part of the design language (`web/src/desktop/FOCUS.md`, "Keyboard first"). | Decided | 2026-12-05 |
+| L7 | Chrome must not waste width: a 3+-way choice is one `ChoiceMenu` chip showing only the current choice; the layout switcher is `␣WL` then `1`–`5` (`Z` Zen), one motion `␣WL4`. The pattern is global (FOCUS.md "Choice menus"). | Decided | 2026-12-05 |
+| L8 | All global modals are centred on both axes via `ModalLayer`, including the Command Palette. | Decided | 2026-12-05 |
+| L9 | No edge-stripe/left-border highlights anywhere (rows, notices, toasts, quotes). Current = tinted fill, cursor = full outline, notices = tinted surface + hairline + status glyph (FOCUS.md "No edge stripes"). | Decided | 2026-12-05 |
 
 ## 3. Navigation and focus
 
@@ -56,10 +62,15 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 ## 5. Open questions
 
-_None recorded yet — added as the review proceeds._
+| # | Question | Notes |
+|---|---|---|
+| Q1 | Keep the BTW side question (`␣?`) in the top bar? | It is an ephemeral, read-only quick question against a snapshot of the current session (no tools, never enters the transcript, can be promoted to a Fork). Options: keep it as a top-bar button, move it to the command palette / leader only, or drop it. |
+| Q2 | Converge the prototype's leader map on FOCUS.md. | The prototype invented chords that diverge from the normative map (`:` palette vs `␣K`, bare `s`/`d` globals, `␣UZ` Zen). To be audited against FOCUS.md before the production refactor. |
+| Q3 | Production cleanup list for "no edge stripes". | Existing production uses: `web/src/explore` surface (`inset 3px`), `mdlive/styles/inline-preview.css`, `pending/OptimisticDraftRowView.tsx` failed row, transcript pending row. Handle in the refactor. |
 
 ## 6. Decision log
 
 | Date | Decision |
 |---|---|
 | 2026-12-05 | Cockpit v4 drafts moved onto current `main` (branch `feat/new-design-canvas`) and registered with Storybook Canvas; mobile board removed from the review for now. |
+| 2026-12-05 | Tool Inspector was off-centre (a 960px box wrapped a 1240px Overlay); fixed by `ModalLayer`. Layout switcher became a `ChoiceMenu`. Edge stripes removed from Sidebar rows, Notice/toast and Reader quotes. Toast: `⌘Z` undo, `Esc` dismiss (no global bare letters, per FOCUS.md). |
