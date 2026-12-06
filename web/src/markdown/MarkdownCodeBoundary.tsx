@@ -1,5 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { Box } from "@mui/material";
+import { UI_FONT_FAMILY } from "../ui/tokens/designTokens";
+import { MARKDOWN_CODE_FONT_SIZE } from "./markdownStyles";
 
 export class MarkdownCodeBoundary extends Component<
   { children: ReactNode; code: string },
@@ -35,8 +37,8 @@ export class MarkdownCodeBoundary extends Component<
           overflowX: "auto",
           bgcolor: "var(--cb-editor-background)",
           color: "var(--cb-text-primary)",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: "0.8em",
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: MARKDOWN_CODE_FONT_SIZE,
           lineHeight: 1.5,
           WebkitOverflowScrolling: "touch",
         }}

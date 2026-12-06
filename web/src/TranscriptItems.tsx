@@ -1,4 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { UI_FONT_FAMILY, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
@@ -128,6 +129,10 @@ const TOOL_HEADER_DESKTOP_SX = {
 const TOOL_TITLE_CLAMP_BASE: React.CSSProperties = {
   display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: "inherit", lineHeight: 1.43, overflowWrap: "anywhere", wordBreak: "normal",
 };
+// Every tool row title sits one step (`md`) under the `lg` transcript text:
+// paths/commands in the shared mono face, MCP titles as UI labels (never the
+// reading serif).
+const TOOL_TITLE_FONT_SIZE = uiTypeEm(UI_TYPE_STEPS[2], UI_TYPE_STEPS[4]);
 const TOOL_TITLE_STYLE_CACHE = new Map<string, React.CSSProperties>();
 function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
   const key = `${mono ? 1 : 0}:${maxLines}`;
@@ -137,8 +142,8 @@ function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
       ...TOOL_TITLE_CLAMP_BASE,
       WebkitLineClamp: maxLines,
       ...(mono
-        ? { fontSize: "0.86em", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }
-        : { fontFamily: "var(--cowboy-reading-font, inherit)" }),
+        ? { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.mono }
+        : { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.ui }),
     });
     TOOL_TITLE_STYLE_CACHE.set(key, cached);
   }
@@ -149,7 +154,7 @@ const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", al
 const TOOL_SUBTITLE_SX = {
   display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden",
   overflowWrap: "anywhere", wordBreak: "normal",
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  fontFamily: UI_FONT_FAMILY.mono,
 } as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
@@ -393,7 +398,7 @@ export function ToolCard({
         </Box>
         <div style={FLEX_MIN_ZERO_STYLE}>
           {shellCommand
-            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize="0.86em" />
+            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize={TOOL_TITLE_FONT_SIZE} />
             : (
               <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp, mcp ? 1 : desktop ? 2 : 3)}>
                 {mcp ? headerTitle : renderBreakablePath(headerTitle)}

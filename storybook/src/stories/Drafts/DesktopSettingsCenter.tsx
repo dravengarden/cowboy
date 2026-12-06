@@ -157,6 +157,8 @@ import {
   type CacheImpactState,
   type UiTone,
   KeyClaim,
+  UI_CHIP_LABEL,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import { useTheme } from "@mui/material";
 import { DesktopThemePicker } from "./DesktopThemePicker";
@@ -517,8 +519,7 @@ function SegmentedChoice({
               color: active ? tokens.accent.main : tokens.text.secondary,
               boxShadow: active ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
               fontFamily: UI_FONT_FAMILY.ui,
-              fontSize: UI_TYPE.sm,
-              fontWeight: 600,
+              ...UI_CHIP_LABEL,
               whiteSpace: "nowrap",
               "&:hover": { color: tokens.text.primary },
             }}
@@ -2480,7 +2481,7 @@ export function DesktopWorkspaceModal({
               ) : null}
               <Text
                 role="body"
-                weight={560}
+                weight={UI_WEIGHT.medium}
                 tone={disabled ? "muted" : "primary"}
                 truncate
               >
@@ -2645,7 +2646,7 @@ export function DesktopWorkspaceModal({
           opacity: dim ? 0.45 : 1,
           fontFamily: UI_FONT_FAMILY.ui,
           fontSize: UI_TYPE.base,
-          fontWeight: active ? 640 : 520,
+          fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
           whiteSpace: "nowrap",
           "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
         }}

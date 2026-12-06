@@ -14,6 +14,7 @@ import {
   uiSize,
   useUiTokens,
   type TabStripItem,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import { AgentKindGlyph, AgentStateGlyph, type AgentChild } from "./DesktopAgentsGroup";
 
@@ -230,7 +231,7 @@ function TabBody({
             minWidth:
               spec.label.length <= MIN_LABEL_CHARS ? "auto" : `${String(MIN_LABEL_CHARS)}ch`,
             fontSize: UI_TYPE.md,
-            fontWeight: active ? 640 : 500,
+            fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
             fontStyle: spec.italic ? "italic" : "normal",
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -328,7 +329,7 @@ function AgentSubChip({
         color: tokens.text.secondary,
         fontFamily: UI_FONT_FAMILY.ui,
         fontSize: UI_TYPE.sm,
-        fontWeight: 560,
+        fontWeight: UI_WEIGHT.medium,
         "&:hover": {
           color: tokens.text.primary,
           borderColor: tokens.border.strong,
@@ -447,7 +448,7 @@ function artifactSpec(item: TabStripItem, tokens: ReturnType<typeof useUiTokens>
         {item.dirty ? (
           <Box
             component="span"
-            sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: UI_TYPE.sm }}
+            sx={{ color: tokens.accent.main, fontWeight: UI_WEIGHT.heading, fontSize: UI_TYPE.sm }}
           >
             •
           </Box>
@@ -467,7 +468,7 @@ function Count({ n }: { n: string }): React.JSX.Element {
       sx={{
         fontFamily: UI_FONT_FAMILY.mono,
         fontSize: UI_TYPE.xs,
-        fontWeight: 650,
+        fontWeight: UI_WEIGHT.strong,
         fontVariantNumeric: "tabular-nums",
         color: tokens.text.muted,
         flexShrink: 0,
@@ -593,7 +594,7 @@ export function WorkTabStrip({
           sx={{
             fontFamily: UI_FONT_FAMILY.mono,
             fontSize: UI_TYPE.xs,
-            fontWeight: 650,
+            fontWeight: UI_WEIGHT.strong,
             fontVariantNumeric: "tabular-nums",
             color: tokens.text.secondary,
             lineHeight: 1,
@@ -662,7 +663,7 @@ export function WorkTabStrip({
                     flexShrink: 0,
                     fontFamily: UI_FONT_FAMILY.mono,
                     fontSize: UI_TYPE.xs,
-                    fontWeight: 650,
+                    fontWeight: UI_WEIGHT.strong,
                     color: tokens.text.muted,
                   }}
                 >
@@ -992,7 +993,7 @@ export function WorkTabStrip({
             color: tokens.text.secondary,
             fontFamily: UI_FONT_FAMILY.mono,
             fontSize: UI_TYPE.sm,
-            fontWeight: 650,
+            fontWeight: UI_WEIGHT.strong,
             mr: uiSize(3),
           }}
         >
@@ -1049,7 +1050,7 @@ export function WorkTabStrip({
               border: "1px solid transparent",
               fontFamily: UI_FONT_FAMILY.mono,
               fontSize: UI_TYPE.sm,
-              fontWeight: 650,
+              fontWeight: UI_WEIGHT.strong,
               mr: uiSize(3),
             }}
           >
@@ -1279,7 +1280,7 @@ export function PaneHeaderActions({
                 </Box>
                 <Box
                   component="span"
-                  sx={{ flex: 1, textAlign: "left", fontSize: UI_TYPE.md, fontWeight: 500 }}
+                  sx={{ flex: 1, textAlign: "left", fontSize: UI_TYPE.md, fontWeight: UI_WEIGHT.medium }}
                 >
                   {a.label}
                 </Box>

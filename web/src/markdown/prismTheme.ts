@@ -1,12 +1,13 @@
 import type { CSSProperties } from "react";
 import { CSS_TOKENS as t } from "../ui/themes/variables";
+import { UI_FONT_FAMILY } from "../ui/tokens/designTokens";
 
 // The cached renderer keys styles by object identity. One static map of
 // semantic references preserves the cache across full-theme switches.
 const code: CSSProperties = {
   background: t.editor.background,
   color: t.text.primary,
-  fontFamily: '"Fira Code", "Fira Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+  fontFamily: UI_FONT_FAMILY.mono,
   direction: "ltr",
   textAlign: "left",
   whiteSpace: "pre",

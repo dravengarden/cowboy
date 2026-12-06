@@ -17,6 +17,8 @@ import {
   useUiTokens,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
+  UI_CHIP_LABEL,
 } from "@cowboy/web/ui";
 
 export interface BtwExchange {
@@ -121,7 +123,7 @@ export function DesktopBtwOverlay({
           <HelpOutlineOutlined
             sx={{ fontSize: UI_TYPE.lg, color: tokens.accent.main, flexShrink: 0 }}
           />
-          <Text role="caption" weight={700}>
+          <Text role="caption" weight={UI_WEIGHT.heading}>
             BTW · Side Question
           </Text>
           <StatusBadge label="Ephemeral · No tools" tone="info" size="xs" />
@@ -138,8 +140,7 @@ export function DesktopBtwOverlay({
               bgcolor: tokens.accent.softBg,
               border: `1px solid ${tokens.accent.softBorder}`,
               color: tokens.accent.main,
-              fontSize: UI_TYPE.xs,
-              fontWeight: 640,
+              ...UI_CHIP_LABEL,
               "&:hover": { filter: "brightness(1.08)" },
             }}
           >
@@ -201,7 +202,7 @@ export function DesktopBtwOverlay({
                 border: `1px solid ${tokens.accent.softBorder}`,
               }}
             >
-              <Text role="caption" weight={560}>
+              <Text role="caption" weight={UI_WEIGHT.medium}>
                 {ex.question}
               </Text>
             </Box>
@@ -256,7 +257,8 @@ export function DesktopBtwOverlay({
             background: tokens.surface.canvas,
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: UI_TYPE.md,
+            // Every single-line search / command field is `base`.
+            fontSize: UI_TYPE.base,
             outline: "none",
           }}
         />

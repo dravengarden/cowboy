@@ -65,6 +65,7 @@ import {
   uiSize,
   useUiTokens,
   type RunConfigSummaryItem,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import type { Attachment } from "@cowboy/web/attachments";
 import type { Delivery } from "@cowboy/web/protocol";
@@ -1023,7 +1024,7 @@ export function DesktopPromptPane({
               component="span"
               sx={{
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontWeight: 800,
+                fontWeight: UI_WEIGHT.heading,
                 fontSize: UI_TYPE.base,
                 lineHeight: 1,
               }}
@@ -1099,7 +1100,7 @@ export function DesktopPromptPane({
           {sourceMode ? <CodeOutlined /> : <NotesOutlined />}
           <Text
             role="micro"
-            weight={600}
+            weight={UI_WEIGHT.strong}
             tone={sourceMode ? "accent" : "secondary"}
             sx={{ color: "inherit" }}
           >
@@ -2305,7 +2306,7 @@ export function DesktopPromptPane({
                 chord: "␣/",
                 detail: "or / at a line start",
                 icon: (
-                  <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800 }}>
+                  <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: UI_WEIGHT.heading }}>
                     /
                   </Box>
                 ),

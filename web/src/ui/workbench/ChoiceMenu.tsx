@@ -1,7 +1,7 @@
 import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
 import { CheckRounded } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_CHIP_LABEL, UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
@@ -235,13 +235,9 @@ export function ChoiceMenu<T extends string>({
                 tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
                   ? UI_FONT_FAMILY.mono
                   : UI_FONT_FAMILY.ui,
-              fontSize:
-                appearance === "title"
-                  ? UI_TYPE.base
-                  : tone === "neutral"
-                    ? UI_TYPE.xs
-                    : UI_TYPE.sm,
-              fontWeight: appearance === "title" ? 680 : tone === "neutral" ? 640 : 660,
+              // A chip label is exactly ChromeAction's label, in every tone.
+              fontSize: appearance === "title" ? UI_TYPE.base : UI_CHIP_LABEL.fontSize,
+              fontWeight: appearance === "title" ? UI_WEIGHT.heading : UI_CHIP_LABEL.fontWeight,
               color: tone === "neutral" ? tokens.text.primary : "inherit",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -320,7 +316,7 @@ export function ChoiceMenu<T extends string>({
                       {option.icon}
                     </FirstLineGlyph>
                     <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                      <Text role="caption" weight={selected ? 640 : 520}>
+                      <Text role="caption" weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}>
                         {option.title}
                       </Text>
                       {option.detail ? (
@@ -365,7 +361,7 @@ export function ChoiceMenu<T extends string>({
                       {action.icon}
                     </Box>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Text role="caption" weight={520}>
+                      <Text role="caption" weight={UI_WEIGHT.medium}>
                         {action.title}
                       </Text>
                     </Box>

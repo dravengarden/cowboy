@@ -58,7 +58,7 @@ function OverlayHeader({
         }}
       >
         <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-          <Text role="section" weight={660}>
+          <Text role="section">
             {title}
           </Text>
           {subtitle ? (

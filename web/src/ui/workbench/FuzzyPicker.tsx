@@ -8,6 +8,8 @@ import {
   type UiTone,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
+  UI_CHIP_LABEL,
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
@@ -106,7 +108,7 @@ function Highlighted({
             sx={{
               color: tokens.accent.main,
               bgcolor: tokens.accent.softBg,
-              fontWeight: 700,
+              fontWeight: UI_WEIGHT.heading,
               borderRadius: "2px",
               px: "1px",
             }}
@@ -211,8 +213,7 @@ function QueryChips({
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             bgcolor: tokens.accent.main,
             color: tokens.accent.contrastText,
-            fontSize: UI_TYPE.sm,
-            fontWeight: 650,
+            ...UI_CHIP_LABEL,
           }}
         >
           {`in ${scopeLabel}`}
@@ -235,8 +236,7 @@ function QueryChips({
               border: `1px solid ${tone.border}`,
               color: tone.fg,
               fontFamily: term.kind === "term" ? UI_FONT_FAMILY.ui : UI_FONT_FAMILY.mono,
-              fontSize: UI_TYPE.sm,
-              fontWeight: 600,
+              ...UI_CHIP_LABEL,
               textDecoration: term.kind === "negate" ? "line-through" : "none",
               whiteSpace: "nowrap",
             }}
@@ -543,7 +543,7 @@ function ResultRow({
           sx={{
             fontSize: UI_TYPE.md,
             lineHeight: 1.38,
-            fontWeight: selected ? 640 : 520,
+            fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
             color: tokens.text.primary,
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -574,7 +574,7 @@ function ResultRow({
               color: tokens.text.muted,
             }}
           >
-            <Box component="span" sx={{ flexShrink: 0, fontWeight: 600 }}>
+            <Box component="span" sx={{ flexShrink: 0, fontWeight: UI_WEIGHT.strong }}>
               {`↳ ${result.reason.label}`}
             </Box>
             <Box
@@ -759,7 +759,8 @@ function FuzzyPickerHeader({
             background: "transparent",
             color: tokens.text.primary,
             fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: UI_TYPE.lg,
+            // Every single-line search / command field is `base`.
+            fontSize: UI_TYPE.base,
           }}
         />
       </Box>
@@ -816,7 +817,7 @@ function FuzzyPickerHeader({
                       ? tokens.text.muted
                       : tokens.text.secondary,
                   fontSize: UI_TYPE.sm,
-                  fontWeight: active ? 650 : 520,
+                  fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
                   opacity: count === 0 && !active ? 0.6 : 1,
                   transition: `background-color ${UI_MOTION.instant}`,
                 }}

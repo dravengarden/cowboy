@@ -1,19 +1,20 @@
 import { type CSSProperties, Fragment, memo } from "react";
 import { CSS_TOKENS as colors } from "../ui/themes/variables";
+import { UI_FONT_FAMILY, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { getCachedShellPreview, type ShellPreviewTokenKind } from "./shellPreview";
 
 // Static token references keep the cached, synchronous renderer cheap.
 const TOKEN_STYLES: Readonly<Record<ShellPreviewTokenKind, CSSProperties>> = Object.freeze({
-  command: { color: colors.syntax.function, fontWeight: 600 },
-  keyword: { color: colors.syntax.keyword, fontWeight: 550 },
+  command: { color: colors.syntax.function, fontWeight: UI_WEIGHT.strong },
+  keyword: { color: colors.syntax.keyword, fontWeight: UI_WEIGHT.medium },
   path: { color: colors.syntax.link },
   string: { color: colors.syntax.string },
   flag: { color: colors.syntax.attribute },
   variable: { color: colors.syntax.variable },
-  operator: { color: colors.syntax.operator, fontWeight: 600 },
+  operator: { color: colors.syntax.operator, fontWeight: UI_WEIGHT.strong },
   comment: { color: colors.syntax.comment, fontStyle: "italic" },
   heredoc: { color: colors.syntax.punctuation },
-  newline: { color: colors.editor.whitespace, fontSize: "0.86em" },
+  newline: { color: colors.editor.whitespace },
   plain: {},
 });
 
@@ -28,7 +29,7 @@ function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
       WebkitBoxOrient: "vertical",
       WebkitLineClamp: maxLines,
       overflow: "hidden",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      fontFamily: UI_FONT_FAMILY.mono,
       fontSize: fontSize ?? "inherit",
       lineHeight: 1.43,
       overflowWrap: "anywhere",

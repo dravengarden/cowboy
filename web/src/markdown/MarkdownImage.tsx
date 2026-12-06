@@ -2,6 +2,8 @@ import { BrokenImageOutlined } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { useState } from "react";
 import { ProtectedImage } from "../ProtectedImage";
+import { UI_FONT_FAMILY } from "../ui/tokens/designTokens";
+import { MARKDOWN_CODE_FONT_SIZE } from "./markdownStyles";
 
 const IMAGE_RE = /!\[([^\]]*)\]\(\s*(<[^>]+>|[^()\s]+)\s*(?:"[^"]*")?\)/g;
 export function parseImages(md: string): { src: string; alt: string }[] {
@@ -43,7 +45,7 @@ function UnavailableMarkdownImage({ src: encoded, alt }: { src: string; alt: str
         my: 0.5,
         px: 1,
         py: 0.5,
-        fontSize: "0.85em",
+        fontSize: MARKDOWN_CODE_FONT_SIZE,
         fontStyle: "normal",
         color: "text.secondary",
         bgcolor: "action.hover",
@@ -58,7 +60,7 @@ function UnavailableMarkdownImage({ src: encoded, alt }: { src: string; alt: str
       <span>
         {label}
         {label !== src && (
-          <Box component="span" sx={{ opacity: 0.7, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
+          <Box component="span" sx={{ opacity: 0.7, fontFamily: UI_FONT_FAMILY.mono }}>
             {" · "}
             {src}
           </Box>

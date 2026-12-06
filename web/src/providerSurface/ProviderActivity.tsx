@@ -19,6 +19,7 @@ import {
 import { useEffect, useState } from "react";
 import { AssetActivityMark } from "../providerActivityMarks";
 import { desktopSize } from "../surface/desktopSize";
+import { UI_FONT_FAMILY, UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import {
   isMonochromeVectorAsset,
   ProviderAssetGraphic,
@@ -110,10 +111,10 @@ function ProviderActivityIndicator({
             flexShrink: 0,
             textAlign: "center",
             color: primary,
-            fontSize: "calc(13px * var(--cowboy-font-scale, 1))",
-            fontWeight: 600,
+            fontSize: UI_TYPE.sm,
+            fontWeight: UI_WEIGHT.strong,
             lineHeight: 1,
-            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+            fontFamily: UI_FONT_FAMILY.mono,
           }}
         >
           {indicator.frames[reducedMotion ? 0 : frameIndex % indicator.frames.length]}

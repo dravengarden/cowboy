@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface ChromeBarProps {
@@ -135,7 +135,7 @@ export function StatusSegment({
         color: solid || tone !== "neutral" ? palette.fg : tokens.text.secondary,
         fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
         fontSize: UI_TYPE.sm,
-        fontWeight: solid ? 700 : 560,
+        fontWeight: solid ? UI_WEIGHT.strong : UI_WEIGHT.medium,
         letterSpacing: solid ? "0.05em" : "0.01em",
         lineHeight: 1,
         whiteSpace: "nowrap",

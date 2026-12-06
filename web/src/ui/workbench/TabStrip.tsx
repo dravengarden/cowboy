@@ -8,6 +8,7 @@ import {
   type UiTone,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
@@ -98,7 +99,7 @@ function TabCount({ count, tokens }: { count: string; tokens: CowboyUiTokens }):
       sx={{
         fontFamily: UI_FONT_FAMILY.mono,
         fontSize: UI_TYPE.xs,
-        fontWeight: 650,
+        fontWeight: UI_WEIGHT.strong,
         fontVariantNumeric: "tabular-nums",
         color: tokens.text.muted,
         flexShrink: 0,
@@ -236,7 +237,7 @@ function TabStripTab({
             flex: "1 1 auto",
             textAlign: "left",
             fontSize: UI_TYPE.md,
-            fontWeight: active ? 640 : 500,
+            fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
             fontStyle: item.preview ? "italic" : "normal",
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -251,7 +252,7 @@ function TabStripTab({
             component="span"
             sx={{
               color: tokens.accent.main,
-              fontWeight: 700,
+              fontWeight: UI_WEIGHT.heading,
               fontSize: UI_TYPE.sm,
               flexShrink: 0,
             }}
@@ -384,7 +385,7 @@ function TabOverflowMenu({
                     flex: 1,
                     minWidth: 0,
                     fontSize: UI_TYPE.md,
-                    fontWeight: active ? 650 : 500,
+                    fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
@@ -457,7 +458,7 @@ function TabOverflowButton({
         color: tokens.text.secondary,
         fontFamily: UI_FONT_FAMILY.mono,
         fontSize: UI_TYPE.sm,
-        fontWeight: 600,
+        fontWeight: UI_WEIGHT.strong,
         flexShrink: 0,
         "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
       }}

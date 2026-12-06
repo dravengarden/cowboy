@@ -7,6 +7,7 @@ import {
   type UiRadiusTokens,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
 } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
@@ -77,46 +78,46 @@ const TEXT_ROLE_SX: Record<TextRole, Record<string, unknown>> = {
   title: {
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.xl,
-    fontWeight: 680,
+    fontWeight: UI_WEIGHT.heading,
     lineHeight: 1.3,
     letterSpacing: "-0.015em",
   },
   section: {
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.lg,
-    fontWeight: 650,
+    fontWeight: UI_WEIGHT.heading,
     lineHeight: 1.35,
     letterSpacing: "-0.01em",
   },
   body: {
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.base,
-    fontWeight: 450,
+    fontWeight: UI_WEIGHT.regular,
     lineHeight: 1.48,
   },
   reading: {
     fontFamily: UI_FONT_FAMILY.reading,
     fontSize: UI_TYPE.xl,
-    fontWeight: 420,
+    fontWeight: UI_WEIGHT.regular,
     lineHeight: "var(--cowboy-reading-line-height, 1.6)",
   },
   caption: {
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.md,
-    fontWeight: 460,
+    fontWeight: UI_WEIGHT.regular,
     lineHeight: 1.38,
   },
-  micro: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, fontWeight: 540, lineHeight: 1.25 },
+  micro: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.medium, lineHeight: 1.25 },
   mono: {
     fontFamily: UI_FONT_FAMILY.mono,
     fontSize: UI_TYPE.md,
-    fontWeight: 500,
+    fontWeight: UI_WEIGHT.medium,
     lineHeight: 1.4,
   },
   overline: {
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.xs,
-    fontWeight: 700,
+    fontWeight: UI_WEIGHT.overline,
     lineHeight: 1.2,
     letterSpacing: "0.08em",
     textTransform: "uppercase",

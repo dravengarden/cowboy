@@ -1,6 +1,6 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -83,8 +83,7 @@ export function ChromeAction({
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
         color: palette.fg,
-        fontSize: UI_TYPE.sm,
-        fontWeight: 620,
+        ...UI_CHIP_LABEL,
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
         transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, filter ${UI_MOTION.instant}`,

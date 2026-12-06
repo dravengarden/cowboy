@@ -11,6 +11,8 @@ import {
   UI_TYPE,
   uiSize,
   useUiTokens,
+  UI_WEIGHT,
+  UI_CHIP_LABEL,
 } from "@cowboy/web/ui";
 
 /**
@@ -114,8 +116,7 @@ export function PromptChip({
         border: `1px solid ${palette.border}`,
         borderLeftColor: join === "right" ? "rgba(255,255,255,0.28)" : palette.border,
         color: palette.fg,
-        fontSize: UI_TYPE.sm,
-        fontWeight: 620,
+        ...UI_CHIP_LABEL,
         whiteSpace: "nowrap",
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
@@ -480,12 +481,13 @@ export function PromptMenu<T extends string>({
               }}
             >
               {item.icon ? (
-                <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.base} * 1.45)`, color: item.tone === "danger" ? tokens.tones.error.fg : tokens.text.secondary, fontSize: UI_TYPE.lg }}>
+                <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.md} * 1.38)`, color: item.tone === "danger" ? tokens.tones.error.fg : tokens.text.secondary, fontSize: UI_TYPE.lg }}>
                   {item.icon}
                 </Box>
               ) : null}
               <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Text role="body" as="div" weight={600} sx={{ fontSize: UI_TYPE.base, lineHeight: 1.45 }}>
+                {/* Menu rows share the list-row title: caption · medium (ChoiceMenu, palette, picker). */}
+                <Text role="caption" as="div" weight={UI_WEIGHT.medium}>
                   {item.title}
                 </Text>
                 {item.detail || item.disabledReason || item.chord ? (
@@ -499,7 +501,7 @@ export function PromptMenu<T extends string>({
                   </Box>
                 ) : null}
               </Box>
-              <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.base} * 1.45)` }}>
+              <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.md} * 1.38)` }}>
                 <Keycap keys={item.key} size="xs" state={isCursor ? "active" : "available"} />
               </Box>
             </ButtonBase>
@@ -653,7 +655,7 @@ export function PopoverHeader({
         flexShrink: 0,
       }}
     >
-      <Text role="caption" weight={650} as="div" truncate sx={{ flex: 1, minWidth: 0 }}>
+      <Text role="caption" weight={UI_WEIGHT.heading} as="div" truncate sx={{ flex: 1, minWidth: 0 }}>
         {title}
       </Text>
       {trailing}

@@ -1,5 +1,13 @@
 import type { Theme } from "@mui/material";
 import { CSS_TOKENS as colors, cssTint } from "../ui/themes/variables";
+import { UI_FONT_FAMILY, UI_TYPE_STEPS, UI_WEIGHT, uiTypeEm } from "../ui/tokens/designTokens";
+
+// Markdown sizes are relative to the prose they sit in, so Mobile keeps its
+// proportions. Desktop transcript prose is `UI_TYPE.lg` (13.5), where these land
+// exactly on type-scale steps: h1 2xl, h2/h3 xl, h4-h6 lg, code md.
+const [, , MD_STEP, , LG_STEP, XL_STEP, XXL_STEP] = UI_TYPE_STEPS;
+/** Inline and fenced code: one step `md` inside `lg` prose. */
+export const MARKDOWN_CODE_FONT_SIZE = uiTypeEm(MD_STEP, LG_STEP);
 
 export const MARKDOWN_BASE_SX = {
   wordBreak: "break-word",
@@ -11,20 +19,21 @@ export const MARKDOWN_BASE_SX = {
     px: "0.4em",
     py: "0.06em",
     borderRadius: "5px",
-    fontSize: "0.85em",
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    fontSize: MARKDOWN_CODE_FONT_SIZE,
+    fontFamily: UI_FONT_FAMILY.mono,
     wordBreak: "break-word",
   },
+  // Code inside a heading keeps the heading's step rather than shrinking off-scale.
+  "& :is(h1, h2, h3, h4, h5, h6) [data-md-inline-code='true']": { fontSize: "inherit" },
   "& [data-md-quote='true']": {
     m: 0, borderLeft: 3, borderColor: "primary.light", pl: 1.5, my: 1, color: "text.secondary", fontStyle: "italic",
   },
-  "& h1, & h2, & h3, & h4, & h5, & h6": { fontWeight: 600, mt: 1.2, mb: 0.5, scrollMarginTop: "3rem" },
-  "& h1": { fontSize: "1.35em", lineHeight: 1.3 },
-  "& h2": { fontSize: "1.2em", lineHeight: 1.3 },
-  "& h3": { fontSize: "1.08em", lineHeight: 1.35 },
-  "& h4": { fontSize: "1em", lineHeight: 1.4 },
-  "& h5": { fontSize: "0.92em", lineHeight: 1.4 },
-  "& h6": { fontSize: "0.85em", lineHeight: 1.4 },
+  "& h1, & h2, & h3, & h4, & h5, & h6": {
+    fontFamily: UI_FONT_FAMILY.ui, fontWeight: UI_WEIGHT.heading, mt: 1.2, mb: 0.5, scrollMarginTop: "3rem",
+  },
+  "& h1": { fontSize: uiTypeEm(XXL_STEP, LG_STEP), lineHeight: 1.3 },
+  "& h2, & h3": { fontSize: uiTypeEm(XL_STEP, LG_STEP), lineHeight: 1.35 },
+  "& h4, & h5, & h6": { fontSize: "1em", lineHeight: 1.4 },
   "& .katex": { maxWidth: "100%" },
   "& .katex-display": { maxWidth: "100%", overflowX: "auto", overflowY: "hidden", py: 0.25, my: 1, WebkitOverflowScrolling: "touch" },
   "& .katex-error": { color: "inherit !important", overflowWrap: "anywhere", whiteSpace: "normal" },

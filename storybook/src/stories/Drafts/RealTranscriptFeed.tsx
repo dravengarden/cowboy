@@ -228,7 +228,7 @@ export function RealTranscriptFeed({
               "& h1": { fontSize: UI_TYPE["2xl"] },
               "& h2, & h3": { fontSize: UI_TYPE.xl },
               "& h4, & h5, & h6": { fontSize: UI_TYPE.lg },
-              "& code": { fontSize: UI_TYPE.base },
+              "& code": { fontSize: UI_TYPE.md },
               "& pre, & pre code": { fontSize: UI_TYPE.md },
               "& .MuiPaper-root": {
                 borderRadius: `${String(UI_RADIUS.control)}px`,

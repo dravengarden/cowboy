@@ -42,6 +42,7 @@ import { Collapsible } from "./tools/Collapsible";
 import { PrismAsyncLight as SyntaxHighlighter } from "react-syntax-highlighter";
 import { PRISM_THEME } from "./markdown/prismTheme";
 import { CSS_TOKENS as colors, cssTint } from "./ui/themes/variables";
+import { UI_FONT_FAMILY } from "./ui/tokens/designTokens";
 import { normalizeSyntaxLanguage } from "./syntaxLanguages";
 import { cachedInlineRenderer } from "./syntaxRenderer";
 import {
@@ -57,7 +58,7 @@ import { markdownRemarkPlugins } from "./markdownPlugins";
 import "./markdown/cowboyShellGrammar";
 import { MarkdownImage, parseImages } from "./markdown/MarkdownImage";
 import { MarkdownCodeBoundary } from "./markdown/MarkdownCodeBoundary";
-import { MARKDOWN_INVERT_SX, MARKDOWN_SURFACE_SX } from "./markdown/markdownStyles";
+import { MARKDOWN_CODE_FONT_SIZE, MARKDOWN_INVERT_SX, MARKDOWN_SURFACE_SX } from "./markdown/markdownStyles";
 
 // Keep these renderer component identities stable across streamed Markdown
 // updates. Defining them inside MarkdownImpl makes ReactMarkdown receive a new
@@ -192,8 +193,8 @@ function CodeBlock({
     wordBreak: wrapOnTouch ? "break-word" : "normal",
     bgcolor: colors.editor.background,
     color: colors.text.primary,
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-    fontSize: "0.8em",
+    fontFamily: UI_FONT_FAMILY.mono,
+    fontSize: MARKDOWN_CODE_FONT_SIZE,
     lineHeight: 1.5,
     WebkitOverflowScrolling: "touch",
   } as const;
@@ -292,7 +293,7 @@ function CodeBlock({
         // (touch momentum) instead of overflowing the bubble.
         "& pre": {
           borderRadius: 1,
-          fontSize: "0.8em",
+          fontSize: MARKDOWN_CODE_FONT_SIZE,
           overflowX: "auto",
           maxWidth: "100%",
           WebkitOverflowScrolling: "touch",

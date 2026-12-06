@@ -118,6 +118,43 @@ export const UI_TYPE = {
   display: uiSize(28),
 } as const;
 
+/**
+ * A type step expressed relative to its text context, for shared renderers
+ * (Markdown, transcript rows) that also run on Mobile at other root sizes.
+ * Inside a context set at `context` (Desktop transcript prose: `lg`) the
+ * result lands exactly on `step`; elsewhere it keeps the same proportion.
+ */
+export function uiTypeEm(step: number, context: number = 13.5): string {
+  return `${String(Number((step / context).toFixed(4)))}em`;
+}
+
+/**
+ * Font weights. Desktop chrome uses only these four plus 700 for overline caps.
+ * Legacy values map by range: <500 -> regular; 500-579 -> medium (list rows and
+ * menu rows share one title weight); 580-669 -> strong (chips, active tabs,
+ * emphasis); 670+ -> heading, except uppercase overline caps (700). `Text`
+ * roles: title/section heading, body/caption/reading regular, micro/mono
+ * medium, overline 700.
+ */
+export const UI_WEIGHT = {
+  /** Body text, prose, details, inputs. */
+  regular: 450,
+  /** List/menu row titles, chips' secondary text, mono values. */
+  medium: 540,
+  /** Chip labels, active tabs, emphasised values. */
+  strong: 620,
+  /** Titles, section headings, popover titles. */
+  heading: 680,
+  /** Uppercase overline captions only. */
+  overline: 700,
+} as const;
+
+/**
+ * The one chip / chrome-action label: ChromeAction, ChoiceMenu chips (every
+ * tone), settings value controls. Monospace counts keep the same size.
+ */
+export const UI_CHIP_LABEL = { fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.strong } as const;
+
 export const UI_FONT_FAMILY = {
   ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
   reading: 'var(--cowboy-reading-font, "Source Serif 4", "Noto Serif SC", Georgia, serif)',

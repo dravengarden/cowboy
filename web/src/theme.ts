@@ -150,15 +150,14 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
       "*": { scrollbarColor: `${tokenVar("scrollbar.thumb")} ${tokenVar("scrollbar.track")}` },
       body: { WebkitTapHighlightColor: "transparent" },
       "#root": { WebkitTapHighlightColor: "transparent" },
-      // A native <button> takes the browser's fixed 13.33px, which
-      // ignores the global font size: text and `em` glyphs in raw
-      // ButtonBase controls stayed one size at every scale. Same size
-      // at 100%, scaled with the root font on both surfaces. This must be
-      // a zero-specificity element default: nested under ButtonBase's
-      // class (`.css-x:where(button)`) it kept class specificity and,
-      // emitted after the base rule, beat every Button, IconButton and
-      // `sx` font size (e.g. the Mobile sync pill stayed 13.33px); also reset the UA font (Arial).
-      ":where(button)": { fontSize: `${(40 / 3) / 16}rem`, fontFamily: "inherit" },
+      // A native <button> takes the browser's fixed 13.33px Arial, which
+      // ignores the global font size and the type scale. Every button
+      // inherits its context's font instead, so unsized button text is
+      // never a browser size. This must be a zero-specificity element
+      // default: nested under ButtonBase's class (`.css-x:where(button)`)
+      // it kept class specificity and, emitted after the base rule, beat
+      // every Button, IconButton and `sx` font size.
+      ":where(button)": { font: "inherit" },
     },
   },
   // Session-sheet dismiss is a ButtonBase, not an IconButton. Clear a

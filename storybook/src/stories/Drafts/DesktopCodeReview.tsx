@@ -1825,14 +1825,15 @@ export function DesktopCodeReview({
           <PathText path={activePath} strong />
         </Box>
         {activeChange ? (
-          <ButtonBase
+          // The same chrome chip (size, weight, keycap) as the tab-row actions.
+          <ChromeAction
+            label="Whole file or the patch's context"
+            icon={<DifferenceOutlined fontSize="inherit" />}
+            text={compactHeader ? undefined : wholeFile ? "Whole file" : layout === "split" ? "Split diff" : "Unified diff"}
+            shortcut="␣VZ"
+            active={wholeFile}
             onClick={() => setWholeFile((w) => !w)}
-            title="Whole file or the patch's context · ␣VZ"
-            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), fontSize: UI_TYPE.xs, color: tokens.text.muted, flexShrink: 0, px: uiSize(4), height: uiSize(22), borderRadius: `${String(UI_RADIUS.control)}px`, "&:hover": { bgcolor: tokens.surface.hover } }}
-          >
-            {compactHeader ? null : wholeFile ? "Whole file" : layout === "split" ? "Split diff" : "Unified diff"}
-            <Keycap keys="␣VZ" size="xs" />
-          </ButtonBase>
+          />
         ) : (
           <Text role="micro" tone="muted">Source · unchanged</Text>
         )}

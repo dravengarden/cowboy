@@ -57,6 +57,7 @@ import {
   useUiTokens,
   ChromeAction,
   ChromeGroup,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import type {
   AttachedChildSession,
@@ -827,7 +828,7 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
             ) : (
               <Text
                 role="caption"
-                weight={isSelected ? 660 : isCursor ? 580 : 520}
+                weight={isSelected ? UI_WEIGHT.strong : UI_WEIGHT.medium}
                 truncate
                 sx={{ flex: "0 1 auto", minWidth: "40%" }}
               >

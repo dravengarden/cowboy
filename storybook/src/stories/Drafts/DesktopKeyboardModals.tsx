@@ -13,6 +13,7 @@ import {
   useUiTokens,
   uiSize,
   CloseAction,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import { useLeaderPanelPlacement } from "./leaderPanelPlacement";
 import type { ApprovalWaiting } from "./DesktopApprovalDockDraft";
@@ -246,7 +247,7 @@ export function DesktopLeaderHud({
             const content = (
               <>
                 <Keycap keys={entry.keys} size="xs" state="active" />
-                <Text role="caption" truncate sx={{ width: "100%" }}>
+                <Text role="caption" weight={UI_WEIGHT.medium} truncate sx={{ width: "100%" }}>
                   {entry.label}
                 </Text>
               </>
