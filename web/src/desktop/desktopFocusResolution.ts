@@ -6,6 +6,7 @@
 // Tasks) rather than stranding focus on a hidden `display: none` sibling.
 
 import { desktopDefaultRegionForPane } from "./desktopComposerOwnership";
+import type { PaneSlotId } from "./stage/tilingStore";
 import type { DesktopPane } from "./DesktopWorkspaceController";
 
 const PREFERRED_PANE_REGIONS: Record<DesktopPane, readonly string[]> = {
@@ -24,7 +25,7 @@ const PREFERRED_PANE_REGIONS: Record<DesktopPane, readonly string[]> = {
  *  `hidden`, not `display: none`, not inside a hidden/collapsed ancestor). */
 export function isDesktopRegionVisible(element: HTMLElement | null): boolean {
   if (!element || !element.isConnected) return false;
-  if (element.hidden || element.closest("[hidden]")) return false;
+  if (element.hidden || element.closest("[hidden], [inert], [aria-hidden='true']")) return false;
   if (typeof globalThis.getComputedStyle === "function") {
     const style = globalThis.getComputedStyle(element);
     if (style.display === "none" || style.visibility === "hidden") return false;
@@ -43,19 +44,42 @@ export function isDesktopRegionVisible(element: HTMLElement | null): boolean {
   return true;
 }
 
-/** Return the visible DOM element for `region`, preferring a visible match when
- *  multiple elements share a region name (falling back to the first match). */
+export function stagePaneId(element: Element | null): PaneSlotId | undefined {
+  const id = element?.closest("[data-desktop-stage-pane]")?.getAttribute("data-desktop-stage-pane");
+  switch (id) {
+    case "1":
+      return 1;
+    case "2":
+      return 2;
+    case "3":
+      return 3;
+    case "4":
+      return 4;
+    default:
+      return undefined;
+  }
+}
+
+/** Prefer the actual focus owner when region names repeat across stage slots.
+ * An explicitly named slot never falls through to a sibling. */
 export function resolveVisibleRegionElement(
   region: string,
   scope: ParentNode = document,
+  paneId?: PaneSlotId,
 ): HTMLElement | null {
   const matches = [
-    ...scope.querySelectorAll<HTMLElement>(
-      `[data-desktop-region="${CSS.escape(region)}"]`,
-    ),
+    ...scope.querySelectorAll<HTMLElement>(`[data-desktop-region="${CSS.escape(region)}"]`),
   ];
-  if (matches.length === 0) return null;
-  return matches.find((el) => isDesktopRegionVisible(el)) ?? matches[0] ?? null;
+  const visible = matches.filter(
+    (el) => isDesktopRegionVisible(el) && (paneId === undefined || stagePaneId(el) === paneId),
+  );
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  return (
+    visible.find((el) => active && el.contains?.(active)) ??
+    visible.find((el) => el.dataset.desktopFocused === "true") ??
+    visible[0] ??
+    null
+  );
 }
 
 /** Return all visible `[data-desktop-region]` elements owned by `pane`. */
@@ -63,9 +87,9 @@ export function visibleRegionsInPane(
   pane: DesktopPane,
   scope: ParentNode = document,
 ): HTMLElement[] {
-  const panes = [
-    ...scope.querySelectorAll<HTMLElement>(`[data-desktop-pane="${pane}"]`),
-  ].filter((el) => isDesktopRegionVisible(el));
+  const panes = [...scope.querySelectorAll<HTMLElement>(`[data-desktop-pane="${pane}"]`)].filter(
+    (el) => isDesktopRegionVisible(el),
+  );
   const regions: HTMLElement[] = [];
   for (const paneEl of panes) {
     if (paneEl.dataset.desktopRegion && isDesktopRegionVisible(paneEl)) {

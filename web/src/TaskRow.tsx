@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { StatusChip } from "./StatusChip";
 // One compact transcript row per background task anchor (a subagent child or
 // an accepted Call): leading kind icon, title, subtitle, optional Stop action,
@@ -8,7 +9,7 @@ import { StatusChip } from "./StatusChip";
 
 import { memo, useState } from "react";
 import { Box, ButtonBase, CircularProgress, IconButton, Paper, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import {
   AccountTreeOutlined,
   Block,
@@ -68,7 +69,7 @@ function taskSurfaceStatus(tone: SubagentTone): string {
 
 function taskLeadingIconColor(tone: SubagentTone, theme: Theme): string {
   if (tone === "stopped" || tone === "unknown") {
-    return alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.6 : 0.54);
+    return cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.6 : 0.54);
   }
   return theme.palette.primary.main;
 }

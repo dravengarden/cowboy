@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { MoreVert, Schedule } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   Chip,
@@ -362,10 +362,10 @@ export function PendingRowReadView({
               fontSize: desktopSize(12),
               fontWeight: 600,
               color: "info.main",
-              bgcolor: (t) => alpha(t.palette.info.main, 0.14),
+              bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
               "& .MuiChip-label": { px: 0.875 },
               "& .MuiChip-icon": { ml: 0.75, mr: -0.25, color: "info.main" },
-              "&:hover": { bgcolor: (t) => alpha(t.palette.info.main, 0.22) },
+              "&:hover": { bgcolor: cssTint(tokenVar("status.info.solid"), 0.22) },
             }}
           />
         )}

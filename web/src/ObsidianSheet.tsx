@@ -6,6 +6,8 @@
 // INSIDE so the home indicator sits in the card instead of floating it.
 // Content-hugging. Drag is 1:1; release is the iOS cubic.
 
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { compositeColor } from "./ui/themes/color";
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -15,7 +17,7 @@ import {
   useState,
 } from "react";
 import { Box, Paper, Typography, useTheme } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { decisionShelfSurface } from "./decisionShelf";
 import { ScrollEdges, markDetentSheetOpen } from "@cowboy/app-shell";
 import { FLOATING_CONTROLS_BOTTOM, haptic as fireHaptic, MobileSheetDismiss, readerBottomEdge } from "@cowboy/app-shell";
@@ -43,18 +45,6 @@ const HANDLE_HEIGHT = 18;
 const SAFE_INSIDE =
   "max(8px, calc(env(safe-area-inset-bottom, 0px) - var(--kb-inset, 0px)))";
 
-function dimHex(base: string, dim: number): string {
-  const hex = base.trim().replace(/^#/u, "");
-  const full = hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex;
-  if (full.length !== 6 || /[^0-9a-f]/iu.test(full)) return base;
-  const factor = 1 - Math.min(1, Math.max(0, dim));
-  const channel = (index: number): string =>
-    Math.round(Number.parseInt(full.slice(index, index + 2), 16) * factor)
-      .toString(16)
-      .padStart(2, "0");
-  return `#${channel(0)}${channel(2)}${channel(4)}`;
-}
-
 function setStatusBarColor(color: string): void {
   const { head } = globalThis.document;
   if (!head) return;
@@ -72,9 +62,10 @@ function setStatusBarColor(color: string): void {
 // last one closes.
 let openStatusBarSheets = 0;
 
-function acquireDimmedStatusBar(surfaceColor: string): () => void {
+function acquireDimmedStatusBar(surfaceColor: string, shadeColor: string): () => void {
   openStatusBarSheets += 1;
-  setStatusBarColor(dimHex(surfaceColor, OBSIDIAN_SHEET_SCRIM_MAX));
+  // Match the actual painted sheet shade in the native status bar.
+  setStatusBarColor(compositeColor(shadeColor, surfaceColor, OBSIDIAN_SHEET_SCRIM_MAX));
   let released = false;
   return () => {
     if (released) return;
@@ -82,6 +73,10 @@ function acquireDimmedStatusBar(surfaceColor: string): () => void {
     openStatusBarSheets = Math.max(0, openStatusBarSheets - 1);
     if (openStatusBarSheets === 0) setStatusBarColor(surfaceColor);
   };
+}
+
+function useSheetStatusBar(open: boolean, surfaceColor: string, shadeColor: string): void {
+  useEffect(() => (open ? acquireDimmedStatusBar(surfaceColor, shadeColor) : undefined), [open, surfaceColor, shadeColor]);
 }
 
 function clearTimer(
@@ -111,7 +106,7 @@ export interface ObsidianSheetProps {
 }
 
 function ObsidianGrabberPill({ hasTitle }: { readonly hasTitle: boolean }): ReactNode {
-  return <Box sx={{ pt: 1, pb: hasTitle ? 0.25 : 0.75, display: "flex", justifyContent: "center" }}><Box aria-hidden data-sheet-grabber-pill="true" sx={(t) => ({ width: 36, height: 4, borderRadius: 999, bgcolor: alpha(t.palette.text.primary, t.palette.mode === "dark" ? 0.24 : 0.18) })} /></Box>;
+  return <Box sx={{ pt: 1, pb: hasTitle ? 0.25 : 0.75, display: "flex", justifyContent: "center" }}><Box aria-hidden data-sheet-grabber-pill="true" sx={(t) => ({ width: 36, height: 4, borderRadius: 999, bgcolor: cssTint(tokenVar("text.primary"), t.palette.mode === "dark" ? 0.24 : 0.18) })} /></Box>;
 }
 
 export function ObsidianSheet({
@@ -125,7 +120,6 @@ export function ObsidianSheet({
   fill = false,
 }: ObsidianSheetProps): ReactNode {
   const theme = useTheme();
-  const surfaceColor = theme.palette.background.default;
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const yRef = useRef(0);
@@ -142,7 +136,7 @@ export function ObsidianSheet({
   const dismissingRef = useRef(false);
   onCloseRef.current = onClose;
 
-  useEffect(() => (open ? acquireDimmedStatusBar(surfaceColor) : undefined), [open, surfaceColor]);
+  useSheetStatusBar(open, theme.palette.background.default, theme.palette.common.black);
 
   const paint = useCallback((y: number, animate: boolean): void => {
     yRef.current = y;
@@ -403,7 +397,7 @@ export function ObsidianSheet({
           backgroundImage: "none",
           boxShadow: (t) =>
             `0 8px 28px ${
-              alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.38 : 0.12)
+              cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.38 : 0.12)
             }`,
           outline: "none",
           transformOrigin: "center bottom",

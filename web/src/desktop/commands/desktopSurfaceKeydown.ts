@@ -1,5 +1,6 @@
 import type React from "react";
 import { isMac } from "../../platform";
+import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { tryHandleTranscriptYank } from "../transcriptYank";
 import {
@@ -360,6 +361,7 @@ function handleListRowActionsAndCursor({
     if (action) {
       event.preventDefault();
       event.stopPropagation();
+      if (opensSession) captureLegacyJumpPosition();
       action.click();
       if (opensSession) {
         requestAnimationFrame(() => workspace.focusRegion("prompt.composer"));

@@ -1,3 +1,4 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import {
   CURRENT_ROW_FILL,
   SessionRowMemo,
@@ -14,7 +15,6 @@ import {
   MoreVert,
 } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Chip,
   IconButton,
@@ -409,11 +409,11 @@ function buildSessionRowSx({
     ...(desktop &&
       s.id === activeId && {
         "&&.Mui-selected, &&[data-desktop-current='true']": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL),
           boxShadow: "none",
         },
         "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL + 0.04),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL + 0.04),
         },
       }),
     ...styles.rowIndentSx(row.depth),
@@ -431,7 +431,7 @@ function buildSessionRowSx({
     ...(sortable.drag?.id === s.id && {
       bgcolor: "background.paper",
       boxShadow: (t: Theme) =>
-        `0 8px 24px ${alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.5 : 0.18)}`,
+        `0 8px 24px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.5 : 0.18)}`,
       "&::before": { display: "none" },
     }),
   };
@@ -687,7 +687,7 @@ function SessionRowSecondaryMeta({
             boxShadow: "none",
             color: "text.secondary",
             bgcolor: (theme) =>
-              alpha(theme.palette.text.secondary, theme.palette.mode === "dark" ? 0.22 : 0.14),
+              cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.22 : 0.14),
             "& .MuiChip-label": { px: "0.5rem" },
           }}
         />

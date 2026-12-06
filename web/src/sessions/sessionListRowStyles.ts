@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { type Theme } from "@mui/material";
 import type React from "react";
 import { memo } from "react";
 import { desktopItemFocusBoxShadow, desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
@@ -98,11 +99,11 @@ export function buildSessionListRowStyles(
   const dropHighlightSx = (highlight: "header" | "body" | null): Record<string, unknown> =>
     highlight === "header"
       ? {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.16),
-          boxShadow: (t: Theme) => `inset 0 0 0 1px ${alpha(t.palette.primary.main, 0.55)}`,
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.16),
+          boxShadow: (_t: Theme) => `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.55)}`,
         }
       : highlight === "body"
-        ? { bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.07) }
+        ? { bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.07) }
         : {};
 
   const trashRowSx = (depth: number): Record<string, unknown> => ({

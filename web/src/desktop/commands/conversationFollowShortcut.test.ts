@@ -6,19 +6,11 @@ import { matchesShortcut, parseShortcut } from "./shortcut.ts";
 import { workspaceCommandKey } from "./workspaceCommandKey.ts";
 
 const providerSource = await readDesktopCommandProviderSource();
-const hostSource = await readFile(
-  new URL("./DesktopCommandHost.tsx", import.meta.url), "utf8",
-);
+const hostSource = await readFile(new URL("./workspaceCommands.ts", import.meta.url), "utf8");
 
 test("bare F is a physical f, so Follow cannot look up a shifted F", () => {
-  assertEquals(
-    workspaceCommandKey({ code: "KeyF", key: "f", shiftKey: false }),
-    "f",
-  );
-  assertEquals(
-    workspaceCommandKey({ code: "KeyF", key: "Process", shiftKey: false }),
-    "f",
-  );
+  assertEquals(workspaceCommandKey({ code: "KeyF", key: "f", shiftKey: false }), "f");
+  assertEquals(workspaceCommandKey({ code: "KeyF", key: "Process", shiftKey: false }), "f");
   assert(providerSource.includes('key.toLowerCase() === "f"'));
   assertEquals(providerSource.includes('F: "toggle-following"'), false);
   assertEquals(providerSource.includes('f: "toggle-following"'), false);

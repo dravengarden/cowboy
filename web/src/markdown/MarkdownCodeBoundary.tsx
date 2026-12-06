@@ -1,8 +1,10 @@
 import { Component, type ReactNode } from "react";
 import { Box } from "@mui/material";
+import { UI_FONT_FAMILY } from "../ui/tokens/designTokens";
+import { MARKDOWN_CODE_FONT_SIZE } from "./markdownStyles";
 
 export class MarkdownCodeBoundary extends Component<
-  { children: ReactNode; code: string; dark: boolean },
+  { children: ReactNode; code: string },
   { failed: boolean }
 > {
   override state = { failed: false };
@@ -33,10 +35,10 @@ export class MarkdownCodeBoundary extends Component<
           p: "12px 12px 18px",
           maxWidth: "100%",
           overflowX: "auto",
-          bgcolor: this.props.dark ? "#282c34" : "#fafafa",
-          color: this.props.dark ? "#abb2bf" : "#383a42",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: "0.8em",
+          bgcolor: "var(--cb-editor-background)",
+          color: "var(--cb-text-primary)",
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: MARKDOWN_CODE_FONT_SIZE,
           lineHeight: 1.5,
           WebkitOverflowScrolling: "touch",
         }}

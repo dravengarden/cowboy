@@ -1,0 +1,47 @@
+// Storybook Canvas review: Cowboy new design (Cockpit v4 + UI system).
+{
+  "$schema": "/run/current-system/sw/share/storybook-canvas/review.schema.json",
+  "id": "cowboy-new-design",
+  "title": "Cowboy · new design (Cockpit v4)",
+  "storybook": "https://storybook-cowboy-new-design-canvas-d34875e0de.columbus.stormbird.xyz",
+  "description": "Desktop first: the keyboard-first tiling cockpit on the new Cowboy UI primitives. Mobile is deferred. Served from a gated static snapshot (CDP-checked, atomically promoted); the live dev server is for agent iteration only.",
+  "boards": [
+    {
+      "title": "Drafts/Desktop Cockpit v4 (Extensible Engine)",
+      "question": "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Approval Dock Directions",
+      "question": "Final dock (top rows): risk card for writes/production, one row for read-only that folds into the card when narrow. A/B/C kept below for comparison.",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Artifact Browser",
+      "question": "Plan · Lasso as a directory: files column + type viewers (md, item.ts, images, JSON, log, patch). Right model?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Attention Banner",
+      "question": "Requests from other sessions: banner, Peek to answer in place, ␣AG jump and auto-return. Does it feel right?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Shell Resilience",
+      "question": "P-01 Shell Resilience (offline/hold, update banner, session lock, quota/parked/uncertain effect, prior-send, empty/read-only): ready for Wave 2 & 4?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Theme Picker",
+      "question": "␣UT theme picker with live preview — good?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Foundations/Leader Spotlight",
+      "question": "When a shortcut is reachable, should its whole control light up like this (rest / armed / narrowed / answer / hit)?",
+      "devices": ["desktop-1512"],
+    },
+    { "title": "Foundations/UI Primitives System" },
+    { "title": "Foundations/Design Tokens" },
+  ],
+}

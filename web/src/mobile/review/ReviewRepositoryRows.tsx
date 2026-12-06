@@ -19,7 +19,7 @@ import {
   worktreeTitle,
 } from "../../review/repositoryTargetModel";
 
-const graphColors = ["#7c5ce0", "#36a56a", "#d98624", "#3489c9"];
+const graphColors = ["var(--cb-chart-series1)", "var(--cb-chart-series3)", "var(--cb-chart-series4)", "var(--cb-chart-series2)"];
 
 export function shortOid(oid: string): string {
   return oid.slice(0, 8);

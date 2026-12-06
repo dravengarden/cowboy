@@ -99,7 +99,7 @@ function AppMobileGlassSlabs(props: AppMobileChromeBackdropProps): React.JSX.Ele
             ...(!navbarAtBottom && {
               borderBottom: 1,
               borderColor: "divider",
-              boxShadow: t.palette.mode === "dark" ? "0 1px 24px rgba(0,0,0,0.5)" : "none",
+              boxShadow: t.palette.mode === "dark" ? "0 1px 24px color-mix(in oklch, var(--cb-surface-canvas) 50%, transparent)" : "none",
             }),
           })}
         />
@@ -156,7 +156,7 @@ function AppMobileGlassSlabs(props: AppMobileChromeBackdropProps): React.JSX.Ele
             bgcolor: "divider",
             boxShadow: transcriptScrollable
               ? (t) =>
-                  `0 -1px 24px ${t.palette.mode === "dark" ? "rgba(0,0,0,0.5)" : "rgba(0,0,0,0.07)"}`
+                  `0 -1px 24px ${t.palette.mode === "dark" ? "color-mix(in oklch, var(--cb-surface-canvas) 50%, transparent)" : "color-mix(in oklch, var(--cb-text-primary) 7%, transparent)"}`
               : "none",
           }}
         />
@@ -193,8 +193,8 @@ export function AppMobileChromeBackdrop(props: AppMobileChromeBackdropProps): Re
             bgcolor: "transparent",
             backgroundImage: (t) =>
               t.palette.mode === "dark"
-                ? "linear-gradient(to right, rgba(0,0,0,0.46), rgba(0,0,0,0.20) 42%, rgba(0,0,0,0.05))"
-                : "linear-gradient(to right, rgba(0,0,0,0.24), rgba(0,0,0,0.10) 46%, rgba(0,0,0,0.03))",
+                ? "linear-gradient(to right, color-mix(in oklch, var(--cb-surface-canvas) 46%, transparent), color-mix(in oklch, var(--cb-surface-canvas) 20%, transparent) 42%, color-mix(in oklch, var(--cb-surface-canvas) 5%, transparent))"
+                : "linear-gradient(to right, color-mix(in oklch, var(--cb-text-primary) 24%, transparent), color-mix(in oklch, var(--cb-text-primary) 10%, transparent) 46%, color-mix(in oklch, var(--cb-text-primary) 3%, transparent))",
             opacity: 0,
             pointerEvents: "none",
           }}
@@ -439,7 +439,7 @@ function AppMobileSessionFooter(
               boxShadow: transcriptScrollable
                 ? (t) =>
                     `0 -1px 24px ${
-                      t.palette.mode === "dark" ? "rgba(0,0,0,0.5)" : "rgba(0,0,0,0.07)"
+                      t.palette.mode === "dark" ? "color-mix(in oklch, var(--cb-surface-canvas) 50%, transparent)" : "color-mix(in oklch, var(--cb-text-primary) 7%, transparent)"
                     }`
                 : "none",
             }}

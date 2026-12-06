@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Box, CircularProgress } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
 
 export const TOOL_STATUS_SLOT_SX = {
@@ -18,7 +19,7 @@ export const TOOL_PENDING_DOT_SX = (theme: Theme) => ({
   width: 6,
   height: 6,
   borderRadius: "50%",
-  bgcolor: alpha(theme.palette.text.secondary, theme.palette.mode === "dark" ? 0.45 : 0.38),
+  bgcolor: cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.45 : 0.38),
 });
 
 export const TOOL_SPINNER_MOBILE_SX = {

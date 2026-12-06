@@ -23,8 +23,8 @@ export const SEVERITY_ACCENT: Record<
   DiagnosticLogSeverity,
   (theme: import("@mui/material").Theme) => string
 > = {
-  critical: (theme) => theme.palette.mode === "dark" ? "#ff4d6d" : "#c9184a",
-  error: (theme) => theme.palette.mode === "dark" ? "#ff8a65" : "#c2410c",
+  critical: (theme) => theme.palette.error.main,
+  error: (theme) => theme.palette.error.light,
   warning: (theme) => theme.palette.warning.main,
   info: (theme) => theme.palette.info.main,
 };

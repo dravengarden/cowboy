@@ -1,35 +1,20 @@
 import { type CSSProperties, Fragment, memo } from "react";
-import { useTheme } from "@mui/material";
+import { CSS_TOKENS as colors } from "../ui/themes/variables";
+import { UI_FONT_FAMILY, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { getCachedShellPreview, type ShellPreviewTokenKind } from "./shellPreview";
 
-// Restrained semantic palette tuned for Cowboy's light (#ffffff) and dark
-// (#1d1d21) tool cards, maintaining >=4.5:1 contrast even across the card's
-// subtle status-tinted background washes while staying quiet in dense lists.
-const LIGHT_TOKEN_STYLES: Readonly<Record<ShellPreviewTokenKind, CSSProperties>> = Object.freeze({
-  command: { color: "#1b5299", fontWeight: 600 },
-  keyword: { color: "#7a3b96", fontWeight: 550 },
-  path: { color: "#28645e" },
-  string: { color: "#2f6f3c" },
-  flag: { color: "#8a5318" },
-  variable: { color: "#9e4430" },
-  operator: { color: "#5e5e6a", fontWeight: 600 },
-  comment: { color: "#5e5e6a", fontStyle: "italic" },
-  heredoc: { color: "#494954" },
-  newline: { color: "rgba(32, 32, 39, 0.42)", fontSize: "0.86em" },
-  plain: {},
-});
-
-const DARK_TOKEN_STYLES: Readonly<Record<ShellPreviewTokenKind, CSSProperties>> = Object.freeze({
-  command: { color: "#7ab8f5", fontWeight: 600 },
-  keyword: { color: "#c792ea", fontWeight: 550 },
-  path: { color: "#89c9be" },
-  string: { color: "#8cc98f" },
-  flag: { color: "#dfb078" },
-  variable: { color: "#e4917e" },
-  operator: { color: "#a6a6b4", fontWeight: 600 },
-  comment: { color: "#a4a4b2", fontStyle: "italic" },
-  heredoc: { color: "#c4c4d0" },
-  newline: { color: "rgba(245, 245, 248, 0.40)", fontSize: "0.86em" },
+// Static token references keep the cached, synchronous renderer cheap.
+const TOKEN_STYLES: Readonly<Record<ShellPreviewTokenKind, CSSProperties>> = Object.freeze({
+  command: { color: colors.syntax.function, fontWeight: UI_WEIGHT.strong },
+  keyword: { color: colors.syntax.keyword, fontWeight: UI_WEIGHT.medium },
+  path: { color: colors.syntax.link },
+  string: { color: colors.syntax.string },
+  flag: { color: colors.syntax.attribute },
+  variable: { color: colors.syntax.variable },
+  operator: { color: colors.syntax.operator, fontWeight: UI_WEIGHT.strong },
+  comment: { color: colors.syntax.comment, fontStyle: "italic" },
+  heredoc: { color: colors.syntax.punctuation },
+  newline: { color: colors.editor.whitespace },
   plain: {},
 });
 
@@ -44,7 +29,7 @@ function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
       WebkitBoxOrient: "vertical",
       WebkitLineClamp: maxLines,
       overflow: "hidden",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+      fontFamily: UI_FONT_FAMILY.mono,
       fontSize: fontSize ?? "inherit",
       lineHeight: 1.43,
       overflowWrap: "anywhere",
@@ -83,8 +68,7 @@ export const ShellCommandPreview = memo(function ShellCommandPreview({
   maxLines,
   fontSize,
 }: ShellCommandPreviewProps): React.JSX.Element {
-  const dark = useTheme().palette.mode === "dark";
-  const palette = dark ? DARK_TOKEN_STYLES : LIGHT_TOKEN_STYLES;
+  const palette = TOKEN_STYLES;
   const preview = getCachedShellPreview(command);
 
   return (

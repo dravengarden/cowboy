@@ -6,6 +6,8 @@ import {
   DESKTOP_SPLITTER_STEP,
   visibleDesktopSplitterIds,
 } from "../desktopSplitterKeyboard";
+import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
+import { resolveVisibleRegionElement } from "../desktopFocusResolution";
 import { desktopShouldBlockStaleVimSink } from "../desktopComposerOwnership";
 import type { DesktopSplitterId, useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
@@ -33,9 +35,22 @@ import {
   popupOwnsKeys,
   topmostModal,
 } from "./hintTargets";
-import { desktopKeyIntent } from "./keyIntent";
+import {
+  isKeyOwnedElsewhere,
+  nativeToggleOwnsSpace,
+  regionClaimsKey,
+  isBareKey,
+  inOwnKeysRegion,
+  dispatchSidebarLeader,
+  type SidebarLeaderChord,
+  exclusiveLayerOpen,
+} from "./desktopKeyOwnership";
 import type { DesktopLeaderLayer } from "./leaderContext";
-import { DESKTOP_MOVE_PICK_EVENT, DESKTOP_SESSION_JUMP_EVENT } from "./sessionJump";
+import {
+  currentSessionJumpTargets,
+  DESKTOP_MOVE_PICK_EVENT,
+  DESKTOP_SESSION_JUMP_EVENT,
+} from "./sessionJump";
 import { workspaceCommandKey } from "./workspaceCommandKey";
 import {
   DESKTOP_LEADER_GROUPS,
@@ -59,6 +74,7 @@ export interface LeaderKeydownContext {
   textEditorOwnsKey: boolean;
   armWorkspaceCommand: (layer?: DesktopLeaderLayer) => void;
   clearWorkspaceCommand: () => void;
+  hitLeaderCommand: (path: string) => void;
   clearPendingJumpChord: () => void;
   setHints: (next: readonly DesktopHint[]) => void;
 }
@@ -82,6 +98,7 @@ export interface PostImeDispatchArgs {
   armWorkspaceCommand: (layer?: DesktopLeaderLayer) => void;
   clearPendingJumpChord: () => void;
   clearWorkspaceCommand: () => void;
+  hitLeaderCommand: (path: string) => void;
   setHints: (next: readonly DesktopHint[]) => void;
 }
 
@@ -105,6 +122,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     armWorkspaceCommand,
     clearPendingJumpChord,
     clearWorkspaceCommand,
+    hitLeaderCommand,
     setHints,
   } = args;
   const leaderCtx = {
@@ -119,6 +137,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     textEditorOwnsKey,
     armWorkspaceCommand,
     clearWorkspaceCommand,
+    hitLeaderCommand,
     clearPendingJumpChord,
     setHints,
   };
@@ -126,7 +145,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     handleOverlayKeyDown(leaderCtx);
     return;
   }
-  if (matchesDesktopWorkspacePrefix(event)) {
+  if (matchesDesktopWorkspacePrefix(event) && workspace.selectedSplitter === null) {
     event.preventDefault();
     event.stopImmediatePropagation();
     clearPendingJumpChord();
@@ -140,7 +159,8 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     isDesktopLeaderSpace(event) &&
     (!textEditorOwnsKey || vimNormalLeader) &&
     workspace.selectedSplitter === null &&
-    desktopKeyIntent(event).owner === "command"
+    !nativeToggleOwnsSpace(event.target) &&
+    !isKeyOwnedElsewhere(event, { appLevelKey: "Space", layerChecked: true })
   ) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -151,12 +171,19 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   }
   if (leaderArmed.current && handleLeaderArmedKeyDown(leaderCtx)) return;
   if (handleSplitterKeyDown(event, workspace)) return;
+  // The leader is the only global dispatcher. A focused own-region or
+  // explicitly claimed key wins over the generic list/reader shortcuts.
+  if (
+    isBareKey(event) &&
+    (inOwnKeysRegion(event.target) || regionClaimsKey(event.target, workspaceCommandKey(event)))
+  ) {
+    clearPendingJumpChord();
+    return;
+  }
   if (handlePendingJumpChordKeyDown(leaderCtx)) return;
 
   const region = workspace.focusedRegion
-    ? document.querySelector<HTMLElement>(
-        `[data-desktop-region="${CSS.escape(workspace.focusedRegion)}"]`,
-      )
+    ? resolveVisibleRegionElement(workspace.focusedRegion)
     : null;
   const items = visibleRegionItems(region);
   const scrollNavigation = region?.dataset.desktopNavigation === "scroll";
@@ -217,7 +244,8 @@ export function handleOverlayKeyDown(ctx: LeaderKeydownContext): void {
         matchesDesktopWorkspacePrefix(event) ||
         (isDesktopLeaderSpace(event) &&
           !textEditorOwnsKey &&
-          desktopKeyIntent(event).owner === "command");
+          !nativeToggleOwnsSpace(event.target) &&
+          !isKeyOwnedElsewhere(event, { owner: modal, layerChecked: true, appLevelKey: "Space" }));
       if (arm) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -254,114 +282,210 @@ export function handleOverlayKeyDown(ctx: LeaderKeydownContext): void {
   if (leaderArmed.current) clearWorkspaceCommand();
 }
 
+/** One cancelable delivery to the sidebar controller; legacy callbacks
+ * remain the fallback until the v4 Navigator mounts. */
+export function sidebarLeaderChord(path: string): SidebarLeaderChord | null {
+  const key = path.toLowerCase();
+  switch (key) {
+    case " ":
+      return { kind: "jump" };
+    case "o":
+      return { kind: "recent" };
+    case "tab":
+      return { kind: "previous" };
+    case "r":
+      return { kind: "rename" };
+    case "sm":
+      return { kind: "move" };
+    case "sn":
+      return { kind: "new-folder" };
+    case "sz":
+      return { kind: "fold-all" };
+    case "s1":
+      return { kind: "view", view: "workspace" };
+    case "s2":
+      return { kind: "view", view: "automations" };
+    case "s3":
+      return { kind: "view", view: "trash" };
+    case "[":
+      return { kind: "step-tab", dir: -1 };
+    case "]":
+      return { kind: "step-tab", dir: 1 };
+    default:
+      return /^[0-9]$/.test(key) ? { kind: "nth-tab", index: (Number(key) + 9) % 10 } : null;
+  }
+}
+
+function desktopCommandOrigin(): string | null {
+  return (
+    document
+      .querySelector("[data-desktop-tab][aria-selected='true']")
+      ?.getAttribute("data-desktop-tab") ??
+    document
+      .querySelector("[data-desktop-region='sessions.list'] [data-desktop-current='true']")
+      ?.getAttribute("data-desktop-item") ??
+    null
+  );
+}
+
+export function executeLeaderAction(command: DesktopCommand, path: string): void {
+  captureLegacyJumpPosition();
+  const sidebar = command.surface === "document" ? null : sidebarLeaderChord(path);
+  if (sidebar && dispatchSidebarLeader(sidebar)) return;
+  command.run();
+}
+
+function runLeaderCommand(ctx: LeaderKeydownContext, command: DesktopCommand, path: string): void {
+  const origin = desktopCommandOrigin();
+  afterLeaderKey(ctx.event, () => {
+    // Process/229 continuations can finish on keyup. A late approval or
+    // a surface/session change must not run an action from the old registry.
+    if (
+      ctx.commands.current.get(command.id) !== command ||
+      command.when?.() === false ||
+      exclusiveLayerOpen() ||
+      ctx.leaderArmed.current ||
+      desktopCommandOrigin() !== origin
+    )
+      return;
+    ctx.hitLeaderCommand(path);
+    executeLeaderAction(command, path);
+  });
+}
+
+function runGroupContinuation(ctx: LeaderKeydownContext, group: string, key: string): void {
+  const { workspace, commands } = ctx;
+  const path = group + key.toLowerCase();
+  if (
+    DESKTOP_LEADER_GROUPS[path] &&
+    desktopLeaderGroupAvailable(
+      commands.current.values(),
+      path,
+      workspace.focusedPane,
+      workspace.focusedRegion,
+    )
+  ) {
+    ctx.armWorkspaceCommand(`group:${path}`);
+    return;
+  }
+  const command = desktopLeaderGroupCommands(
+    commands.current.values(),
+    group,
+    workspace.focusedPane,
+    workspace.focusedRegion,
+  ).find((candidate) => desktopLeaderGroupKey(candidate)?.key === key.toLowerCase());
+  if (command && command.when?.() !== false) runLeaderCommand(ctx, command, path);
+}
+
+function runSessionLabel(ctx: LeaderKeydownContext, key: string): void {
+  afterLeaderKey(ctx.event, () => {
+    if (exclusiveLayerOpen() || ctx.leaderArmed.current) return;
+    const list = document.querySelector<HTMLElement>("[data-desktop-region='sessions.list'] ul");
+    captureLegacyJumpPosition();
+    const jumped =
+      list !== null &&
+      currentSessionJumpTargets().some((target) => target.label === key.toLowerCase()) &&
+      !list.dispatchEvent(
+        new CustomEvent(DESKTOP_SESSION_JUMP_EVENT, {
+          cancelable: true,
+          detail: { label: key.toLowerCase() },
+        }),
+      );
+    if (!jumped) {
+      const fuzzy = ctx.commands.current.get("session.fuzzy");
+      if (fuzzy?.when?.() !== false) fuzzy?.run();
+      return;
+    }
+    const target = ctx.workspace.collapsedPanes.prompt
+      ? "conversation.transcript"
+      : "prompt.composer";
+    requestAnimationFrame(() => ctx.workspace.focusRegion(target));
+  });
+}
+
+function runRootContinuation(ctx: LeaderKeydownContext, key: string): void {
+  const { workspace, commands, armWorkspaceCommand } = ctx;
+  const leader = key.toLowerCase();
+  if (
+    DESKTOP_LEADER_GROUPS[leader] &&
+    !desktopSurfaceCommandOwnsKey(commands.current.values(), leader) &&
+    desktopLeaderGroupAvailable(
+      commands.current.values(),
+      leader,
+      workspace.focusedPane,
+      workspace.focusedRegion,
+    )
+  ) {
+    armWorkspaceCommand(`group:${leader}`);
+    return;
+  }
+  const scoped = (command: DesktopCommand): boolean =>
+    desktopCommandInScope(command, workspace.focusedPane, workspace.focusedRegion);
+  const registered = [...commands.current.values()].filter(
+    (command) => desktopLeaderKey(command) === leader,
+  );
+  const fallbackId = DESKTOP_WORKSPACE_COMMANDS[leader];
+  const fallback = fallbackId ? commands.current.get(fallbackId) : undefined;
+  const runnable = registered.filter((command) => scoped(command) && command.when?.() !== false);
+  const command =
+    runnable.find((candidate) => candidate.fallback !== true) ??
+    runnable[0] ??
+    registered.find(scoped) ??
+    (fallback && scoped(fallback) ? fallback : undefined);
+  if (command && command.when?.() !== false) {
+    if (workspace.selectedSplitter !== null && command.id !== "workspace.enterResize") {
+      workspace.setSelectedSplitter(null);
+    }
+    runLeaderCommand(ctx, command, key);
+  }
+}
+
 export function handleLeaderArmedKeyDown(ctx: LeaderKeydownContext): boolean {
   const {
     event,
-    workspace,
-    commands,
     leaderArmed,
     leaderLayerRef,
     swallowSpaceKeyUp,
     armWorkspaceCommand,
     clearWorkspaceCommand,
   } = ctx;
-  if (leaderArmed.current) {
-    const key = desktopWorkspaceContinuationKey(event);
-    if (key !== null && isModifierKey(key)) return true;
-    if (key === null) {
-      clearWorkspaceCommand();
-      return false;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    if (event.code === "Space") swallowSpaceKeyUp.current = true;
-    if (event.repeat) return true;
-    const layer = leaderLayerRef.current;
-    if (key === "Backspace" && layer !== "root" && layer !== "move") {
-      armWorkspaceCommand("root");
-      return true;
-    }
+  if (!leaderArmed.current) return false;
+  const key = desktopWorkspaceContinuationKey(event);
+  if (key !== null && isModifierKey(key)) return true;
+  if (key === null) {
     clearWorkspaceCommand();
-    if (key === "Escape") return true;
-    if (layer === "move") {
-      const detail = { key, pending: false };
-      document
-        .querySelector<HTMLElement>("[data-desktop-region='sessions.list'] ul")
-        ?.dispatchEvent(new CustomEvent(DESKTOP_MOVE_PICK_EVENT, { detail }));
-      if (detail.pending) armWorkspaceCommand("move");
-      return true;
-    }
-    if (layer.startsWith("group:")) {
-      const group = layer.slice("group:".length);
-      const command = desktopLeaderGroupCommands(
-        commands.current.values(),
-        group,
-        workspace.focusedPane,
-        workspace.focusedRegion,
-      ).find((candidate) => desktopLeaderGroupKey(candidate)?.key === key.toLowerCase());
-      if (command && command.when?.() !== false) {
-        afterLeaderKey(event, () => command.run());
-      }
-      return true;
-    }
-    if (layer === "sessions") {
-      afterLeaderKey(event, () => {
-        const list = document.querySelector<HTMLElement>(
-          "[data-desktop-region='sessions.list'] ul",
-        );
-        const jumped =
-          list !== null &&
-          !list.dispatchEvent(
-            new CustomEvent(DESKTOP_SESSION_JUMP_EVENT, {
-              cancelable: true,
-              detail: { label: key.toLowerCase() },
-            }),
-          );
-        if (jumped) {
-          const target = workspace.collapsedPanes.prompt
-            ? "conversation.transcript"
-            : "prompt.composer";
-          requestAnimationFrame(() => workspace.focusRegion(target));
-        }
-      });
-      return true;
-    }
-    const leader = key.toLowerCase();
-    if (
-      DESKTOP_LEADER_GROUPS[leader] &&
-      !desktopSurfaceCommandOwnsKey(commands.current.values(), leader) &&
-      desktopLeaderGroupAvailable(
-        commands.current.values(),
-        leader,
-        workspace.focusedPane,
-        workspace.focusedRegion,
-      )
-    ) {
-      armWorkspaceCommand(`group:${leader}`);
-      return true;
-    }
-    const scoped = (command: DesktopCommand): boolean =>
-      desktopCommandInScope(command, workspace.focusedPane, workspace.focusedRegion);
-    const registered = [...commands.current.values()].filter(
-      (command) => desktopLeaderKey(command) === leader,
-    );
-    const fallbackId = DESKTOP_WORKSPACE_COMMANDS[leader];
-    const fallback = fallbackId ? commands.current.get(fallbackId) : undefined;
-    const runnable = registered.filter((c) => scoped(c) && c.when?.() !== false);
-    const command =
-      runnable.find((c) => c.fallback !== true) ??
-      runnable[0] ??
-      registered.find(scoped) ??
-      (fallback && scoped(fallback) ? fallback : undefined);
-    if (command && command.when?.() !== false) {
-      if (workspace.selectedSplitter !== null && command.id !== "workspace.enterResize") {
-        workspace.setSelectedSplitter(null);
-      }
-      afterLeaderKey(event, () => command.run());
-    }
+    return false;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (event.code === "Space") swallowSpaceKeyUp.current = true;
+  if (event.repeat) return true;
+  const layer = leaderLayerRef.current;
+  if (key === "Backspace" && layer !== "root" && layer !== "move") {
+    const parent = layer.startsWith("group:") ? layer.slice(6, -1) : "";
+    armWorkspaceCommand(parent ? `group:${parent}` : "root");
     return true;
   }
-  return false;
+  clearWorkspaceCommand();
+  if (key === "Escape") return true;
+  if (layer === "move") {
+    const detail = { key, pending: false };
+    document
+      .querySelector<HTMLElement>("[data-desktop-region='sessions.list'] ul")
+      ?.dispatchEvent(new CustomEvent(DESKTOP_MOVE_PICK_EVENT, { detail }));
+    if (detail.pending) armWorkspaceCommand("move");
+    return true;
+  }
+  if (layer.startsWith("group:")) {
+    runGroupContinuation(ctx, layer.slice(6), key);
+    return true;
+  }
+  if (layer === "sessions") {
+    runSessionLabel(ctx, key);
+    return true;
+  }
+  runRootContinuation(ctx, key);
+  return true;
 }
 
 export function handleSplitterKeyDown(

@@ -1,7 +1,7 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { CheckCircle, CheckCircleOutline, Close, RateReviewOutlined, SendOutlined } from "@mui/icons-material";
 import {
   Alert,
-  alpha,
   Box,
   Button,
   ListItemText,
@@ -142,7 +142,7 @@ function ReviewFileTabs({
           "& .MuiTab-root.Mui-selected": {
             color: "text.primary",
             fontWeight: 600,
-            bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.11),
+            bgcolor: (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.11),
           },
         }}
       >

@@ -40,9 +40,11 @@ export function desktopLeaderLabel(path: string): string {
 export const DESKTOP_LEADER_GROUPS: Readonly<Record<string, string>> = {
   // The Sessions sidebar: focus it (`␣SS`), fold its tree, file folders.
   s: "Sessions",
+  a: "Answer",
   t: "Top bar",
   // Layout: cycle regions and resize splits.
   w: "Window",
+  wl: "Layout",
   // Pane folding and zoom (Vim's `z` fold/zoom prefix).
   z: "Fold",
   // Presentation toggles.
@@ -120,6 +122,9 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // The Sessions group mirrors Top bar: the doubled key focuses the surface,
   // the rest act on its tree from any focus. `Z` is Vim's fold prefix.
   focusSessions: "SS",
+  sessionsWorkspace: "S1",
+  sessionsAutomations: "S2",
+  sessionsTrash: "S3",
   sessionsFold: "SZ",
   sessionsNewFolder: "SN",
   sessionsOrganize: "SP",
@@ -158,8 +163,10 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // E mnemonic while working from Vim Insert, Normal and native inputs.
   toggleSourceMode: "UE",
   composerSlash: "/",
-  composerReference: "F",
-  composerAttach: "A",
+  // The legacy separate @ reference control remains pointer/palette-only.
+  // The one file picker owns F; never show two live F keycaps.
+  composerReference: "",
+  composerAttach: "F",
   composerSchedule: "H",
   composerJumpFront: "J",
   composerMore: "M",
@@ -170,10 +177,20 @@ export const DESKTOP_WORKSPACE_KEYS = {
   toggleSessions: "ZS",
   togglePrompt: "ZP",
   toggleConversation: "ZC",
-  toggleZoom: "ZZ",
+  toggleZoom: "WZ",
+  stageZen: "UZ",
+  themePicker: "UT",
+  promptTarget: "WT",
+  paneSwap: "WM",
+  paneDetach: "WD",
+  paneClose: "WX",
+  paneNew: "WN",
+  panePlan: "WP",
+  layout: "WL",
+  runConfig: "TR",
+  approval: "A",
   expandAllPanes: "ZA",
 } as const;
-
 
 /**
  * Rich-text formatting uses direct chords, never the leader (FOCUS.md "Rich
@@ -202,7 +219,7 @@ export const DESKTOP_COMPOSER_FORMAT_CHORDS: Readonly<Record<string, string>> = 
 export function desktopLeaderSequence(path: string): string[] {
   return [
     DESKTOP_WORKSPACE_PREFIX,
-    ...[...path].map((key) => key === DESKTOP_LEADER_TAB ? "Tab" : key),
+    ...[...path].map((key) => (key === DESKTOP_LEADER_TAB ? "Tab" : key)),
   ];
 }
 
@@ -223,9 +240,7 @@ export function desktopLeaderGroupSequence(group: string, key: string): string {
  * Ctrl-Shift-Esc (Task Manager) and Alt-[Shift-]Esc (window cycling) are
  * taken by the system elsewhere, where Alt-Shift-Q is free in Chrome.
  */
-export function desktopBrowserReleaseShortcut(
-  mac: boolean,
-): "Mod+Shift+Escape" | "Alt+Shift+Q" {
+export function desktopBrowserReleaseShortcut(mac: boolean): "Mod+Shift+Escape" | "Alt+Shift+Q" {
   return mac ? "Mod+Shift+Escape" : "Alt+Shift+Q";
 }
 
@@ -249,18 +264,20 @@ export const DESKTOP_SHORTCUTS = {
   ),
   focusSessions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusSessions),
   sessionsFold: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsFold),
-  sessionsReplaceOrFork: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.sessionsReplaceOrFork,
-  ),
-  sessionsBranches: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.sessionsBranches,
-  ),
+  sessionsWorkspace: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsWorkspace),
+  sessionsAutomations: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsAutomations),
+  sessionsTrash: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsTrash),
+  commandPalette: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.commandPalette),
+  runConfig: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.runConfig),
+  stageZen: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.stageZen),
+  themePicker: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.themePicker),
+  promptTarget: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.promptTarget),
+  sessionsReplaceOrFork: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsReplaceOrFork),
+  sessionsBranches: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsBranches),
   reconnect: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.reconnect),
   focusPrompt: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusPrompt),
   insertPrompt: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.insertPrompt),
-  focusConversation: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.focusConversation,
-  ),
+  focusConversation: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusConversation),
   review: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.review),
   focusReview: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusReview),
   reviewChanges: desktopWorkspaceSequence("VC"),
@@ -272,36 +289,43 @@ export const DESKTOP_SHORTCUTS = {
   focusDrafts: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusDrafts),
   cycleRegion: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.cycleRegion),
   resize: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.resize),
-  toggleSourceMode: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
-  ),
-  toggleSessions: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.toggleSessions,
-  ),
+  toggleSourceMode: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.toggleSourceMode),
+  toggleSessions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.toggleSessions),
   togglePrompt: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.togglePrompt),
-  toggleConversation: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.toggleConversation,
-  ),
+  toggleConversation: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.toggleConversation),
   toggleZoom: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.toggleZoom),
-  expandAllPanes: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.expandAllPanes,
-  ),
+  expandAllPanes: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.expandAllPanes),
   switchSession: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.switchSession),
-  alternateSession: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.alternateSession,
-  ),
+  alternateSession: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.alternateSession),
   previousTab: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.previousTab),
   nextTab: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.nextTab),
-  recentSessions: desktopWorkspaceSequence(
-    DESKTOP_WORKSPACE_KEYS.recentSessions,
-  ),
+  recentSessions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.recentSessions),
   undoHistory: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.undoHistory),
   rename: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.rename),
 } as const;
 
-/** A pending approval numbers its choices `␣1`…`␣9` (FOCUS.md "Approvals");
- *  hints name the first, the surface itself draws every slot. */
-export const DESKTOP_APPROVAL_SHORTCUT = desktopWorkspaceSequence("1");
+/** Approval never borrows a top-tab digit (L64/D05). */
+export const DESKTOP_APPROVAL_SHORTCUT = desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.approval);
+export const DESKTOP_APPROVAL_KEYS = {
+  allow_once: "Y",
+  allow_always: "A",
+  reject_once: "N",
+  change_course: "C",
+  reject_always: "X",
+  expand: "E",
+} as const;
+
+export const DESKTOP_LAYOUT_KEYS = {
+  "1": "WL1",
+  "1x2": "WL2",
+  "2x1": "WL3",
+  "1+2": "WL4",
+  "2x2": "WL5",
+} as const;
+
+export function desktopTabLeaderKey(index: number): string | null {
+  return Number.isInteger(index) && index >= 0 && index < 10 ? String((index + 1) % 10) : null;
+}
 
 export const DESKTOP_FOCUS_PROMPT_SHORTCUT = DESKTOP_SHORTCUTS.focusPrompt;
 export const DESKTOP_FOCUS_PLAN_SHORTCUT = DESKTOP_SHORTCUTS.focusPlan;
@@ -335,8 +359,8 @@ export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   "[": "tabs.previous",
   "]": "tabs.next",
   "/": "composer.slash",
-  f: "composer.reference",
-  a: "composer.attach",
+  f: "composer.attach",
+  a: "group:a",
   h: "composer.schedule",
   j: "composer.jumpFront",
   ",": "settings.open",
@@ -350,61 +374,47 @@ export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /** The leader key a command answers to, derived from its declared sequence. */
-export function desktopLeaderKey(
-  command: { sequence?: readonly string[] },
-): string | null {
+export function desktopLeaderKey(command: { sequence?: readonly string[] }): string | null {
   const sequence = command.sequence ?? [];
   const [prefix, key] = sequence;
-  return sequence.length === 2 && prefix === DESKTOP_WORKSPACE_PREFIX &&
-      key !== undefined
+  return sequence.length === 2 && prefix === DESKTOP_WORKSPACE_PREFIX && key !== undefined
     ? key.toLowerCase()
     : null;
 }
 
-/** `{ group, key }` for a grouped leader command (`␣T R`). */
-export function desktopLeaderGroupKey(
-  command: { sequence?: readonly string[] },
-): { group: string; key: string } | null {
+/** Group paths can nest: WL3 is a member of group "wl". */
+export function desktopLeaderGroupKey(command: {
+  sequence?: readonly string[];
+}): { group: string; key: string } | null {
   const sequence = command.sequence ?? [];
-  const [prefix, group, key] = sequence;
-  return sequence.length === 3 && prefix === DESKTOP_WORKSPACE_PREFIX &&
-      group !== undefined && key !== undefined
-    ? { group: group.toLowerCase(), key: key.toLowerCase() }
+  const [prefix] = sequence;
+  const key = sequence.at(-1);
+  return sequence.length >= 3 && prefix === DESKTOP_WORKSPACE_PREFIX && key !== undefined
+    ? { group: sequence.slice(1, -1).join("").toLowerCase(), key: key.toLowerCase() }
     : null;
 }
 
 /** Space arms the leader only where Cowboy, not a text field, owns the key. */
 export function isDesktopLeaderSpace(
-  event: Pick<
-    KeyboardEvent,
-    "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat"
-  >,
+  event: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat">,
 ): boolean {
-  return event.code === "Space" && !event.metaKey && !event.ctrlKey &&
-    !event.altKey && !event.shiftKey && !event.repeat;
+  return (
+    event.code === "Space" &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.repeat
+  );
 }
 
 type WorkspaceKeyEvent = Pick<
   KeyboardEvent,
-  | "key"
-  | "code"
-  | "metaKey"
-  | "ctrlKey"
-  | "shiftKey"
-  | "altKey"
-  | "isComposing"
+  "key" | "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "isComposing"
 >;
 
-export function matchesDesktopWorkspacePrefix(
-  event: WorkspaceKeyEvent,
-  mac = isMac,
-): boolean {
-  return matchesShortcut(
-    parseShortcut(desktopWorkspacePrefix(mac)),
-    event,
-    mac,
-    true,
-  );
+export function matchesDesktopWorkspacePrefix(event: WorkspaceKeyEvent, mac = isMac): boolean {
+  return matchesShortcut(parseShortcut(desktopWorkspacePrefix(mac)), event, mac, true);
 }
 
 /**

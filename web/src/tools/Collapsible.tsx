@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { alpha, Box, ButtonBase, IconButton, useTheme } from "@mui/material";
+import { Box, ButtonBase, IconButton, useTheme } from "@mui/material";
 import ExpandLessRounded from "@mui/icons-material/ExpandLessRounded";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 
@@ -13,7 +14,6 @@ import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 // mechanism: every block defaults compact, the user opens only what they want.
 
 function FoldToolbar({ sticky, children }: { sticky: boolean; children: ReactNode }): React.JSX.Element {
-  const theme = useTheme();
   return (
     <Box
       data-fold-toolbar
@@ -41,7 +41,7 @@ function FoldToolbar({ sticky, children }: { sticky: boolean; children: ReactNod
           minWidth: 0,
           borderRadius: 1,
           pointerEvents: "auto",
-          backgroundColor: alpha(theme.palette.background.default, 0.88),
+          backgroundColor: cssTint(tokenVar("surface.canvas"), 0.88),
         }}
       >
         {children}
@@ -88,7 +88,7 @@ export function Collapsible({
   }, [forceOverflow, maxHeight]);
 
   const clamped = overflows && !open;
-  const paper = theme.palette.background.paper;
+  const paper = tokenVar("surface.panel");
 
   const toggle = (): void => {
     const keepFocus = document.activeElement === toggleRef.current;
@@ -115,7 +115,7 @@ export function Collapsible({
         fontSize: "0.8125rem",
         fontWeight: 650,
         whiteSpace: "nowrap",
-        "&:hover": { backgroundColor: alpha(theme.palette.primary.main, 0.035) },
+        "&:hover": { backgroundColor: cssTint(tokenVar("accent.solid"), 0.035) },
         "&:focus-visible": { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
       }}
     >
@@ -169,7 +169,7 @@ export function Collapsible({
             bottom: 0,
             height: 68,
             pointerEvents: "none",
-            background: `linear-gradient(to bottom, ${alpha(paper, 0)}, ${alpha(paper, 0.92)} 68%, ${paper})`,
+            background: `linear-gradient(to bottom, ${cssTint(paper, 0)}, ${cssTint(paper, 0.92)} 68%, ${paper})`,
           }}
         />
       )}

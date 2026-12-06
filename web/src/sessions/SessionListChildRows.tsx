@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   CallSplitOutlined,
   ChevronRight,
@@ -11,7 +12,6 @@ import {
   UnfoldMore,
 } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Chip,
   CircularProgress,
@@ -84,14 +84,14 @@ export function SessionChildFoldBadge({
           tone === "warning"
             ? {
                 color: theme.palette.warning.main,
-                bgcolor: alpha(theme.palette.warning.main, dark ? 0.2 : 0.12),
-                borderColor: alpha(theme.palette.warning.main, dark ? 0.45 : 0.35),
+                bgcolor: cssTint(tokenVar("status.warning.solid"), dark ? 0.2 : 0.12),
+                borderColor: cssTint(tokenVar("status.warning.solid"), dark ? 0.45 : 0.35),
               }
             : tone === "active"
               ? {
                   color: theme.palette.primary.main,
-                  bgcolor: alpha(theme.palette.primary.main, dark ? 0.18 : 0.1),
-                  borderColor: alpha(theme.palette.primary.main, dark ? 0.42 : 0.3),
+                  bgcolor: cssTint(tokenVar("accent.solid"), dark ? 0.18 : 0.1),
+                  borderColor: cssTint(tokenVar("accent.solid"), dark ? 0.42 : 0.3),
                 }
               : {
                   color: theme.palette.text.secondary,
@@ -119,9 +119,9 @@ export function SessionChildFoldBadge({
           "&:hover": {
             bgcolor:
               tone === "warning"
-                ? alpha(theme.palette.warning.main, dark ? 0.28 : 0.18)
+                ? cssTint(tokenVar("status.warning.solid"), dark ? 0.28 : 0.18)
                 : tone === "active"
-                  ? alpha(theme.palette.primary.main, dark ? 0.26 : 0.16)
+                  ? cssTint(tokenVar("accent.solid"), dark ? 0.26 : 0.16)
                   : theme.palette.action.selected,
           },
           "&:focus-visible": {
@@ -246,11 +246,11 @@ function buildChildRowSx({
     ...(desktop &&
       selected && {
         "&&.Mui-selected, &&[data-desktop-current='true']": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL),
           boxShadow: "none",
         },
         "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL + 0.04),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL + 0.04),
         },
       }),
     "@media (pointer: fine) and (hover: hover)": {

@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { Box, Button, IconButton, Stack, Tooltip, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import OpenInNewRounded from "@mui/icons-material/OpenInNewRounded";
 import SwapHorizRounded from "@mui/icons-material/SwapHorizRounded";
@@ -38,7 +39,7 @@ function tonalBadgeSx(theme: Theme, muted = false): Record<string, unknown> {
     whiteSpace: "nowrap",
     flexShrink: 0,
     color: "text.secondary",
-    bgcolor: alpha(theme.palette.text.primary, dark ? (muted ? 0.06 : 0.085) : (muted ? 0.045 : 0.065)),
+    bgcolor: cssTint(tokenVar("text.primary"), dark ? (muted ? 0.06 : 0.085) : (muted ? 0.045 : 0.065)),
   };
 }
 
@@ -48,11 +49,11 @@ function continuitySurfaceSx(theme: Theme): Record<string, unknown> {
     border: "none",
     bgcolor: theme.palette.background.paper,
     backgroundImage: dark
-      ? "linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 50%)"
+      ? "linear-gradient(180deg, color-mix(in oklch, var(--cb-text-primary) 2.5%, transparent) 0%, transparent 50%)"
       : "none",
     boxShadow: dark
-      ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
-      : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.9)",
+      ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+      : "0 2px 8px color-mix(in oklch, var(--cb-text-primary) 4%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent), inset 0 1px 0 var(--cb-border-specular)",
   };
 }
 
@@ -87,10 +88,10 @@ function DividerActions({
     "& .MuiSvgIcon-root": { fontSize: glyphSize(compact ? 14 : 15) },
     bgcolor: compact
       ? "transparent"
-      : alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.075 : 0.055),
+      : cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.075 : 0.055),
     "&:hover": {
       color: "text.primary",
-      bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.13 : 0.09),
+      bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.13 : 0.09),
     },
   });
 
@@ -142,9 +143,9 @@ function DividerActions({
             whiteSpace: "nowrap",
             textTransform: "none",
             color: "primary.main",
-            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.10),
+            bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.10),
             "&:hover": {
-              bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.16),
+              bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.24 : 0.16),
             },
           })}
         >
@@ -202,7 +203,7 @@ function MobileContinuityCard({
             display: "grid",
             placeItems: "center",
             color: "primary.main",
-            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.15 : 0.1),
+            bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.15 : 0.1),
           })}
         >
           <Icon sx={{ fontSize: glyphSize(14) }} />

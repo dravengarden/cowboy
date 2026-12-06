@@ -1,3 +1,4 @@
+import { parseColor, relativeLuminance } from "./ui/themes/color";
 import { currentProviderEntry } from "./providerCatalogRegistry";
 import {
   providerSurfaceColor,
@@ -11,19 +12,8 @@ export { applyVisualHostPlugins } from "./visualHostMap.ts";
 
 /** Relative luminance of a #RRGGBB accent, or null when the token is not hex. */
 export function providerAccentLuminance(accent: string): number | null {
-  const match = /^#([0-9a-f]{6})$/i.exec(accent.trim());
-  if (!match) return null;
-  const channels = [0, 2, 4].map((offset) =>
-    Number.parseInt(match[1]!.slice(offset, offset + 2), 16) / 255
-  );
-  return channels
-    .map((channel) =>
-      channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-    )
-    .reduce(
-      (sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index]!,
-      0,
-    );
+  if (!/^#[0-9a-f]{6}$/i.test(accent.trim())) return null;
+  return relativeLuminance(parseColor(accent));
 }
 
 /** Keep monochrome Provider marks readable on both papers. Grok cream #E8E4DC
@@ -68,9 +58,8 @@ export function providerVisual(
       secondary: packaged.manifest.display.secondary_accent,
     };
   }
-  const dark = mode === "dark";
   return {
-    primary: dark ? "#A9B4C7" : "#52606D",
-    secondary: dark ? "#D1D8E5" : "#7B8794",
+    primary: "var(--cb-status-neutral-fg)",
+    secondary: "var(--cb-text-secondary)",
   };
 }

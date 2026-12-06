@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { useCallback, useEffect, useState } from "react";
-import { alpha, Button, ClickAwayListener, Divider, Paper, Popper, Stack } from "@mui/material";
+import { Button, ClickAwayListener, Divider, Paper, Popper, Stack } from "@mui/material";
 import { DeleteOutline, Visibility } from "@mui/icons-material";
 import { type ComposerEditorHandle } from "./composer/PlatformComposerEditor";
 import { dismissMobileSoftwareKeyboard, releaseMobileComposerFocus, noteMobileKeyboardDismissed } from "./composer/mobileComposerFocus";
@@ -142,8 +143,8 @@ export function InlineImageActions({
           borderColor: "divider",
           boxShadow: 8,
           backgroundImage: "none",
-          bgcolor: (t) => alpha(
-            t.palette.background.paper,
+          bgcolor: (t) => cssTint(
+            tokenVar("surface.panel"),
             t.palette.mode === "dark" ? 0.74 : 0.82,
           ),
           backdropFilter: "blur(16px) saturate(180%)",

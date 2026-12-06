@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ExpandLess, ExpandMore, OpenInNew } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -156,7 +156,7 @@ export function LiveCacheWindowBox({
         borderRadius: 1.25,
         border: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.text.primary, 0.025),
+        bgcolor: cssTint(tokenVar("text.primary"), 0.025),
       }}
     >
       <Stack

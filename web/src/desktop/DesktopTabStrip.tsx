@@ -1,7 +1,8 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { type TabMenuAnchor as TabMenu, TabStripActionsButton, TabStripContextMenu } from "./DesktopTabStripMenus";
 import { Box } from "@mui/material";
 import { Close, PushPin } from "@mui/icons-material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import {
   memo,
   type ReactNode,
@@ -393,7 +394,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
           borderBottom: 1,
           borderColor: "divider",
           bgcolor: (t: Theme) =>
-            alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.24 : 0.032),
+            cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.24 : 0.032),
           ...sx,
         }}
       >
@@ -480,7 +481,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
               borderRadius: "7px",
               border: 1,
               borderColor: selected
-                ? (t: Theme) => t.palette.mode === "dark" ? alpha(t.palette.primary.main, 0.28) : t.palette.divider
+                ? (t: Theme) => t.palette.mode === "dark" ? cssTint(tokenVar("accent.solid"), 0.28) : t.palette.divider
                 : "transparent",
               cursor: "pointer",
               userSelect: "none",
@@ -492,15 +493,15 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
               ...(selected && {
                 bgcolor: (t: Theme) =>
                   t.palette.mode === "dark"
-                    ? alpha(t.palette.primary.main, 0.16)
+                    ? cssTint(tokenVar("accent.solid"), 0.16)
                     : t.palette.background.default,
                 fontWeight: 600,
                 boxShadow: (t: Theme) =>
-                  t.palette.mode === "dark" ? "none" : "0 1px 2px rgba(15, 23, 42, 0.06)",
+                  t.palette.mode === "dark" ? "none" : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
                 "&:hover": {
                   bgcolor: (t: Theme) =>
                     t.palette.mode === "dark"
-                      ? alpha(t.palette.primary.main, 0.2)
+                      ? cssTint(tokenVar("accent.solid"), 0.2)
                       : t.palette.background.default,
                 },
               }),

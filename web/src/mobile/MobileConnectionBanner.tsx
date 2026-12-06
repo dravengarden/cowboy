@@ -1,4 +1,5 @@
-import { alpha, Box, ButtonBase, CircularProgress } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box, ButtonBase, CircularProgress } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type ConnectionStore,
@@ -121,7 +122,7 @@ export function MobileConnectionBanner(
           pointerEvents: "none",
           zIndex: theme.zIndex.appBar + 2,
           ...updateHairlineSx(
-            (opacity: number) => alpha(theme.palette.info.main, opacity),
+            (opacity: number) => cssTint(tokenVar("status.info.solid"), opacity),
             share,
             update.streamed,
           ),

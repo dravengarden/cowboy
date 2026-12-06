@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Add,
@@ -7,7 +8,6 @@ import {
   ListAltOutlined,
 } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   ButtonBase,
   Divider,
@@ -134,8 +134,7 @@ function RailGroupButton({
           "&.Mui-focusVisible, &:focus-visible": {
             outline: "none",
             bgcolor: open ? "action.selected" : "action.hover",
-            boxShadow: (theme) =>
-              `inset 0 0 0 2px ${alpha(theme.palette.primary.main, 0.55)}`,
+            boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.55)}`,
           },
           ...(group.current && {
             "&::before": {
@@ -259,11 +258,11 @@ function renderRailGroupSections({
             minHeight: desktopSize(36),
             pl: 2 + indent * 1.5,
             "&.Mui-focusVisible, &:focus-visible": {
-              bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
+              bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
               boxShadow: desktopItemFocusBoxShadow,
             },
             "&.Mui-selected": {
-              bgcolor: (theme) => alpha(theme.palette.primary.main, 0.13),
+              bgcolor: cssTint(tokenVar("accent.solid"), 0.13),
               color: "primary.main",
               "& .MuiTypography-root": { fontWeight: 650 },
             },
@@ -455,7 +454,7 @@ function RailNewSessionButton({ onNew }: { onNew: () => void }): React.JSX.Eleme
           color: "text.secondary",
           "&:hover": { color: "primary.main", bgcolor: "action.hover" },
           "&.Mui-focusVisible": {
-            boxShadow: (theme) => `inset 0 0 0 2px ${alpha(theme.palette.primary.main, 0.5)}`,
+            boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.5)}`,
           },
         }}
       >

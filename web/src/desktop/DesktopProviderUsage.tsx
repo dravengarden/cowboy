@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ArrowForwardRounded, Refresh } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -127,7 +127,7 @@ function UsageResetCreditTile({
           display: "block",
           borderRadius: 1.25,
           outline: 1,
-          outlineColor: (theme) => alpha(theme.palette.primary.main, 0.24),
+          outlineColor: cssTint(tokenVar("accent.solid"), 0.24),
           "&:hover": { bgcolor: "action.hover" },
           "&.Mui-focusVisible": { outline: 2, outlineColor: "primary.main" },
         }}
@@ -190,7 +190,7 @@ function UsageResetCreditsSection({
             px: 1,
             py: 0.75,
             borderRadius: 1.25,
-            bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           }}
         >
           <Box>

@@ -1,4 +1,5 @@
 import { isInputVimNormal } from "../vim/inputVim";
+import { isBrowserChord, layerAbove, regionClaimsKey } from "./desktopKeyOwnership";
 import { desktopImeOwnsKey } from "./imeShortcut";
 import { machineBrowserOwnsKeys } from "./desktopShortcutScope";
 import { popupOwnsKeys } from "./hintTargets";
@@ -36,10 +37,7 @@ export function owningDialog(node: Element | null): HTMLElement | null {
  * enclosing `[role='dialog'][aria-modal='true']` avoids false mismatches when
  * an inner panel marks `data-desktop-shortcut-scope="exclusive"`.
  */
-export function isTopmostDialog(
-  node: Element | null,
-  root: Document = document,
-): boolean {
+export function isTopmostDialog(node: Element | null, root: Document = document): boolean {
   const own = owningDialog(node);
   if (!own) return false;
   const top = topmostDialog(root);
@@ -70,8 +68,10 @@ export function isModalEditableTarget(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement) {
     return !NON_TEXT_INPUT_TYPES.has(target.type) && !target.readOnly;
   }
-  return target.matches("[contenteditable='true']") ||
-    target.closest("[contenteditable='true']") !== null;
+  return (
+    target.matches("[contenteditable='true']") ||
+    target.closest("[contenteditable='true']") !== null
+  );
 }
 
 /**
@@ -92,21 +92,20 @@ const TABBABLE_SELECTOR = [
 /** True when `target` sits on a native or ARIA interactive control that owns
  *  its own Tab/Enter/arrow keys (buttons, links, inputs, comboboxes, etc.). */
 export function isInteractiveControl(target: EventTarget | null): boolean {
-  return target instanceof Element &&
+  return (
+    target instanceof Element &&
     target.closest(
       "button, a[href], input, select, textarea, [contenteditable='true'], [role='button'], [role='tab'], [role='menuitem'], [role='combobox'], [role='checkbox'], [role='radio'], [role='switch'], [role='slider'], [role='spinbutton'], [role='option'], [role='textbox'], summary",
-    ) !== null;
+    ) !== null
+  );
 }
 
 /** Move keyboard focus cleanly past `region` in document order when a custom
  *  visual-order Tab walk (e.g. a column-reverse transcript) reaches its end. */
-export function focusAdjacentOutsideRegion(
-  region: HTMLElement,
-  direction: -1 | 1,
-): boolean {
+export function focusAdjacentOutsideRegion(region: HTMLElement, direction: -1 | 1): boolean {
   if (typeof document === "undefined") return false;
-  const candidates = [...document.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)]
-    .filter((element) => {
+  const candidates = [...document.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)].filter(
+    (element) => {
       if (region.contains(element)) return false;
       if (element.tabIndex < 0) return false;
       if (element.matches(":disabled, [aria-disabled='true']")) return false;
@@ -118,7 +117,8 @@ export function focusAdjacentOutsideRegion(
       return direction === 1
         ? Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING)
         : Boolean(pos & Node.DOCUMENT_POSITION_PRECEDING);
-    });
+    },
+  );
   const target = direction === 1 ? candidates[0] : candidates.at(-1);
   if (!target) return false;
   target.focus({ preventScroll: false });
@@ -139,9 +139,15 @@ export function modalHandlerShouldSkip(
   } = {},
 ): boolean {
   if (desktopImeOwnsKey(event)) return true;
+  if (isBrowserChord(event, { normal: !isModalEditableTarget(event.target) })) return true;
   const insideBrowser = ownNode?.closest("[data-machine-browser-modal]") !== null;
   if (!insideBrowser && machineBrowserOwnsKeys(event, root)) return true;
-  if (ownNode !== null && !isTopmostDialog(ownNode, root)) return true;
+  if (
+    ownNode !== null &&
+    (!isTopmostDialog(ownNode, root) || layerAbove(ownNode, allowPopup ? "subtree" : "self", root))
+  )
+    return true;
+  if (regionClaimsKey(event.target, event.key, ownNode)) return true;
   if (!allowPopup && popupOwnsKeys()) return true;
   if (!allowEditable && isModalEditableTarget(event.target)) return true;
   return false;

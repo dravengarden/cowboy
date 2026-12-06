@@ -135,7 +135,7 @@ function Countdown({
         lineHeight: "1.25rem",
         color: urgent ? "warning.main" : "text.secondary",
         bgcolor: (theme) =>
-          urgent ? `${theme.palette.warning.main}1f` : theme.palette.action.hover,
+          urgent ? "var(--cb-status-warning-bg)" : theme.palette.action.hover,
       }}
     >
       {formatTrashRemaining(left)}

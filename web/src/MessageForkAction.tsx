@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Box, Button, Tooltip } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import type { RenderItem } from "./derive";
 import { requestNewFrom } from "./sessionSettingsOpen";
@@ -56,9 +57,9 @@ export function MessageForkButton({
           "& .MuiButton-startIcon": { mr: 0.4 },
           "&:hover": {
             color: "primary.main",
-            borderColor: inline ? "transparent" : alpha(theme.palette.primary.main, 0.45),
+            borderColor: inline ? "transparent" : cssTint(tokenVar("accent.solid"), 0.45),
             bgcolor: inline
-              ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.14 : 0.08)
+              ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.14 : 0.08)
               : theme.palette.background.paper,
           },
         })}

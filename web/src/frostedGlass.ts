@@ -7,7 +7,8 @@
 //
 // Returned as plain style objects so a caller spreads them into ONE `sx={(t) =>
 // ({ ...frostedPill(t, tone), ...local })}` theme callback.
-import { alpha, type Theme } from "@mui/material/styles";
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { type Theme } from "@mui/material/styles";
 import { FROSTED_PILL_DROP_SHADOW_GEOMETRY } from "./floatingOverlayPolicy";
 
 const BLUR = "blur(40px) saturate(180%) brightness(1.06)";
@@ -19,7 +20,7 @@ const STATUS_BLUR = "blur(24px) saturate(150%) brightness(1.02)";
 export function frostedChrome(t: Theme): Record<string, unknown> {
   const dark = t.palette.mode === "dark";
   return {
-    backgroundColor: alpha(t.palette.background.default, dark ? 0.58 : 0.64),
+    backgroundColor: cssTint(tokenVar("surface.canvas"), dark ? 0.58 : 0.64),
     backdropFilter: BLUR,
     WebkitBackdropFilter: BLUR,
   };
@@ -31,7 +32,7 @@ export function frostedChrome(t: Theme): Record<string, unknown> {
 export function frostedStatusChrome(t: Theme): Record<string, unknown> {
   const dark = t.palette.mode === "dark";
   return {
-    backgroundColor: alpha(t.palette.background.default, dark ? 0.72 : 0.78),
+    backgroundColor: cssTint(tokenVar("surface.canvas"), dark ? 0.72 : 0.78),
     backdropFilter: STATUS_BLUR,
     WebkitBackdropFilter: STATUS_BLUR,
   };
@@ -41,10 +42,10 @@ export function frostedStatusChrome(t: Theme): Record<string, unknown> {
 export function frostedPanel(t: Theme): Record<string, unknown> {
   const dark = t.palette.mode === "dark";
   return {
-    backgroundColor: alpha(t.palette.background.default, dark ? 0.46 : 0.54),
+    backgroundColor: cssTint(tokenVar("surface.canvas"), dark ? 0.46 : 0.54),
     backdropFilter: BLUR,
     WebkitBackdropFilter: BLUR,
-    boxShadow: `0 8px 28px ${alpha(t.palette.common.black, dark ? 0.5 : 0.18)}`,
+    boxShadow: `0 8px 28px ${cssTint(shadeVar(t.palette.mode), dark ? 0.5 : 0.18)}`,
   };
 }
 
@@ -52,9 +53,9 @@ export function frostedPanel(t: Theme): Record<string, unknown> {
 // state) + a thickness inner shadow.
 export function frostedPill(t: Theme, toneMain: string): Record<string, unknown> {
   const dark = t.palette.mode === "dark";
-  const tint = alpha(toneMain, dark ? 0.16 : 0.2);
+  const tint = cssTint(toneMain, dark ? 0.16 : 0.2);
   return {
-    backgroundColor: alpha(t.palette.background.default, dark ? 0.34 : 0.4),
+    backgroundColor: cssTint(tokenVar("surface.canvas"), dark ? 0.34 : 0.4),
     backgroundImage: `linear-gradient(0deg, ${tint}, ${tint})`,
     backdropFilter: BLUR,
     WebkitBackdropFilter: BLUR,
@@ -62,9 +63,9 @@ export function frostedPill(t: Theme, toneMain: string): Record<string, unknown>
       // Keep the elevation close to the pill. A broad downward shadow used to
       // cross the boundary seam and visually merge status with the Composer.
       `${FROSTED_PILL_DROP_SHADOW_GEOMETRY} ${
-        alpha(t.palette.common.black, dark ? 0.5 : 0.18)
+        cssTint(shadeVar(t.palette.mode), dark ? 0.5 : 0.18)
       }`,
-      `inset 0 -9px 14px -8px ${alpha(t.palette.common.black, dark ? 0.4 : 0.12)}`,
+      `inset 0 -9px 14px -8px ${cssTint(shadeVar(t.palette.mode), dark ? 0.4 : 0.12)}`,
     ].join(", "),
   };
 }

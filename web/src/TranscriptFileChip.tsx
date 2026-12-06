@@ -1,3 +1,4 @@
+import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { InsertDriveFileOutlined, PictureAsPdfOutlined } from "@mui/icons-material";
 import { Box, Stack, Typography } from "@mui/material";
 import { MESSAGE_PREVIEW_MAX_WIDTH_PX } from "./messageBubble";
@@ -48,13 +49,14 @@ export function TranscriptFileChip({
           // `fit-content` already shrinks to a narrow bubble.
           maxWidth: MESSAGE_PREVIEW_MAX_WIDTH_PX,
           my: 0.5,
-          py: 0.75,
-          pl: 1,
-          pr: 1.5,
-          borderRadius: 1,
+          py: 0.5,
+          pl: 0.75,
+          pr: 1.25,
+          // Same corner as every transcript block (tool rows, bubbles).
+          borderRadius: `${String(DESKTOP_INSET_RADIUS)}px`,
           border: 1,
-          borderColor: invert ? "rgba(255,255,255,0.28)" : "divider",
-          bgcolor: invert ? "rgba(255,255,255,0.14)" : "action.hover",
+          borderColor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 28%, transparent)" : "divider",
+          bgcolor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 14%, transparent)" : "action.hover",
           color: invert ? "inherit" : "text.primary",
         }}
       >
@@ -63,11 +65,11 @@ export function TranscriptFileChip({
           sx={{
             display: "grid",
             placeItems: "center",
-            width: 32,
-            height: 32,
+            width: 26,
+            height: 26,
             flexShrink: 0,
-            borderRadius: 0.75,
-            bgcolor: invert ? "rgba(255,255,255,0.18)" : "background.paper",
+            borderRadius: "4px",
+            bgcolor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)" : "background.paper",
           }}
         >
           <Icon fontSize="small" />

@@ -1,4 +1,5 @@
-import { alpha, Box, Typography } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box, Typography } from "@mui/material";
 import type { SessionMeta } from "../protocol";
 import { SessionOverviewRows } from "../SessionOverviewRows";
 import { useSessionInfo } from "./useSessionInfo";
@@ -29,7 +30,7 @@ export function DesktopSessionInfoPanel({
         border: 1,
         borderColor: "divider",
         borderRadius: 2,
-        bgcolor: (theme) => alpha(theme.palette.text.primary, 0.025),
+        bgcolor: cssTint(tokenVar("text.primary"), 0.025),
       }}
     >
       <Typography variant="overline" color="text.secondary">

@@ -1,6 +1,7 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { ErrorOutline } from "@mui/icons-material";
 import { SessionContinuedFrom } from "./SessionContextCue";
 import { prettifyCrashDetail } from "./crashDetail";
@@ -46,10 +47,10 @@ export function PreparingConversation({ sessionId, location, blocked }: {
           borderRadius: 3.5,
           border: 1,
           borderColor: blocked
-            ? alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.4 : 0.25)
+            ? cssTint(tokenVar("status.error.solid"), theme.palette.mode === "dark" ? 0.4 : 0.25)
             : "divider",
-          bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.72 : 0.85),
-          boxShadow: `0 8px 28px ${alpha(theme.palette.common.black, theme.palette.mode === "dark" ? 0.22 : 0.05)}`,
+          bgcolor: cssTint(tokenVar("surface.panel"), theme.palette.mode === "dark" ? 0.72 : 0.85),
+          boxShadow: `0 8px 28px ${cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.22 : 0.05)}`,
         })}
       >
         <Stack spacing={1.75} alignItems="center" sx={{ width: "100%", textAlign: "center" }}>

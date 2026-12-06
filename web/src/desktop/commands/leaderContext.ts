@@ -19,13 +19,13 @@ export interface DesktopLeaderState {
   layer: DesktopLeaderLayer;
   open: (layer?: DesktopLeaderLayer) => void;
   close: () => void;
+  /** Flash only after a command really ran. */
+  hit?: (path: string) => void;
 }
 
 // A tiny module so shared surfaces (the Sessions list in App.tsx, keycaps)
 // can read the leader without importing the Desktop command provider.
-export const DesktopLeaderContext = createContext<DesktopLeaderState | null>(
-  null,
-);
+export const DesktopLeaderContext = createContext<DesktopLeaderState | null>(null);
 
 /** Leader state for which-key and live keycaps; null outside Desktop. */
 export function useDesktopLeaderOptional(): DesktopLeaderState | null {

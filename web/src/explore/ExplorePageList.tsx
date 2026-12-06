@@ -1,7 +1,7 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Search } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   CircularProgress,
   InputAdornment,
@@ -53,7 +53,7 @@ function PageListEarlierBanner({ visible }: { visible: boolean }): React.JSX.Ele
         minHeight: 34,
         borderRadius: 999,
         color: "text.secondary",
-        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.78),
+        bgcolor: cssTint(tokenVar("surface.panel"), 0.78),
         border: 1,
         borderColor: "divider",
         boxShadow: 2,
@@ -112,7 +112,7 @@ function PageListRow({
               borderRadius: 1,
               transition: "background-color 120ms ease",
               "&.Mui-selected": {
-                bgcolor: (theme) => alpha(theme.palette.primary.main, 0.075),
+                bgcolor: cssTint(tokenVar("accent.solid"), 0.075),
               },
               "&:not(.Mui-selected):hover": {
                 bgcolor: "action.hover",
@@ -120,8 +120,8 @@ function PageListRow({
             }),
         ...(cursor && {
           borderColor: "primary.main",
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
-          boxShadow: (theme) => `0 0 0 2px ${alpha(theme.palette.primary.main, 0.14)}`,
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
+          boxShadow: `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.14)}`,
         }),
       }}
     >

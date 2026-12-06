@@ -37,11 +37,11 @@ export function DraftFormatStrip({ children, sx }: {
         right ? "1" : "0",
       );
       const mask = left && right
-        ? "linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent)"
+        ? "linear-gradient(to right, transparent, var(--cb-text-primary) 16px, var(--cb-text-primary) calc(100% - 16px), transparent)"
         : left
-        ? "linear-gradient(to right, transparent, black 16px)"
+        ? "linear-gradient(to right, transparent, var(--cb-text-primary) 16px)"
         : right
-        ? "linear-gradient(to right, black calc(100% - 16px), transparent)"
+        ? "linear-gradient(to right, var(--cb-text-primary) calc(100% - 16px), transparent)"
         : "none";
       viewport.style.maskImage = mask;
       viewport.style.webkitMaskImage = mask;

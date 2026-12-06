@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Box, CircularProgress, Tooltip } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 
 export function SessionCallsBadgeView({ running }: { running: number }): React.JSX.Element | null {
   if (running === 0) return null;
@@ -25,7 +26,7 @@ export function SessionCallsBadgeView({ running }: { running: number }): React.J
           fontWeight: 600,
           lineHeight: 1,
           color: "primary.main",
-          bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.12),
+          bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.22 : 0.12),
         })}
       >
         <CircularProgress size="0.8em" thickness={6} color="inherit" />

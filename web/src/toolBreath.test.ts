@@ -31,11 +31,11 @@ test("only a running card animates, completed cards stay neutral, and statuses s
   for (const mode of ["light", "dark"] as const) {
     const theme = createTheme({ palette: { mode } });
     const idle = toolBreathSx(false, theme);
-    assertEquals(idle.bgcolor, theme.palette.background.paper);
+    assertEquals(idle.bgcolor, "var(--cb-surface-panel)");
     assertEquals("animation" in idle, false);
     const running = toolBreathSx(true, theme) as Record<string, string>;
-    assertEquals(running["bgcolor"], theme.palette.background.paper);
-    assertEquals(running["--tool-fill"], theme.palette.background.paper);
+    assertEquals(running["bgcolor"], "var(--cb-surface-panel)");
+    assertEquals(running["--tool-fill"], "var(--cb-surface-panel)");
     assert(running["--tool-fill-dim"] !== running["--tool-fill"]);
     assert(running["animation"]?.includes("1.6s"));
 
@@ -80,7 +80,7 @@ test("only a running card animates, completed cards stay neutral, and statuses s
 
     // Completed cards stay clean neutral paper (no green fill), while running
     // and alert statuses remain clearly differentiated.
-    assertEquals(done["bgcolor"], theme.palette.background.paper);
+    assertEquals(done["bgcolor"], "var(--cb-surface-panel)");
     assertEquals(done["backgroundImage"], "none");
     assert(doing["bgcolor"] !== done["bgcolor"]);
     assert(failed["bgcolor"] !== done["bgcolor"]);

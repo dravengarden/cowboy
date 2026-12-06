@@ -1,7 +1,8 @@
+import { cssTint, paletteToneVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
 import CheckIcon from "@mui/icons-material/Check";
 import CloudOffOutlinedIcon from "@mui/icons-material/CloudOffOutlined";
-import { alpha, Box, Button, Typography } from "@mui/material";
+import { Box, Button, Typography } from "@mui/material";
 import type { ConnectionNotice } from "./connectionNotice";
 import { DesktopShortcut } from "./commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
@@ -57,8 +58,8 @@ export function ConnectionNoticeStrip({
             gap: 0.75,
             borderRadius: 999,
             border: 1,
-            borderColor: (theme) => alpha(theme.palette[notice.tone].main, 0.32),
-            bgcolor: (theme) => alpha(theme.palette[notice.tone].main, 0.1),
+            borderColor: cssTint(paletteToneVar(notice.tone), 0.32),
+            bgcolor: cssTint(paletteToneVar(notice.tone), 0.1),
           }}
         >
           {notice.tone === "success"

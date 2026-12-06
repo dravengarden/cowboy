@@ -1,4 +1,5 @@
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box, Button, Stack, Typography } from "@mui/material";
 import {
   ArrowBack,
   DeleteOutline,
@@ -190,19 +191,19 @@ export function DesktopPromptBufferBar(
       spacing={0.5}
       data-desktop-buffer-bar={props.kind}
       data-desktop-buffer-dirty={props.dirty ? "true" : "false"}
-      sx={(theme) => ({
+      sx={(_theme) => ({
         flexShrink: 0,
         minHeight: desktopSize(32),
         px: 1,
         py: 0.25,
         borderBottom: 1,
         borderColor: "divider",
-        bgcolor: alpha(
+        bgcolor: cssTint(
           props.kind === "queued"
-            ? theme.palette.warning.main
+            ? tokenVar("status.warning.solid")
             : props.kind === "scheduled"
-            ? theme.palette.info.main
-            : theme.palette.primary.main,
+            ? tokenVar("status.info.solid")
+            : tokenVar("accent.solid"),
           props.flashHint ? 0.14 : 0.06,
         ),
         transition: "background-color 150ms ease",

@@ -5,13 +5,7 @@ const SEMANTIC_CHROME_SHORTCUTS = new Map<string, ReadonlySet<string>>([
   // Reload into the ready new version is the browser's Reload, done safely:
   // offered only while the update bar shows Reload, otherwise Chrome reloads.
   ["mod+r", new Set(["update.reload"])],
-  [
-    "mod+s",
-    new Set([
-      "composer.saveDraft",
-      "document.save",
-    ]),
-  ],
+  ["mod+s", new Set(["composer.saveDraft", "document.save"])],
 ]);
 
 /**
@@ -32,6 +26,13 @@ const CHROME_SHORTCUTS = new Map<string, string>([
   ["mod+tab", "Next tab"],
   ["shift+mod+tab", "Previous tab"],
   ["mod+0", "Reset zoom"],
+  ["mod+-", "Zoom out"],
+  ["mod+=", "Zoom in"],
+  ["shift+mod+=", "Zoom in"],
+  ["ctrl+tab", "Next tab"],
+  ["ctrl+shift+tab", "Previous tab"],
+  ["shift+mod+i", "Developer tools"],
+  ["shift+mod+c", "Inspect element"],
   ["mod+1", "Select tab 1"],
   ["mod+2", "Select tab 2"],
   ["mod+3", "Select tab 3"],
@@ -99,7 +100,9 @@ function canonicalShortcut(shortcut: string): string {
     stroke.shift ? "shift" : null,
     stroke.mod ? "mod" : null,
     stroke.key === "esc" ? "escape" : stroke.key,
-  ].filter(Boolean).join("+");
+  ]
+    .filter(Boolean)
+    .join("+");
 }
 
 export function chromeShortcutConflict(
@@ -121,9 +124,7 @@ export function chromeShortcutConflict(
     return `${shortcut} conflicts with Chrome Search from the address bar`;
   }
   const chromeAction = CHROME_SHORTCUTS.get(canonical);
-  return chromeAction
-    ? `${shortcut} conflicts with Chrome ${chromeAction}`
-    : null;
+  return chromeAction ? `${shortcut} conflicts with Chrome ${chromeAction}` : null;
 }
 
 export function assertChromeShortcutAllowed(

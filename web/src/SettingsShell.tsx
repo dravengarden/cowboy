@@ -1,9 +1,10 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { alpha, Box, GlobalStyles, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Box, GlobalStyles, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { Close as CloseIcon } from "@mui/icons-material";
 import { type SettingsProductFocus } from "./appSettings";
@@ -597,7 +598,7 @@ export function SettingsShell({
                     // opaque: an opaque `background.paper` printed a lighter
                     // seam across the translucent Desktop modal material. Same
                     // material as the shortcut bar closing the other end.
-                    bgcolor: (theme) => alpha(theme.palette.background.paper, 0.94),
+                    bgcolor: cssTint(tokenVar("surface.panel"), 0.94),
                     backdropFilter: "blur(16px)",
                     pt: 0,
                     pb: 0,

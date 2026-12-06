@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   AccountTreeOutlined,
   Clear,
@@ -17,7 +18,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigationHaptic } from "../../haptic";
 import { Sheet } from "../../Sheet";
@@ -132,7 +133,7 @@ function HighlightedSymbolName({
               component="mark"
               sx={{
                 color: "inherit",
-                bgcolor: (theme) => alpha(theme.palette.warning.main, 0.24),
+                bgcolor: cssTint(tokenVar("status.warning.solid"), 0.24),
                 borderRadius: 0.5,
                 px: 0.125,
               }}
@@ -357,23 +358,20 @@ export function ReviewOutline({
                         mt: row.depth === 0 && index > 0 ? 0.5 : 0,
                         scrollMarginTop: 64,
                         bgcolor: selected
-                          ? (theme) => alpha(theme.palette.primary.main, 0.1)
+                          ? (_theme) => cssTint(tokenVar("accent.solid"), 0.1)
                           : "transparent",
                         "&.Mui-selected": {
-                          bgcolor: (theme) =>
-                            alpha(theme.palette.primary.main, 0.1),
+                          bgcolor: cssTint(tokenVar("accent.solid"), 0.1),
                         },
                         "&.Mui-selected:hover": {
-                          bgcolor: (theme) =>
-                            alpha(theme.palette.primary.main, 0.14),
+                          bgcolor: cssTint(tokenVar("accent.solid"), 0.14),
                         },
                         "&::before": row.depth
                           ? {
                             content: '""',
                             alignSelf: "stretch",
                             borderLeft: 1,
-                            borderColor: (theme) =>
-                              alpha(theme.palette.text.secondary, 0.18),
+                            borderColor: cssTint(tokenVar("text.secondary"), 0.18),
                             mr: 0.75,
                           }
                           : undefined,
@@ -403,7 +401,7 @@ export function ReviewOutline({
                           borderRadius: 1,
                           color: (theme) => categoryColor(theme, category),
                           bgcolor: (theme) =>
-                            alpha(categoryColor(theme, category), 0.12),
+                            cssTint(categoryColor(theme, category), 0.12),
                           "& svg": { fontSize: "1rem" },
                         }}
                       >

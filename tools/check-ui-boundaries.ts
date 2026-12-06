@@ -41,6 +41,7 @@ export interface UiBoundaryScan {
   tsxStoreImports: string[];
   tsxApiImports: string[];
   draftFiles?: string[];
+  uiLayerViolations?: Array<{ file: string; reason: string }>;
 }
 
 export interface UiBoundaryCheckResult {
@@ -185,6 +186,21 @@ export function isApiModule(resolvedRel: string): boolean {
   return resolvedRel === "web/src/api" || resolvedRel.startsWith("web/src/api/");
 }
 
+/** The semantic theme engine is part of L0, beside geometry tokens. Only
+ * its explicitly pure modules/definition files are admitted; runtime.ts,
+ * muiPalette.ts and the public barrel are NOT lower-layer dependencies. */
+function isPureUiTokenModule(path: string): boolean {
+  const module = path.replace(/\.(?:ts|tsx|js|jsx|mts|mjs)$/, "");
+  return (
+    module.startsWith("web/src/ui/tokens/") ||
+    /^web\/src\/ui\/themes\/(?:types|color|resolve|registry|dravenGarden|variables)$/.test(
+      module,
+    ) ||
+    module === "web/src/ui/themes/community" ||
+    module.startsWith("web/src/ui/themes/community/")
+  );
+}
+
 function collectFiles(rootDir: string, relDir: string, out: string[]): void {
   const absDir = resolve(rootDir, relDir);
   if (!existsSync(absDir)) return;
@@ -274,6 +290,7 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
   const impureServiceModules: Array<{ file: string; reason: string }> = [];
   const tsxStoreImports: string[] = [];
   const tsxApiImports: string[] = [];
+  const uiLayerViolations: Array<{ file: string; reason: string }> = [];
 
   for (const rel of allFiles) {
     if (!isProductionWebFile(rel)) continue;
@@ -334,6 +351,59 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
         }
       }
     }
+    if (rel.startsWith("web/src/ui/")) {
+      const inTokens = isPureUiTokenModule(rel);
+      const inPrimitives = rel.startsWith("web/src/ui/primitives/");
+      const inWorkbench = rel.startsWith("web/src/ui/workbench/");
+      for (const imp of imports) {
+        if (imp.typeOnly) continue;
+        if (
+          inTokens &&
+          (imp.specifier === "react" ||
+            imp.specifier === "react-dom" ||
+            imp.specifier.startsWith("react/") ||
+            imp.specifier.startsWith("@mui/") ||
+            imp.specifier.startsWith("@cowboy/state-store"))
+        ) {
+          uiLayerViolations.push({
+            file: rel,
+            reason: `L0 ui tokens/themes must stay React/MUI/store-free (imports ${imp.specifier})`,
+          });
+        }
+        const resolved = resolveLocalModule(rel, imp.specifier);
+        if (!resolved) continue;
+        if (isStoreModule(resolved) || isApiModule(resolved)) {
+          uiLayerViolations.push({
+            file: rel,
+            reason: `ui design system must not import store/api (${imp.specifier})`,
+          });
+        } else if (inTokens && !isPureUiTokenModule(resolved)) {
+          uiLayerViolations.push({
+            file: rel,
+            reason: `L0 ui tokens/themes may only import within the pure token/theme engine (${imp.specifier})`,
+          });
+        } else if (
+          inPrimitives &&
+          !isPureUiTokenModule(resolved) &&
+          !resolved.startsWith("web/src/ui/primitives/")
+        ) {
+          uiLayerViolations.push({
+            file: rel,
+            reason: `L1 ui/primitives may only depend downward on pure tokens/themes or ui/primitives (${imp.specifier})`,
+          });
+        } else if (
+          inWorkbench &&
+          !isPureUiTokenModule(resolved) &&
+          !resolved.startsWith("web/src/ui/primitives/") &&
+          !resolved.startsWith("web/src/ui/workbench/")
+        ) {
+          uiLayerViolations.push({
+            file: rel,
+            reason: `L2 ui/workbench may only depend downward on pure tokens/themes, ui/primitives, or ui/workbench (${imp.specifier})`,
+          });
+        }
+      }
+    }
   }
 
   const draftFiles: string[] = [];
@@ -348,6 +418,7 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
     tsxStoreImports,
     tsxApiImports,
     draftFiles,
+    uiLayerViolations,
   };
 }
 
@@ -371,6 +442,9 @@ export function evaluateUiBoundaries(
   }
   for (const v of scan.impureServiceModules) {
     errors.push(`[pure-services-layer] ${v.file} ${v.reason}`);
+  }
+  for (const v of scan.uiLayerViolations ?? []) {
+    errors.push(`[ui-layer-direction] ${v.file}: ${v.reason}`);
   }
 
   for (const file of scan.tsxStoreImports) {

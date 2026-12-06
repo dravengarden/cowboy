@@ -1,10 +1,11 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   Close as CloseIcon,
   Code as CodeIcon,
   Menu as MenuIcon,
   MoreVert,
 } from "@mui/icons-material";
-import { alpha, AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
+import { AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
 import type React from "react";
 import { Suspense } from "react";
 import { flushSync } from "react-dom";
@@ -149,10 +150,10 @@ function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
                 minHeight: 34,
                 px: 0.75,
                 border: 1,
-                borderColor: (t) => alpha(t.palette.primary.main, 0.38),
+                borderColor: cssTint(tokenVar("accent.solid"), 0.38),
                 borderRadius: 1.5,
-                bgcolor: (t) => alpha(t.palette.primary.main, 0.13),
-                boxShadow: (t) => `inset 0 0 0 1px ${alpha(t.palette.primary.main, 0.08)}`,
+                bgcolor: cssTint(tokenVar("accent.solid"), 0.13),
+                boxShadow: `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.08)}`,
               }),
           }}
         >

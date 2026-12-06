@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { type Theme } from "@mui/material";
 import type { Dispatch, SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -38,7 +39,7 @@ export const ROW_ACTIONS_INLINE = "@container pendingPanel (min-width: 520px)";
  *  perimeter border instead of a leading left bar or outlined capsule. */
 export function desktopPendingRowSx(index: number, reorderable: boolean) {
   const current = {
-    bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.05),
+    bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.05),
     boxShadow: desktopItemFocusBoxShadow,
   };
   return {
@@ -49,7 +50,7 @@ export function desktopPendingRowSx(index: number, reorderable: boolean) {
     outline: "none",
     transition: "background-color 120ms ease, box-shadow 120ms ease",
     "&:hover": {
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.025),
+      bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.025),
     },
     "&:focus, &:focus-within, &[data-desktop-current='true']": current,
     "&:hover .cowboy-pending-grip, &:focus .cowboy-pending-grip, &:focus-within .cowboy-pending-grip":
