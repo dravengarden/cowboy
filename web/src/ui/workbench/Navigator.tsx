@@ -6,6 +6,7 @@ import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { ChromeAction } from "./ChromeAction";
+import { ChromeGroup } from "./ChromeGroup";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface NavigatorViewTab {
@@ -174,22 +175,28 @@ function NavigatorHeaderRow({
         flexShrink: 0,
       }}
     >
-      {titleNode ?? (
-        <Text role="overline" tone="muted">
-          {title}
-        </Text>
-      )}
-      <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
-        {onFilterOpenChange ? (
-          <ChromeAction
-            label={`Filter ${title.toLowerCase()}`}
-            icon={filterIcon ?? <DefaultSearchGlyph />}
-            shortcut={filterShortcut}
-            onClick={() => onFilterOpenChange(true)}
-          />
-        ) : null}
-        {headerActions}
+      {/* The title yields width to the actions: they keep their keys, a long
+          title truncates. */}
+      <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, flex: "1 1 auto" }}>
+        {titleNode ?? (
+          <Text role="overline" tone="muted">
+            {title}
+          </Text>
+        )}
       </Box>
+      {onFilterOpenChange || headerActions ? (
+        <ChromeGroup label={`${title} actions`}>
+          {onFilterOpenChange ? (
+            <ChromeAction
+              label={`Filter ${title.toLowerCase()}`}
+              icon={filterIcon ?? <DefaultSearchGlyph />}
+              shortcut={filterShortcut}
+              onClick={() => onFilterOpenChange(true)}
+            />
+          ) : null}
+          {headerActions}
+        </ChromeGroup>
+      ) : null}
     </Box>
   );
 }
@@ -260,6 +267,7 @@ export function Navigator({
                 label="Sidebar view"
                 chord={viewsChord ?? "␣S"}
                 align="start"
+                appearance="title"
                 options={views.map((view) => ({
                   id: view.id,
                   title: view.label,

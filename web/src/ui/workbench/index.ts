@@ -1,4 +1,5 @@
 export { DraftEditor, type DraftEditorProps, type DraftProperty } from "./DraftEditor";
+export { ChromeGroup, type ChromeGroupProps } from "./ChromeGroup";
 export {
   CacheImpactConfirm,
   CacheImpactMark,

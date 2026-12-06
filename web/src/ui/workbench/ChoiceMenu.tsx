@@ -61,6 +61,12 @@ export interface ChoiceMenuProps<T extends string> {
   status?: ReactNode | undefined;
   /** Which trigger edge the menu aligns to. */
   align?: "start" | "end" | undefined;
+  /**
+   * `chip` (default) is a framed chrome control. `title` is a section title
+   * that is also a switcher (the sidebar view): no frame at rest, heading
+   * weight, caret and keycap kept — identity, not a peer of the actions.
+   */
+  appearance?: "chip" | "title" | undefined;
 }
 
 /**
@@ -90,6 +96,7 @@ export function ChoiceMenu<T extends string>({
   status,
   triggerIcon,
   align = "end",
+  appearance = "chip",
 }: ChoiceMenuProps<T>): React.JSX.Element {
   const tokens = useUiTokens();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -195,24 +202,30 @@ export function ChoiceMenu<T extends string>({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => onOpenChange(!open)}
+        data-ui-choice-appearance={appearance}
         sx={{
           height: uiSize(24),
           fontFamily: UI_FONT_FAMILY.ui,
-          pl: uiSize(6),
+          pl: appearance === "title" ? uiSize(4) : uiSize(6),
           pr: uiSize(3),
           gap: uiSize(5),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           maxWidth: "100%",
-          border: `1px solid ${triggerBorder}`,
-          bgcolor: triggerBg,
+          border: `1px solid ${appearance === "title" ? "transparent" : triggerBorder}`,
+          bgcolor:
+            appearance === "title" ? (open ? tokens.surface.hover : "transparent") : triggerBg,
           color: triggerFg,
-          "&:hover": {
-            borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
-            filter: tone === "neutral" ? undefined : "brightness(1.06)",
-          },
+          "&:hover":
+            appearance === "title"
+              ? { bgcolor: tokens.surface.hover }
+              : {
+                  borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
+                  filter: tone === "neutral" ? undefined : "brightness(1.06)",
+                },
         }}
       >
-        {current ? current.icon : triggerIcon}
+        {/* A title names its view in words; the view icons stay in the menu. */}
+        {current ? (appearance === "title" ? null : current.icon) : triggerIcon}
         {current?.short ? (
           <Box
             component="span"
@@ -221,8 +234,13 @@ export function ChoiceMenu<T extends string>({
                 tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
                   ? UI_FONT_FAMILY.mono
                   : UI_FONT_FAMILY.ui,
-              fontSize: tone === "neutral" ? UI_TYPE.xs : UI_TYPE.sm,
-              fontWeight: tone === "neutral" ? 640 : 660,
+              fontSize:
+                appearance === "title"
+                  ? UI_TYPE.base
+                  : tone === "neutral"
+                    ? UI_TYPE.xs
+                    : UI_TYPE.sm,
+              fontWeight: appearance === "title" ? 680 : tone === "neutral" ? 640 : 660,
               color: tone === "neutral" ? tokens.text.primary : "inherit",
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -234,7 +252,7 @@ export function ChoiceMenu<T extends string>({
         ) : null}
         {status}
         {/* A command menu (no current value) is just glyph + key: no caret. */}
-        {current ? (
+        {current && appearance !== "title" ? (
           <KeyboardArrowDownRounded
             sx={{ fontSize: UI_TYPE.lg, color: tokens.text.muted, ml: "-2px" }}
           />
