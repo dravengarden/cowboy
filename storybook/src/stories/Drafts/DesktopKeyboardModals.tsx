@@ -132,6 +132,7 @@ const ROOT_ENTRIES: readonly LeaderEntry[] = [
   { keys: "S1", label: "Workspace view", action: "view-workspaces" },
   { keys: "S2", label: "Automations view", action: "view-automations" },
   { keys: "S3", label: "Trash view", action: "view-trash" },
+  { keys: "UT", label: "Theme…", action: "theme" },
   { keys: "UZ", label: "Stage Zen", action: "zen" },
   { keys: ",", label: "Settings & Control", action: "workspace" },
 ];

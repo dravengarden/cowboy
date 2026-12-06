@@ -506,7 +506,7 @@ export function ConversationApprovalDock({
               {meta.label}
             </Text>
             <Box sx={{ flex: 1 }} />
-            {risk === "read" && !courseOpen && expanded ? expandButton : null}
+            {/* No fold control on the card (owner): it only ever unfolds from the row. */}
           </Box>
         </Box>
       </Box>

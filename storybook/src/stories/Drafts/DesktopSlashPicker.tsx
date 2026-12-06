@@ -285,6 +285,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
       width={mode === "reference" ? 460 : 420}
       popoverRef={shellRef}
       label={TITLE[mode]}
+      onDismiss={onClose}
       onKeyDown={(e) => {
         handleKey(e);
       }}

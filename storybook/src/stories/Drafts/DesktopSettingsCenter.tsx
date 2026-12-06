@@ -80,6 +80,7 @@ import {
   NotificationsOutlined,
   OpenInBrowserOutlined,
   PaletteOutlined,
+  PauseCircleOutlined,
   PaymentsOutlined,
   PersonOutlineOutlined,
   PlaceOutlined,
@@ -138,6 +139,8 @@ import {
   FirstLineGlyph,
   FocusFrame,
   Keycap,
+  KeyScope,
+  OpensChevron,
   Overlay,
   Progress,
   StatusGlyph,
@@ -166,6 +169,16 @@ import { DEMO_NOW } from "../../runtime/mockCowboyFixtures";
 import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { projectQuotas } from "./desktopCockpitData";
+import {
+  CARD_RESERVED,
+  SettingsConfirm,
+  SettingsDetailCard,
+  SettingsItemCard,
+  assignCardLabels,
+  type CardFact,
+  type CardFacts,
+  type ConfirmFacts,
+} from "./DesktopSettingsCards";
 
 // ---------------------------------------------------------------------------
 // Public contract (kept from the previous DesktopKeyboardModals settings modal)
@@ -243,7 +256,7 @@ interface SettingDef {
   readonly status?: ReactNode | undefined;
   /** Counts toward the section's attention glyph. */
   readonly attention?: boolean | undefined;
-  /** Destructive action: Enter arms, a second Enter runs. */
+  /** Destructive action: always confirmed in a modal (L65). */
   readonly danger?: boolean | undefined;
   readonly actionLabel?: string | undefined;
   readonly actionVariant?: "primary" | "secondary" | "ghost" | undefined;
@@ -268,6 +281,21 @@ interface SettingDef {
   readonly cacheReason?: string | undefined;
   /** Children reorder with Shift-J/K. */
   readonly onReorder?: ((childId: string, delta: -1 | 1) => void) | undefined;
+  /**
+   * Two-level card item (Providers, Machines, Accounts): level 1 draws this
+   * card; `↵` / `L` / `'`+label opens its detail card with the actionable children.
+   */
+  readonly card?: CardFacts | undefined;
+  /** Read-only readings of a card item, shown in its detail card. */
+  readonly details?: readonly CardFact[] | undefined;
+  /** Mnemonic of a child inside its detail card. */
+  readonly cardKey?: string | undefined;
+  /** Interrupting / destructive: opens the confirm modal first (L65). */
+  readonly confirm?: ConfirmFacts | undefined;
+  /** Toggles: the value that needs the confirm (e.g. pausing). */
+  readonly confirmWhen?: SettingValue | undefined;
+  /** Opens a modal or another view: ends with `OpensChevron` (L68). */
+  readonly opens?: boolean | undefined;
 }
 
 interface SettingsSection {
@@ -747,12 +775,13 @@ export function DesktopWorkspaceModal({
     // Mode + a Dark and a Light theme slot (L60); the picker itself is owned elsewhere.
     const themeSlot = (slot: "dark" | "light", name: string): SettingDef =>
       action(`appearance.theme.${slot}`, slot === "dark" ? "Dark theme" : "Light theme",
-        `Used when Mode resolves to ${slot}${isDark === (slot === "dark") ? " · active now" : ""} · ␣UT opens the picker`,
+        `Used when Mode resolves to ${slot}${isDark === (slot === "dark") ? " · active now" : ""}`,
         slot === "dark" ? <DarkModeOutlined sx={g14} /> : <LightModeOutlined sx={g14} />,
         "Choose",
         () => (onOpenThemePicker ? onOpenThemePicker(slot) : onNotify(`Theme picker (${slot}) · ␣UT`)),
         {
-          keywords: `theme colour color scheme ${name} picker swatch`,
+          opens: true,
+          keywords: `theme colour color scheme ${name} picker swatch ␣UT`,
           status: (
             <Stack2>
               <ThemeSwatches dark={slot === "dark"} />
@@ -893,122 +922,298 @@ export function DesktopWorkspaceModal({
         { keywords: "haptics delivery" }),
     ];
 
+    // Shared readings for the card sections (Providers, Machines, Accounts) ----
+    const byName =
+      <T,>(name: (item: T) => string) =>
+      (a: T, b: T): number =>
+        name(a).localeCompare(name(b));
+    const toneFor = (remaining: number): UiTone =>
+      remaining <= 10 ? "error" : remaining <= 30 ? "warning" : "success";
+    const textTone = (remaining: number): "error" | "warning" | "secondary" => {
+      const t = toneFor(remaining);
+      return t === "error" || t === "warning" ? t : "secondary";
+    };
+    const quotaWindows = (acc: (typeof quotaAccounts)[number]) =>
+      acc.groups
+        ? acc.groups.flatMap((g) =>
+            g.windows.map((w) => ({ ...w, group: g.label, label: `${g.label} · ${w.windowLabel}` })),
+          )
+        : acc.summary
+          ? [{ ...acc.summary, group: acc.accountName, label: acc.summary.windowLabel }]
+          : [];
+    /** `5h 74%  W 23%` (group names for multi-group accounts, L24) or the credit balance. */
+    const quotaSummary = (accountId: string): ReactNode => {
+      const acc = quotaAccounts.find((a) => a.id === accountId);
+      if (!acc) return "No reading";
+      if (acc.balance) return <MonoValue>{acc.balance}</MonoValue>;
+      const multi = (acc.groups?.length ?? 0) > 1;
+      return (
+        <Box component="span" sx={{ display: "inline-flex", flexWrap: "wrap", columnGap: uiSize(8) }}>
+          {quotaWindows(acc).map((w) => (
+            <Text key={w.label} role="mono" tabular tone={textTone(w.remaining)} sx={{ fontSize: UI_TYPE.sm, whiteSpace: "nowrap" }}>
+              {`${multi ? `${w.group} ` : ""}${w.windowLabel} ${String(w.remaining)}%`}
+            </Text>
+          ))}
+        </Box>
+      );
+    };
+    const cardMark = (Icon: React.ComponentType<{ sx?: object }>): ReactNode => <Icon sx={{ fontSize: uiSize(18) }} />;
+
     // 4 Providers & Updates -------------------------------------------------
-    const providerRows: SettingDef[] = DEMO_PROVIDER_IDS.map((pid) => {
-      const facts = DEMO_PROVIDERS[pid];
-      const manifest = facts.manifest;
-      const sub = DEMO_SUBSCRIPTIONS.accounts.find((a) => a.provider_id === pid);
-      const updatable = hasProviderUpdate && main?.provider === pid && Boolean(main.provider_update_available);
-      const running = updatable ? (main?.provider_version ?? manifest.version) : manifest.version;
-      const latest = main?.provider_update_available?.version ?? manifest.version;
-      const p = `providers.${pid}`;
-      const apiDefault = pid === "deepseek-harness" ? "api" : "login";
-      const method = local(`${p}.method`, apiDefault);
-      const signedOut = removed.has(`${p}.signout`);
-      return {
-        id: p,
-        label: manifest.display.name,
-        description: `${manifest.display.vendor} · ${facts.accountLabel}`,
-        glyph: <ProviderMark manifest={manifest} size={14} />,
-        kind: "panel" as const,
-        attention: updatable,
-        keywords: `${facts.brand} ${pid} account login plugin`,
-        status: (
-          <Stack2>
-            <MonoValue>{`v${running}`}</MonoValue>
-            {updatable ? (
-              <ToneGlyph tone="warning" label={`Update available → v${latest}`} icon={ArrowCircleUpOutlined} />
-            ) : signedOut ? (
-              <StatusGlyph status="waiting" label="Signed out" size={13} />
-            ) : (
-              <StatusGlyph status="done" label="Authenticated · ready" size={13} />
-            )}
-          </Stack2>
-        ),
-        children: [
-          ...(updatable
-            ? [
-                action(`${p}.update`, `Update to v${latest}`, `Installs the exact release; running sessions keep v${running} until reload`, <SystemUpdateAltOutlined sx={g14} />,
-                  "Update", () => {
-                    setUpdateApplied(true);
-                    onApplyProviderUpdate?.();
-                    onNotify(`Updated ${manifest.display.name} → v${latest} on hawk`);
-                  }, { actionVariant: "primary", attention: true, cacheImpact: "new" }),
-              ]
-            : []),
-          info(`${p}.versions`, "Installed versions", "hawk, falcon and OVH · lifecycle history", <HistoryOutlined sx={g14} />,
-            <MonoValue>{`v${running} · gen-20261203`}</MonoValue>),
-          info(`${p}.account`, "Default account", "Named accounts for this provider", <AccountCircleOutlined sx={g14} />,
-            <MonoValue>{sub?.label ?? facts.accountLabel}</MonoValue>),
-          choice(`${p}.method`, "Authorization", "How Cowboy signs in to this provider", <VpnKeyOutlined sx={g14} />,
-            [
-              { id: "login", label: "Subscription login", short: "Login" },
-              { id: "api", label: "API key", short: "API key" },
-            ], apiDefault, { cacheImpact: "live", cacheScope: pid, cacheReason: "switches the credential running sessions use" }),
-          {
-            id: `${p}.apiKey`,
-            label: "API key",
-            description: "Stored on the controller, never sent to the browser again",
-            glyph: <KeyOutlined sx={g14} />,
-            kind: "text" as const,
-            masked: true,
-            defaultValue: pid === "deepseek-harness" ? "sk-ds-••••••••••••4f2a" : "",
-            placeholder: "Paste a key",
-            disabled: method === "api" ? undefined : "Only with API key authorization",
+    // Level 1: one card per provider (sorted by name). Level 2 keys:
+    // U update · A default account › · M sign-in method · K API key · S sign in
+    // again · B manage in browser › · P pause new sessions · T stop units ·
+    // C clear state · O sign out · R remove.
+    const providerRows: SettingDef[] = [...DEMO_PROVIDER_IDS]
+      .sort(byName((pid) => DEMO_PROVIDERS[pid].manifest.display.name))
+      .map((pid) => {
+        const facts = DEMO_PROVIDERS[pid];
+        const manifest = facts.manifest;
+        const name = manifest.display.name;
+        const sub = DEMO_SUBSCRIPTIONS.accounts.find((a) => a.provider_id === pid);
+        const accountName = sub?.label ?? facts.accountLabel;
+        const updatable = hasProviderUpdate && main?.provider === pid && Boolean(main.provider_update_available);
+        const running = updatable ? (main?.provider_version ?? manifest.version) : manifest.version;
+        const latest = main?.provider_update_available?.version ?? manifest.version;
+        const p = `providers.${pid}`;
+        const apiDefault = pid === "deepseek-harness" ? "api" : "login";
+        const method = local(`${p}.method`, apiDefault);
+        const signedOut = removed.has(`${p}.signout`);
+        const paused = local(`${p}.pause`, false) === true;
+        const accountCard = quotaAccounts.some((a) => a.id === facts.account) ? `usage.${facts.account}` : undefined;
+        const statusGlyph = updatable ? (
+          <ToneGlyph tone="warning" label={`Update available → v${latest}`} icon={ArrowCircleUpOutlined} />
+        ) : signedOut ? (
+          <StatusGlyph status="waiting" label="Signed out" size={13} />
+        ) : paused ? (
+          <StatusGlyph status="interrupted" label="New sessions paused" size={13} />
+        ) : (
+          <StatusGlyph status="done" label="Authenticated · ready" size={13} />
+        );
+        return {
+          id: p,
+          label: name,
+          description: `${manifest.display.vendor} · ${facts.accountLabel}`,
+          glyph: <ProviderMark manifest={manifest} size={14} />,
+          kind: "panel" as const,
+          attention: updatable,
+          keywords: `${facts.brand} ${pid} account login plugin`,
+          status: (
+            <Stack2>
+              <MonoValue>{`v${running}`}</MonoValue>
+              {statusGlyph}
+            </Stack2>
+          ),
+          card: {
+            name,
+            mark: <ProviderMark manifest={manifest} size={18} />,
+            subtitle: manifest.display.vendor,
+            version: `v${running}`,
+            status: statusGlyph,
+            summary: [
+              { label: "Account", value: accountName },
+              { label: "Quota", value: quotaSummary(facts.account) },
+              { label: "Sign-in", value: method === "api" ? "API key" : "Subscription login" },
+            ],
+            notice: updatable
+              ? { tone: "warning", icon: <ArrowCircleUpOutlined />, text: `Update available · v${running} → v${latest} · running sessions keep v${running}` }
+              : signedOut
+                ? { tone: "error", icon: <LogoutOutlined />, text: "Signed out · sign in again before new sessions can start" }
+                : paused
+                  ? { tone: "warning", icon: <PauseCircleOutlined />, text: "New sessions paused · running sessions continue" }
+                  : undefined,
           },
-          action(`${p}.login`, "Sign in again", "Recover an expired or revoked login", <LoginOutlined sx={g14} />,
-            "Sign in", () => onNotify(`Started ${manifest.display.name} login for ${facts.accountLabel}`)),
-          action(`${p}.browser`, "Manage account", "Open the provider's account page in a remote browser", <OpenInBrowserOutlined sx={g14} />,
-            "Open", () => onNotify(`Opened ${facts.brand} account management`),
-            { disabled: sub?.browser_enabled === false ? "No browser management for API accounts" : undefined }),
-          toggle(`${p}.admission`, "Admit new sessions", "Off fences this account from new work; running sessions continue", <MeetingRoomOutlined sx={g14} />, true),
-          action(`${p}.stop`, "Stop units", "Stop every running unit on this account", <StopCircleOutlined sx={g14} />,
-            "Stop", () => onNotify(`Stopped ${manifest.display.name} units on hawk`), { danger: true }),
-          action(`${p}.clear`, "Clear state", "Clear retry fences and cached auth state", <ClearAllOutlined sx={g14} />,
-            "Clear", () => onNotify(`Cleared ${manifest.display.name} account state`), { danger: true }),
-          action(`${p}.signout`, "Sign out", "Revoke the login and clear stored credentials", <LogoutOutlined sx={g14} />,
-            "Sign out", () => {
-              setRemoved((prev) => new Set(prev).add(`${p}.signout`));
-              onNotify(`Signed out of ${facts.accountLabel}`);
-            }, { danger: true, disabled: signedOut ? "Already signed out" : undefined }),
-          action(`${p}.remove`, "Remove provider", "Uninstall the plugin from every machine", <DeleteOutlineOutlined sx={g14} />,
-            "Remove", () => onNotify(`Removal of ${manifest.display.name} queued`), { danger: true }),
-        ],
-      };
-    });
+          details: [
+            { label: "Installed versions", value: `v${running} · gen-20261203 · hawk, falcon and OVH` },
+            { label: "Default account", value: accountName },
+            { label: "Quota", value: quotaSummary(facts.account) },
+            { label: "Vendor", value: manifest.display.vendor },
+          ],
+          children: [
+            ...(updatable
+              ? [
+                  action(`${p}.update`, `Update to v${latest}`, `Installs the exact release; running sessions keep v${running} until reload`, <SystemUpdateAltOutlined sx={g14} />,
+                    "Update", () => {
+                      setUpdateApplied(true);
+                      onApplyProviderUpdate?.();
+                      onNotify(`Updated ${name} → v${latest} on hawk`);
+                    }, { actionVariant: "primary", attention: true, cacheImpact: "new", cardKey: "u" }),
+                ]
+              : []),
+            info(`${p}.versions`, "Installed versions", "hawk, falcon and OVH · lifecycle history", <HistoryOutlined sx={g14} />,
+              <MonoValue>{`v${running} · gen-20261203`}</MonoValue>),
+            action(`${p}.account`, "Default account", "Named accounts, quota windows and resets", <AccountCircleOutlined sx={g14} />,
+              "Open", () => {
+                if (accountCard) enterCard("usage", accountCard);
+              }, {
+                cardKey: "a",
+                opens: true,
+                status: <MonoValue>{accountName}</MonoValue>,
+                disabled: accountCard ? undefined : "No account reading yet",
+              }),
+            choice(`${p}.method`, "Authorization", "How Cowboy signs in to this provider", <VpnKeyOutlined sx={g14} />,
+              [
+                { id: "login", label: "Subscription login", short: "Login" },
+                { id: "api", label: "API key", short: "API key" },
+              ], apiDefault, { cardKey: "m", cacheImpact: "live", cacheScope: pid, cacheReason: "switches the credential running sessions use" }),
+            {
+              id: `${p}.apiKey`,
+              label: "API key",
+              description: "Stored on the controller, never sent to the browser again",
+              glyph: <KeyOutlined sx={g14} />,
+              kind: "text" as const,
+              masked: true,
+              cardKey: "k",
+              defaultValue: pid === "deepseek-harness" ? "sk-ds-••••••••••••4f2a" : "",
+              placeholder: "Paste a key",
+              disabled: method === "api" ? undefined : "Only with API key authorization",
+            },
+            action(`${p}.login`, "Sign in again", "Recover an expired or revoked login", <LoginOutlined sx={g14} />,
+              "Sign in", () => {
+                setRemoved((prev) => {
+                  const next = new Set(prev);
+                  next.delete(`${p}.signout`);
+                  return next;
+                });
+                onNotify(`Started ${name} login for ${facts.accountLabel}`);
+              }, { cardKey: "s" }),
+            action(`${p}.browser`, "Manage account", "Open the provider's account page in a remote browser", <OpenInBrowserOutlined sx={g14} />,
+              "Open", () => onNotify(`Opened ${facts.brand} account management`),
+              { cardKey: "b", opens: true, disabled: sub?.browser_enabled === false ? "No browser management for API accounts" : undefined }),
+            toggle(`${p}.pause`, "Pause new sessions", "Fences this account from new work; running sessions continue", <PauseCircleOutlined sx={g14} />, false, {
+              cardKey: "p",
+              keywords: "admit admission accept fence",
+              confirmWhen: true,
+              confirm: {
+                title: `Pause new sessions on ${name}?`,
+                subject: `${accountName} · admission`,
+                stops: "New sessions are no longer placed on this account.",
+                lost: "Nothing; queued starts wait for another account or for resume.",
+                keeps: "Running sessions continue until they finish.",
+                confirmLabel: "Pause new sessions",
+              },
+            }),
+            action(`${p}.stop`, "Stop units", "Stop every running unit on this account", <StopCircleOutlined sx={g14} />,
+              "Stop", () => onNotify(`Stopped ${name} units on hawk`), {
+                cardKey: "t",
+                danger: true,
+                confirm: {
+                  title: `Stop ${name} units?`,
+                  subject: `${accountName} · hawk`,
+                  stops: "Every running unit on this account stops now; turns in progress are abandoned.",
+                  lost: "Unfinished turns and output not yet returned (partial output stays in the log).",
+                  keeps: "Sessions on other providers keep running.",
+                  confirmLabel: "Stop units",
+                },
+              }),
+            action(`${p}.clear`, "Clear state", "Clear retry fences and cached auth state", <ClearAllOutlined sx={g14} />,
+              "Clear", () => onNotify(`Cleared ${name} account state`), {
+                cardKey: "c",
+                danger: true,
+                confirm: {
+                  title: `Clear ${name} account state?`,
+                  subject: accountName,
+                  stops: "Retry fences and cached auth state are cleared.",
+                  lost: "Cached sign-in; the next start may ask to sign in again.",
+                  keeps: "Running sessions and stored credentials.",
+                  confirmLabel: "Clear state",
+                },
+              }),
+            action(`${p}.signout`, "Sign out", "Revoke the login and clear stored credentials", <LogoutOutlined sx={g14} />,
+              "Sign out", () => {
+                setRemoved((prev) => new Set(prev).add(`${p}.signout`));
+                onNotify(`Signed out of ${facts.accountLabel}`);
+              }, {
+                cardKey: "o",
+                danger: true,
+                disabled: signedOut ? "Already signed out" : undefined,
+                confirm: {
+                  title: `Sign out of ${accountName}?`,
+                  subject: name,
+                  stops: "The login is revoked and stored credentials are cleared.",
+                  lost: "New sessions cannot start on this account until you sign in again.",
+                  keeps: "Running sessions finish on their current token.",
+                  confirmLabel: "Sign out",
+                },
+              }),
+            action(`${p}.remove`, "Remove provider", "Uninstall the plugin from every machine", <DeleteOutlineOutlined sx={g14} />,
+              "Remove", () => onNotify(`Removal of ${name} queued`), {
+                cardKey: "r",
+                danger: true,
+                confirm: {
+                  title: `Remove ${name}?`,
+                  subject: "hawk, falcon and OVH",
+                  stops: "The plugin is uninstalled from every machine; its running sessions stop.",
+                  lost: "Its installed versions; sessions on it cannot resume until it is installed again.",
+                  keeps: "Accounts, transcripts and every other provider.",
+                  confirmLabel: "Remove provider",
+                },
+              }),
+          ],
+        };
+      });
     const providers: SettingDef[] = [
       ...providerRows,
       action("providers.catalog", "Provider catalog", `${String(DEMO_PROVIDER_IDS.length)} installed · catalog synced 12 min ago`, <StorefrontOutlined sx={g14} />,
-        "Browse", () => onNotify("Opened the provider catalog"), { keywords: "install discover plugin" }),
+        "Browse", () => onNotify("Opened the provider catalog"), { keywords: "install discover plugin", opens: true }),
     ];
 
     // 5 Machines & Placement ------------------------------------------------
-    const machineRows: SettingDef[] = snapshot.machines.map((m) => {
+    // Level 2 keys: P pause new sessions (drain) · F refresh inventory · R remove registration.
+    const machineRows: SettingDef[] = [...snapshot.machines].sort(byName((m) => m.display_name)).map((m) => {
       const r = m.resources;
       const ramPct = r ? Math.round(100 * (1 - r.memory_available_bytes / r.memory_total_bytes)) : 0;
       const mk = `machines.${m.id}`;
-      const draining = local(`${mk}.admit`, true) === false;
-      const glyph =
-        m.platform === "macos" ? <LaptopMacOutlined sx={g14} /> : m.id === "ovh" ? <CloudOutlined sx={g14} /> : <ComputerOutlined sx={g14} />;
+      const draining = local(`${mk}.pause`, false) === true;
+      const Icon = m.platform === "macos" ? LaptopMacOutlined : m.id === "ovh" ? CloudOutlined : ComputerOutlined;
       const intel =
         m.platform === "macos" ? "sourcekit-lsp · rust-analyzer · tsgo" : "rust-analyzer · gopls · tsgo · nil";
+      const sessions = `${String(m.active_sessions)} / ${String(m.capacity.max_sessions)}`;
+      const statusGlyph = draining ? (
+        <StatusGlyph status="interrupted" label="Draining" size={13} />
+      ) : (
+        <StatusGlyph status="done" label={m.status === "online" ? "Online" : m.status} size={13} />
+      );
       return {
         id: mk,
         label: m.display_name,
-        description: `${m.platform} / ${m.architecture}${r ? ` · ${gib(r.memory_total_bytes - r.memory_available_bytes)} / ${gib(r.memory_total_bytes)} GiB` : ""} · ${String(m.active_sessions)} / ${String(m.capacity.max_sessions)} sessions${m.local ? " · this controller" : ""}`,
-        glyph,
+        description: `${m.platform} / ${m.architecture}${r ? ` · ${gib(r.memory_total_bytes - r.memory_available_bytes)} / ${gib(r.memory_total_bytes)} GiB` : ""} · ${sessions} sessions${m.local ? " · this controller" : ""}`,
+        glyph: <Icon sx={g14} />,
         kind: "panel" as const,
         keywords: "machine inventory resources host",
         status: (
           <Stack2>
             {r ? <Meter label="RAM" value={ramPct} /> : null}
-            {draining ? (
-              <StatusGlyph status="interrupted" label="Draining" size={13} />
-            ) : (
-              <StatusGlyph status="done" label={m.status === "online" ? "Online" : m.status} size={13} />
-            )}
+            {statusGlyph}
           </Stack2>
         ),
+        card: {
+          name: m.display_name,
+          mark: cardMark(Icon),
+          subtitle: `${m.platform} / ${m.architecture}${m.local ? " · this controller" : ""}`,
+          status: statusGlyph,
+          summary: [
+            ...(r ? [{ label: "", value: <Meter label="RAM" value={ramPct} /> }] : []),
+            { label: "Sessions", value: <MonoValue>{sessions}</MonoValue> },
+            { label: "Projects", value: <MonoValue>{m.workspaces.length}</MonoValue> },
+            { label: "Rollout", value: <MonoValue>{m.workspace_revision}</MonoValue> },
+          ],
+          notice: draining
+            ? { tone: "warning", icon: <PauseCircleOutlined />, text: "Paused for new sessions · live sessions finish here" }
+            : undefined,
+        },
+        details: [
+          {
+            label: "Resources",
+            value: r
+              ? `${gib(r.memory_total_bytes - r.memory_available_bytes)} / ${gib(r.memory_total_bytes)} GiB RAM · ${String(r.cpu_count)} CPU · load ${(r.load_1m_milli / 1000).toFixed(2)}`
+              : "No reading",
+          },
+          { label: "Sessions", value: <MonoValue>{sessions}</MonoValue> },
+          { label: "Projects", value: m.workspaces.map((w) => w.display_name).join(" · ") },
+          { label: "Code intelligence", value: intel },
+          { label: "Component rollout", value: `${String(m.components.length)} providers converged · ${m.workspace_revision}` },
+        ],
         children: [
           info(`${mk}.projects`, "Projects", m.workspaces.map((w) => w.display_name).join(" · "), <FolderOutlined sx={g14} />,
             <MonoValue>{m.workspaces.length}</MonoValue>),
@@ -1016,12 +1221,36 @@ export function DesktopWorkspaceModal({
             <StatusGlyph status="done" label="Adapters ready" size={13} />),
           info(`${mk}.components`, "Component rollout", `${String(m.components.length)} providers converged · ${m.workspace_revision}`, <SyncOutlined sx={g14} />,
             <StatusGlyph status="done" label="Converged" size={13} />),
-          toggle(`${mk}.admit`, "Accept new sessions", "Off drains the machine; live sessions finish", <MeetingRoomOutlined sx={g14} />, true),
+          toggle(`${mk}.pause`, "Pause new sessions", "Drains the machine; live sessions finish", <PauseCircleOutlined sx={g14} />, false, {
+            cardKey: "p",
+            keywords: "accept admit drain",
+            confirmWhen: true,
+            confirm: {
+              title: `Drain ${m.display_name}?`,
+              subject: `${sessions} sessions · ${m.platform}`,
+              stops: "New sessions are no longer placed on this machine.",
+              lost: "Nothing; new work starts on the other machines.",
+              keeps: "Live sessions finish here.",
+              confirmLabel: "Pause new sessions",
+            },
+          }),
           action(`${mk}.refresh`, "Refresh inventory", "Recheck projects and versions", <RefreshOutlined sx={g14} />,
-            "Refresh", () => onNotify(`Rechecked projects and versions on ${m.display_name}`)),
-          action(`${mk}.delete`, "Delete registration", "Delete from this Cowboy Service", <DeleteOutlineOutlined sx={g14} />,
-            "Delete", () => onNotify(`Deleted ${m.display_name} registration`),
-            { danger: true, disabled: m.local ? "The controller cannot remove itself" : undefined }),
+            "Refresh", () => onNotify(`Rechecked projects and versions on ${m.display_name}`), { cardKey: "f" }),
+          action(`${mk}.delete`, "Remove registration", "Delete from this Cowboy Service", <DeleteOutlineOutlined sx={g14} />,
+            "Remove", () => onNotify(`Deleted ${m.display_name} registration`), {
+              cardKey: "r",
+              danger: true,
+              keywords: "delete",
+              disabled: m.local ? "The controller cannot remove itself" : undefined,
+              confirm: {
+                title: `Remove ${m.display_name}?`,
+                subject: "Delete from this Cowboy Service",
+                stops: "Sessions running there disconnect from this Service.",
+                lost: "Its registration; it must enroll again to take work.",
+                keeps: "The machine itself, its projects and worktrees.",
+                confirmLabel: "Remove registration",
+              },
+            }),
         ],
       };
     });
@@ -1035,23 +1264,25 @@ export function DesktopWorkspaceModal({
         { keywords: "␣TL restart", cacheImpact: "live", cacheScope: main && main.provider in DEMO_PROVIDERS ? (main.provider as DemoProviderId) : "all", cacheReason: "restarts the runtime; the next turn writes the cache again" }),
     ];
 
-    // 6 Usage & Quotas ------------------------------------------------------
-    const accountRows: SettingDef[] = quotaAccounts.map((acc) => {
+    // 6 Accounts & Usage ----------------------------------------------------
+    // Level 2 keys: R reset now · A account activity › · P provider ›.
+    const accountRows: SettingDef[] = [...quotaAccounts].sort(byName((a) => a.accountName)).map((acc) => {
       const pid = DEMO_PROVIDER_IDS.find((id) => DEMO_PROVIDERS[id].account === acc.id);
       const facts = pid ? DEMO_PROVIDERS[pid] : undefined;
-      const windows = acc.groups
-        ? acc.groups.flatMap((g) => g.windows.map((w) => ({ ...w, label: `${g.label} · ${w.windowLabel}` })))
-        : acc.summary
-          ? [{ ...acc.summary, label: acc.summary.windowLabel }]
-          : [];
+      const windows = quotaWindows(acc);
       const tightest = windows.reduce<(typeof windows)[number] | undefined>(
         (min, w) => (!min || w.remaining < min.remaining ? w : min),
         undefined,
       );
-      const toneFor = (remaining: number): UiTone =>
-        remaining <= 10 ? "error" : remaining <= 30 ? "warning" : "success";
       const tone: UiTone | undefined = tightest ? toneFor(tightest.remaining) : undefined;
       const u = `usage.${acc.id}`;
+      const activity = pid === "codex" ? "212 turns · 9.4M tok" : pid === "claude-code" ? "148 turns · 6.1M tok" : "37 turns · 1.2M tok";
+      const statusGlyph =
+        tightest && (tone === "error" || tone === "warning") ? (
+          <ToneGlyph tone={tone} label={`${tightest.label} · ${String(tightest.remaining)}% left`} icon={ReportProblemOutlined} />
+        ) : (
+          <StatusGlyph status="done" label={acc.balance ? "Credits available" : "Within limits"} size={13} />
+        );
       return {
         id: u,
         label: acc.accountName,
@@ -1059,12 +1290,47 @@ export function DesktopWorkspaceModal({
         glyph: facts ? <ProviderMark manifest={facts.manifest} size={14} /> : <DataUsageOutlined sx={g14} />,
         kind: "panel" as const,
         attention: tone === "warning" || tone === "error",
-        keywords: "quota limit reset window credits",
+        keywords: "quota limit reset window credits account",
         status: tightest ? (
           <Meter label={tightest.windowLabel} value={tightest.remaining} tone={tone} />
         ) : acc.balance ? (
           <MonoValue>{acc.balance}</MonoValue>
         ) : null,
+        card: {
+          name: acc.accountName,
+          mark: facts ? <ProviderMark manifest={facts.manifest} size={18} /> : cardMark(DataUsageOutlined),
+          subtitle: facts?.accountLabel ?? acc.id,
+          status: statusGlyph,
+          summary: [
+            ...(facts ? [{ label: "Provider", value: facts.manifest.display.name }] : []),
+            ...(windows.length
+              ? [{ label: "Quota", value: quotaSummary(acc.id) }]
+              : acc.balance
+                ? [{ label: "Credits", value: <MonoValue>{acc.balance}</MonoValue> }]
+                : []),
+            ...(tightest?.resetIn ? [{ label: "Next reset", value: <MonoValue>{tightest.resetIn}</MonoValue> }] : []),
+            { label: "24 h", value: <MonoValue>{activity}</MonoValue> },
+          ],
+          notice:
+            tightest && tone === "error"
+              ? { tone: "error", icon: <ErrorOutlineOutlined />, text: `${tightest.label} almost spent · ${String(tightest.remaining)}% left${tightest.resetIn ? ` · resets in ${tightest.resetIn}` : ""}` }
+              : undefined,
+        },
+        details: [
+          ...windows.map((w) => ({
+            label: w.label,
+            value: (
+              <Stack2>
+                <Meter label="left" value={w.remaining} tone={toneFor(w.remaining)} />
+                <Text role="caption" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+                  {w.resetIn ? `Resets in ${w.resetIn}` : "No reset scheduled"}
+                </Text>
+              </Stack2>
+            ),
+          })),
+          ...(acc.balance ? [{ label: "Credits", value: <MonoValue>{acc.balance}</MonoValue> }] : []),
+          { label: "Account activity · 24 h", value: <MonoValue>{activity}</MonoValue> },
+        ],
         children: [
           ...windows.map((w, i) =>
             info(`${u}.w${String(i)}`, w.label, w.resetIn ? `Resets in ${w.resetIn}` : "No reset scheduled", <ScheduleOutlined sx={g14} />,
@@ -1074,10 +1340,29 @@ export function DesktopWorkspaceModal({
             ? [info(`${u}.credits`, "Credits", "Metered API balance", <PaymentsOutlined sx={g14} />, <MonoValue>{acc.balance}</MonoValue>)]
             : [
                 action(`${u}.reset`, "Reset now", "Spend a reset on the tightest window, or schedule one", <RestartAltOutlined sx={g14} />,
-                  "Reset", () => onNotify(`Reset requested for ${acc.accountName}`), { danger: true }),
+                  "Reset", () => onNotify(`Reset requested for ${acc.accountName}`), {
+                    cardKey: "r",
+                    danger: true,
+                    confirm: {
+                      title: `Reset ${acc.accountName} now?`,
+                      subject: tightest ? `${tightest.label} · ${String(tightest.remaining)}% left` : acc.accountName,
+                      stops: "Spends one reset on the tightest window now.",
+                      lost: "That reset; the next one follows the provider's schedule.",
+                      keeps: "Running sessions continue on this account.",
+                      confirmLabel: "Spend reset",
+                    },
+                  }),
               ]),
-          info(`${u}.details`, "Account activity", "Turns, tokens and spend over the last 24 h", <InsightsOutlined sx={g14} />,
-            <MonoValue>{pid === "codex" ? "212 turns · 9.4M tok" : pid === "claude-code" ? "148 turns · 6.1M tok" : "37 turns · 1.2M tok"}</MonoValue>),
+          action(`${u}.details`, "Account activity", "Turns, tokens and spend over the last 24 h", <InsightsOutlined sx={g14} />,
+            "Open", () => onNotify(`Opened usage logs · ${acc.accountName} · last 24 h`),
+            { cardKey: "a", opens: true, status: <MonoValue>{activity}</MonoValue> }),
+          ...(pid
+            ? [
+                action(`${u}.provider`, "Provider", "Version, sign-in and admission for this account", <ExtensionOutlined sx={g14} />,
+                  "Open", () => enterCard("providers", `providers.${pid}`),
+                  { cardKey: "p", opens: true, status: <MonoValue>{DEMO_PROVIDERS[pid].manifest.display.name}</MonoValue> }),
+              ]
+            : []),
         ],
       };
     });
@@ -1409,7 +1694,7 @@ export function DesktopWorkspaceModal({
       { id: "notifications", title: "Notifications", shortTitle: "Alerts", caption: "System alerts, categories and in-app delivery", glyph: <NotificationsOutlined sx={g14} />, rows: notifications },
       { id: "providers", title: "Providers & Updates", shortTitle: "Providers", caption: "Installed providers, accounts, login and releases", glyph: <ExtensionOutlined sx={g14} />, rows: providers },
       { id: "machines", title: "Machines & Placement", shortTitle: "Machines", caption: "Inventory, rollout, admission and default placement", glyph: <ComputerOutlined sx={g14} />, rows: machines },
-      { id: "usage", title: "Usage & Quotas", shortTitle: "Usage", caption: "Quota windows, resets, credits, cache and logs", glyph: <DataUsageOutlined sx={g14} />, rows: usage },
+      { id: "usage", title: "Accounts & Usage", shortTitle: "Accounts", caption: "Accounts, quota windows, resets, credits, cache and logs", glyph: <DataUsageOutlined sx={g14} />, rows: usage },
       { id: "account", title: "Account & Security", shortTitle: "Security", caption: "Identity, passkeys, devices and session protection", glyph: <SecurityOutlined sx={g14} />, rows: account },
       { id: "agents", title: "Agents & Tools", shortTitle: "Agents", caption: `Call, memory and coordination defaults · editing ${DEMO_PROVIDERS[k].manifest.display.name}`, glyph: <SmartToyOutlined sx={g14} />, rows: agents },
       { id: "review", title: "Review", shortTitle: "Review", caption: "Review directory, routing and diff display", glyph: <RateReviewOutlined sx={g14} />, rows: review },
@@ -1425,14 +1710,49 @@ export function DesktopWorkspaceModal({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
-  const [armedId, setArmedId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const pendingG = useRef(false);
+  // Two-level cards: the open detail card (level 2) and the armed `'` labels.
+  const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const [labelsArmed, setLabelsArmed] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    facts: ConfirmFacts;
+    triggerKey: string;
+    run: () => void;
+  } | null>(null);
 
   const terms = searchTerms(query);
+  // Card items take `'` labels instead of bare mnemonics.
   const mnemonicsBySection = new Map<SettingsSectionId, Map<string, string>>(
-    sections.map((s) => [s.id, assignMnemonics(s.rows)]),
+    sections.map((s) => [s.id, assignMnemonics(s.rows.filter((r) => !r.card))]),
   );
+  const cardLabelsBySection = new Map<SettingsSectionId, Map<string, string>>(
+    sections.map((s) => [
+      s.id,
+      assignCardLabels(s.rows.flatMap((r) => (r.card ? [{ id: r.id, name: r.card.name }] : []))),
+    ]),
+  );
+  const activeSection = sections.find((s) => s.id === activeSectionId);
+  const openCard: SettingDef | undefined =
+    openCardId && !terms.length ? activeSection?.rows.find((r) => r.id === openCardId && r.card) : undefined;
+  const sectionHasCards = Boolean(activeSection?.rows.some((r) => r.card));
+
+  /** Open an item's detail card (also across sections: Provider ↔ Account). */
+  function enterCard(sectionId: SettingsSectionId, cardId: string): void {
+    const def = sections.find((s) => s.id === sectionId)?.rows.find((r) => r.id === cardId);
+    if (!def?.card) return;
+    setQuery("");
+    setLabelsArmed(false);
+    setActiveSectionId(sectionId);
+    setOpenCardId(cardId);
+    const first = def.children?.find((c) => c.kind !== "info");
+    setCursorId(first?.id ?? cardId);
+  }
+
+  const closeCard = (): void => {
+    if (openCardId) setCursorId(openCardId);
+    setOpenCardId(null);
+  };
 
   const haystack = (def: SettingDef, section: SettingsSection): string =>
     `${def.label} ${def.description ?? ""} ${def.keywords ?? ""} ${section.title} ${def.options?.map((o) => o.label).join(" ") ?? ""}${def.cacheImpact ? " prompt cache rebuild" : ""}`;
@@ -1441,6 +1761,15 @@ export function DesktopWorkspaceModal({
   const matchCount = new Map<SettingsSectionId, number>();
   for (const section of sections) {
     if (!terms.length && section.id !== activeSectionId) continue;
+    if (openCard && section.id === activeSectionId) {
+      // Level 2: only the open card's actions, keyed by their card mnemonics.
+      for (const child of openCard.children ?? []) {
+        if (child.kind !== "info")
+          flat.push({ def: child, sectionId: section.id, depth: 0, parentId: openCard.id, mnemonic: child.cardKey });
+      }
+      matchCount.set(section.id, 0);
+      continue;
+    }
     const mn = mnemonicsBySection.get(section.id);
     let count = 0;
     for (const def of section.rows) {
@@ -1452,7 +1781,7 @@ export function DesktopWorkspaceModal({
       count += selfMatch ? 1 : 0;
       count += childMatches.length;
       flat.push({ def, sectionId: section.id, depth: 0, mnemonic: mn?.get(def.id), isMatch: terms.length > 0 && selfMatch });
-      const showChildren = expanded.has(def.id)
+      const showChildren = expanded.has(def.id) && !def.card
         ? (def.children ?? [])
         : terms.length
           ? childMatches
@@ -1529,11 +1858,28 @@ export function DesktopWorkspaceModal({
   });
 
   /** Every user-driven value change goes through here (L56 confirm for live cache-breakers). */
-  const commit = (def: SettingDef, value: SettingValue): void => {
+  const commit = (def: SettingDef, value: SettingValue, triggerKey = "↵"): void => {
     if (value === get(def)) return;
-    if (def.cacheImpact === "live") confirmCache([cacheChange(def, value)], def.cacheScope ?? "all", () => set(def, value));
-    else set(def, value);
+    const apply = (): void => {
+      if (def.cacheImpact === "live") confirmCache([cacheChange(def, value)], def.cacheScope ?? "all", () => set(def, value));
+      else set(def, value);
+    };
+    // Interrupting changes (pause new sessions…) confirm first (L65).
+    if (def.confirm && (def.confirmWhen === undefined || value === def.confirmWhen))
+      setPendingConfirm({ facts: def.confirm, triggerKey, run: apply });
+    else apply();
   };
+
+  /** Confirm facts for a destructive action (explicit, or derived from the row). */
+  const confirmFactsFor = (def: SettingDef): ConfirmFacts =>
+    def.confirm ?? {
+      title: `${def.actionLabel ?? "Run"} · ${def.label}?`,
+      subject: def.description ?? def.label,
+      stops: def.description ?? `${def.label} runs now.`,
+      lost: "This cannot be undone from Settings.",
+      keeps: "Everything else keeps running.",
+      confirmLabel: def.actionLabel ?? "Confirm",
+    };
 
   const resetRow = (def: SettingDef): void => {
     const leaves = (def.kind === "panel" ? (def.children ?? []) : [def]).filter(
@@ -1549,10 +1895,10 @@ export function DesktopWorkspaceModal({
     else apply();
   };
 
-  const step = (def: SettingDef, delta: -1 | 1): void => {
+  const step = (def: SettingDef, delta: -1 | 1, triggerKey?: string): void => {
     if (isDisabled(def)) return;
     if (def.kind === "toggle") {
-      commit(def, !(get(def) === true));
+      commit(def, !(get(def) === true), triggerKey);
       return;
     }
     if (def.kind === "choice" && def.options?.length) {
@@ -1560,7 +1906,7 @@ export function DesktopWorkspaceModal({
       const n = def.options.length;
       const next = def.ordered ? Math.max(0, Math.min(n - 1, i + delta)) : (i + delta + n) % n;
       const option = def.options[next];
-      if (option && option.id !== get(def)) commit(def, option.id);
+      if (option && option.id !== get(def)) commit(def, option.id, triggerKey);
     }
   };
 
@@ -1573,8 +1919,12 @@ export function DesktopWorkspaceModal({
       return next;
     });
 
-  const activate = (row: FlatRow): void => {
+  const activate = (row: FlatRow, triggerKey = "↵"): void => {
     const def = row.def;
+    if (def.card && !terms.length) {
+      enterCard(row.sectionId, def.id);
+      return;
+    }
     if (def.kind === "panel") {
       toggleExpanded(def.id);
       return;
@@ -1583,33 +1933,32 @@ export function DesktopWorkspaceModal({
       onNotify(def.disabled ?? "Unavailable");
       return;
     }
-    if (def.kind === "toggle") step(def, 1);
+    if (def.kind === "toggle") step(def, 1, triggerKey);
     else if (def.kind === "choice") {
-      if (segmentsFit(def)) step(def, 1);
+      if (segmentsFit(def)) step(def, 1, triggerKey);
       else setMenuOpenId(def.id);
     } else if (def.kind === "text") {
       setEditingId(def.id);
       requestAnimationFrame(() => editorRefs.current.get(def.id)?.focus());
     } else if (def.kind === "action") {
-      if (def.danger && armedId !== def.id) {
-        setArmedId(def.id);
-        return;
-      }
-      setArmedId(null);
-      if (def.cacheImpact === "live")
-        confirmCache(
-          [{ label: def.label, from: "Current", to: def.actionLabel ?? "Run", reason: def.cacheReason ?? "the next turn writes the cache again" }],
-          def.cacheScope ?? "all",
-          () => def.onActivate?.(),
-        );
-      else def.onActivate?.();
+      const run = (): void => {
+        if (def.cacheImpact === "live")
+          confirmCache(
+            [{ label: def.label, from: "Current", to: def.actionLabel ?? "Run", reason: def.cacheReason ?? "the next turn writes the cache again" }],
+            def.cacheScope ?? "all",
+            () => def.onActivate?.(),
+          );
+        else def.onActivate?.();
+      };
+      // Destructive actions always confirm in a modal (L65), clicked or keyed.
+      if (def.danger || def.confirm) setPendingConfirm({ facts: confirmFactsFor(def), triggerKey, run });
+      else run();
     }
   };
 
   const moveCursor = (index: number): void => {
     const row = flat[Math.max(0, Math.min(flat.length - 1, index))];
     if (!row) return;
-    setArmedId(null);
     setCursorId(row.def.id);
     if (!terms.length) setActiveSectionId(row.sectionId);
   };
@@ -1617,7 +1966,8 @@ export function DesktopWorkspaceModal({
   const goSection = (index: number): void => {
     const section = sections[(index + sections.length) % sections.length];
     if (!section) return;
-    setArmedId(null);
+    setOpenCardId(null);
+    setLabelsArmed(false);
     if (terms.length) {
       const first = flat.find((r) => r.sectionId === section.id);
       if (first) setCursorId(first.def.id);
@@ -1640,6 +1990,23 @@ export function DesktopWorkspaceModal({
         pendingCache.apply();
         setPendingCache(null);
       } else return;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (pendingConfirm) {
+      // L65: ⌘↵ or the triggering key again confirms, Esc cancels; nothing else leaks behind.
+      const mod = event.metaKey || event.ctrlKey;
+      const again =
+        !mod &&
+        (pendingConfirm.triggerKey === "↵"
+          ? event.key === "Enter"
+          : event.key.toLowerCase() === pendingConfirm.triggerKey.toLowerCase());
+      if (event.key === "Escape") setPendingConfirm(null);
+      else if ((event.key === "Enter" && mod) || again) {
+        pendingConfirm.run();
+        setPendingConfirm(null);
+      }
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1691,10 +2058,51 @@ export function DesktopWorkspaceModal({
       return;
     }
 
+    const def = cursorRow?.def;
+
+    // `'` labels (scheme a): the next letter opens that card; anything else disarms.
+    if (labelsArmed) {
+      setLabelsArmed(false);
+      event.preventDefault();
+      event.stopPropagation();
+      if (/^[a-zA-Z]$/.test(key)) {
+        const hit = [...(cardLabelsBySection.get(activeSectionId) ?? [])].find(([, l]) => l === key.toLowerCase());
+        if (hit) enterCard(activeSectionId, hit[0]);
+      }
+      return;
+    }
+    if (key === "'" && sectionHasCards && !openCard && !terms.length) {
+      setLabelsArmed(true);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
+    // Level 2 (detail card): Esc/H back, letters run the card's actions, ⌫ resets.
+    if (openCard) {
+      let consumed = true;
+      const letter = key.toLowerCase();
+      if (key === "Escape" || key === "h" || key === "H" || key === "ArrowLeft") closeCard();
+      else if (key === "Backspace") {
+        if (def && modified(def)) resetRow(def);
+      } else if (/^[a-zA-Z]$/.test(key) && !CARD_RESERVED.has(letter)) {
+        const target = flat.find((r) => r.mnemonic === letter);
+        if (target) {
+          setCursorId(target.def.id);
+          activate(target, key.toUpperCase());
+        }
+      } else consumed = false;
+      if (consumed) {
+        pendingG.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
+
     const wasG = pendingG.current;
     pendingG.current = false;
     let handled = true;
-    const def = cursorRow?.def;
     const parentReorder =
       cursorRow?.parentId !== undefined
         ? sections.flatMap((s) => s.rows).find((r) => r.id === cursorRow.parentId)?.onReorder
@@ -1705,8 +2113,7 @@ export function DesktopWorkspaceModal({
       searchRef.current?.select();
     } else if (key === "?") setHelpOpen(true);
     else if (key === "Escape") {
-      if (armedId) setArmedId(null);
-      else if (query) setQuery("");
+      if (query) setQuery("");
       else if (cursorRow?.parentId) {
         setCursorId(cursorRow.parentId);
         toggleExpanded(cursorRow.parentId, false);
@@ -1728,7 +2135,8 @@ export function DesktopWorkspaceModal({
         toggleExpanded(cursorRow.parentId, false);
       }
     } else if ((key === "l" || key === "L" || key === "ArrowRight") && def) {
-      if (def.kind === "panel") {
+      if (def.card && !terms.length && cursorRow) activate(cursorRow);
+      else if (def.kind === "panel") {
         if (!expanded.has(def.id)) toggleExpanded(def.id, true);
         else {
           const firstChild = def.children?.[0];
@@ -1770,6 +2178,9 @@ export function DesktopWorkspaceModal({
   }, []);
 
   // ---- rendering helpers ----------------------------------------------------
+  /** The dialog's own keys are live (no field, menu or nested confirm owns them). */
+  const keysLive = !searchFocused && !editingId && !menuOpenId && !helpOpen && !pendingCache && !pendingConfirm;
+
   function segmentsFit(def: SettingDef): boolean {
     const options = def.options ?? [];
     const chars = options.reduce((sum, o) => sum + (o.short ?? o.label).length, 0);
@@ -1844,25 +2255,28 @@ export function DesktopWorkspaceModal({
       return (
         <Stack2>
           {def.status}
-          <Box sx={{ visibility: isCursor ? "visible" : "hidden", display: "inline-flex" }}>
-            <Keycap keys="↵" size="xs" state="active" />
-          </Box>
+          {/* Same slot on every picker row; it reads inactive off the cursor row (L70). */}
+          <Keycap keys="↵" size="xs" state={isCursor ? "active" : "available"} />
+          {def.opens ? <OpensChevron /> : null}
         </Stack2>
       );
     }
     if (def.kind === "action") {
-      const armed = armedId === def.id;
+      // Destructive actions open their confirm modal, so they end with › too (L68).
+      const opens = def.opens || def.danger || Boolean(def.confirm);
       return (
         <Action
-          variant={armed || def.danger ? (armed ? "danger" : "ghost") : (def.actionVariant ?? "secondary")}
+          variant={def.danger ? "ghost" : (def.actionVariant ?? "secondary")}
           shortcut={isCursor ? "↵" : undefined}
+          trailingIcon={opens ? <OpensChevron /> : undefined}
           disabled={disabled}
           onClick={() => {
             setCursorId(def.id);
             activate(row);
           }}
+          sx={def.danger && !disabled ? { color: tokens.tones.error.fg } : undefined}
         >
-          {armed ? `Confirm ${def.actionLabel?.toLowerCase() ?? ""}`.trim() : (def.actionLabel ?? "Run")}
+          {def.actionLabel ?? "Run"}
         </Action>
       );
     }
@@ -1896,9 +2310,30 @@ export function DesktopWorkspaceModal({
     return def.status ?? null;
   };
 
+  const setRowRef = (id: string) => (el: HTMLElement | null): void => {
+    if (el) rowRefs.current.set(id, el);
+    else rowRefs.current.delete(id);
+  };
+
   const renderRow = (row: FlatRow): React.JSX.Element => {
     const def = row.def;
     const isCursor = row.def.id === cursorRow?.def.id;
+    if (def.card && row.depth === 0 && !terms.length) {
+      // Level 1 of a card section: the item card; `↵` / `'`+label opens it.
+      return (
+        <SettingsItemCard
+          key={def.id}
+          id={def.id}
+          facts={def.card}
+          isCursor={isCursor}
+          label={cardLabelsBySection.get(row.sectionId)?.get(def.id)}
+          armed={labelsArmed}
+          keysLive={keysLive}
+          rowRef={setRowRef(def.id)}
+          onClick={() => enterCard(row.sectionId, def.id)}
+        />
+      );
+    }
     const disabled = isDisabled(def);
     const isModified = modified(def);
     const markImpact =
@@ -1907,12 +2342,9 @@ export function DesktopWorkspaceModal({
         ? (def.children?.find((c) => c.cacheImpact === "live")?.cacheImpact ??
           def.children?.find((c) => c.cacheImpact)?.cacheImpact)
         : undefined);
-    const armed = armedId === def.id;
     const editing = editingId === def.id && def.kind === "text";
     const isOpen = def.kind === "panel" && (expanded.has(def.id) || (terms.length > 0 && flat.some((r) => r.parentId === def.id)));
-    const description = armed
-      ? `Press ↵ again to ${def.actionLabel?.toLowerCase() ?? "confirm"} · Esc cancels`
-      : disabled && isCursor
+    const description = disabled && isCursor
         ? def.disabled
         : def.cacheImpact === "new"
           ? `${def.description ?? ""} · New sessions only`
@@ -1928,18 +2360,14 @@ export function DesktopWorkspaceModal({
           ml: row.depth ? uiSize(22) : 0,
           scrollMarginTop: uiSize(56),
           scrollMarginBottom: uiSize(12),
-          bgcolor: armed ? tokens.tones.error.bg : isCursor ? tokens.surface.hover : undefined,
+          bgcolor: isCursor ? tokens.surface.hover : undefined,
         }}
       >
         <Box
-          ref={(el: HTMLDivElement | null) => {
-            if (el) rowRefs.current.set(def.id, el);
-            else rowRefs.current.delete(def.id);
-          }}
+          ref={setRowRef(def.id)}
           data-settings-row={def.id}
           data-settings-cursor={isCursor ? "true" : undefined}
           onClick={() => {
-            setArmedId(null);
             setCursorId(def.id);
             if (!terms.length) setActiveSectionId(row.sectionId);
             if (def.kind === "panel") toggleExpanded(def.id);
@@ -2016,8 +2444,8 @@ export function DesktopWorkspaceModal({
               </Tooltip>
             </Box>
             {description ? (
-              <Text role="caption" tone={armed ? "error" : "muted"} sx={{ overflowWrap: "anywhere" }}>
-                <Highlight text={description} terms={armed ? [] : terms} />
+              <Text role="caption" tone="muted" sx={{ overflowWrap: "anywhere" }}>
+                <Highlight text={description} terms={terms} />
               </Text>
             ) : null}
           </Box>
@@ -2035,7 +2463,10 @@ export function DesktopWorkspaceModal({
           </Box>
           <Box sx={{ gridArea: "key", display: "flex", justifyContent: "flex-end", minWidth: "1.1rem" }}>
             {row.mnemonic ? (
-              <Keycap keys={row.mnemonic.toUpperCase()} size="xs" state={isCursor ? "active" : "available"} />
+              // Mnemonics fire from anywhere in the list / card, so they scope to the dialog, not the row (L70).
+              <KeyScope focused={keysLive}>
+                <Keycap keys={row.mnemonic.toUpperCase()} size="xs" state={isCursor ? "active" : "available"} />
+              </KeyScope>
             ) : null}
           </Box>
         </Box>
@@ -2214,7 +2645,8 @@ export function DesktopWorkspaceModal({
         onBlur={() => setSearchFocused(false)}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
           setQuery(e.target.value);
-          setArmedId(null);
+          setOpenCardId(null);
+          setLabelsArmed(false);
         }}
         sx={{
           flex: 1,
@@ -2240,25 +2672,36 @@ export function DesktopWorkspaceModal({
     </Box>
   );
 
-  const footerHints: { keys: string; label: string; priority: number }[] = [
-    { keys: "/", label: "Search", priority: 0 },
-    ...(terms.length ? [{ keys: "n N", label: "Match", priority: 0 }] : []),
-    { keys: "1–9", label: "Section", priority: 1 },
-    { keys: "J K", label: "Row", priority: 0 },
-    { keys: "H L", label: "Change", priority: 0 },
-    {
-      keys: "↵",
-      label:
-        { panel: "Expand", choice: "Pick", toggle: "Toggle", text: "Edit", info: "—", action: cursorRow?.def.status ? "Open" : "Run" }[
-          cursorRow?.def.kind ?? "info"
-        ],
-      priority: 0,
-    },
-    { keys: "A–Z", label: "Jump", priority: 1 },
-    { keys: "u", label: "Reset", priority: 1 },
-    { keys: "?", label: "Keys", priority: 0 },
-    { keys: "Esc", label: query ? "Clear search" : cursorRow?.parentId ? "Back" : "Close", priority: 0 },
-  ];
+  const enterLabel = cursorRow?.def.card && !terms.length
+    ? "Open"
+    : { panel: "Expand", choice: "Pick", toggle: "Toggle", text: "Edit", info: "—", action: cursorRow?.def.status ? "Open" : "Run" }[
+        cursorRow?.def.kind ?? "info"
+      ];
+  const footerHints: { keys: string; label: string; priority: number }[] = openCard
+    ? [
+        // Level 2: the detail card's own grammar.
+        { keys: "J K", label: "Action", priority: 0 },
+        { keys: "A–Z", label: "Run action", priority: 0 },
+        { keys: "↵", label: enterLabel, priority: 0 },
+        { keys: "L", label: "Change", priority: 1 },
+        { keys: "⌫", label: "Reset", priority: 1 },
+        { keys: "?", label: "Keys", priority: 0 },
+        { keys: "H Esc", label: "Back to list", priority: 0 },
+      ]
+    : [
+        { keys: "/", label: "Search", priority: 0 },
+        ...(terms.length ? [{ keys: "n N", label: "Match", priority: 0 }] : []),
+        { keys: "1–9", label: "Section", priority: 1 },
+        { keys: "J K", label: "Row", priority: 0 },
+        ...(sectionHasCards && !terms.length
+          ? [{ keys: "' A–Z", label: labelsArmed ? "Press a letter" : "Open card", priority: 0 }]
+          : [{ keys: "H L", label: "Change", priority: 0 }]),
+        { keys: "↵", label: enterLabel, priority: 0 },
+        { keys: "A–Z", label: "Jump", priority: 1 },
+        { keys: "u", label: "Reset", priority: 1 },
+        { keys: "?", label: "Keys", priority: 0 },
+        { keys: "Esc", label: labelsArmed ? "Cancel labels" : query ? "Clear search" : cursorRow?.parentId ? "Back" : "Close", priority: 0 },
+      ];
 
   return (
     <Overlay
@@ -2341,7 +2784,8 @@ export function DesktopWorkspaceModal({
                       sx={{
                         position: "sticky",
                         top: 0,
-                        zIndex: 2,
+                        zIndex: 3,
+                        isolation: "isolate",
                         bgcolor: tokens.surface.canvas,
                         display: "flex",
                         alignItems: "baseline",
@@ -2353,19 +2797,70 @@ export function DesktopWorkspaceModal({
                         mb: uiSize(6),
                       }}
                     >
-                      <Text role="section" sx={{ whiteSpace: "nowrap" }}>
-                        {section.title}
-                      </Text>
-                      <Text role="caption" tone="muted" truncate sx={{ flex: 1 }}>
-                        {terms.length ? `${String(matchCount.get(section.id) ?? 0)} matches` : section.caption}
-                      </Text>
+                      {openCard && section.id === activeSectionId ? (
+                        <>
+                          <ButtonBase
+                            tabIndex={-1}
+                            onClick={closeCard}
+                            sx={{ borderRadius: `${String(UI_RADIUS.tail)}px`, "&:hover": { color: tokens.text.primary } }}
+                          >
+                            <Text role="section" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+                              {section.title}
+                            </Text>
+                          </ButtonBase>
+                          <ChevronRightRounded sx={{ fontSize: uiSize(13), color: tokens.text.muted, alignSelf: "center" }} />
+                          <Text role="section" truncate sx={{ flex: 1, minWidth: 0 }}>
+                            {openCard.card?.name ?? openCard.label}
+                          </Text>
+                        </>
+                      ) : (
+                        <>
+                          <Text role="section" sx={{ whiteSpace: "nowrap" }}>
+                            {section.title}
+                          </Text>
+                          <Text role="caption" tone="muted" truncate sx={{ flex: 1 }}>
+                            {terms.length ? `${String(matchCount.get(section.id) ?? 0)} matches` : section.caption}
+                          </Text>
+                          {!terms.length && section.rows.some((r) => r.card) ? (
+                            <KeyScope focused={keysLive}>
+                              <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), alignSelf: "center", flexShrink: 0 }}>
+                                <Keycap keys="'" size="xs" state={labelsArmed ? "active" : "available"} />
+                                <Text role="micro" tone={labelsArmed ? "accent" : "muted"} sx={{ whiteSpace: "nowrap" }}>
+                                  {labelsArmed ? "Press a card's letter" : "Labels"}
+                                </Text>
+                              </Box>
+                            </KeyScope>
+                          ) : null}
+                        </>
+                      )}
                       <Keycap
                         keys={String(sections.indexOf(section) + 1)}
                         size="xs"
                         state={section.id === highlightedSectionId ? "active" : "inactive"}
                       />
                     </Box>
-                    <Box sx={{ display: "flex", flexDirection: "column", gap: "2px" }}>{rows.map(renderRow)}</Box>
+                    {openCard?.card && section.id === activeSectionId ? (
+                      <SettingsDetailCard
+                        facts={openCard.card}
+                        details={openCard.details ?? []}
+                        keysLive={keysLive}
+                        onBack={closeCard}
+                      >
+                        {rows.map(renderRow)}
+                      </SettingsDetailCard>
+                    ) : (
+                      <Box
+                        sx={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: !terms.length && section.rows.some((r) => r.card) ? uiSize(6) : "2px",
+                          // Own stacking context: row focus frames (z 4) stay under the sticky header.
+                          isolation: "isolate",
+                        }}
+                      >
+                        {rows.map(renderRow)}
+                      </Box>
+                    )}
                   </Box>
                 ))
               )}
@@ -2406,6 +2901,19 @@ export function DesktopWorkspaceModal({
         </Box>
 
         {helpOpen ? <KeyHelp onClose={() => setHelpOpen(false)} /> : null}
+        {pendingConfirm ? (
+          <ModalScrim onDismiss={() => setPendingConfirm(null)}>
+            <SettingsConfirm
+              facts={pendingConfirm.facts}
+              triggerKey={pendingConfirm.triggerKey}
+              onConfirm={() => {
+                pendingConfirm.run();
+                setPendingConfirm(null);
+              }}
+              onCancel={() => setPendingConfirm(null)}
+            />
+          </ModalScrim>
+        ) : null}
         {pendingCache ? (
           <ModalScrim onDismiss={() => setPendingCache(null)}>
             <CacheImpactConfirm
@@ -2484,6 +2992,17 @@ const HELP_GROUPS: readonly { title: string; rows: readonly (readonly [string, s
       ["Shift-J  K", "Reorder inside a layout list"],
       ["u", "Reset row to default (● marks modified)"],
       ["Esc", "Leave field · back to parent · close"],
+    ],
+  },
+  {
+    title: "Cards (Providers, Machines, Accounts)",
+    rows: [
+      ["'  A–Z", "Label the cards, then open one by its letter"],
+      ["↵  L", "Open the card under the cursor"],
+      ["A–Z", "Inside a card: run that action (› opens a confirm)"],
+      ["⌫", "Inside a card: reset the row to default"],
+      ["H  Esc", "Back to the list"],
+      ["⌘↵", "Confirm; the action's key again also confirms"],
     ],
   },
 ];

@@ -434,7 +434,7 @@ export function PromptMenu<T extends string>({
     onPick(item.id);
   };
   return (
-    <PromptPopover anchor={anchor} width={width} popoverRef={ref} onKeyDown={(e) => {
+    <PromptPopover anchor={anchor} width={width} popoverRef={ref} onDismiss={onClose} onKeyDown={(e) => {
       if (e.nativeEvent.isComposing) return;
       const k = e.key;
       let handled = true;
@@ -525,6 +525,41 @@ export function PromptMenu<T extends string>({
 // Popover shell
 // ---------------------------------------------------------------------------
 
+/**
+ * Closes a popup on any press outside it (core rule). A press on the popup's
+ * own pressed trigger (`aria-pressed` / `aria-expanded`) closes it too and
+ * swallows that click, so the trigger toggles instead of reopening.
+ */
+function useDismissOnOutsidePress(
+  popoverRef: React.Ref<HTMLDivElement> | undefined,
+  onDismiss: (() => void) | undefined,
+): void {
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  useEffect(() => {
+    if (!onDismiss) return;
+    const onPress = (e: PointerEvent) => {
+      const el = popoverRef && typeof popoverRef === "object" ? popoverRef.current : null;
+      const target = e.target as Element | null;
+      if (!el || !target || el.contains(target)) return;
+      // Another modal/popup layered above owns its own dismissal.
+      if (target.closest("[data-ui-modal-layer], [role='menu'], [role='listbox']")) return;
+      const trigger = target.closest("[aria-pressed='true'], [aria-expanded='true']");
+      if (trigger) {
+        const swallow = (ev: MouseEvent) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        };
+        window.addEventListener("click", swallow, { capture: true, once: true });
+        window.setTimeout(() => window.removeEventListener("click", swallow, true), 400);
+      }
+      dismissRef.current?.();
+    };
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, [popoverRef, onDismiss === undefined]);
+}
+
 export function PromptPopover({
   anchor,
   width,
@@ -534,6 +569,7 @@ export function PromptPopover({
   onKeyDown,
   tone,
   label,
+  onDismiss,
 }: {
   anchor: { left?: number | string; right?: number | string; bottom: number | string };
   width: number;
@@ -543,8 +579,11 @@ export function PromptPopover({
   onKeyDown?: ((e: React.KeyboardEvent<HTMLDivElement>) => void) | undefined;
   tone?: "warning" | "error" | undefined;
   label?: string | undefined;
+  /** Core rule: every popup closes on a press outside it. */
+  onDismiss?: (() => void) | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  useDismissOnOutsidePress(popoverRef, onDismiss);
   const px = (v: number | string | undefined) =>
     v === undefined ? undefined : typeof v === "number" ? uiSize(v) : v;
   return (

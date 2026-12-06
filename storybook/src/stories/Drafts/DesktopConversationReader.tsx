@@ -28,6 +28,7 @@ import {
   HistoryOutlined,
   ImageOutlined,
   PauseOutlined,
+  VerticalAlignBottomRounded,
   ZoomInOutlined,
   ZoomOutOutlined,
 } from "@mui/icons-material";
@@ -37,7 +38,6 @@ import {
   CloseAction,
   Keycap,
   ModalLayer,
-  StatusGlyph,
   Text,
   UI_RADIUS,
   UI_TYPE,
@@ -602,7 +602,8 @@ function FollowBar({
           >
             {following ? (
               <>
-                <StatusGlyph status="running" label="Following" size={11} />
+                {/* Anchored to the newest output — a calm glyph, not a spinner (a spinner read as "interrupting"). */}
+                <VerticalAlignBottomRounded sx={{ fontSize: uiSize(12) }} />
                 Following
               </>
             ) : (

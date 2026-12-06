@@ -29,8 +29,9 @@ import {
   FrontHandOutlined,
 } from "@mui/icons-material";
 import { APPROVAL_ANSWER_EVENT, type ApprovalWaiting } from "./DesktopApprovalDockDraft";
+import { WebAssetOutlined } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
-import { CowboyThemeProvider, type ConversationEmptyKind } from "@cowboy/web/components";
+import { type ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
   ChromeBar,
@@ -54,6 +55,7 @@ import {
   type FuzzyPickerItem,
   type TabStripItem,
   uiSize,
+  LeaderSpotlightProvider,
 } from "@cowboy/web/ui";
 import {
   INITIAL_DELIVERY_BY_TARGET,
@@ -138,6 +140,9 @@ import { REVIEW_LEADER_EVENT } from "./DesktopCodeReview";
 import { CONVERSATION_FOCUS_EVENT } from "./DesktopConversationReader";
 import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSidebar";
 import { useDesktopSidebarFlows } from "./useDesktopSidebarFlows";
+import { useLeaderSpotlightState } from "./useLeaderSpotlightState";
+import { CockpitThemeStage } from "./CockpitThemeStage";
+import { DesktopThemePicker } from "./DesktopThemePicker";
 import { OpenDraftContext, type OpenDraftDoc } from "./draftDocContext";
 import {
   PrototypeDevWidget,
@@ -373,15 +378,11 @@ interface DesktopCockpitProps {
 }
 
 function DesktopCockpitPrototype(props: DesktopCockpitProps) {
-  const outerTheme = useTheme();
+  // The accent grid is gone (L60); the id is kept only for old props.
   const [accentThemeId, setAccentThemeId] = useState<string>(DEFAULT_ACCENT_THEME_ID);
 
   return (
-    <CowboyThemeProvider
-      mode={outerTheme.palette.mode}
-      appearance={accentThemeId}
-      baseFontSize={13}
-    >
+    <CockpitThemeStage baseFontSize={13}>
       <InnerScrollbarSync />
       <DesktopCockpitInner
         // Ordinary Storybook args select the story seed; Canvas settings use the mounted runtime.
@@ -396,7 +397,7 @@ function DesktopCockpitPrototype(props: DesktopCockpitProps) {
         accentThemeId={accentThemeId}
         onChangeAccentTheme={setAccentThemeId}
       />
-    </CowboyThemeProvider>
+    </CockpitThemeStage>
   );
 }
 
@@ -602,6 +603,10 @@ function DesktopCockpitInner({
   const approvalSeq = approval?.seq ?? 0;
   const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
   const [leaderOpen, setLeaderOpen] = useState(false);
+  // L60 theme picker: `␣UT` (current appearance) or a Settings theme slot.
+  const [themePicker, setThemePicker] = useState<{ slot: "dark" | "light" | undefined } | null>(null);
+  // L67: reachable shortcuts light their whole control while the leader is armed.
+  const leaderSpotlight = useLeaderSpotlightState(leaderOpen, pendingChordRef);
   // `␣A` answer group (L64): the stage reports what waits; which-key shows the layer.
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(null);
   const [approvalGroupOpen, setApprovalGroupOpen] = useState(false);
@@ -1406,6 +1411,7 @@ function DesktopCockpitInner({
     else if (action === "topbar") setShowTopBar((v) => !v);
     else if (action === "statusbar") setShowBottomBar((v) => !v);
     else if (action === "zen") setZenMode((v) => !v);
+    else if (action === "theme") setThemePicker({ slot: undefined });
     else if (action === "approval") {
       applyReviewAction("approval");
     } else if (action === "workspace") setActiveModal("workspace");
@@ -1672,6 +1678,7 @@ function DesktopCockpitInner({
           if (k === "z") runLeaderAction("zen");
           else if (k === "b") runLeaderAction("statusbar");
           else if (k === "u") runLeaderAction("usage");
+          else if (k === "t") runLeaderAction("theme");
           return;
         }
         if (k === "w") {
@@ -2155,6 +2162,7 @@ function DesktopCockpitInner({
   };
 
   return (
+    <LeaderSpotlightProvider state={leaderSpotlight}>
     <DesktopCockpitDataContext.Provider
       value={{ snapshot, rootId, metas, mock, selectedCallId, selectCall }}
     >
@@ -2281,18 +2289,19 @@ function DesktopCockpitInner({
             }}
           >
             {zenMode ? (
-              <Action
-                variant="secondary"
-                shortcut="␣UZ"
+              <ChromeAction
+                label="Exit Stage Zen"
                 icon={<FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣UZ"
                 onClick={() => setZenMode(false)}
-              >
-                Exit Stage Zen
-              </Action>
+              />
             ) : (
-              <Action variant="secondary" shortcut="␣T" onClick={() => setShowTopBar(true)}>
-                Show TopBar
-              </Action>
+              <ChromeAction
+                label="Show top bar"
+                icon={<WebAssetOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣TT"
+                onClick={() => setShowTopBar(true)}
+              />
             )}
           </Box>
         )}
@@ -2663,7 +2672,7 @@ function DesktopCockpitInner({
         {activeModal !== "none" ? (
           <ModalLayer
             zIndex={40}
-            onDismiss={activeModal === "runconfig" ? undefined : () => setActiveModal("none")}
+            onDismiss={() => setActiveModal("none")}
           >
             <Box
               sx={{
@@ -2723,6 +2732,7 @@ function DesktopCockpitInner({
                   selectedThemeId={accentThemeId}
                   providerUpdateAvailable={providerUpdateAvailable}
                   onSelectTheme={(id) => onChangeAccentTheme(id)}
+                  onOpenThemePicker={(slot) => setThemePicker({ slot })}
                   onApplyProviderUpdate={handleApplyProviderUpdate}
                   onReloadRuntime={handleReloadSession}
                   onClose={() => setActiveModal("none")}
@@ -2898,6 +2908,12 @@ function DesktopCockpitInner({
           </ModalLayer>
         ) : null}
 
+        <DesktopThemePicker
+          open={themePicker !== null}
+          initialSlot={themePicker?.slot}
+          onClose={() => setThemePicker(null)}
+        />
+
         {/* Storybook-only draggable translucent edge-snapping Lab controls (zero non-app chrome in App UI) */}
         <PrototypeDevWidget
           desktop
@@ -2927,6 +2943,7 @@ function DesktopCockpitInner({
         />
       </Box>
     </DesktopCockpitDataContext.Provider>
+    </LeaderSpotlightProvider>
   );
 }
 

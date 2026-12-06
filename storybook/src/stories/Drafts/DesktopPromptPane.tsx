@@ -543,8 +543,17 @@ export function DesktopPromptPane({
     setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
   };
 
-  const sendNewPrompt = () => {
+  /** `steer` joins the running turn (⌘⇧↵); otherwise a running session queues it. */
+  const sendNewPrompt = (steer = false) => {
     const body = [stagedCitation, draftText.trim()].filter(Boolean).join("\n\n");
+    if (steer && isRunning) {
+      const text = chipCount === 0 ? body : composeText(body, chips);
+      if (!text) return;
+      mock.submitPreviewPrompt(sessionId, text, false);
+      clearNewPrompt();
+      onNotify(`Steered → ${targetMeta.shortLabel}`);
+      return;
+    }
     if (chipCount === 0) {
       onSend();
       setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
@@ -552,10 +561,10 @@ export function DesktopPromptPane({
     }
     const text = composeText(body, chips);
     if (!text) return;
-    mock.submitPreviewPrompt(sessionId, text, deliveryMode === "Queue");
+    mock.submitPreviewPrompt(sessionId, text, isRunning);
     clearNewPrompt();
     onNotify(
-      `${isRunning && deliveryMode === "Steer" ? "Steered" : "Sent"} → ${targetMeta.shortLabel}${chips.attachments.length ? ` with ${String(chips.attachments.length)} attachment(s)` : ""}`,
+      `${isRunning ? "Queued" : "Sent"} → ${targetMeta.shortLabel}${chips.attachments.length ? ` with ${String(chips.attachments.length)} attachment(s)` : ""}`,
     );
   };
 
@@ -1104,6 +1113,17 @@ export function DesktopPromptPane({
 
   /** Secondary delivery-row actions, as listed in `⋯ ␣E` once folded. */
   const foldableActions: Record<string, PromptMenuItem & { run: () => void }> = {
+    steer: {
+      id: "steer",
+      key: "T",
+      title: "Steer",
+      chord: "⌘⇧↵",
+      icon: <CallSplitOutlined />,
+      detail: "Join the running turn now",
+      disabled: !(isRunning && activeBuffer.kind === "prompt"),
+      disabledReason: "Only while a turn runs",
+      run: () => sendNewPrompt(true),
+    },
     draft:
       activeBuffer.kind === "prompt"
         ? {
@@ -1166,26 +1186,22 @@ export function DesktopPromptPane({
     activeBuffer.kind === "draft"
       ? `Send this draft to ${targetMeta.shortLabel}`
       : isRunning
-        ? deliveryMode === "Steer"
-          ? `Steer into the running turn on ${targetMeta.shortLabel}`
-          : `Queue for ${targetMeta.shortLabel}'s next turn`
+        ? `Send — queues for ${targetMeta.shortLabel}'s next turn`
         : `Send to ${targetMeta.shortLabel}`;
-  const sendIcon =
-    isRunning && deliveryMode === "Steer" && activeBuffer.kind === "prompt" ? (
-      <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />
-    ) : isRunning && deliveryMode === "Queue" && activeBuffer.kind === "prompt" ? (
-      <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
-    ) : (
-      <SendRounded sx={{ fontSize: uiSize(13.5) }} />
-    );
-  const sendText =
-    activeBuffer.kind === "queued"
-      ? "Deliver…"
-      : activeBuffer.kind === "prompt" && isRunning
-        ? deliveryMode === "Steer"
-          ? "Steer"
-          : "Queue"
-        : "Send";
+  // Send is always the paper plane on ⌘↵ (owner); Steer is its own quiet button.
+  const sendIcon = <SendRounded sx={{ fontSize: uiSize(13.5) }} />;
+  const sendText = activeBuffer.kind === "queued" ? "Deliver…" : "Send";
+  const steerChip = (
+    <PromptChip
+      label={`Steer — join the running turn on ${targetMeta.shortLabel} now`}
+      icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
+      shortcut="⌘⇧↵"
+      tone="neutral"
+      keyState={focused ? undefined : "inactive"}
+      onClick={() => sendNewPrompt(true)}
+      dataId="steer"
+    />
+  );
   const sendSplit = (withText: boolean) => (
     <Box sx={{ display: "inline-flex" }}>
       <PromptChip
@@ -1249,6 +1265,10 @@ export function DesktopPromptPane({
    * holds the folded actions), Stop `⌘.`, Send `⌘↵` + Delivery `⌥↵`.
    */
   const actionBarItems: FoldBarItem[] = [
+    // Steer only exists while a turn runs; rarely used, so it folds first.
+    ...(isRunning && activeBuffer.kind === "prompt"
+      ? [{ id: "steer", foldRank: 1, node: steerChip }]
+      : []),
     {
       id: "draft",
       foldRank: 5,
@@ -2118,6 +2138,11 @@ export function DesktopPromptPane({
             if (mod && e.shiftKey && lk === "l") {
               stop();
               setPopover({ kind: "clear" });
+              return;
+            }
+            if (mod && e.shiftKey && e.key === "Enter" && activeBuffer.kind === "prompt" && isRunning) {
+              stop();
+              sendNewPrompt(true);
               return;
             }
             if (mod && e.key === "Enter") {

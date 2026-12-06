@@ -198,7 +198,8 @@ export function PrototypeDevWidget({
     const h = typeof window !== "undefined" ? window.innerHeight : 900;
     return {
       x: Math.max(EDGE_MARGIN, w - PILL_W - EDGE_MARGIN),
-      y: Math.max(48, h - 74),
+      // Mid-height on the right edge: clear of the approval dock and the status bar.
+      y: Math.max(48, Math.round(h * 0.42)),
       side: "right",
     };
   });

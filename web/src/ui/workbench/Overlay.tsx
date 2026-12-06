@@ -280,8 +280,12 @@ export function Overlay({
 }
 
 export interface ModalLayerProps {
-  /** Backdrop click / dismiss request. Omit for modals that must be closed explicitly. */
-  onDismiss?: (() => void) | undefined;
+  /**
+   * Backdrop click closes every modal (core rule, owner): required, so no
+   * modal can ship without it. Unsaved input is handled by the modal's own
+   * close path (e.g. a discard confirm), never by ignoring the backdrop.
+   */
+  onDismiss: () => void;
   /** Stacking order inside the workbench; later layers sit above earlier ones. */
   zIndex?: number | undefined;
   children: ReactNode;

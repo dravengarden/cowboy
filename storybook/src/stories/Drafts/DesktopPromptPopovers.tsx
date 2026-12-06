@@ -78,6 +78,7 @@ export function SchedulePopover({
       width={340}
       popoverRef={shellRef}
       label="Schedule"
+      onDismiss={onClose}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         const k = e.key;
