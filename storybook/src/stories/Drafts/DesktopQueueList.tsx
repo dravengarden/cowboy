@@ -22,11 +22,13 @@ import {
 import {
   FirstLineGlyph,
   Keycap,
+  KeyScope,
   LoadingMark,
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
+  uiHitSlop,
   uiSize,
   useUiTokens,
 } from "@cowboy/web/ui";
@@ -66,7 +68,7 @@ export function QueueStatusGlyph({
     ) : status === "held" ? (
       <PauseCircleOutlineRounded sx={{ ...sx, color: tokens.text.secondary }} />
     ) : status === "editing" ? (
-      <EditOutlined sx={{ ...sx, color: tokens.accent.main }} />
+      <EditOutlined sx={{ ...sx, color: tokens.accent.fg }} />
     ) : status === "scheduled" ? (
       <ScheduleOutlined sx={{ ...sx, color: tokens.tones.info.fg }} />
     ) : (
@@ -118,7 +120,7 @@ function RowFacts({ state }: { state: QueueRowState }): React.JSX.Element | null
           sx={{
             ...pill,
             borderColor: stale ? tokens.tones.warning.border : tokens.accent.softBorder,
-            color: stale ? tokens.tones.warning.fg : tokens.accent.main,
+            color: stale ? tokens.tones.warning.fg : tokens.accent.fg,
           }}
         >
           <LockOutlined />
@@ -183,16 +185,18 @@ function RowAction({
           tone === "danger"
             ? tokens.tones.error.fg
             : tone === "accent"
-              ? tokens.accent.main
+              ? tokens.accent.fg
               : tokens.text.secondary,
         fontSize: UI_TYPE.sm,
         whiteSpace: "nowrap",
         "& svg": { fontSize: uiSize(12.5) },
         "&:hover": { bgcolor: tokens.surface.hover },
+        // S-08: drawn 22px, hit area 28px.
+        ...uiHitSlop(22, "block"),
       }}
     >
+      {/* D-08: keyed chrome is glyph + keycap; the label is the accessible name. */}
       {icon}
-      <span>{label}</span>
       <Keycap keys={keys} size="xs" />
     </ButtonBase>
   );
@@ -417,10 +421,9 @@ export function DesktopQueueList({
           gap: uiSize(6),
           minHeight: uiSize(26),
           px: uiSize(4),
-          flexWrap: "wrap",
         }}
       >
-        <Text role="micro" tone={autoDrain ? "muted" : "secondary"} weight={autoDrain ? undefined : 620} sx={{ flex: 1, minWidth: uiSize(120) }}>
+        <Text role="micro" tone={autoDrain ? "muted" : "secondary"} weight={autoDrain ? undefined : 620} truncate sx={{ flex: 1, minWidth: 0 }}>
           {autoDrain
             ? `${isRunning ? "After this turn" : "Draining"} · ${String(items.length)} queued${held ? ` · ${String(held)} held` : ""}${failed ? ` · ${String(failed)} failed` : ""}`
             : `Auto-drain paused · nothing sends`}
@@ -602,7 +605,7 @@ export interface DesktopDraftListProps {
 
 /**
  * Session Drafts (`␣D`): saved, not queued. `I`/`L` edit in the canvas,
- * `⌘↵` sends (queues while a turn runs, L73), `Q` enqueues, `T` schedules,
+ * `⌘↵` sends (queues while a turn runs, L73), `E` enqueues (bare `Q` is reserved — it can become `⌘Q`), `T` schedules,
  * `X` removes after a confirm (L65; `X` again confirms), `N` starts a new
  * draft; `J/K` `gg/G` move.
  */
@@ -653,7 +656,7 @@ export function DesktopDraftList({
     else if (k === "g") pendingG.arm();
     else if ((k === "i" || k === "I") && cursor) onOpen(cursor, "insert");
     else if ((k === "Enter" || k === "l" || k === "L") && cursor) onOpen(cursor, "normal");
-    else if ((k === "q" || k === "Q") && cursor) onEnqueue(cursor);
+    else if ((k === "e" || k === "E") && cursor) onEnqueue(cursor);
     else if ((k === "t" || k === "T") && cursor) onSchedule(cursor);
     else if ((k === "x" || k === "X") && cursor && !e.repeat) onRemove(cursor);
     else if (k === "n" || k === "N") onNew();
@@ -693,7 +696,10 @@ export function DesktopDraftList({
           <Text role="micro" tone="muted" sx={{ flex: 1 }}>
             No drafts · ⌘S in the editor saves one
           </Text>
-          <RowAction icon={<PlaylistAddRounded />} label="New" keys="N" onClick={onNew} />
+          {/* C-06: `N` is a list key; its cap is live only while the list has focus. */}
+          <KeyScope focused={focused}>
+            <RowAction icon={<PlaylistAddRounded />} label="New draft" keys="N" onClick={onNew} />
+          </KeyScope>
         </Box>
       ) : null}
       {items.map((d) => {
@@ -716,7 +722,7 @@ export function DesktopDraftList({
               {at ? (
                 <QueueStatusGlyph status="scheduled" />
               ) : editingId === d.id ? (
-                <EditOutlined sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }} />
+                <EditOutlined sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
               ) : (
                 <Box component="span" sx={{ width: uiSize(13.5) }} />
               )}
@@ -731,7 +737,7 @@ export function DesktopDraftList({
               {showActions ? (
                 <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(2), mt: uiSize(4), ml: uiSize(-4) }}>
                   <RowAction icon={<SendRounded />} label="Send" keys="⌘↵" tone="accent" onClick={() => onSend(d)} />
-                  <RowAction icon={<PlaylistAddRounded />} label="Queue" keys="Q" onClick={() => onEnqueue(d)} />
+                  <RowAction icon={<PlaylistAddRounded />} label="Queue" keys="E" onClick={() => onEnqueue(d)} />
                   <RowAction icon={<ScheduleOutlined />} label={at ? "Reschedule" : "Schedule"} keys="T" onClick={() => onSchedule(d)} />
                   <RowAction icon={<EditOutlined />} label="Edit" keys="I" onClick={() => onOpen(d, "insert")} />
                   <RowAction icon={<DeleteOutlineOutlined />} label="Remove" keys="X" tone="danger" onClick={() => onRemove(d)} />

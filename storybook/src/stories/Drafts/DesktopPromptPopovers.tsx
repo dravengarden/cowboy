@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import {
   CheckRounded,
   CleaningServicesOutlined,
@@ -67,7 +68,7 @@ export function SchedulePopover({
   const [custom, setCustom] = useState("");
   const [delivery, setDelivery] = useState<Delivery>("back");
   const [fieldFocused, setFieldFocused] = useState(false);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const customAt = parseScheduleInput(custom);
   const usingCustom = cursor === SCHEDULE_PRESETS.length;
   const fireAt = usingCustom ? customAt : SCHEDULE_PRESETS[cursor]?.fireAtMs ?? null;
@@ -88,10 +89,9 @@ export function SchedulePopover({
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         const k = e.key;
-        if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return;
+        if (isBareModifierKey(k)) return;
         const inField = e.target === fieldRef.current;
-        const prevG = pendingG.current;
-        pendingG.current = false;
+        const prevG = pendingG.take();
         let handled = true;
         if (inField) {
           if (k === "Escape") shellRef.current?.focus();
@@ -103,8 +103,10 @@ export function SchedulePopover({
         else if (k === "Enter") {
           if (!e.repeat) confirm();
         } else if (k === "G") setCursor(SCHEDULE_PRESETS.length);
-        else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.current = true;
+        else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.arm();
         else if (e.metaKey || e.ctrlKey || e.altKey) handled = false;
+        // K-09: `H` / `←` steps back out of the popover, like `Esc`.
+        else if (k === "h" || k === "ArrowLeft") onClose();
         else if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(SCHEDULE_PRESETS.length, c + 1));
         else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
         else if (k >= "1" && k <= String(SCHEDULE_PRESETS.length)) setCursor(Number(k) - 1);
@@ -200,10 +202,9 @@ export function SchedulePopover({
           px: uiSize(10),
           py: uiSize(6),
           borderTop: `1px solid ${tokens.border.subtle}`,
-          flexWrap: "wrap",
         }}
       >
-        <Text role="micro" tone="muted" sx={{ flex: 1, minWidth: uiSize(140) }}>
+        <Text role="micro" tone="muted" truncate sx={{ flex: 1, minWidth: 0 }}>
           {delivery === "back"
             ? "Fires as queue last — after everything waiting"
             : "Fires as queue first — before other queued prompts"}
@@ -290,7 +291,7 @@ function ChoiceRow({
         boxShadow: selected ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
       }}
     >
-      <Box sx={{ width: uiSize(13.5), display: "inline-flex", color: tokens.accent.main }}>
+      <Box sx={{ width: uiSize(13.5), display: "inline-flex", color: tokens.accent.fg }}>
         {selected ? <CheckRounded sx={{ fontSize: uiSize(13.5) }} /> : null}
       </Box>
       <Text role="caption" sx={{ flex: 1, minWidth: 0, fontSize: UI_TYPE.md }} truncate>
@@ -378,8 +379,16 @@ export const REPEAT_CHORD = {
 } as const satisfies Record<string, RepeatChord>;
 
 /** Browser / OS chords a confirm must not swallow (copy, paste, reload, quit…). */
-const isBrowserChord = (e: KeyboardEvent) =>
-  isMod(e) && !e.shiftKey && !e.altKey && ["c", "v", "x", "a", "r", "w", "q", "t", "n", "l", "h", "m"].includes(e.key.toLowerCase());
+const isBrowserChord = (e: KeyboardEvent) => {
+  if (!isMod(e) || e.altKey) return false;
+  const key = e.key.toLowerCase();
+  // ⌘⇧T reopen tab, ⌘⇧W close window, ⌘⇧R hard reload, ⌘⇧N private
+  // window, ⌘⇧[ / ⌘⇧] previous / next tab.
+  if (e.shiftKey) return ["t", "w", "r", "n", "[", "]", "{", "}"].includes(key);
+  // ⌘[ / ⌘] are macOS browser Back / Forward.
+  return ["c", "v", "x", "a", "r", "w", "q", "t", "n", "l", "h", "m", "[", "]"].includes(key);
+};
+
 
 /**
  * Confirm keys, captured on `window` so the confirm owns them before the
@@ -403,6 +412,8 @@ export function useConfirmKeys(handlers: {
     let pending: string | null = null;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
+      // R2-07: modifiers alone never reset the `Z`→`Q` sequence.
+      if (isBareModifierKey(e.key)) return;
       const cur = latest.current;
       const seq = cur.repeat?.sequence;
       const prev = pending;

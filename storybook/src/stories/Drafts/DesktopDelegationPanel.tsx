@@ -45,7 +45,8 @@ export function fieldRowSx(
     px: uiSize(8),
     py: uiSize(6),
     minHeight: uiSize(32),
-    borderRadius: `${String(UI_RADIUS.inset)}px`,
+    // V-06: list rows take the control radius, like every list.
+    borderRadius: `${String(UI_RADIUS.control)}px`,
     bgcolor: cursor ? tokens.accent.focusFill : changed ? tokens.tones.warning.bg : "transparent",
     boxShadow: cursor ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
   };
@@ -86,7 +87,7 @@ export function SegChoice({
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: selected ? tokens.accent.softBg : tokens.surface.subtle,
         border: `1px solid ${selected ? tokens.accent.softBorder : tokens.border.subtle}`,
-        color: selected ? tokens.accent.main : tokens.text.secondary,
+        color: selected ? tokens.accent.fg : tokens.text.secondary,
         fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
         fontSize: UI_TYPE.sm,
         fontWeight: selected ? 680 : 520,

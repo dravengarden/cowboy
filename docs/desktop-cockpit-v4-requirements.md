@@ -51,7 +51,7 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | L15 | Solid primary buttons keep their keycap visible (`Keycap surface="onSolid"`), e.g. Send `⌘↵`. | Decided | 2026-12-05 |
 
 | L16 | Chrome buttons are one family (`ChromeAction`: icon + keycap, same height, ghost/tinted). Pane headers: Reload `␣TL`, Zoom `␣WZ`, Swap `␣WM`, Detach `␣WD`, Close `␣WX`; top bar: Settings `␣,`. | Decided | 2026-12-05 |
-| L17 | Queue/Drafts lists implement the FOCUS.md list grammar (`␣Q`/`␣D` focus, `j/k`, `gg/G`, `↵`/`l`/`i` open, `R` back to Drafts, `Q` enqueue, `X` remove, `h`/`Esc` back); hints paint on the cursor row only. Plan/Queue/Drafts tabs show `␣L`/`␣Q`/`␣D`. | Decided | 2026-12-05 |
+| L17 | Queue/Drafts lists implement the FOCUS.md list grammar (`␣Q`/`␣D` focus, `j/k`, `gg/G`, `↵`/`l`/`i` open, `R` back to Drafts, `E` enqueue (bare `Q` is reserved per FOCUS.md — it can become `⌘Q`), `X` remove, `h`/`Esc` back); hints paint on the cursor row only. Plan/Queue/Drafts tabs show `␣L`/`␣Q`/`␣D`. | Decided | 2026-12-05 |
 | L18 | BTW leaves the top bar: an icon-only side-question tool (`␣?`, Quickreply glyph) in the Prompt action row, next to Draft and Schedule. | Decided | 2026-12-05 |
 | L19 | Provider runtime updates do not use a top-bar pill: attention dot on Settings, `␣TN` opens Providers. App updates use the banner. | Decided | 2026-12-05 |
 

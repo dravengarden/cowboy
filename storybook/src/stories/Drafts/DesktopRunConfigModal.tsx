@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import {
   CallSplitOutlined,
   CheckBoxOutlineBlankOutlined,
@@ -374,7 +375,7 @@ export function DesktopRunConfigModal({
   const [freeText, setFreeText] = useState<Record<string, string>>({});
   const freeTextEls = useRef<Record<string, HTMLInputElement | null>>({});
   const searchRef = useRef<HTMLDivElement | null>(null);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const [replaceConfirm, setReplaceConfirm] = useState(false);
   /** A text field in the modal has focus: bare-letter caps go inactive (L70/L74). */
   const [typing, setTyping] = useState(false);
@@ -766,151 +767,166 @@ export function DesktopRunConfigModal({
     } else if (ctxCursor?.kind === "input" && activate) freeTextEls.current[ctxCursor.id]?.focus();
   };
 
+  // L-23: one window subscription for the modal's life; the handler is
+  // re-read from a ref each render so it always sees current state.
+  const keyHandler = useRef<(event: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.defaultPrevented) return;
-      const mod = event.metaKey || event.ctrlKey;
-      // The cache / replace confirms own the keyboard (captured in their layer).
-      if (cacheConfirm || replaceConfirm) return;
-      // OS key repeat never applies, replaces or toggles twice.
-      if (event.repeat && (event.key === "Enter" || event.key === " " || mod)) {
-        event.preventDefault();
-        return;
-      }
-      if (mod && event.key === "Enter") {
-        event.preventDefault();
-        if (event.shiftKey) {
-          // ⌘⇧↵ is Fork only; it never falls through to Apply.
-          if (forkOpen) replaceOrFork("fork");
-        } else if (forkOpen && activePane === "context") replaceOrFork("replace");
-        else if (unsaved) handleApply();
-        return;
-      }
-      if (mod && event.key.toLowerCase() === "z" && previous) {
-        event.preventDefault();
-        handleRevert();
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          target?.blur();
-        }
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        handleRequestClose();
-        return;
-      }
-
-      const panes: readonly ConfigPaneId[] = ["agent", "tools", "context"];
-      if (event.key === "]" || (event.ctrlKey && event.key.toLowerCase() === "l")) {
-        event.preventDefault();
-        setActivePane((p) => panes[(panes.indexOf(p) + 1) % panes.length]!);
-        return;
-      }
-      if (event.key === "[" || (event.ctrlKey && event.key.toLowerCase() === "h")) {
-        event.preventDefault();
-        setActivePane((p) => panes[(panes.indexOf(p) - 1 + panes.length) % panes.length]!);
-        return;
-      }
-      if (mod || event.altKey) return;
-      const k = event.key;
-      const lk = k.toLowerCase();
-      if (k !== "g") pendingG.current = false;
-
-      if (lk === "r") {
-        event.preventDefault();
-        toggleFork();
-        return;
-      }
-
-      if (k >= "1" && k <= "9") {
-        event.preventDefault();
-        if (activePane === "context" && ctxCursor?.kind === "input") {
-          const input = delegatedInputs.find((i) => i.id === ctxCursor.id);
-          const opt = input?.options[Number(k) - 1];
-          if (input && opt) answer(input.id, opt);
-        } else if (activePane === "agent") {
-          const preset = RECOMMENDED_PRESETS[Number(k) - 1];
-          if (preset) {
-            setDraft((prev) => ({ ...prev, ...preset.patch }));
-            setDiscardArmed(false);
-          }
-        }
-        return;
-      }
-
-      if (activePane === "agent") {
-        const directIdx = AGENT_OPTION_ROWS.findIndex((r) => r.shortcut.toLowerCase() === lk);
-        if (directIdx !== -1) {
-          event.preventDefault();
-          setAgentRowIdx(directIdx);
-          return;
-        }
-        if (lk === "u") {
-          event.preventDefault();
-          setAgentRowIdx(ACCOUNT_ROW);
-          return;
-        }
-      }
-      if (activePane === "tools") {
-        const dIdx = DELEGATION_ROWS.map((r) => DELEGATION_ROW_KEY[r].toLowerCase()).indexOf(lk);
-        if (dIdx !== -1) {
-          event.preventDefault();
-          setToolRowIdx(DELEGATION_FIRST + dIdx);
-          return;
-        }
-      }
-      if (activePane === "context") {
-        if (lk === "i" && ctxCursor?.kind === "input") {
-          event.preventDefault();
-          freeTextEls.current[ctxCursor.id]?.focus();
-          return;
-        }
-        if (k === "/") {
-          event.preventDefault();
-          searchRef.current?.querySelector("input")?.focus();
-          return;
-        }
-      }
-
-      const rowsIn = (pane: ConfigPaneId) =>
-        pane === "agent" ? ACCOUNT_ROW + 1 : pane === "tools" ? DELEGATION_FIRST + DELEGATION_ROWS.length : ctxRows.length;
-      const setRow = (fn: (i: number) => number) => {
-        if (activePane === "agent") setAgentRowIdx((i) => fn(i));
-        else if (activePane === "tools") setToolRowIdx((i) => fn(i));
-        else setCtxRowIdx((i) => fn(i));
-      };
-      const last = rowsIn(activePane) - 1;
-      if (k === "j" || k === "ArrowDown") {
-        event.preventDefault();
-        setRow((i) => Math.min(last, i + 1));
-      } else if (k === "k" || k === "ArrowUp") {
-        event.preventDefault();
-        setRow((i) => Math.max(0, i - 1));
-      } else if (k === "G") {
-        event.preventDefault();
-        setRow(() => last);
-      } else if (k === "g") {
-        event.preventDefault();
-        if (pendingG.current) setRow(() => 0);
-        pendingG.current = !pendingG.current;
-      } else if (k === "h" || k === "ArrowLeft" || k === "l" || k === "ArrowRight") {
-        event.preventDefault();
-        stepRow(k === "l" || k === "ArrowRight" ? 1 : -1, false);
-      } else if (k === " " || k === "Enter") {
-        // Enter / Space act on the cursor row: step a choice, toggle, link.
-        event.preventDefault();
-        stepRow(1, true);
-      }
-    };
+    const onKeyDown = (event: KeyboardEvent) => keyHandler.current(event);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
+  keyHandler.current = (event: KeyboardEvent): void => {
+    if (event.isComposing || event.defaultPrevented) return;
+    const mod = event.metaKey || event.ctrlKey;
+    // The cache / replace confirms own the keyboard (captured in their layer).
+    if (cacheConfirm || replaceConfirm) return;
+    // OS key repeat never applies, replaces or toggles twice.
+    // Held browser chords (⌘[ Back, ⌘C…) keep repeating natively.
+    if (event.repeat && (event.key === "Enter" || event.key === " " || (mod && event.key.toLowerCase() === "z"))) {
+      event.preventDefault();
+      return;
+    }
+    if (mod && event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        // ⌘⇧↵ is Fork only; it never falls through to Apply.
+        if (forkOpen) replaceOrFork("fork");
+      } else if (forkOpen && activePane === "context") replaceOrFork("replace");
+      else if (unsaved) handleApply();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === "z" && previous) {
+      event.preventDefault();
+      handleRevert();
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        target?.blur();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      handleRequestClose();
+      return;
+    }
+
+    const panes: readonly ConfigPaneId[] = ["agent", "tools", "context"];
+    // R2-13: bare `[` / `]` and Vim `Ctrl-H` / `Ctrl-L` (an intentional
+    // Chrome override, chromeShortcutPolicy) switch panes. `⌘[` / `⌘]`
+    // (macOS Back / Forward) and any other modified bracket pass through.
+    const bare = !event.metaKey && !event.ctrlKey && !event.altKey;
+    const vimCtrl = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    if ((bare && event.key === "]") || (vimCtrl && event.key.toLowerCase() === "l")) {
+      event.preventDefault();
+      setActivePane((p) => panes[(panes.indexOf(p) + 1) % panes.length]!);
+      return;
+    }
+    if ((bare && event.key === "[") || (vimCtrl && event.key.toLowerCase() === "h")) {
+      event.preventDefault();
+      setActivePane((p) => panes[(panes.indexOf(p) - 1 + panes.length) % panes.length]!);
+      return;
+    }
+    if (mod || event.altKey) return;
+    const k = event.key;
+    const lk = k.toLowerCase();
+    if (isBareModifierKey(k)) return;
+    const rowsIn = (pane: ConfigPaneId) =>
+      pane === "agent" ? ACCOUNT_ROW + 1 : pane === "tools" ? DELEGATION_FIRST + DELEGATION_ROWS.length : ctxRows.length;
+    const setRow = (fn: (i: number) => number) => {
+      if (activePane === "agent") setAgentRowIdx((i) => fn(i));
+      else if (activePane === "tools") setToolRowIdx((i) => fn(i));
+      else setCtxRowIdx((i) => fn(i));
+    };
+    const last = rowsIn(activePane) - 1;
+    // `gg` within timeoutlen; any other continuation is consumed (FOCUS.md).
+    if (pendingG.take()) {
+      event.preventDefault();
+      if (k === "g") setRow(() => 0);
+      return;
+    }
+
+    if (lk === "r") {
+      event.preventDefault();
+      toggleFork();
+      return;
+    }
+
+    if (k >= "1" && k <= "9") {
+      event.preventDefault();
+      if (activePane === "context" && ctxCursor?.kind === "input") {
+        const input = delegatedInputs.find((i) => i.id === ctxCursor.id);
+        const opt = input?.options[Number(k) - 1];
+        if (input && opt) answer(input.id, opt);
+      } else if (activePane === "agent") {
+        const preset = RECOMMENDED_PRESETS[Number(k) - 1];
+        if (preset) {
+          setDraft((prev) => ({ ...prev, ...preset.patch }));
+          setDiscardArmed(false);
+        }
+      }
+      return;
+    }
+
+    if (activePane === "agent") {
+      const directIdx = AGENT_OPTION_ROWS.findIndex((r) => r.shortcut.toLowerCase() === lk);
+      if (directIdx !== -1) {
+        event.preventDefault();
+        setAgentRowIdx(directIdx);
+        return;
+      }
+      if (lk === "u") {
+        event.preventDefault();
+        setAgentRowIdx(ACCOUNT_ROW);
+        return;
+      }
+    }
+    if (activePane === "tools") {
+      const dIdx = DELEGATION_ROWS.map((r) => DELEGATION_ROW_KEY[r].toLowerCase()).indexOf(lk);
+      if (dIdx !== -1) {
+        event.preventDefault();
+        setToolRowIdx(DELEGATION_FIRST + dIdx);
+        return;
+      }
+    }
+    if (activePane === "context") {
+      if (lk === "i" && ctxCursor?.kind === "input") {
+        event.preventDefault();
+        freeTextEls.current[ctxCursor.id]?.focus();
+        return;
+      }
+      if (k === "/") {
+        event.preventDefault();
+        searchRef.current?.querySelector("input")?.focus();
+        return;
+      }
+    }
+
+    if (k === "j" || k === "ArrowDown") {
+      event.preventDefault();
+      setRow((i) => Math.min(last, i + 1));
+    } else if (k === "k" || k === "ArrowUp") {
+      event.preventDefault();
+      setRow((i) => Math.max(0, i - 1));
+    } else if (k === "G") {
+      event.preventDefault();
+      setRow(() => last);
+    } else if (k === "g") {
+      event.preventDefault();
+      pendingG.arm();
+    } else if (k === "h" || k === "ArrowLeft" || k === "l" || k === "ArrowRight") {
+      event.preventDefault();
+      stepRow(k === "l" || k === "ArrowRight" ? 1 : -1, false);
+    } else if (k === " " || k === "Enter") {
+      // Enter / Space act on the cursor row: step a choice, toggle, link.
+      event.preventDefault();
+      stepRow(1, true);
+    }
+  };
 
   const paneHeader = (index: number, title: string, note: string, pane: ConfigPaneId, trailing?: React.ReactNode) => (
     <Box
@@ -966,14 +982,17 @@ export function DesktopRunConfigModal({
                 {`Revert to ${compactModelName(previous.config.model)}`}
               </Action>
             ) : null}
-            <Action
-              variant={forkOpen ? "primary" : "subtle"}
-              shortcut="R"
-              icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              onClick={toggleFork}
-            >
-              Replace / Fork
-            </Action>
+            {/* C-06: bare `R` is inactive while a text field types. */}
+            <KeyScope focused={!typing}>
+              <Action
+                variant={forkOpen ? "primary" : "subtle"}
+                shortcut="R"
+                icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                onClick={toggleFork}
+              >
+                Replace / Fork
+              </Action>
+            </KeyScope>
           </Stack>
         }
         // Buttons already carry R / ⌘↵ / ⌘⇧↵ / ⌘Z (L79): the footer lists only
@@ -1249,7 +1268,7 @@ export function DesktopRunConfigModal({
                               sx={{
                                 fontFamily: UI_FONT_FAMILY.mono,
                                 fontSize: UI_TYPE.xs,
-                                color: low ? tokens.tones.warning.fg : selected ? tokens.accent.main : tokens.text.muted,
+                                color: low ? tokens.tones.warning.fg : selected ? tokens.accent.fg : tokens.text.muted,
                                 ml: uiSize(3),
                               }}
                             >
@@ -1517,7 +1536,8 @@ export function DesktopRunConfigModal({
                           pl: uiSize(8 + node.depth * 18),
                           pr: uiSize(8),
                           py: uiSize(6),
-                          borderRadius: `${String(UI_RADIUS.inset)}px`,
+                          // V-06: list rows take the control radius, like every list.
+                          borderRadius: `${String(UI_RADIUS.control)}px`,
                           bgcolor: isCursor ? tokens.accent.focusFill : linked ? tokens.surface.subtle : "transparent",
                           boxShadow: isCursor ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
                           textAlign: "left",
@@ -1545,7 +1565,7 @@ export function DesktopRunConfigModal({
                           {locked ? (
                             <LockOutlined sx={{ fontSize: uiSize(15), color: tokens.text.muted }} />
                           ) : linked ? (
-                            <CheckBoxOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
+                            <CheckBoxOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.fg }} />
                           ) : (
                             <CheckBoxOutlineBlankOutlined sx={{ fontSize: uiSize(15), color: tokens.text.muted }} />
                           )}
@@ -1581,7 +1601,7 @@ export function DesktopRunConfigModal({
                 }}
               >
                 <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6) }}>
-                  <SwapHorizRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.main }} />
+                  <SwapHorizRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
                   <Text role="caption" weight={660} sx={{ flex: 1 }}>
                     Replace or fork
                   </Text>

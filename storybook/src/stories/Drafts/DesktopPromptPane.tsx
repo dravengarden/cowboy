@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
+import { isMac } from "@cowboy/web/platform";
 import {
   AlternateEmailOutlined,
   AttachFileOutlined,
@@ -18,7 +19,6 @@ import {
   FormatQuoteOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
-  KeyboardArrowDownRounded,
   LinkOutlined,
   LockOutlined,
   LockOpenOutlined,
@@ -53,7 +53,6 @@ import {
   PaneHeader,
   Progress,
   RunConfigStrip,
-  StatusBadge,
   StatusDot,
   Surface,
   SurfaceHost,
@@ -63,6 +62,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   UI_TYPE,
+  uiHitSlop,
   uiSize,
   useUiTokens,
   type RunConfigSummaryItem,
@@ -203,6 +203,14 @@ export interface DesktopPromptPaneProps {
   onReloadSession?: (() => void) | undefined;
   onOpenPlanSurface: () => void;
   onOpenRunConfig: () => void;
+  /**
+   * R2-10: the slot that answers delegated child questions. The hub owns the
+   * rule; the chip only draws it. Default `␣TR` (Run configuration), which
+   * never collides with the approval group `␣A`.
+   */
+  delegatedAnswerShortcut?: string | undefined;
+  /** Opens Run configuration on its Context pane (falls back to `onOpenRunConfig`). */
+  onAnswerDelegated?: (() => void) | undefined;
   onNotify: (msg: string) => void;
 }
 
@@ -274,7 +282,9 @@ const FORMATS = [
     id: "codeblock",
     title: "Code block",
     key: "C",
-    chord: "⌘⇧C",
+    // C-03: no direct chord — `⌘⇧C` is Chrome's inspect-element (FOCUS.md
+    // "Rich text": code block and quote stay in `␣M`).
+    chord: "",
     icon: <DataObjectOutlined />,
     wrap: ["\n```rust\n", "\n```\n", "// snippet"],
   },
@@ -282,7 +292,8 @@ const FORMATS = [
     id: "quote",
     title: "Blockquote",
     key: "9",
-    chord: "⌘⇧9",
+    // `⌘⇧9` is the checklist chord in the product (FOCUS.md "Rich text").
+    chord: "",
     icon: <FormatQuoteOutlined />,
     wrap: ["\n> ", "", "quote"],
   },
@@ -350,6 +361,8 @@ export function DesktopPromptPane({
   onReloadSession,
   onOpenPlanSurface,
   onOpenRunConfig,
+  delegatedAnswerShortcut = "␣TR",
+  onAnswerDelegated,
   onNotify,
 }: DesktopPromptPaneProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -1054,7 +1067,7 @@ export function DesktopPromptPane({
   /**
    * K-04: the Prompt's own chords work the same in Insert (textarea) and
    * Normal (canvas): `⌘↵` Send, `⌘⇧↵` Steer, `⌘S` save, `⌥↵` delivery,
-   * `⌥K` Prompt leader, `⌥1–4` target, `⌘.` / `⌘⇧.` / `⌘⇧L` confirms and the
+   * `⌥K` Prompt leader (Windows/Linux), `⌘.` / `⌘⇧.` / `⌘⇧L` confirms and the
    * format chords. Returns true when the key was handled (and consumed).
    */
   const handlePromptChord = (e: React.KeyboardEvent<HTMLElement>): boolean => {
@@ -1090,7 +1103,9 @@ export function DesktopPromptPane({
         toggleCompanion(lk === "q" ? "queue" : lk === "d" ? "drafts" : "plan");
       return true;
     }
-    if (e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
+    // C-03: `⌥K` only off macOS, where it is the documented prefix; on macOS
+    // `⌥K` types `˚` and the prefix is `⌘K` (the hub's, which reaches Insert).
+    if (!isMac && e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
       stop();
       setInsertLeader(true);
       return true;
@@ -1103,22 +1118,18 @@ export function DesktopPromptPane({
       });
       return true;
     }
-    if (e.altKey && !mod && e.key >= "1" && e.key <= "4") {
-      const target = targetOptions[Number(e.key) - 1];
-      if (!target) return false;
-      stop();
-      onChangeTarget(target.id);
-      return true;
-    }
     const fmt = FORMATS.find((f) => {
+      if (!f.chord) return false;
       const wantsShift = f.chord.includes("⇧");
       const wantsAlt = f.chord.includes("⌥");
       const key = f.chord.slice(-1).toLowerCase();
+      // macOS `⌥` rewrites `e.key` (`⌘⌥1` → `¡`): match the physical key too.
+      const code = /^[0-9]$/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`;
       return (
         mod &&
         e.shiftKey === wantsShift &&
         e.altKey === wantsAlt &&
-        (lk === key || e.key === key)
+        (lk === key || e.key === key || e.code === code)
       );
     });
     if (fmt) {
@@ -1308,23 +1319,17 @@ export function DesktopPromptPane({
               sourceMode || popover?.kind === "format" ? tokens.accent.softBg : "transparent",
             border: `1px solid ${sourceMode || popover?.kind === "format" ? tokens.accent.softBorder : "transparent"}`,
             color:
-              sourceMode || popover?.kind === "format" ? tokens.accent.main : tokens.text.secondary,
+              sourceMode || popover?.kind === "format" ? tokens.accent.fg : tokens.text.secondary,
             "& svg": { fontSize: uiSize(13) },
             "&:hover": {
               bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover,
-              color: sourceMode ? tokens.accent.main : tokens.text.primary,
+              color: sourceMode ? tokens.accent.fg : tokens.text.primary,
             },
           }}
         >
+          {/* D-08: keyed chrome is glyph + keycap; Rich / Raw reads from the glyph. */}
           {sourceMode ? <CodeOutlined /> : <NotesOutlined />}
-          <Text
-            role="micro"
-            weight={UI_WEIGHT.strong}
-            tone={sourceMode ? "accent" : "secondary"}
-            sx={{ color: "inherit" }}
-          >
-            {sourceMode ? "Raw" : "Rich"}
-          </Text>
+          <Keycap keys="␣M" size="xs" />
           <DropdownCaret open={popover?.kind === "format"} />
         </ButtonBase>
       ),
@@ -1400,6 +1405,24 @@ export function DesktopPromptPane({
       icon: <CleaningServicesOutlined />,
       run: () => setPopover({ kind: "clear" }),
     },
+    fork: {
+      id: "fork",
+      key: "F",
+      title: `Fork ${targetMeta.shortLabel}`,
+      chord: "␣TF",
+      detail: "Side session with the same history",
+      icon: <CallSplitOutlined />,
+      run: () => (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))(),
+    },
+    btw: {
+      id: "btw",
+      key: "?",
+      title: btwOpen ? "Close side question" : "Side question",
+      chord: "␣?",
+      detail: "Ask about this session; never enters the transcript",
+      icon: <QuickreplyOutlined />,
+      run: () => onToggleBtw?.(),
+    },
   };
 
   const sendLabel =
@@ -1440,7 +1463,8 @@ export function DesktopPromptPane({
       />
       <PromptChip
         label="Choose delivery: steer, queue first / last, send & pause"
-        icon={<KeyboardArrowDownRounded sx={{ fontSize: uiSize(13.5) }} />}
+        // D-06: the split's menu side is the shared caret, not a hand-rolled arrow.
+        icon={<DropdownCaret open={popover?.kind === "delivery"} />}
         shortcut="⌥↵"
         tone="primary"
         join="right"
@@ -1554,6 +1578,39 @@ export function DesktopPromptPane({
         />
       ),
     },
+    // D-08: Fork and the side question sit in the bar when it is roomy and
+    // fold into `⋯ ␣E` first when it is not.
+    {
+      id: "fork",
+      group: 1,
+      foldRank: 0,
+      node: (
+        <PromptChip
+          label={`Fork ${targetMeta.shortLabel} — side session with the same history`}
+          icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="␣TF"
+          keyState={leaderState}
+          onClick={() => foldableActions.fork?.run()}
+          dataId="fork"
+        />
+      ),
+    },
+    {
+      id: "btw",
+      group: 1,
+      foldRank: 0.5,
+      node: (
+        <PromptChip
+          label={btwOpen ? "Close side question" : "Side question — never enters the transcript"}
+          icon={<QuickreplyOutlined sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="␣?"
+          keyState={leaderState}
+          active={btwOpen}
+          onClick={() => onToggleBtw?.()}
+          dataId="btw"
+        />
+      ),
+    },
     {
       id: "more",
       group: 1,
@@ -1561,13 +1618,14 @@ export function DesktopPromptPane({
         <PromptChip
           label={
             actionFolded.length
-              ? `More — ${actionFolded.map((id) => foldableActions[id]?.title ?? id).join(", ")}, fork, side question`
-              : "More — fork, side question"
+              ? `More — ${actionFolded.map((id) => foldableActions[id]?.title ?? id).join(", ")}, drafts`
+              : "More — drafts"
           }
           icon={<MoreHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣E"
           keyState={leaderState}
-          active={popover?.kind === "more" || btwOpen}
+          opens
+          active={popover?.kind === "more"}
           onClick={() => setPopover({ kind: "more" })}
           dataId="more"
         />
@@ -1652,7 +1710,12 @@ export function DesktopPromptPane({
                           size={6}
                         />
                       ),
-                      trailing: <StatusBadge label={meta.relationTag} tone={meta.tone} size="xs" />,
+                      // D-07: the dot carries the tone; the relation is plain meta text.
+                      trailing: (
+                        <Text role="micro" tone="muted">
+                          {meta.relationTag}
+                        </Text>
+                      ),
                     };
                   })}
                   value={promptTarget}
@@ -1776,10 +1839,9 @@ export function DesktopPromptPane({
           <PromptChip
             label="Answer delegated questions in Run configuration"
             icon={<ReplyRounded sx={{ fontSize: uiSize(13.5) }} />}
-            text="Answer"
-            shortcut="␣A"
+            shortcut={delegatedAnswerShortcut}
             tone="warning"
-            onClick={onOpenRunConfig}
+            onClick={onAnswerDelegated ?? onOpenRunConfig}
             dataId="answer-delegated"
           />
         </Box>
@@ -1832,7 +1894,17 @@ export function DesktopPromptPane({
               icon={icon}
               shortcut={key}
               active={companionTab === id}
-              reading={id === "queue" && !autoDrain ? `${reading} ⏸` : reading}
+              reading={
+                id === "queue" && !autoDrain ? (
+                  // V-06: a paused queue shows the pause glyph, never an emoji.
+                  <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(2) }}>
+                    {reading}
+                    <PauseRounded aria-label="auto-drain paused" sx={{ fontSize: uiSize(11.5) }} />
+                  </Box>
+                ) : (
+                  reading
+                )
+              }
               onClick={() => setCompanionTab((prev) => (prev === id ? null : id))}
               dataId={`companion-${id}`}
             />
@@ -1978,7 +2050,6 @@ export function DesktopPromptPane({
           sx={{
             display: "flex",
             alignItems: "center",
-            flexWrap: "wrap",
             gap: uiSize(6),
             px: uiSize(10),
             py: uiSize(6),
@@ -1994,7 +2065,7 @@ export function DesktopPromptPane({
               alignItems: "center",
               gap: uiSize(6),
               flex: 1,
-              minWidth: uiSize(140),
+              minWidth: 0,
             }}
           >
             <QueueStatusGlyph
@@ -2004,15 +2075,14 @@ export function DesktopPromptPane({
                   : "editing"
               }
             />
-            <Text role="micro" tone="secondary" weight={620}>
+            <Text role="micro" tone="secondary" weight={620} truncate sx={{ minWidth: 0 }}>
               {bufferLabel}
             </Text>
           </Box>
-          <Box sx={{ display: "inline-flex", gap: uiSize(6), flexWrap: "wrap" }}>
+          <Box sx={{ display: "inline-flex", gap: uiSize(6), flexShrink: 0 }}>
             <PromptChip
               label="Save and close"
               icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              text="Save"
               shortcut="ZZ"
               // Normal-mode keys: inactive while the editor (Insert) has focus.
               keyState={focused && !editorFocused ? undefined : "inactive"}
@@ -2022,7 +2092,6 @@ export function DesktopPromptPane({
             <PromptChip
               label="Discard edits"
               icon={<DeleteOutlineOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              text="Discard"
               shortcut="ZQ"
               tone="danger"
               keyState={focused && !editorFocused ? undefined : "inactive"}
@@ -2043,13 +2112,25 @@ export function DesktopPromptPane({
           >
             <Stack gap="xxs">
               <Stack direction="row" justify="space-between" align="center">
-                <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
+                <Text role="micro" tone="accent" weight={UI_WEIGHT.strong} truncate>
+                  AgentBridge · Staged context
+                </Text>
+                {/* K-11: `X` in Normal clears it (a staged copy; `␣Y` recompiles). */}
                 <ButtonBase
                   onClick={onClearCitation}
-                  aria-label="Clear the staged context"
-                  sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}
+                  aria-label="Clear the staged context (X)"
+                  title="Clear the staged context · X"
+                  sx={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: uiSize(4),
+                    fontSize: UI_TYPE.sm,
+                    color: tokens.text.muted,
+                    ...uiHitSlop(18),
+                  }}
                 >
-                  Clear
+                  <CloseRounded sx={{ fontSize: uiSize(12.5) }} />
+                  <Keycap keys="X" size="xs" state={focused && !editorFocused ? "available" : "inactive"} />
                 </ButtonBase>
               </Stack>
               <Text
@@ -2105,6 +2186,11 @@ export function DesktopPromptPane({
             !draftText.trim()
           ) {
             if (!recallLast()) handled = false;
+          } else if ((k === "x" || k === "X") && stagedCitation && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (!e.repeat) {
+              onClearCitation();
+              onNotify("Staged context cleared · Space Y compiles it again");
+            }
           } else if (k === "Escape" && activeBuffer.kind !== "prompt") {
             // Never drop edits silently: a dirty draft saves itself; a dirty
             // queued prompt stays open (its auto-drain hold is explicit).
@@ -2416,7 +2502,7 @@ export function DesktopPromptPane({
                   ? isRunning
                     ? `${targetMeta.shortLabel} is running · ${String(queueItems.length)} queued`
                     : `${targetMeta.shortLabel} is idle · sends start a turn`
-                  : "Auto-drain is paused · queued choices wait for Resume (␣TP)"}
+                  : "Auto-drain is paused · queued choices wait for Resume (Space T P)"}
               </Text>
             }
           />
@@ -2475,7 +2561,7 @@ export function DesktopPromptPane({
                 id: f.id as string,
                 key: f.key,
                 title: f.title,
-                chord: f.chord,
+                chord: f.chord || undefined,
                 icon: f.icon,
               })),
               {
@@ -2513,22 +2599,6 @@ export function DesktopPromptPane({
                 const { run: _run, ...item } = action;
                 return [item];
               }),
-              {
-                id: "fork",
-                key: "F",
-                title: `Fork ${targetMeta.shortLabel}`,
-                chord: "␣TF",
-                detail: "Side session with the same history",
-                icon: <CallSplitOutlined />,
-              },
-              {
-                id: "btw",
-                key: "?",
-                title: btwOpen ? "Close side question" : "Side question",
-                chord: "␣?",
-                detail: "Ask about this session; never enters the transcript",
-                icon: <QuickreplyOutlined />,
-              },
               ...(activeBuffer.kind === "queued"
                 ? [
                     {
@@ -2556,10 +2626,7 @@ export function DesktopPromptPane({
                 return;
               }
               setPopover(null);
-              if (id === "fork")
-                (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
-              else if (id === "btw") onToggleBtw?.();
-              else if (id === "to-drafts" && activeBuffer.kind === "queued") {
+              if (id === "to-drafts" && activeBuffer.kind === "queued") {
                 const moved = activeBuffer.item;
                 setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
                 setDraftItems((prev) => [
@@ -2687,7 +2754,7 @@ export function DesktopPromptPane({
             subtitle={targetMeta.label}
             icon={<PauseRounded />}
             tone="warning"
-            summary={`Nothing else sends to ${targetMeta.shortLabel} until you resume the Queue (␣TP).`}
+            summary={`Nothing else sends to ${targetMeta.shortLabel} until you resume the Queue (Space T P).`}
             stops={[
               `Auto-drain — ${String(queueItems.length + (popover.item ? 0 : 1))} queued prompt(s) wait`,
             ]}
@@ -2869,7 +2936,7 @@ function TokenChip({
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: accent ? tokens.accent.softBg : tokens.surface.panel,
         border: `1px solid ${accent ? tokens.accent.softBorder : tokens.border.subtle}`,
-        color: accent ? tokens.accent.main : tokens.text.primary,
+        color: accent ? tokens.accent.fg : tokens.text.primary,
         fontSize: UI_TYPE.sm,
         fontWeight: 600,
         whiteSpace: "nowrap",
@@ -2907,7 +2974,7 @@ function TokenChip({
       ) : icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", color: accent ? tokens.accent.main : tokens.text.muted }}
+          sx={{ display: "inline-flex", color: accent ? tokens.accent.fg : tokens.text.muted }}
         >
           {icon}
         </Box>
@@ -2955,9 +3022,9 @@ function FormatTool({
   return (
     <ButtonBase
       data-ui-format-btn={dataId}
-      aria-label={`${label} (${chord})`}
+      aria-label={chord ? `${label} (${chord})` : label}
       aria-pressed={active || undefined}
-      title={`${label} · ${chord}`}
+      title={chord ? `${label} · ${chord}` : `${label} · in ␣M`}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       sx={{
@@ -2966,12 +3033,12 @@ function FormatTool({
         flexShrink: 0,
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? tokens.accent.softBg : "transparent",
-        color: active ? tokens.accent.main : tokens.text.secondary,
+        color: active ? tokens.accent.fg : tokens.text.secondary,
         transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
         "& svg": { fontSize: uiSize(14) },
         "&:hover": {
           bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
-          color: active ? tokens.accent.main : tokens.text.primary,
+          color: active ? tokens.accent.fg : tokens.text.primary,
         },
       }}
     >

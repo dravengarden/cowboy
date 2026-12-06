@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import {
   CloseAction,
+  DropdownCaret,
+  KeyClaim,
   Keycap,
   type KeycapState,
   Text,
@@ -46,6 +49,8 @@ export interface PromptChipProps {
   join?: "left" | "right" | undefined;
   /** L63 exception: rich-text formatting controls draw no keycap. */
   keycap?: boolean | undefined;
+  /** D-06: the chip opens a menu — the shared `DropdownCaret` follows the keycap. */
+  opens?: boolean | undefined;
   dataId?: string | undefined;
 }
 
@@ -62,6 +67,7 @@ export function PromptChip({
   keyState,
   join,
   keycap = true,
+  opens = false,
   dataId,
 }: PromptChipProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -77,10 +83,11 @@ export function PromptChip({
               fg: tokens.tones.warning.fg,
             }
           : active
-            ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.main }
+            ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.fg }
             : { bg: tokens.surface.panel, border: tokens.border.subtle, fg: tokens.text.secondary };
   const quiet = tone === "neutral" && !active;
-  const state: KeycapState = keyState ?? (active ? "active" : "available");
+  // C-06: a disabled chip's key does nothing, so its cap is inactive.
+  const state: KeycapState = disabled ? "inactive" : (keyState ?? (active ? "active" : "available"));
   const radius = `${String(UI_RADIUS.control)}px`;
   return (
     <ButtonBase
@@ -114,7 +121,8 @@ export function PromptChip({
               : radius,
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
-        borderLeftColor: join === "right" ? "rgba(255,255,255,0.28)" : palette.border,
+        // D-04: the split seam is a theme token, never a literal colour.
+        borderLeftColor: join === "right" && tone === "primary" ? tokens.accent.solidHover : palette.border,
         color: palette.fg,
         ...UI_CHIP_LABEL,
         whiteSpace: "nowrap",
@@ -122,12 +130,13 @@ export function PromptChip({
         opacity: disabled ? 0.45 : 1,
         transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
         "&:hover": {
-          bgcolor: quiet ? tokens.surface.hover : palette.bg,
-          borderColor: quiet ? tokens.border.strong : palette.border,
+          bgcolor: quiet ? tokens.surface.hover : tone === "primary" ? tokens.accent.solidHover : palette.bg,
+          borderColor: quiet ? tokens.border.strong : tone === "danger" || tone === "warning" ? palette.fg : palette.border,
           color: quiet ? tokens.text.primary : palette.fg,
-          filter: tone === "neutral" ? undefined : "brightness(1.08)",
         },
         "&.Mui-disabled": { pointerEvents: "auto", cursor: "not-allowed" },
+        // The shared caret is muted on panels; on a tone fill it takes the chip's colour.
+        ...(quiet ? {} : { "& [data-ui-dropdown-caret]": { color: "inherit" } }),
       }}
     >
       <Box
@@ -154,6 +163,7 @@ export function PromptChip({
           state={state}
         />
       ) : null}
+      {opens ? <DropdownCaret open={active} /> : null}
     </ButtonBase>
   );
 }
@@ -283,9 +293,14 @@ export function PromptFoldBar({
     setLevel((prev) => (prev === next ? prev : next));
   };
 
+  // L-23: re-measure when the item set or spacing changes; content width
+  // changes inside items are caught by the ResizeObserver on the probe.
+  const layoutKey = items
+    .map((i) => `${i.id}:${i.group ?? 0}:${i.foldRank ?? ""}:${i.shedRank ?? ""}:${i.compact !== undefined}`)
+    .join("|");
   React.useLayoutEffect(() => {
     measureNow.current();
-  });
+  }, [layoutKey, gap, groupGap]);
 
   useEffect(() => {
     const bar = barRef.current;
@@ -429,7 +444,7 @@ export function PromptMenu<T extends string>({
   const tokens = useUiTokens();
   const ref = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState(() => Math.max(0, items.findIndex((i) => !i.disabled)));
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   useEffect(() => {
     ref.current?.focus();
   }, []);
@@ -452,9 +467,8 @@ export function PromptMenu<T extends string>({
     <PromptPopover anchor={anchor} width={width} popoverRef={ref} onDismiss={onClose} onKeyDown={(e) => {
       if (e.nativeEvent.isComposing) return;
       const k = e.key;
-      if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return;
-      const prevG = pendingG.current;
-      pendingG.current = false;
+      if (isBareModifierKey(k)) return;
+      const prevG = pendingG.take();
       let handled = true;
       if (prevG && !e.metaKey && !e.ctrlKey && !e.altKey) {
         // `gg`; any other continuation is consumed (FOCUS.md).
@@ -465,8 +479,14 @@ export function PromptMenu<T extends string>({
       } else if (k === "j" || k === "ArrowDown") setCursor((c) => stepEnabled(c, 1));
       else if (k === "k" || k === "ArrowUp") setCursor((c) => stepEnabled(c, -1));
       else if (k === "G" && !e.metaKey && !e.ctrlKey) setCursor(edgeEnabled(-1));
-      else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.current = true;
+      else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.arm();
       else if (k === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) run(items[cursor]);
+      // K-09: `L` / `→` open the cursor row and `H` / `←` back out, unless a
+      // row owns that letter as its mnemonic.
+      else if ((k === "l" || k === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey && !items.some((i) => i.key.toLowerCase() === "l"))
+        run(items[cursor]);
+      else if ((k === "h" || k === "ArrowLeft") && !e.metaKey && !e.ctrlKey && !e.altKey && !items.some((i) => i.key.toLowerCase() === "h"))
+        onClose();
       else {
         const hit = items.find((i) => i.key.toLowerCase() === k.toLowerCase());
         if (hit && !e.metaKey && !e.ctrlKey && !e.altKey) run(hit);
@@ -516,8 +536,10 @@ export function PromptMenu<T extends string>({
                 </Text>
                 {item.detail || item.disabledReason || item.chord ? (
                   <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flexWrap: "wrap" }}>
-                    {/* The global chord, for reference: never dimmed (␣… are global). */}
-                    {item.chord ? <Keycap keys={item.chord} size="xs" /> : null}
+                    {/* The global chord, for reference; inactive when the row cannot run. */}
+                    {item.chord ? (
+                      <Keycap keys={item.chord} size="xs" state={item.disabled ? "inactive" : "available"} />
+                    ) : null}
                     {item.detail || item.disabledReason ? (
                       <Text role="micro" tone="muted" as="div">
                         {item.disabled ? item.disabledReason : item.detail}
@@ -527,7 +549,11 @@ export function PromptMenu<T extends string>({
                 ) : null}
               </Box>
               <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.md} * 1.38)` }}>
-                <Keycap keys={item.key} size="xs" state={isCursor ? "active" : "available"} />
+                <Keycap
+                  keys={item.key}
+                  size="xs"
+                  state={item.disabled ? "inactive" : isCursor ? "active" : "available"}
+                />
               </Box>
             </ButtonBase>
           );
@@ -570,9 +596,13 @@ function useDismissOnOutsidePress(
       const el = popoverRef && typeof popoverRef === "object" ? popoverRef.current : null;
       const target = e.target as Element | null;
       if (!el || !target || el.contains(target)) return;
-      // Another modal/popup layered above owns its own dismissal.
-      if (target.closest("[data-ui-modal-layer], [role='menu'], [role='listbox']")) return;
-      const trigger = target.closest("[aria-pressed='true'], [aria-expanded='true']");
+      // Another modal/popup layered above owns its own dismissal (D-09: only
+      // real popup layers — an ordinary listbox such as the Sidebar dismisses).
+      if (target.closest("[data-ui-modal-layer], [data-ui-confirm-layer], .MuiPopper-root, .MuiModal-root")) return;
+      // The press on the open trigger closes; its click must not reopen. Only
+      // a disclosure trigger or a pressed Prompt chip counts, never any
+      // toggled control on the page.
+      const trigger = target.closest("[aria-expanded='true'], [data-ui-prompt-chip][aria-pressed='true']");
       if (trigger) {
         const swallow = (ev: MouseEvent) => {
           ev.stopPropagation();
@@ -591,7 +621,7 @@ function useDismissOnOutsidePress(
 export function PromptPopover({
   anchor,
   width,
-  maxHeight = "min(62vh, 36rem)",
+  maxHeight = `min(62vh, ${uiSize(576)})`,
   children,
   popoverRef,
   onKeyDown,
@@ -621,6 +651,10 @@ export function PromptPopover({
       aria-label={label}
       tabIndex={-1}
       data-desktop-keys="own"
+      // R2-04: an exclusive layer. The hub, sidebar and stage routers yield
+      // every key while a Prompt popover is open (desktopKeyOwnership), so
+      // `Space` never arms the leader and `j/k/x/↵` never act behind it.
+      data-ui-exclusive-layer=""
       onKeyDown={onKeyDown}
       onMouseDown={(e) => e.stopPropagation()}
       sx={{
@@ -647,7 +681,10 @@ export function PromptPopover({
         outline: "none",
       }}
     >
-      {children}
+      {/* C-05: the popover owns `Esc`; caps for it behind the popover go inactive. */}
+      <KeyClaim keys={["Esc"]} active>
+        {children}
+      </KeyClaim>
     </Box>
   );
 }

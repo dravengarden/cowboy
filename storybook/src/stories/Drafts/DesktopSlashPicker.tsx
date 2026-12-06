@@ -1,5 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import {
   AttachFileOutlined,
   AutoAwesomeOutlined,
@@ -16,6 +17,7 @@ import {
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
+  UI_WEIGHT,
   rankFuzzyItems,
   uiSize,
   useUiTokens,
@@ -67,7 +69,12 @@ const GROUP_ORDER: Record<string, number> = {
 const SLASH_GROUP_ICON: Record<SlashGroup, React.ReactNode> = {
   command: <TerminalOutlined />,
   skill: <AutoAwesomeOutlined />,
-  cowboy: <Box component="span" sx={{ fontWeight: 800, fontSize: "0.85em" }}>C</Box>,
+  // S-06 / V-06: on the type ladder (a scaled step and a ladder weight).
+  cowboy: (
+    <Box component="span" sx={{ fontWeight: UI_WEIGHT.heading, fontSize: UI_TYPE.sm, lineHeight: 1 }}>
+      C
+    </Box>
+  ),
 };
 
 function GitLetter({ letter }: { letter: "M" | "A" | "?" }): React.JSX.Element {
@@ -78,7 +85,7 @@ function GitLetter({ letter }: { letter: "M" | "A" | "?" }): React.JSX.Element {
     <Box
       component="span"
       title={letter === "M" ? "Modified" : letter === "A" ? "Added" : "Untracked"}
-      sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.sm, fontWeight: 700, color, width: uiSize(10), textAlign: "center" }}
+      sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.heading, color, width: uiSize(10), textAlign: "center" }}
     >
       {letter}
     </Box>
@@ -215,7 +222,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
   const [ownQuery, setOwnQuery] = useState("");
   const [fieldMode, setFieldMode] = useState<"insert" | "normal">("insert");
   const [cursor, setCursor] = useState(0);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -250,12 +257,12 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
   const handleKey = (e: React.KeyboardEvent): boolean => {
     if (e.nativeEvent.isComposing) return false;
     const k = e.key;
-    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return false;
-    const prevG = pendingG.current;
-    pendingG.current = false;
+    if (isBareModifierKey(k)) return false;
+    const prevG = pendingG.take();
     const last = Math.max(0, ranked.length - 1);
-    const down = k === "ArrowDown" || (e.ctrlKey && (k === "n" || k === "j"));
-    const up = k === "ArrowUp" || (e.ctrlKey && (k === "p" || k === "k"));
+    // C-03: ⌃J/⌃K only (Vim overrides); ⌃N/⌃P stay with the browser.
+    const down = k === "ArrowDown" || (e.ctrlKey && !e.metaKey && k === "j");
+    const up = k === "ArrowUp" || (e.ctrlKey && !e.metaKey && k === "k");
     const fileTabs = !inline && mode !== "slash" && onModeChange !== undefined;
     const normal = !inline && fieldMode === "normal" && !e.metaKey && !e.ctrlKey && !e.altKey;
     if (normal && prevG) {
@@ -284,7 +291,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
       if (k === "j") setCursor((c) => Math.min(last, c + 1));
       else if (k === "k") setCursor((c) => Math.max(0, c - 1));
       else if (k === "G") setCursor(last);
-      else if (k === "g") pendingG.current = true;
+      else if (k === "g") pendingG.arm();
       else if (k === "i" || k === "/" || k === "a") {
         setFieldMode("insert");
         inputRef.current?.focus();
@@ -363,7 +370,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
                   whiteSpace: "nowrap",
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   bgcolor: selected ? tokens.accent.softBg : "transparent",
-                  color: selected ? tokens.accent.main : tokens.text.secondary,
+                  color: selected ? tokens.accent.fg : tokens.text.secondary,
                   "& svg": { fontSize: uiSize(13) },
                   "&:hover": { bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover },
                 }}
@@ -597,7 +604,7 @@ function Highlighted({
           component="span"
           sx={{
             color: set.has(i)
-              ? tokens.accent.main
+              ? tokens.accent.fg
               : baseFrom !== undefined && i < baseFrom
                 ? tokens.text.muted
                 : undefined,

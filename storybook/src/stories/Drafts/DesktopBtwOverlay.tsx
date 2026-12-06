@@ -2,14 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
 import {
   CallSplitOutlined,
-  HelpOutlineOutlined,
+  QuickreplyOutlined,
   SendRounded,
 } from "@mui/icons-material";
 import {
   Action,
   CloseAction,
   Stack,
-  StatusBadge,
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
@@ -95,6 +94,12 @@ export function DesktopBtwOverlay({
   return (
     <Box
       data-ui-btw-overlay="open"
+      // R2-04: an exclusive layer — the hub, sidebar and stage routers yield
+      // every key while it is open (desktopKeyOwnership), so `[`/`]`, `⌃-`
+      // and `Esc` never act behind it.
+      data-ui-exclusive-layer=""
+      role="dialog"
+      aria-label="Side question"
       sx={{
         position: "absolute",
         right: uiSize(16),
@@ -106,7 +111,7 @@ export function DesktopBtwOverlay({
         display: "flex",
         flexDirection: "column",
         borderRadius: `${String(UI_RADIUS.panel)}px`,
-        bgcolor: `color-mix(in srgb, ${tokens.surface.elevated} 94%, transparent)`,
+        bgcolor: tokens.surface.elevated,
         backdropFilter: "blur(20px) saturate(155%)",
         WebkitBackdropFilter: "blur(20px) saturate(155%)",
         border: `1px solid ${tokens.accent.softBorder}`,
@@ -128,13 +133,15 @@ export function DesktopBtwOverlay({
         }}
       >
         <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-          <HelpOutlineOutlined
-            sx={{ fontSize: UI_TYPE.lg, color: tokens.accent.main, flexShrink: 0 }}
+          <QuickreplyOutlined
+            sx={{ fontSize: UI_TYPE.lg, color: tokens.accent.fg, flexShrink: 0 }}
           />
           <Text role="caption" weight={UI_WEIGHT.heading}>
             BTW · Side Question
           </Text>
-          <StatusBadge label="Ephemeral · No tools" tone="info" size="xs" />
+          <Text role="micro" tone="muted" truncate>
+            Ephemeral · No tools
+          </Text>
         </Stack>
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
           <Action

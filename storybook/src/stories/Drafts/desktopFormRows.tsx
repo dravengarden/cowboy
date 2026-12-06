@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
-import { CheckRounded, ExpandMoreOutlined, SearchOutlined } from "@mui/icons-material";
+import { CheckRounded, SearchOutlined } from "@mui/icons-material";
 import {
+  DropdownCaret,
   KeyClaim,
   Keycap,
   Text,
@@ -18,6 +19,39 @@ import {
  * picker (Vim list grammar, `/` filters), `I` edits a text row, `Mod+Enter`
  * submits from either mode and `Esc` unwinds one layer.
  */
+
+/** Vim `timeoutlen` (FOCUS.md default 1000 ms) for `g`-sequences. */
+export const TIMEOUTLEN_MS = 1000;
+
+/** A modifier pressed on its own (`Shift` on the way to `G`) is never a stroke. */
+export function isBareModifierKey(key: string): boolean {
+  return key === "Shift" || key === "Control" || key === "Meta" || key === "Alt" || key === "AltGraph";
+}
+
+/**
+ * A `g` latch with Vim `timeoutlen`: `arm()` on the first `g`; `take()`
+ * returns whether it is still armed and clears it, so the caller can jump on
+ * `gg` and consume any other continuation (FOCUS.md "Sequential chords").
+ */
+export function usePendingG(): { arm: () => void; take: () => boolean; clear: () => void } {
+  const at = useRef(0);
+  return useMemo(
+    () => ({
+      arm: () => {
+        at.current = Date.now();
+      },
+      take: () => {
+        const armed = at.current !== 0 && Date.now() - at.current < TIMEOUTLEN_MS;
+        at.current = 0;
+        return armed;
+      },
+      clear: () => {
+        at.current = 0;
+      },
+    }),
+    [],
+  );
+}
 
 /** Returns true when the key was consumed. */
 export type DesktopKeyHandler = (event: KeyboardEvent) => boolean;
@@ -114,6 +148,8 @@ export function useKeyForm(opts: KeyFormOptions) {
   latest.current = opts;
   const stateRef = useRef(state);
   stateRef.current = state;
+  /** When `pendingG` was armed: past `timeoutlen` the latch has lapsed. */
+  const pendingGAt = useRef(0);
 
   useEffect(() => {
     if (state.editing) {
@@ -143,9 +179,16 @@ export function useKeyForm(opts: KeyFormOptions) {
   const handleKey: DesktopKeyHandler = (e) => {
     // N5: a composing IME owns every key (fields type natively).
     if (e.isComposing) return false;
+    // Modifiers alone never complete or cancel a sequence.
+    if (isBareModifierKey(e.key)) return false;
     const o = latest.current;
-    const s = stateRef.current;
-    const set = (patch: Partial<KeyFormState>) => setState((prev) => ({ ...prev, ...patch }));
+    const raw = stateRef.current;
+    const s =
+      raw.pendingG && Date.now() - pendingGAt.current >= TIMEOUTLEN_MS ? { ...raw, pendingG: false } : raw;
+    const set = (patch: Partial<KeyFormState>) => {
+      if (patch.pendingG) pendingGAt.current = Date.now();
+      setState((prev) => ({ ...prev, ...patch }));
+    };
     const k = e.key;
     const lk = k.length === 1 ? k.toLowerCase() : k;
 
@@ -211,8 +254,9 @@ export function useKeyForm(opts: KeyFormOptions) {
           if (!e.repeat) pick();
           return true;
         }
-        if (k === "ArrowDown" || (e.ctrlKey && (k === "n" || k === "j"))) return move(s.picker.index + 1), true;
-        if (k === "ArrowUp" || (e.ctrlKey && (k === "p" || k === "k"))) return move(s.picker.index - 1), true;
+        // C-03: ⌃J/⌃K only (Vim overrides); ⌃N/⌃P stay with the browser.
+        if (k === "ArrowDown" || (e.ctrlKey && !e.metaKey && k === "j")) return move(s.picker.index + 1), true;
+        if (k === "ArrowUp" || (e.ctrlKey && !e.metaKey && k === "k")) return move(s.picker.index - 1), true;
         return false;
       }
       if (lk === "j" || k === "ArrowDown") return move(s.picker.index + 1), true;
@@ -468,7 +512,8 @@ export function KeyFormRow({
               <Keycap keys="I" size="xs" state="active" />
             )
           ) : row.kind === "choice" ? (
-            <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5), color: tokens.text.muted }} />
+            // D-06: the shared caret, not a hand-rolled chevron.
+            <DropdownCaret open={pickerOpen} />
           ) : null}
         </Box>
       </Box>
@@ -498,8 +543,22 @@ function InlinePicker({
       ?.querySelector<HTMLElement>(`[data-ui-picker-index="${String(picker.index)}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [picker.index]);
+  // D-09: a press outside the picker and its row closes it (the row's own
+  // click already toggles it).
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(form.closePicker);
+  closeRef.current = form.closePicker;
+  useEffect(() => {
+    const onPress = (e: PointerEvent) => {
+      const rowEl = rootRef.current?.parentElement;
+      if (rowEl && e.target instanceof Node && !rowEl.contains(e.target)) closeRef.current();
+    };
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, []);
   return (
     <Box
+      ref={rootRef}
       role="listbox"
       aria-label={row.label}
       sx={{
@@ -599,7 +658,7 @@ function InlinePicker({
                   "&:hover": { bgcolor: tokens.surface.hover },
                 }}
               >
-                <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>
+                <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.fg }}>
                   {current ? <CheckRounded sx={{ fontSize: uiSize(13.5) }} /> : null}
                 </Box>
                 <Box component="span" sx={{ display: "inline-flex", color: tokens.text.secondary, "& svg": { fontSize: uiSize(13.5) } }}>
@@ -611,7 +670,16 @@ function InlinePicker({
                 <Text role="micro" tone="muted" truncate>
                   {opt.detail ?? ""}
                 </Text>
-                {i < 9 ? <Keycap keys={String(i + 1)} size="xs" state={active ? "active" : "available"} /> : <span />}
+                {/* C-06: digits type into the filter while it has focus. */}
+                {i < 9 ? (
+                  <Keycap
+                    keys={String(i + 1)}
+                    size="xs"
+                    state={picker.filtering || opt.disabled ? "inactive" : active ? "active" : "available"}
+                  />
+                ) : (
+                  <span />
+                )}
               </ButtonBase>
             );
           })
