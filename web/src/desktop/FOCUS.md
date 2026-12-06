@@ -112,7 +112,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣⇥` | Previous Session or Draft (Alt-Tab) |
 | `␣O` | Recent: the jump list of opened Sessions and Drafts (see "Recent") |
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
-| `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (a pending approval takes the digits; see "Tabs") |
+| `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (always tabs; approvals answer under `␣A`) |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
 | `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
 | `␣N` | Create (Session / Draft / Folder) |
@@ -443,7 +443,7 @@ through the workspace prefix preserves Insert/Visual mode, selection, and caret.
 ### Key ownership and input methods
 
 The send delivery picker owns a scoped command registry shared with mobile
-hardware keyboards. Mod+Enter opens it while busy; arrows or J/K navigate,
+hardware keyboards. `Alt+Enter` opens it (v4 L73: `Mod+Enter` always sends/queues); arrows or J/K navigate,
 Enter or fresh Mod+Enter activates, Mod+. opens Stop, and Escape restores the
 captured editor selection. A disabled focused mode cannot fall through to
 another action. Alt+Enter inside the picker is consumed without submitting.
@@ -880,8 +880,8 @@ it); macOS Chrome binds none of them.
   (the session Settings modal, or the folder actions modal), `m` opens Move
   to…, `n` creates a folder (inside a folder, beside a session), `a` creates
   a session in the row's directory (nvim-tree's add), `r` (or `i`)
-  renames, `x` moves to Trash (an idle session at once with Undo, a working
-  session or a folder after confirmation), `f` opens Replace or fork for a
+  renames, `x` moves to Trash (always after a confirm modal, idle or not — v4 L65;
+  Undo stays available afterwards), `f` opens Replace or fork for a
   session that can still choose its next agent (the Run configuration
   cursor starts on that form's first field once it has loaded), and `,` opens the row's
   settings (Session Settings, or a folder's directory defaults). They match
@@ -1282,8 +1282,10 @@ focus halo or outer reading-width gutter. The pane header and status line own
 focus indication. Its bottom editing and delivery groups stay outside the
 editor scrollport. Container queries use the Prompt's actual width and the root
 font size to disclose quick formatting and labels; the formatting menu retains
-all commands. Send stays labelled at the right edge and becomes Send… while
-busy or when the queue has pending messages, opening the unified picker.
+all commands. Send is the paper plane on `Mod+Enter` at the right edge and never
+changes icon; while a turn runs it queues for the next turn (v4 L73). Steer is a
+separate quiet button with the merge glyph on `Mod+Shift+Enter`, shown only while
+a turn runs; the delivery picker (`Alt+Enter`) holds the other choices.
 Steer, Next turn, Queue first and Send & pause are icon-labelled actions without
 a selected state, title or dividers. Send & pause confirms queue Pause before
 enqueueing; the active turn continues. Interrupt & send and its confirmation
@@ -1403,8 +1405,8 @@ directly. The rows are flat lines of the Prompt with a paint-only 1px perimeter
 border on the current row; persistent 1-line headers stay glanceable with a first-line
 preview and `Auto-drain held` status. Row actions are `Mod+Enter` send/deliver,
 `R` return to drafts, `T` schedule, `M` move to another Session, `D` move to
-independent Drafts and `X` remove (instant with Undo toast for ordinary
-unscheduled Desktop drafts; confirmed for Queue and Scheduled drafts).
+independent Drafts and `X` remove (always confirmed — v4 L65; the Undo toast after
+the confirm is extra, never a substitute).
 
 `M` (and `␣Y` or `Mod+Enter` from a Draft document) opens the Session
 destination modal: the Sessions folder tree with the source Session shown as

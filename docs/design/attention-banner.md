@@ -64,12 +64,12 @@ items never use the banner.
   opens the request's session and focuses its dock card.
 - After the answer is confirmed there, Cowboy **returns to the origin
   automatically**. A snackbar reads `Answered · back in apns-retry-jitter`
-  with `⌃I` to go back again.
+  with `⌃⇧-` to go forward again.
 - If you move elsewhere before answering, the automatic return is cancelled;
   the jumplist still has the origin.
-- `⌃O` / `⌃I` step back and forward through the jumplist from any focus except
+- `⌃-` / `⌃⇧-` step back and forward through the jumplist (VS Code's Go Back/Forward; `⌃O` would collide with Chrome's Open File) from any focus except
   a text field in Insert mode (FOCUS.md N5).
-- Setting: Settings → Workspace → "After answering elsewhere": Return
+- Setting: Settings → Editor & Keys → "After answering elsewhere": Return
   (default) or Stay.
 
 ## 5. Other blocking items on the same rail
@@ -88,3 +88,6 @@ in place.
 - Keycaps inline. The leader spotlight (L67) lights Peek and Go after `␣A`.
 - Respects the type scale (L66) and folds right to left when short: drop `⋯`,
   then Peek's label, then Go's label. Keycaps stay.
+
+
+Note (L81): Peek and Go are icon + keycap chips (L29/L73); their short labels are optional and shed first.

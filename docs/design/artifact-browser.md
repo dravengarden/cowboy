@@ -24,7 +24,7 @@ plus a viewer chosen by file type, never a single Markdown page.
 ```text
 ┌ pane header ───────────────────────────────────────────────────────────┐
 │ ▤ Cardea v3 cutover ▾ ␣F   decision · cowboy, cardea · 3m ago · Codex  │
-│ work-items/active/cardea-v3/                 [⧉ y] [↗ o] [⋯ ␣E]        │
+│ work-items/active/cardea-v3/                 [⧉ y] [↗ o] [⋯ m]        │
 ├ files (focus region) ───┬ viewer (focus region) ───────────────────────┤
 │ ▸ decision.md      2 ✎ ●│  (type-specific viewer, its own keymap)     │
 │   item.ts  metadata     │                                              │
@@ -74,10 +74,10 @@ Every viewer uses the semantic theme tokens and the type scale (L66).
 
 | Where | Keys |
 |---|---|
-| Anywhere in the pane | `Tab` / `⇧Tab` switches the Files and Viewer regions · `␣F` quick-open a file in this artifact (fuzzy, frecency) · `[f` / `]f` previous / next file without leaving the viewer · `-` reveals the current file in Files (vim-vinegar) |
+| Anywhere in the pane | `Tab` / `⇧Tab` switches the Files and Viewer regions (inside this pane; `⌃H`/`⌃L` still move between panes) · `␣F` quick-open a file in this artifact (fuzzy, frecency) · `[f` / `]f` previous / next file without leaving the viewer · `-` reveals the current file in Files (vim-vinegar) |
 | Files | `j` `k` move · `gg` `G` ends · `l` / `↵` open (folder: expand) · `h` collapse / go to parent · `/` filter (fuzzy; while typing, the field owns `Esc` and the pane's `Esc` dims) · `y` copy path · `o` open in editor › |
 | Viewer | The viewer's own keymap (doc reader `j/k` section, `c` comment, `n/N` note …) |
-| Notes bar | `Y` copy all notes · `⌘↵` send to Prompt |
+| Notes bar | `␣Y` copy all notes (L43) · `⌘↵` send to Prompt |
 
 - Keycaps of the unfocused region render inactive (L70).
 - An inner field that owns `Esc` disables every outer `Esc` cap (L74).
@@ -99,3 +99,6 @@ Every viewer uses the semantic theme tokens and the type scale (L66).
 Editing files: an artifact is reviewed, not edited here, and edits go through
 the Prompt. Git history per file is a later addition (`D` diff vs last view
 covers the review need).
+
+
+Note (L81): the artifact pane binds no `␣E`; its More menu is the header `⋯`, region key `m` while Files has focus.
