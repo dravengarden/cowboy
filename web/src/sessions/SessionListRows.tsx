@@ -626,7 +626,8 @@ export function renderSessionTreeRow(
   row: SessionTreeRow,
   rowKey: string,
   ctx: SessionListRowsContext,
-): React.JSX.Element {
+): React.JSX.Element | null {
+  if (row.kind === "session-child" || row.kind === "session-child-overflow") return null;
   if (row.kind === "empty") {
     return (
       <Box

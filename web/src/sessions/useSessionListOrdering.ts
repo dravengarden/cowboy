@@ -50,7 +50,8 @@ export function useSessionListOrdering({
     projectedFolder?: string | null,
   ): void => {
     const moved = movedKey ? rowByKey.get(movedKey) : undefined;
-    if (!moved || moved.kind === "empty") return;
+    if (!moved || moved.kind === "empty" || moved.kind === "session-child" ||
+      moved.kind === "session-child-overflow") return;
     if (moved.kind === "folder") {
       const siblings = order
         .map((key) => rowByKey.get(key))
