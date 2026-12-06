@@ -4,7 +4,9 @@
 use super::*;
 
 mod creation_workspace;
+mod sidebar_detach;
 use creation_workspace::creation_workspace;
+pub use sidebar_detach::api_session_sidebar_detach;
 
 pub async fn api_session_info(
     State(state): State<Arc<AppState>>,

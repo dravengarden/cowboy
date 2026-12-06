@@ -36,6 +36,7 @@ pub use review_defaults::LanguageServerTrust;
 mod session_continuation;
 mod session_fork;
 mod session_lineage;
+mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
@@ -237,8 +238,8 @@ pub use crate::model::{
     Delivery, DraftSchedule, Envelope, ExplicitSend, HISTORY_MAX_BYTES, HOT_TAIL,
     HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES_SQL, ProviderUpdate, ProviderUpdateAvailable,
     ProviderUpdateOffer, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin,
-    TriggerSessionMeta, bound_history_page, counts_as_activity, estimated_envelope_bytes,
-    merge_session_order, question_summary_title, settings_keys,
+    SessionParentRelation, TriggerSessionMeta, bound_history_page, counts_as_activity,
+    estimated_envelope_bytes, merge_session_order, question_summary_title, settings_keys,
 };
 #[cfg(test)]
 pub(crate) use crate::model::{HOT_TAIL_TRIM_BATCH, NON_ACTIVITY_SESSION_UPDATES};
@@ -1978,6 +1979,7 @@ impl Hub {
             session_id: session_id.to_owned(),
             approval,
         });
+        self.broadcast_sidebar_parent_inputs(session_id);
     }
 
     /// Publish the current account usage snapshot to every client.
@@ -2979,6 +2981,10 @@ impl Hub {
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
+            parent_session_id: None,
+            parent_relation: None,
+            delegation_task_id: None,
+            sidebar_detached: false,
             trigger: None,
             id: id.clone(),
             provider,

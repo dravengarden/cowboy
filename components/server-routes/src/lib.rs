@@ -478,6 +478,10 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/api/sessions/{id}/hibernate", post(api_session_hibernate))
         .route(
+            "/api/sessions/{id}/sidebar-detach",
+            post(api_session_sidebar_detach),
+        )
+        .route(
             "/api/session-maintenance",
             get(session_maintenance::inventory),
         )

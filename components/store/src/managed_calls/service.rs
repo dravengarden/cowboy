@@ -589,11 +589,10 @@ mod tests {
             )
             .unwrap();
         parent.cwd = finalized.workspace.cwd.clone();
-        parent.execution_binding = Some(
-            crate::execution_environment::ExecutionBinding::from_record(
+        parent.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
                 serde_json::to_value(&finalized).unwrap(),
-            ),
-        );
+            ));
         let placement = resolve_placement("service-test", &parent).unwrap();
         assert_eq!(placement.machine_id, "hawk");
         assert_eq!(placement.workspace_id, "columbus");
