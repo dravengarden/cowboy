@@ -43,6 +43,7 @@ const AUTH_SEAL_DOMAIN: &[u8] = b"cowboy-provider-auth-seal-v1\0";
 const VAULT_DOMAIN: &[u8] = b"cowboy-provider-auth-vault-v1\0";
 static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+mod antigravity_refresh;
 mod deliveries;
 pub use deliveries::{Delivery, ObservedDelivery, Recipient};
 pub mod grants;
@@ -809,9 +810,12 @@ impl ProviderAuthService {
             current_bundle.method_id == bundle.method_id,
             "credential refresh cannot change authentication method"
         );
-        // A CLI that only rewrote metadata fields has not refreshed anything;
-        // promoting it would redistribute and reload every Machine.
-        if current_bundle.materially_equals(bundle) {
+        // A CLI that only rewrote metadata fields, or renewed a still-fresh
+        // access token, has not refreshed anything others need; promoting it
+        // would redistribute and reload every Machine.
+        if current_bundle.materially_equals(bundle)
+            || antigravity_refresh::antigravity_refresh_redundant(&current_bundle, bundle, now_ms())
+        {
             let statuses = packages
                 .iter()
                 .filter_map(|package| providers.get(&package.manifest.id))

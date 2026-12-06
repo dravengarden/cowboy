@@ -13,6 +13,7 @@
 )]
 
 mod account_sandbox;
+mod antigravity_refresh;
 mod artifact_cache;
 mod auth_export;
 mod auth_refresh;
@@ -2107,7 +2108,7 @@ impl MachinePluginStore {
             package.as_ref(),
         ) {
             (Ok(PreparedProviderAuth::Apply(bundle)), Some(package)) => {
-                !self.runtime_projects_bundle(package, &bundle)
+                !self.runtime_projects_bundle_without_roll(package, &bundle)
             }
             _ => true,
         };
@@ -2164,29 +2165,6 @@ impl MachinePluginStore {
             replica_state: ProviderReplicaState::Current,
             materialization_state: materialization,
         })
-    }
-
-    /// Whether every writable runtime projection already holds exactly this
-    /// bundle: credential files (shared through the canonical projection) and
-    /// each generation's environment. Any unreadable projection counts as a
-    /// change, so uncertainty still reloads workers.
-    fn runtime_projects_bundle(
-        &self,
-        package: &ProviderPackage,
-        bundle: &PortableCredentialBundle,
-    ) -> bool {
-        let auth = &package.manifest.authentication;
-        let Ok(Some(_canonical)) = self.canonical_runtime_projection(package) else {
-            return false;
-        };
-        let Ok(generations) = self.writable_auth_projection_generations(package) else {
-            return false;
-        };
-        !generations.is_empty()
-            && generations.iter().all(|generation| {
-                projected_credential_bundle(auth, generation, &bundle.method_id)
-                    .is_ok_and(|projected| projected.materially_equals(bundle))
-            })
     }
 
     fn prepare_auth_inner(
@@ -3434,6 +3412,7 @@ impl MachinePluginStore {
         let mut incomplete = false;
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         for generation in self.writable_auth_projection_generations(package)? {
             let metadata = read_materialization_metadata(&generation)?;
             ensure!(
@@ -3452,7 +3431,11 @@ impl MachinePluginStore {
                     continue;
                 }
             };
-            if projected.materially_equals(baseline) {
+            // Concurrent `agy` workers each renew a still-fresh access token;
+            // none of those renewals is worth a Service generation.
+            if projected.materially_equals(baseline)
+                || antigravity_refresh::antigravity_refresh_redundant(baseline, &projected, now_ms)
+            {
                 continue;
             }
             let identity = serde_json::to_vec(&projected)?;

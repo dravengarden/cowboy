@@ -92,7 +92,13 @@ impl ProviderAuthService {
             previous.method_id == bundle.method_id,
             "Provider refresh authentication method changed"
         );
-        if previous == *bundle {
+        if previous == *bundle
+            || crate::provider_service::antigravity_refresh::antigravity_refresh_redundant(
+                &previous,
+                bundle,
+                now_ms(),
+            )
+        {
             return Ok(ProviderAuthRefreshResult::Unchanged(vec![current.status()]));
         }
         let mut updated = current.clone();
