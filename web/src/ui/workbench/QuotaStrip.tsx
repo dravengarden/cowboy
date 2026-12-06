@@ -345,9 +345,12 @@ function accountBreakdown(acc: QuotaAccountReading): string {
 }
 
 /**
- * How much the compact strip sheds to fit its width, without ever clipping:
- * 0 everything · 1 drop reset times · 2 tightest window per group ·
- * 3 tightest window per account. The full breakdown stays in the tooltip.
+ * How much the compact strip sheds to fit its width, without ever clipping
+ * (L63 space first; reset times are what the owner reads, so they go last):
+ * 0 everything · 1 secondary pools move to the tooltip (e.g. Antigravity's
+ * Claude/GPT pool) · 2 the tightest window per account, still with its reset ·
+ * 3 the tightest window per account without its reset. The full breakdown
+ * stays in the tooltip.
  */
 type QuotaFit = 0 | 1 | 2 | 3;
 
@@ -361,11 +364,11 @@ function tightest(windows: readonly QuotaWindowReading[]): QuotaWindowReading[] 
 
 function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReading[] {
   const groups = acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []);
-  if (fit >= 3) {
+  if (fit >= 2) {
     const all = groups.flatMap((g) => g.windows);
     return all.length ? [{ label: "", windows: tightest(all) }] : [];
   }
-  if (fit >= 2) return groups.map((g) => ({ label: g.label, windows: tightest(g.windows) }));
+  if (fit >= 1) return groups.slice(0, 1);
   return [...groups];
 }
 
@@ -528,7 +531,7 @@ function CompactQuotaButton({
                     >
                       {`${String(w.remaining)}%`}
                     </Box>
-                    {w.resetIn && fit === 0 ? (
+                    {w.resetIn && fit <= 2 ? (
                       <Box
                         component="span"
                         aria-label={`resets in ${w.resetIn}`}
