@@ -2,7 +2,8 @@ import { DesktopThemeShortcutHost } from "./settings/v4/DesktopThemeShortcutHost
 import { DesktopSettingsCenter } from "./settings/v4/DesktopSettingsCenter";
 import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SurfaceContext } from "./surface/SurfaceProfile";
 import { GlobalStyles, useMediaQuery } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import { type SettingsProductFocus } from "./appSettings";
@@ -135,9 +136,13 @@ export function SettingsShell({
         initialMobileSettingsSection(initialTab, initialSection),
     );
     const [fontOpen, setFontOpen] = useState(false);
-    // Vim and animated workbench tabs are desktop-only: both require a fine
-    // pointer/physical-keyboard surface rather than the touch sheet.
-    const desktop = useMediaQuery("(pointer: fine) and (hover: hover)");
+    // Respect SurfaceContext when mounted inside SurfaceProvider / SurfaceScope
+    // (DesktopApp / MobileApp / Storybook) so Desktop never falls back to the
+    // touch Settings sheet when the host reports a coarse/no pointer; fall back
+    // to the pointer/hover media query only when rendered without SurfaceContext.
+    const surface = useContext(SurfaceContext);
+    const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
+    const desktop = surface ? surface.kind === "desktop" : pointerDesktop;
     const settingsPanelRef = useRef<HTMLDivElement>(null);
     const settingsListRef = useRef<HTMLDivElement>(null);
     const settingsListScrollRef = useRef(0);

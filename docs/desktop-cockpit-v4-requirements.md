@@ -5,8 +5,10 @@ Storybook Canvas review `cowboy-new-design`. Each entry records what was
 decided, when, and where it shows up in the prototype. Architecture target:
 [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md).
 
-- Prototype: `storybook/src/stories/Drafts/DesktopCockpitV4.stories.tsx` and
-  the `Desktop*` draft components next to it; shared primitives in `web/src/ui/`.
+- Production implementation: `web/src/desktop/**`, `web/src/settings/v4/**`,
+  and shared primitives in `web/src/ui/`. Live Storybook sandbox:
+  `storybook/src/stories/App/CowboyLiveApp.stories.tsx` (pre-cutover
+  `storybook/src/stories/Drafts/` prototypes were retired in Wave 5 per `D-15`).
 - Review: `storybook-canvas open cowboy-new-design` (gated static snapshot,
   see P9) — review file `storybook-canvas.jsonc`.
 - Legend: **Decided** (owner confirmed), **Carried** (earlier owner
@@ -23,7 +25,7 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | P4 | Prototype data must be highly realistic mock data typed against Cowboy's real wire/domain types, one coherent deterministic fixture world. | Decided | 2026-12-05 |
 | P5 | Prototype state (scenario, provider, transcript case, layout, modal) is driven from the Storybook Canvas Story Bar, not from in-app test switches. | Decided | 2026-12-05 |
 | P6 | Visual changes are verified by looking at them (screenshots / Canvas), not only by reading code. | Carried | — |
-| P8 | Phases: (1) design every production Desktop capability in v4 (parity source: [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md)) → (2) review for gaps → (3) detailed implementation plan → (4) implement. Desktop ships first, Mobile after. | Decided | 2026-12-06 |
+| P8 | Phases: (1) design every production Desktop capability in v4 (parity source: [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md)) → (2) review for gaps → (3) detailed implementation plan → (4) implement. **Desktop v4.0 Phase 4 complete (2026-12-06)** across Waves 1–5; Mobile redesign remains a separate follow-up. | Complete (Desktop v4.0) | 2026-12-06 |
 | P9 | Canvas reviews the gated static snapshot (`scripts/storybook-preview.ts publish`: build → Tier 1 CDP render gate → atomic promote), never the live dev server, so half-edited modules never reach the reviewer. | Decided | 2026-12-06 |
 | P7 | Visual/UX/UI design work stays with Neon/human (never GPT/Sol); confirmed implementation, refactors, wiring and tests are planned (`prepare-delegation`) into orthogonal one-shot tasks and delegated primarily to Codex Sol (`sol-6-2-medium` / `sol-6-2-max`), with Antigravity Neon (`gemini-neon-high`) for UI design and auth/security-adjacent surfaces. Avoid Claude during execution unless explicitly requested. | Decided | 2026-12-06 |
 
@@ -175,3 +177,4 @@ decided, when, and where it shows up in the prototype. Architecture target:
 |---|---|
 | 2026-12-05 | Cockpit v4 drafts moved onto current `main` (branch `feat/new-design-canvas`) and registered with Storybook Canvas; mobile board removed from the review for now. |
 | 2026-12-05 | Tool Inspector was off-centre (a 960px box wrapped a 1240px Overlay); fixed by `ModalLayer`. Layout switcher became a `ChoiceMenu`. Edge stripes removed from Sidebar rows, Notice/toast and Reader quotes. Toast: `⌘Z` undo, `Esc` dismiss (no global bare letters, per FOCUS.md). |
+| 2026-12-06 | Completed Waves 1–5 production cutover on `feat/new-design-canvas`: verified `<DesktopApp />` and `<MobileApp />` with `just check-compact`, `just v4-key-audit` (108 macOS/Linux cases), `just v4-scale-audit` (234 states, 0 clips/overlaps), `just desktop-browser-gate` (pinned Firefox/Chromium + Hawk Chrome light/dark), `just desktop-perf-profile`, and direct visual screenshot inspection. Aligned `SettingsShell` with `SurfaceContext` so Desktop never falls back to the touch sheet on hosts without fine-pointer media queries, and retired obsolete `storybook/src/stories/Drafts/*` per `D-15`. |

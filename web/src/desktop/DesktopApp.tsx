@@ -1,5 +1,6 @@
 import { Box, GlobalStyles, Stack, Typography, useMediaQuery } from "@mui/material";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { SurfaceContext } from "../surface/SurfaceProfile";
 import { createPortal } from "react-dom";
 import { App } from "../App";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
@@ -207,10 +208,12 @@ export function DesktopApp({
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
 }): React.JSX.Element {
-  // SettingsShell mounts DesktopThemeShortcutHost when `(pointer: fine) and (hover: hover)`
-  // matches; mount it here whenever that media query does not match so `␣UT` stays active
-  // on every Desktop surface without opening two ThemePicker dialogs at once.
-  const settingsShellOwnsThemeHost = useMediaQuery("(pointer: fine) and (hover: hover)");
+  // SettingsShell mounts DesktopThemeShortcutHost whenever it resolves `desktop`
+  // (SurfaceContext kind === "desktop", else `(pointer: fine) and (hover: hover)`).
+  // Match that condition here so `␣UT` stays active without mounting two dialogs.
+  const surface = useContext(SurfaceContext);
+  const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
+  const settingsShellOwnsThemeHost = surface ? surface.kind === "desktop" : pointerDesktop;
   useEffect(() => {
     (
       globalThis as typeof globalThis & {

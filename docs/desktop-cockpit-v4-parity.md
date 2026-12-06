@@ -2,7 +2,14 @@
 
 ## 1. Summary
 
-Production source baseline: DesktopApp.tsx mounts App.tsx; SettingsShell.tsx mounts the desktop Control Center. Prototype baseline: merged 27dfea6d design. This is a source audit, not live production/browser acceptance.
+**Post-implementation status (2026-12-06, Wave 5 complete on `feat/new-design-canvas`):**
+- All production Desktop v4.0 capabilities (Waves 1–5 per [`desktop-cockpit-v4-implementation-plan.md`](desktop-cockpit-v4-implementation-plan.md)) are now wired in `web/src/desktop/**`, `web/src/settings/v4/**`, `web/src/SettingsShell.tsx`, and the workspace artifact API (`T1.3`), with zero Mobile regressions.
+- Verified sequentially on real `<DesktopApp />` (`App/Cowboy Live App` + `MockCowboyServer`) and isolated production fixtures: `just check-compact`, `just v4-key-audit` (108 macOS/Linux cases, 0 failures), `just v4-scale-audit` (234 states, 0 hard clips/overlaps), `just desktop-browser-gate` (16 pinned Firefox/Chromium light/dark combinations + trusted Hawk Chrome acceptance), `just desktop-perf-profile`, and direct visual screenshot inspection across Desktop/Mobile and Dark/Light themes.
+- Explicitly deferred to v4.1 per `D-02`/`D-09`: ephemeral `BTW` (`␣?`), standalone Remote Desktop / DB Explorer tiles (L38 ships for Standalone Drafts), and unbacked Notification controls (`Quiet hours`, `Focus suppression`, separate APNs toggle).
+- Removed by owner decision (preserved): font size > 100%, configurable reading line height (fixed 1.6), Auto-Compact Context Threshold, and standalone "Prefer Sol" toggle (superseded by Settings Section 4 `Agents & Skills` skill editors).
+- Pre-cutover `storybook/src/stories/Drafts/` prototypes have been retired in `T5.2` (`D-15`). The detailed table below is preserved verbatim as the pre-cutover source-audit baseline (`27dfea6d`) that drove Waves 1–5.
+
+Pre-cutover source baseline: DesktopApp.tsx mounts App.tsx; SettingsShell.tsx mounts the desktop Control Center. Prototype baseline: merged 27dfea6d design. This is a source audit, not live production/browser acceptance.
 
 - Settings: 78 control groups; present (mock only): 17; missing: 58; removed by decision: 3; present (wired): 0.
 - Features: 80 workflow groups; present (mock only): 45; missing: 35; removed by decision: 0; present (wired): 0.
