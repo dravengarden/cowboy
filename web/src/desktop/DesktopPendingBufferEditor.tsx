@@ -13,11 +13,7 @@ import { fireLabel } from "../scheduleTime";
 import type { QueuedMessage } from "../store/types";
 import { useQueueEditHoldStatus } from "./useDesktopStoreControllers";
 import { isImeKeyEvent } from "../imeKey";
-import {
-  clearBufferVimMode,
-  setActiveVimOwner,
-  setBufferVimMode,
-} from "../vimModeStore";
+import { clearBufferVimMode, setActiveVimOwner, setBufferVimMode } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
 import { requestDesktopEditorInsert } from "./editorInsert";
 import { DesktopPromptBufferBar } from "./DesktopPromptBufferBar";
@@ -26,6 +22,7 @@ import { usePendingBufferController } from "./usePendingBufferController";
 export interface DesktopPendingBufferHandle {
   editor: () => ComposerEditorHandle | null;
   isDirty: () => boolean;
+  revision: () => number;
   isSendable: () => boolean;
   isEncoding: () => boolean;
   isSaving: () => boolean;
@@ -94,9 +91,12 @@ function usePendingBufferFocus({
     flashTimerRef.current = setTimeout(() => setFlashHint(null), 2800);
   }, []);
 
-  useEffect(() => () => {
-    if (flashTimerRef.current !== undefined) clearTimeout(flashTimerRef.current);
-  }, []);
+  useEffect(
+    () => () => {
+      if (flashTimerRef.current !== undefined) clearTimeout(flashTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     setActiveVimOwner(vimOwnerId);
@@ -147,6 +147,7 @@ interface DesktopPendingBufferViewProps {
   editorRef: React.RefObject<ComposerEditorHandle | null>;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   ctrl: ReturnType<typeof usePendingBufferController>;
+  updateText: (text: string) => void;
   fileDrop: ReturnType<typeof useComposerFileDrop>;
   holdStatus: import("../queueEditingHold").QueueEditHoldStatus;
   scheduleLabel?: string | undefined;
@@ -160,14 +161,31 @@ interface DesktopPendingBufferViewProps {
 }
 
 function DesktopPendingBufferView({
-  barKind, index, total, kind, sessionId, vim, vimOwnerId, entryMode, commands,
-  editorRef, fileInputRef, ctrl, fileDrop, holdStatus, scheduleLabel, flashHint,
-  onEscape, onBack, onDiscard, onDemoteToDraft, onMoveToSession, onPromoteToDocument,
+  barKind,
+  index,
+  total,
+  kind,
+  sessionId,
+  vim,
+  vimOwnerId,
+  entryMode,
+  commands,
+  editorRef,
+  fileInputRef,
+  ctrl,
+  updateText,
+  fileDrop,
+  holdStatus,
+  scheduleLabel,
+  flashHint,
+  onEscape,
+  onBack,
+  onDiscard,
+  onDemoteToDraft,
+  onMoveToSession,
+  onPromoteToDocument,
 }: DesktopPendingBufferViewProps): React.JSX.Element {
-  const trayAttachments = attachmentTrayForSurface(
-    ctrl.attachments,
-    ctrl.textRef.current,
-  );
+  const trayAttachments = attachmentTrayForSurface(ctrl.attachments, ctrl.textRef.current);
   return (
     <Box
       data-desktop-active-editor="true"
@@ -210,7 +228,7 @@ function DesktopPendingBufferView({
         scheduleLabel={scheduleLabel}
         flashHint={flashHint}
         onBack={onBack}
-        onDiscard={kind === "queued" || ctrl.scheduled ? onDiscard : undefined}
+        onDiscard={onDiscard}
         onDemoteToDraft={kind === "queued" ? onDemoteToDraft : undefined}
         onMoveToSession={kind === "draft" ? onMoveToSession : undefined}
         onPromoteToDocument={kind === "draft" && !ctrl.scheduled ? onPromoteToDocument : undefined}
@@ -239,16 +257,13 @@ function DesktopPendingBufferView({
         </Box>
       )}
       {trayAttachments.length > 0 && (
-        <AttachmentPreviews
-          attachments={trayAttachments}
-          onRemove={ctrl.removeAttachment}
-        />
+        <AttachmentPreviews attachments={trayAttachments} onRemove={ctrl.removeAttachment} />
       )}
       <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <PlatformComposerEditor
           ref={editorRef}
           value={ctrl.mountSeed}
-          onChange={ctrl.updateText}
+          onChange={updateText}
           borderless
           fill
           flushRightScrollbar
@@ -257,9 +272,7 @@ function DesktopPendingBufferView({
           onVimMode={(mode) => setBufferVimMode(vimOwnerId, mode)}
           sessionId={sessionId}
           commands={commands}
-          placeholder={kind === "queued"
-            ? "Edit queued message…"
-            : "Write session draft…"}
+          placeholder={kind === "queued" ? "Edit queued message…" : "Write session draft…"}
           onPasteFiles={(files) => ctrl.addFiles(files, { preserveFocus: true })}
           onEscape={() => {
             onEscape();
@@ -298,9 +311,10 @@ export const DesktopPendingBufferEditor = forwardRef<
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const holdStatus = useQueueEditHoldStatus(sessionId);
-  const vimOwnerId = kind === "new-draft" || (kind === "draft" && draftCmid)
-    ? `draft:${draftCmid ?? row?.id ?? "new"}`
-    : `${kind}:${row?.id ?? "new"}`;
+  const vimOwnerId =
+    kind === "new-draft" || (kind === "draft" && draftCmid)
+      ? `draft:${draftCmid ?? row?.id ?? "new"}`
+      : `${kind}:${row?.id ?? "new"}`;
 
   const ctrl = usePendingBufferController({
     sessionId,
@@ -312,9 +326,25 @@ export const DesktopPendingBufferEditor = forwardRef<
     onSourceVanished,
   });
 
-  const fileDrop = useComposerFileDrop(
-    true,
-    (files) => ctrl.addFiles(files, { preserveFocus: true }),
+  const live = useRef(ctrl);
+  live.current = ctrl;
+  const editRevision = useRef(0);
+  const lastReading = useRef({
+    text: ctrl.textRef.current,
+    attachments: ctrl.attachmentsRef.current,
+  });
+  const revision = (): number => {
+    const next = live.current;
+    const previous = lastReading.current;
+    const text = editorRef.current?.getValue() ?? next.textRef.current;
+    if (previous.text !== text || previous.attachments !== next.attachmentsRef.current) {
+      editRevision.current += 1;
+      lastReading.current = { text, attachments: next.attachmentsRef.current };
+    }
+    return editRevision.current;
+  };
+  const fileDrop = useComposerFileDrop(true, (files) =>
+    ctrl.addFiles(files, { preserveFocus: true }),
   );
 
   const { flashHint, flashDirtyHint } = usePendingBufferFocus({
@@ -332,28 +362,34 @@ export const DesktopPendingBufferEditor = forwardRef<
     },
   });
 
-  useImperativeHandle(ref, () => ({
-    editor: () => editorRef.current,
-    isDirty: () => ctrl.dirty,
-    isSendable: () => ctrl.sendable,
-    isEncoding: () => ctrl.attachmentsPending,
-    isSaving: () => ctrl.saving,
-    isScheduled: () => ctrl.scheduled,
-    getText: () => editorRef.current?.getValue() ?? ctrl.textRef.current,
-    getAttachments: () => ctrl.attachmentsRef.current,
-    attach: () => fileInputRef.current?.click(),
-    save: (opts) => ctrl.saveNow(opts),
-    discard: () => ctrl.discard(),
-    flashDirtyHint,
-  }), [ctrl, flashDirtyHint]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      editor: () => editorRef.current,
+      revision,
+      isDirty: () => live.current.dirty,
+      isSendable: () => live.current.sendable,
+      isEncoding: () => live.current.attachmentsPending,
+      isSaving: () => live.current.saving,
+      isScheduled: () => live.current.scheduled,
+      getText: () => editorRef.current?.getValue() ?? live.current.textRef.current,
+      getAttachments: () => live.current.attachmentsRef.current,
+      attach: () => fileInputRef.current?.click(),
+      save: (opts) => live.current.saveNow(opts),
+      discard: () => live.current.discard(),
+      flashDirtyHint,
+    }),
+    [flashDirtyHint],
+  );
 
-  const barKind = kind === "queued"
-    ? "queued"
-    : ctrl.scheduled
-    ? "scheduled"
-    : kind === "new-draft"
-    ? "new-draft"
-    : "draft";
+  const barKind =
+    kind === "queued"
+      ? "queued"
+      : ctrl.scheduled
+        ? "scheduled"
+        : kind === "new-draft"
+          ? "new-draft"
+          : "draft";
   const scheduleLabel = row?.schedule
     ? `${fireLabel(row.schedule.fire_at_ms)} · ${row.schedule.delivery === "front" ? "Queue first" : "Next turn"}`
     : undefined;
@@ -372,6 +408,10 @@ export const DesktopPendingBufferEditor = forwardRef<
       editorRef={editorRef}
       fileInputRef={fileInputRef}
       ctrl={ctrl}
+      updateText={(text) => {
+        editRevision.current += 1;
+        ctrl.updateText(text);
+      }}
       fileDrop={fileDrop}
       holdStatus={holdStatus}
       scheduleLabel={scheduleLabel}
