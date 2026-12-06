@@ -25,14 +25,17 @@ pub(super) fn is_wave_deferrable(
     else {
         return false;
     };
-    matches!(outcome, Outcome::Finished { stop_reason, .. } if stop_reason == "EndTurn")
-        && !summary
-            .map_or(text.as_str(), |turn| &turn.final_text)
-            .lines()
-            .any(|line| {
-                let line = line.trim().to_ascii_lowercase();
-                line.starts_with("status: needs_context") || line.starts_with("status: blocked")
-            })
+    matches!(
+        outcome,
+        Outcome::Finished { stop_reason, .. }
+            if matches!(stop_reason.as_str(), "EndTurn" | "end_turn")
+    ) && !summary
+        .map_or(text.as_str(), |turn| &turn.final_text)
+        .lines()
+        .any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.starts_with("status: needs_context") || line.starts_with("status: blocked")
+        })
 }
 
 /// The generation is part of a restart record's identity, even though the
@@ -674,6 +677,14 @@ mod tests {
         assert!(!is_wave_deferrable(&completed(), &no_summary, None));
         let clean = Terminal::notice("key".into(), "done".into());
         assert!(is_wave_deferrable(&completed(), &clean, None));
+        assert!(is_wave_deferrable(
+            &Outcome::Finished {
+                stop_reason: "end_turn".into(),
+                echo_seq: 1,
+            },
+            &clean,
+            None
+        ));
         for final_text in [
             format!("  StAtUs: needs_context\n{}", "x".repeat(2_000)),
             "finished\n\tSTATUS: BLOCKED\nneed a decision".into(),
@@ -691,7 +702,7 @@ mod tests {
                 echo_seq: 1,
             },
             Outcome::Finished {
-                stop_reason: "end_turn".into(),
+                stop_reason: "cancelled".into(),
                 echo_seq: 1,
             },
             Outcome::Stopped(Status::Crashed),
