@@ -353,7 +353,7 @@ export function createCowboyTheme(
   const shadows = Array.from({ length: 25 }, (_, i) =>
     i === 0 ? "none" : i <= 3 ? resolved.nested.shadow.control : i <= 8 ? resolved.nested.shadow.panel : resolved.nested.shadow.overlay,
   ) as Theme["shadows"];
-  return createTheme({
+  const theme = createTheme({
     cssVariables: { disableCssColorScheme: true },
     shadows,
     typography: {
@@ -379,4 +379,6 @@ export function createCowboyTheme(
     palette,
     shape: { borderRadius: THEME_SHAPE_RADIUS_PX },
   });
+  theme.cowboyThemeId = resolved.id;
+  return theme;
 }

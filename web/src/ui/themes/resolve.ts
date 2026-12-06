@@ -91,9 +91,9 @@ function chrome(
       disabled: tint(0.04),
     },
     border: {
-      subtle: tint(dark ? 0.075 : 0.085),
-      default: tint(0.12),
-      strong: tint(dark ? 0.15 : 0.16),
+      subtle: withAlpha(p.border, dark ? 0.075 : 0.085),
+      default: withAlpha(p.border, 0.12),
+      strong: withAlpha(p.border, dark ? 0.15 : 0.16),
       specular: withAlpha(dark ? WHITE : p.panel, dark ? 0.06 : 0.85),
       focus: focus(dark ? 0.48 : 0.42),
       focusItem: focus(dark ? 0.62 : 0.54),
