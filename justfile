@@ -1503,3 +1503,17 @@ local-presentation-browser-conformance BROWSER:
       if [ "$suite" = metadata ]; then bundle=metadata; fi
       unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/send-latency-browser.ts "$1" "$2" "$3"' conformance "{{BROWSER}}" "$fixture/$bundle" "--$suite"
     done
+
+# Audit the Desktop Cockpit drafts at each reading scale in isolated Chrome.
+v4-scale-audit OUT="/tmp/cowboy-v4-scale-audit":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d -p "${TMPDIR:-/tmp}")
+    server=""
+    trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi; rm -rf "$dir"' EXIT
+    curl -fsS http://127.0.0.1:9222/json/version >/dev/null || /home/draven/.codex/skills/chrome-debug-bridge/helpers/bridge.sh up hawk
+    (cd storybook && npm run build-storybook -- -o "$dir")
+    bun -e 'const root=process.argv[1]; const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file(root+path));}});console.log(server.port)' "$dir" >"$dir/port" &
+    server=$!
+    for _ in {1..100}; do [[ -s "$dir/port" ]] && break; sleep .1; done
+    bun tools/cdp-v4-scale-audit.ts http://127.0.0.1:9222 "http://127.0.0.1:$(cat "$dir/port")" "{{OUT}}"
