@@ -171,7 +171,12 @@ export function SettingsShell({
     const changeMobileSettingsSection = useCallback((next: MobileSettingsSection | null): void => {
         const surface = settingsScrollSurface();
         if (mobileSettingsSection === null && next !== null && surface !== null) {
-            settingsListScrollRef.current = nextSavedSettingsScroll("settings", surface.scrollTop, settingsListScrollRef.current);
+            settingsListScrollRef.current = surface.scrollTop;
+            settingsListScrollRef.current = nextSavedSettingsScroll(
+                tab,
+                settingsListScrollRef.current,
+                settingsListScrollRef.current,
+            );
         }
         setMobileSettingsSection(next);
     }, [mobileSettingsSection, settingsScrollSurface]);
