@@ -1,5 +1,5 @@
 import type { Theme } from "@mui/material";
-import { CSS_TOKENS as colors, cssTint } from "../ui/themes/variables";
+import { CSS_TOKENS as colors, cssTint, tokenVar } from "../ui/themes/variables";
 import { UI_FONT_FAMILY, UI_TYPE_STEPS, UI_WEIGHT, uiTypeEm } from "../ui/tokens/designTokens";
 
 // Markdown sizes are relative to the prose they sit in, so Mobile keeps its
@@ -25,8 +25,10 @@ export const MARKDOWN_BASE_SX = {
   },
   // Code inside a heading keeps the heading's step rather than shrinking off-scale.
   "& :is(h1, h2, h3, h4, h5, h6) [data-md-inline-code='true']": { fontSize: "inherit" },
+  // No edge stripes (v4 Q3/L9): a quote is a quiet inset fill.
   "& [data-md-quote='true']": {
-    m: 0, borderLeft: 3, borderColor: "primary.light", pl: 1.5, my: 1, color: "text.secondary", fontStyle: "italic",
+    m: 0, my: 1, px: 1.25, py: 0.75, borderRadius: 1, bgcolor: tokenVar("surface.subtle"),
+    color: "text.secondary", fontStyle: "italic",
   },
   "& h1, & h2, & h3, & h4, & h5, & h6": {
     fontFamily: UI_FONT_FAMILY.ui, fontWeight: UI_WEIGHT.heading, mt: 1.2, mb: 0.5, scrollMarginTop: "3rem",

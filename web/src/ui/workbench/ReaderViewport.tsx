@@ -201,7 +201,7 @@ export function ReviewTray({
           shortcut={density === "touch" ? undefined : "⌘↵"}
           onClick={onSendComments}
         >
-          {pendingCount > 0 ? `Send ${String(pendingCount)} comments` : "Send comments"}
+          {pendingCount > 0 ? `Send ${String(pendingCount)} ${pendingCount === 1 ? "comment" : "comments"}` : "Send comments"}
         </Action>
         {onApprove ? (
           <Action variant="secondary" density={density} onClick={onApprove}>

@@ -1,6 +1,7 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
 import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { OpensChevron } from "../primitives/OpensChevron";
 import { Keycap } from "../primitives/Keycap";
 import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -29,6 +30,8 @@ export interface ChromeActionProps {
    */
   tone?: "neutral" | "primary" | "danger" | undefined;
   disabled?: boolean | undefined;
+  /** Opens a modal, inspector or detail view: ends with the one `OpensChevron` (L68). */
+  opens?: boolean | undefined;
 }
 
 /**
@@ -49,6 +52,7 @@ export function ChromeAction({
   scope,
   tone = "neutral",
   disabled = false,
+  opens = false,
 }: ChromeActionProps): React.JSX.Element {
   const tokens = useUiTokens();
   const palette =
@@ -140,6 +144,7 @@ export function ChromeAction({
         // A disabled control's key does nothing (FOCUS.md: disabled ⇒ inactive).
         state={disabled || !inScope ? "inactive" : active ? "active" : "available"}
       />
+      {opens ? <OpensChevron /> : null}
     </ButtonBase>
   );
 }
