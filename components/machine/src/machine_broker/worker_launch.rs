@@ -554,7 +554,6 @@ pub(super) fn colocated_launch(
                     .is_some_and(|generation| generation > 0)
                 && !session.system
                 && session.native_fork.is_none()
-                && session.mcp_plan.is_none()
                 && session.subagent_policy.is_none()
                 && session.swarm_policy.is_none()
                 && session.workflow_agent_policy.is_none()
@@ -595,6 +594,13 @@ fn validate_colocated_launch(
             && crate::execution_environment::supports_direct_native(&package.manifest.runtime),
         "Provider generation has no signed direct-native launch profile"
     );
+    if let Some(plan) = &session.mcp_plan {
+        plan.validate()?;
+        ensure!(
+            session.extensions.is_some() && installed.mcp_bindings,
+            "MCP launch requires session extensions and a capable signed Provider"
+        );
+    }
     Ok(())
 }
 
@@ -613,18 +619,23 @@ pub(super) fn validate_launch_placement(
             "session Provider behavior does not match the installed generation"
         );
     }
-    super::mcp_launch::validate(session, provider.as_ref())?;
+    let colocated = session
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.is_colocated());
+    // The split validator requires a keeper-backed BindingV1. The direct-native
+    // validator below instead checks the finalized colocated declaration and
+    // its signed MCP capability, without an execution keeper.
+    if !colocated {
+        super::mcp_launch::validate(session, provider.as_ref())?;
+    }
     if let Some(installed) = &provider {
         ensure!(
             session.provider_version == installed.version,
             "session Provider version does not match the installed generation"
         );
     }
-    if session
-        .execution_binding
-        .as_ref()
-        .is_some_and(|binding| binding.is_colocated())
-    {
+    if colocated {
         return validate_colocated_launch(session, provider.as_ref());
     }
     let managed_child = session
@@ -840,7 +851,7 @@ mod managed_resume_tests {
 
 #[cfg(test)]
 #[test]
-fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
+fn colocated_native_launch_accepts_only_finalized_matching_antigravity_declarations() {
     let pending: crate::execution_environment::ColocatedPendingV1 =
         serde_json::from_value(serde_json::json!({
             "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
@@ -852,7 +863,9 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
         "session_id": "s", "provider": "antigravity", "provider_version": "1.0.0",
         "provider_generation_digest": "signed", "provider_auth_generation": 1,
         "provider_account_id": pending.account_id, "cwd": "/source/repo",
-        "generation": "worker", "execution_binding": pending
+        "generation": "worker", "execution_binding": pending,
+        "mcp_plan": {"schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]},
+        "extensions": {"schema":1,"memory_tools":true,"memory_recall":false}
     }))
     .unwrap();
     assert!(invalid_execution_binding(&session));
@@ -874,6 +887,52 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
     session.cwd = "/worktrees/s".into();
     assert!(!invalid_execution_binding(&session));
     assert!(validate_colocated_launch(&session, None).is_err());
+    for fault in ["account", "system", "fork", "subagent", "swarm", "workflow"] {
+        let mut changed = session.clone();
+        match fault {
+            "account" => changed.provider_account_id = Default::default(),
+            "system" => changed.system = true,
+            "fork" => {
+                changed.native_fork = Some(Box::new(crate::runtime_wire::NativeFork {
+                    agent_session_id: "native-parent".into(),
+                    message_id: None,
+                }))
+            }
+            "subagent" => {
+                changed.subagent_policy = Some(crate::runtime_wire::SubagentLaunchPolicy {
+                    parent_session_id: "parent".into(),
+                    enable_write_tools: true,
+                    enable_mcp_tools: true,
+                })
+            }
+            "swarm" => {
+                changed.swarm_policy = Some(Box::new(crate::runtime_wire::SwarmLaunchPolicy {
+                    swarm_id: "swarm".into(),
+                    coordinator_session_id: "parent".into(),
+                    member_id: "member".into(),
+                    member_name: "member".into(),
+                    depth: 1,
+                    enable_write_tools: true,
+                    enable_mcp_tools: true,
+                }))
+            }
+            "workflow" => {
+                changed.workflow_agent_policy =
+                    Some(Box::new(crate::runtime_wire::WorkflowAgentLaunchPolicy {
+                        workflow_id: "workflow".into(),
+                        agent_id: "agent".into(),
+                        parent_session_id: "parent".into(),
+                        role: None,
+                        type_name: "executor".into(),
+                        enable_write_tools: true,
+                        enable_mcp_tools: true,
+                        system_prompt: None,
+                    }))
+            }
+            _ => unreachable!(),
+        }
+        assert!(invalid_execution_binding(&changed), "{fault}");
+    }
     let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
         "../../../../plugins/antigravity/provider.json"
     ))
@@ -882,6 +941,38 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
     assert!(crate::execution_environment::supports_direct_native(
         &manifest.runtime
     ));
+    let package = cowboy_provider_sdk::build_package(manifest.clone()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let package_path = root.path().join("provider.json");
+    std::fs::write(&package_path, package.canonical_bytes().unwrap()).unwrap();
+    let behavior = package.manifest.runtime.behavior.clone();
+    session.provider_version = package.manifest.version.clone();
+    let installed = ProviderLaunchContext {
+        package_path,
+        command: "/local/bin/agy".into(),
+        version: session.provider_version.clone(),
+        behavior: behavior.clone(),
+        environment: Default::default(),
+        remove_environment: Default::default(),
+        remove_environment_prefixes: Default::default(),
+        home: Some(root.path().into()),
+        execution_jsonrpc: false, // direct native requires no keeper
+        mcp_bindings: true,
+        network: None,
+        managed_continue_profiles: Default::default(),
+        portable_auth_evidence: None,
+        native_donor_auth_evidence: None,
+    };
+    assert!(validate_launch_placement(&session, &Some(installed.clone()), &behavior).is_ok());
+    let mut incapable = installed.clone();
+    incapable.mcp_bindings = false;
+    assert!(validate_launch_placement(&session, &Some(incapable), &behavior).is_err());
+    let mut changed = session.clone();
+    changed.extensions = None;
+    assert!(validate_launch_placement(&changed, &Some(installed.clone()), &behavior).is_err());
+    changed = session.clone();
+    changed.mcp_plan.as_mut().unwrap().command = "relative/cowboy".into();
+    assert!(validate_launch_placement(&changed, &Some(installed), &behavior).is_err());
     manifest
         .runtime
         .environment

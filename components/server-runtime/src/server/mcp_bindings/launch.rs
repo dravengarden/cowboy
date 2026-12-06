@@ -136,13 +136,21 @@ impl Entry {
         let binding = meta
             .execution_binding
             .as_ref()
-            .context("MCP execution binding missing")?
-            .decode()
-            .map_err(anyhow::Error::msg)?;
-        ensure!(
-            self.owner.is_current(state.control, &binding),
-            "MCP execution identity changed"
-        );
+            .context("MCP execution binding missing")?;
+        let current = if binding.is_colocated() {
+            self.owner.is_current_colocated(
+                state.control,
+                &binding
+                    .colocated()
+                    .context("invalid colocated execution binding")?,
+            )
+        } else {
+            self.owner.is_current(
+                state.control,
+                &binding.decode().map_err(anyhow::Error::msg)?,
+            )
+        };
+        ensure!(current, "MCP execution identity changed");
         // Between a Machine WebSocket teardown and its next runtime install the
         // worker is unobservable, not replaced; the next observation decides.
         let Some(runtime) = state.runtimes.runtime(&meta.machine_id) else {
@@ -255,9 +263,7 @@ impl Launches {
         let binding = meta
             .execution_binding
             .as_ref()
-            .context("MCP requires bound execution")?
-            .decode()
-            .map_err(anyhow::Error::msg)?;
+            .context("MCP requires bound execution")?;
         let admissions = scope
             .stored
             .bindings
@@ -279,10 +285,29 @@ impl Launches {
             .map(|admission| admission.profile(state.service))
             .collect();
         let owner = {
-            let preparation =
-                state
-                    .control
-                    .prepare_session_native_mcp(&scope.execution, binding, profiles);
+            let preparation = async {
+                if binding.is_colocated() {
+                    state
+                        .control
+                        .prepare_colocated_session_native_mcp(
+                            &scope.execution,
+                            binding
+                                .colocated()
+                                .context("invalid colocated execution binding")?,
+                            profiles,
+                        )
+                        .await
+                } else {
+                    state
+                        .control
+                        .prepare_session_native_mcp(
+                            &scope.execution,
+                            binding.decode().map_err(anyhow::Error::msg)?,
+                            profiles,
+                        )
+                        .await
+                }
+            };
             tokio::pin!(preparation);
             let mut changes = state.policies.changes.subscribe();
             let mut tick = tokio::time::interval(Duration::from_secs(1));

@@ -6,7 +6,6 @@
 //! for the selected policy instead of silently losing it.
 use super::*;
 use crate::core::settings_keys::SESSION_MCP_DEFAULT_PREFIX;
-use crate::execution_environment::ExecutionBinding;
 use crate::machine_protocol::{PluginInstallationState, PluginInventory};
 use crate::session_folders::defaults::{DefaultKey, McpBindingDefault, mcp_bindings};
 
@@ -101,7 +100,7 @@ fn bindings_from_session(hub: &Hub, source: &SessionMeta) -> Result<Vec<Binding>
     Ok(Vec::new())
 }
 
-/// Native MCP bindings use the existing split-execution preparation path.
+/// Native MCP bindings need an authoritative execution binding.
 pub fn requires_bound_execution(hub: &Hub, source: &SessionMeta) -> Result<bool, &'static str> {
     Ok(!bindings_from_session(hub, source)?.is_empty())
 }
@@ -136,20 +135,26 @@ pub(in crate::server) fn inherit_from_session(
     placement.map(drop)
 }
 
-/// The Controller's ordinary launch hook must also hold direct opens and
-/// reloads while the executor's inherited MCP policy is being prepared.
+/// The Controller's ordinary launch hook must hold direct opens and reloads
+/// while an inherited MCP policy is being prepared. Colocated directory
+/// defaults are applied at dispatch, rather than by a keeper preparation:
+/// hold a direct launch until that attempt has produced an outcome as well.
 pub fn launch_mcp(
     hub: &Hub,
     session: &SessionMeta,
 ) -> anyhow::Result<Option<Box<crate::mcp_binding::NativeLaunchPlan>>> {
     if let Some(Outcome::Pending {
-        required: true,
-        reason,
-        ..
+        required, reason, ..
     }) = load(hub, &session.id)
+        && (required
+            || session
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.is_colocated()))
     {
         anyhow::bail!(
-            "Inherited MCP bindings are not ready: {}",
+            "{} MCP bindings are not ready: {}",
+            if required { "Inherited" } else { "Directory" },
             reason.as_deref().unwrap_or("preparing the session policy")
         );
     }
@@ -177,7 +182,8 @@ async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding
     Ok(bindings)
 }
 
-/// Only a session preparing a separate execution environment can carry MCP.
+/// Pin the generation on the project Machine, even while the worktree is
+/// being prepared. A pending intent is not yet sufficient to admit a policy.
 fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
     let meta = hub.session_info(session).ok_or("session removed")?.meta;
     if meta.system || hub.is_managed_child(session) {
@@ -196,13 +202,30 @@ fn execution_machine(hub: &Hub, session: &str) -> Result<String, String> {
             return Err("non-MCP orchestrated child sessions cannot use MCP bindings".into());
         }
     }
+    if let Some(binding) = &meta.execution_binding
+        && binding.is_colocated()
+    {
+        if let Some(pending) = binding.colocated_pending() {
+            if meta.provider == "antigravity"
+                && pending.session_id == meta.id
+                && pending.machine_id == meta.machine_id
+                && pending.account_id == meta.provider_account_id
+                && pending.source_path == meta.cwd
+            {
+                return Ok(pending.machine_id);
+            }
+            return Err("invalid_execution_binding".into());
+        }
+        return Placement::from_meta(&meta)
+            .map(|placement| placement.execution_machine)
+            .map_err(str::to_owned);
+    }
     meta.execution_binding
         .as_ref()
-        .and_then(ExecutionBinding::preparation)
+        .and_then(|binding| binding.preparation())
         .map(|preparation| preparation.machine_id)
         .ok_or_else(|| {
-            "MCP bindings need a session whose runtime Machine differs from its project Machine"
-                .into()
+            "MCP bindings need a colocated Antigravity session or a session whose runtime Machine differs from its project Machine".into()
         })
 }
 
@@ -263,11 +286,9 @@ pub async fn apply(state: &AppState, session: &str) {
     let Some(meta) = state.hub.session_info(session).map(|info| info.meta) else {
         return;
     };
-    if meta
-        .execution_binding
-        .as_ref()
-        .is_none_or(|binding| binding.preparation().is_some())
-    {
+    if meta.execution_binding.as_ref().is_none_or(|binding| {
+        binding.preparation().is_some() || binding.colocated_pending().is_some()
+    }) {
         return;
     }
     let outcome = match commit(state, &meta, bindings.clone(), required).await {
@@ -375,6 +396,7 @@ async fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution_environment::ExecutionBinding;
 
     fn installed(plugin_id: &str, kind: &str, state: &str) -> PluginInventory {
         serde_json::from_value(json!({
@@ -445,6 +467,63 @@ mod tests {
                 .contains("system sessions")
         );
         assert!(execution_machine(&hub, "missing").is_err());
+    }
+
+    #[tokio::test]
+    async fn colocated_defaults_pin_the_pending_and_finalized_project_machine() {
+        let (_, mut meta, _, _, _root) = super::super::tests::fixture().await;
+        let colocated = super::super::tests::set_colocated(&mut meta);
+        meta.cwd = colocated.pending.source_path.clone();
+        meta.execution_binding = Some(ExecutionBinding::from_record(json!(colocated.pending)));
+        let hub = Hub::new();
+        assert!(hub.project_persisted_session(meta.clone()));
+        assert_eq!(execution_machine(&hub, &meta.id).unwrap(), "hawk");
+        assert_eq!(
+            Placement::from_meta(&meta).unwrap_err(),
+            "invalid_execution_binding"
+        );
+
+        hub.publish_colocated_workspace(&colocated).unwrap();
+        assert_eq!(execution_machine(&hub, &meta.id).unwrap(), "hawk");
+        let finalized = hub.session_info(&meta.id).unwrap().meta;
+        assert_eq!(
+            Placement::from_meta(&finalized).unwrap().execution_machine,
+            "hawk"
+        );
+        record(
+            &hub,
+            &meta.id,
+            &Outcome::Pending {
+                bindings: vec![super::super::tests::binding()],
+                required: false,
+                reason: None,
+            },
+        );
+        assert!(launch_mcp(&hub, &finalized).is_err());
+        record(
+            &hub,
+            &meta.id,
+            &Outcome::Skipped {
+                reason: "not installed".into(),
+            },
+        );
+        assert!(launch_mcp(&hub, &finalized).unwrap().is_none());
+
+        for base in [meta, finalized] {
+            for fault in ["machine", "account", "cwd", "provider"] {
+                let mut changed = base.clone();
+                match fault {
+                    "machine" => changed.machine_id = "falcon".into(),
+                    "account" => changed.provider_account_id = Default::default(),
+                    "cwd" => changed.cwd = "/other".into(),
+                    "provider" => changed.provider = "codex".into(),
+                    _ => unreachable!(),
+                }
+                let hub = Hub::new();
+                assert!(hub.project_persisted_session(changed.clone()));
+                assert!(execution_machine(&hub, &changed.id).is_err(), "{fault}");
+            }
+        }
     }
 
     #[test]

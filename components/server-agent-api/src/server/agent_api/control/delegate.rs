@@ -266,7 +266,13 @@ async fn resolve_runtime(
         candidates,
         body["preset"].as_str(),
         move |runtime| async move {
-            if requires_bound_execution && runtime == target {
+            if !mcp_runtime_allowed(
+                requires_bound_execution,
+                colocated,
+                provider,
+                runtime,
+                target,
+            ) {
                 return Err("mcp_bindings_require_bound_execution");
             }
             if !policy.allows(runtime, target)
@@ -328,6 +334,18 @@ async fn resolve_runtime(
 
 fn refuse(code: &str) -> Value {
     json!({"status":"rejected","error":code})
+}
+
+/// Inherited MCP bindings need a bound execution environment. Only
+/// Antigravity's colocated direct-native sessions have one without a keeper.
+pub(super) fn mcp_runtime_allowed(
+    requires_bound_execution: bool,
+    colocated: bool,
+    provider: &str,
+    runtime: &str,
+    target: &str,
+) -> bool {
+    !requires_bound_execution || runtime != target || (colocated && provider == "antigravity")
 }
 
 fn runtime_candidates<'a>(

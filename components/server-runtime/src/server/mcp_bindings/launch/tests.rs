@@ -1,4 +1,4 @@
-use super::super::tests::{binding, fixture, update};
+use super::super::tests::{binding, fixture, set_colocated, update};
 use super::*;
 use crate::{
     core::Hub,
@@ -27,20 +27,28 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_colocated(false).await
+    }
+
+    async fn with_colocated(colocated: bool) -> Self {
         let (_, mut meta, policies, store, root) = fixture().await;
-        let binding = crate::execution_environment::fixture();
-        let decoded = binding.decode().unwrap();
-        let mut behavior = crate::provider::legacy_behavior("codex");
-        behavior.execution = Some(cowboy_provider_sdk::ExecutionBehavior::JsonrpcV1 {
-            executor_digests: [decoded.environment.executor_digest.clone()].into(),
-        });
-        meta.provider_behavior = Some(behavior);
-        meta.provider_version = "1.0.0".into();
-        meta.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
-        meta.machine_id = decoded.runtime.machine_id.clone();
-        meta.cwd = decoded.runtime.cwd;
-        meta.workspace_id = Some(decoded.workspace.id);
-        meta.execution_binding = Some(binding);
+        if colocated {
+            set_colocated(&mut meta);
+        } else {
+            let binding = crate::execution_environment::fixture();
+            let decoded = binding.decode().unwrap();
+            let mut behavior = crate::provider::legacy_behavior("codex");
+            behavior.execution = Some(cowboy_provider_sdk::ExecutionBehavior::JsonrpcV1 {
+                executor_digests: [decoded.environment.executor_digest.clone()].into(),
+            });
+            meta.provider_behavior = Some(behavior);
+            meta.provider_version = "1.0.0".into();
+            meta.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
+            meta.machine_id = decoded.runtime.machine_id.clone();
+            meta.cwd = decoded.runtime.cwd;
+            meta.workspace_id = Some(decoded.workspace.id);
+            meta.execution_binding = Some(binding);
+        }
         meta.require_runtime_launch().unwrap();
         let hub = Hub::new();
         hub.project_persisted_session(meta.clone());
@@ -66,17 +74,19 @@ impl Fixture {
             tx,
         );
         let (tx, runtime_commands) = mpsc::unbounded_channel();
-        control.install(
-            "ovh".into(),
-            "epoch".into(),
-            false,
-            crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
-            tx,
-        );
+        if !colocated {
+            control.install(
+                "ovh".into(),
+                "epoch".into(),
+                false,
+                crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
+                tx,
+            );
+        }
         let runtimes = crate::runtime_router::RuntimeRouter::new();
         let runtime = crate::remote_runtime::RemoteRuntime::for_test(hub.clone(), vec![]);
         runtime.connect_for_test();
-        runtimes.install("ovh".into(), runtime);
+        runtimes.install(meta.machine_id.clone(), runtime);
         let (shutdown_tx, shutdown) = watch::channel(false);
         Self {
             hub,
@@ -107,21 +117,17 @@ impl Fixture {
     }
     async fn respond(&self) -> Result<()> {
         let mut commands = self.commands.lock().await;
-        let MachineCommand::Execution { request_id, .. } = commands.recv().await.unwrap() else {
-            panic!("describe")
-        };
-        let scope = crate::execution_protocol::Scope::from_binding(
-            &self
-                .meta
-                .execution_binding
-                .as_ref()
-                .unwrap()
-                .decode()
-                .unwrap(),
-        );
-        self.control.record_remote(&self.execution, MachineEvent::ExecutionResponse { request_id, response: Box::new(crate::machine_protocol::execution::Response::Call { response: crate::execution_protocol::Response::Ready {
-            scope, initialization: json!({"cowboyAgentCli":{"command":"/nix/store/fixture/bin/cowboy","sha256":"a".repeat(64),"version":"1.0.0"}}), event_cursor: 0,
-        }}) });
+        let binding = self.meta.execution_binding.as_ref().unwrap();
+        if !binding.is_colocated() {
+            let MachineCommand::Execution { request_id, .. } = commands.recv().await.unwrap()
+            else {
+                panic!("describe")
+            };
+            let scope = crate::execution_protocol::Scope::from_binding(&binding.decode().unwrap());
+            self.control.record_remote(&self.execution, MachineEvent::ExecutionResponse { request_id, response: Box::new(crate::machine_protocol::execution::Response::Call { response: crate::execution_protocol::Response::Ready {
+                scope, initialization: json!({"cowboyAgentCli":{"command":"/nix/store/fixture/bin/cowboy","sha256":"a".repeat(64),"version":"1.0.0"}}), event_cursor: 0,
+            }}) });
+        }
         let MachineCommand::McpTransport {
             request_id,
             request: TransportRequest::PrepareNative { profile },
@@ -129,7 +135,21 @@ impl Fixture {
         else {
             panic!("prepare")
         };
-        self.control.record_remote(&self.execution, MachineEvent::McpTransportResponse { request_id, response: json!({"handle":format!("native-{}", "e".repeat(32)),"path":"/private/suger.json","descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":[{"name":"suger_status","description":"Status","inputSchema":{"type":"object"}},{"name":"suger_read","description":"Read","inputSchema":{"type":"object"}}]}}) });
+        assert_eq!(profile.session_id, self.meta.id);
+        assert_eq!(profile.runtime_machine, self.meta.machine_id);
+        assert_eq!(profile.execution_machine, self.execution.machine_id());
+        assert_eq!(profile.service_id, self.service);
+        let mut response = json!({"handle":format!("native-{}", "e".repeat(32)),"path":"/private/suger.json","descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":[{"name":"suger_status","description":"Status","inputSchema":{"type":"object"}},{"name":"suger_read","description":"Read","inputSchema":{"type":"object"}}]}});
+        if binding.is_colocated() {
+            response["command"] = json!("/local/bin/cowboy");
+        }
+        self.control.record_remote(
+            &self.execution,
+            MachineEvent::McpTransportResponse {
+                request_id,
+                response,
+            },
+        );
         let MachineCommand::McpTransport {
             request_id,
             request: TransportRequest::ConfirmNative { .. },
@@ -161,12 +181,93 @@ impl Fixture {
     ) -> Arc<crate::remote_runtime::RemoteRuntime> {
         let snapshot = serde_json::from_value(json!({"session_id":self.meta.id,"worker_epoch":epoch,"generation":"gen","state":"running","launch":{
             "session_id":self.meta.id,"provider":self.meta.provider,"provider_version":self.meta.provider_version,"provider_generation_digest":self.meta.provider_generation_digest,
-            "provider_behavior":self.meta.provider_behavior,"cwd":self.meta.cwd,"system":false,"generation":"gen","execution_binding":self.meta.execution_binding,"mcp_plan":plan
+            "provider_behavior":self.meta.provider_behavior,"provider_account_id":self.meta.provider_account_id,
+            "provider_auth_generation":self.meta.provider_auth_generation,"cwd":self.meta.cwd,"system":false,"generation":"gen","execution_binding":self.meta.execution_binding,"mcp_plan":plan
         }})).unwrap();
         let runtime =
             crate::remote_runtime::RemoteRuntime::for_test(self.hub.clone(), vec![snapshot]);
-        self.runtimes.install("ovh".into(), Arc::clone(&runtime));
+        self.runtimes
+            .install(self.meta.machine_id.clone(), Arc::clone(&runtime));
         runtime
+    }
+}
+
+#[tokio::test]
+async fn colocated_launch_prepares_without_keeper_and_is_bound_to_one_connection() {
+    let f = Fixture::with_colocated(true).await;
+    let launches = Launches::default();
+    let context = f.context();
+    tokio::try_join!(
+        launches.prepare_context(&context, &f.meta.id, &f.epoch),
+        f.respond()
+    )
+    .unwrap();
+    let plan = launches.resolve(&context, &f.meta).unwrap();
+    assert_eq!(plan.command, "/local/bin/cowboy");
+    assert_eq!(plan.bindings[0].descriptor, "/private/suger.json");
+    assert!(launches.ready_authority(&context, &f.meta).is_err());
+    f.worker(&plan, "worker-one");
+    assert!(launches.ready_authority(&context, &f.meta).is_ok());
+    assert!(f.commands.lock().await.try_recv().is_err());
+
+    // Unlike split launches, the runtime connection also owns these receipts.
+    let (tx, mut replacement) = mpsc::unbounded_channel();
+    f.control.install(
+        "hawk".into(),
+        "epoch".into(),
+        false,
+        crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
+        tx,
+    );
+    assert!(launches.resolve(&context, &f.meta).is_err());
+    launches.sweep(&context);
+    assert!(launches.entries.lock().is_empty());
+    assert!(replacement.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn colocated_launch_refuses_pending_or_mismatched_records_before_preparation() {
+    use crate::execution_environment::ExecutionBinding;
+    let f = Fixture::with_colocated(true).await;
+    let stored = Stored::load(&f.hub, &f.meta.id).unwrap();
+    let finalized = f
+        .meta
+        .execution_binding
+        .as_ref()
+        .unwrap()
+        .colocated()
+        .unwrap();
+    for fault in ["pending", "machine", "cwd", "account", "workspace"] {
+        let mut meta = f.meta.clone();
+        match fault {
+            "pending" => {
+                meta.cwd = finalized.pending.source_path.clone();
+                meta.execution_binding =
+                    Some(ExecutionBinding::from_record(json!(finalized.pending)));
+            }
+            "machine" => meta.machine_id = "falcon".into(),
+            "cwd" => meta.cwd = "/worktrees/other".into(),
+            "account" => meta.provider_account_id = Default::default(),
+            "workspace" => meta.workspace_id = Some("other".into()),
+            _ => unreachable!(),
+        }
+        let hub = Hub::new();
+        assert!(hub.project_persisted_session(meta));
+        hub.load_settings(vec![(super::super::key(&f.meta.id), json!(stored))]);
+        let context = Context {
+            hub: &hub,
+            ..f.context()
+        };
+        let launches = Launches::default();
+        assert!(
+            launches
+                .prepare_context(&context, &f.meta.id, &f.epoch)
+                .await
+                .is_err(),
+            "{fault}"
+        );
+        assert!(launches.entries.lock().is_empty());
+        assert!(f.commands.lock().await.try_recv().is_err());
     }
 }
 

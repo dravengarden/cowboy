@@ -36,7 +36,15 @@ fn response(profile: &ProcessProfile) -> serde_json::Value {
 
 #[tokio::test]
 async fn native_preparation_owns_cleanup_and_refuses_mismatched_metadata() {
-    for fault in ["none", "epoch", "path", "extra", "binding", "confirm"] {
+    for fault in [
+        "none",
+        "epoch",
+        "path",
+        "extra",
+        "extra_null",
+        "binding",
+        "confirm",
+    ] {
         let control = Arc::new(MachineControl::default());
         let (connection, mut commands) = connect(&control);
         let profile = profile();
@@ -45,6 +53,7 @@ async fn native_preparation_owns_cleanup_and_refuses_mismatched_metadata() {
             "epoch" => value["descriptor"]["epoch"] = json!("e".repeat(32)),
             "path" => value["path"] = json!("relative"),
             "extra" => value["command"] = json!("/unexpected"),
+            "extra_null" => value["command"] = serde_json::Value::Null,
             "binding" => value["descriptor"]["binding"]["name"] = json!("other"),
             _ => {}
         }
@@ -80,6 +89,7 @@ async fn native_preparation_owns_cleanup_and_refuses_mismatched_metadata() {
             let prepared = result.unwrap();
             assert_eq!(prepared.path(), Path::new("/private/binding.json"));
             assert_eq!(prepared.descriptor.binding, profile.binding);
+            assert_eq!(prepared.command(), None);
             assert!(commands.try_recv().is_err());
             drop(prepared);
         } else {
@@ -90,6 +100,75 @@ async fn native_preparation_owns_cleanup_and_refuses_mismatched_metadata() {
             request:TransportRequest::ReleaseNative {handle}, ..
         } if handle == format!("native-{}", "d".repeat(32)))
         );
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn colocated_preparation_requires_a_valid_local_cli_before_confirmation() {
+    let valid_command = "/nix/store/fixture/bin/cowboy";
+    for (command, valid) in [
+        (Some(json!(valid_command)), true),
+        (None, false),
+        (Some(json!(null)), false),
+        (Some(json!("cowboy")), false),
+        (Some(json!("/bin/not-cowboy")), false),
+        (Some(json!("/bad/../bin/cowboy")), false),
+        (Some(json!("/bad\0/bin/cowboy")), false),
+        (Some(json!(format!("/{}/cowboy", "x".repeat(4096)))), false),
+        (Some(json!(42)), false),
+    ] {
+        let control = Arc::new(MachineControl::default());
+        let (connection, mut commands) = connect(&control);
+        let mut profile = profile();
+        profile.runtime_machine = profile.execution_machine.clone();
+        let mut value = response(&profile);
+        if let Some(command) = command {
+            value["command"] = command;
+        }
+        let (result, ()) = tokio::join!(
+            control.prepare_native_mcp(&connection, profile.clone()),
+            async {
+                let MachineCommand::McpTransport {
+                    request_id,
+                    request,
+                } = commands.recv().await.unwrap()
+                else {
+                    panic!("expected preparation")
+                };
+                assert_eq!(
+                    request,
+                    TransportRequest::PrepareNative {
+                        profile: Box::new(profile.clone())
+                    }
+                );
+                control.record_remote(
+                    &connection,
+                    MachineEvent::McpTransportResponse {
+                        request_id,
+                        response: value,
+                    },
+                );
+                if valid {
+                    confirm(&control, &connection, &mut commands, true).await;
+                }
+            }
+        );
+        if valid {
+            let prepared = result.unwrap();
+            assert_eq!(prepared.command(), Some(valid_command));
+            assert!(commands.try_recv().is_err());
+            drop(prepared);
+        } else {
+            assert!(result.is_err());
+        }
+        // Malformed replies still own a known valid handle and release it
+        // on the original connection without ever confirming.
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            MachineCommand::McpTransport { request: TransportRequest::ReleaseNative { handle }, .. }
+                if handle == format!("native-{}", "d".repeat(32))
+        ));
         assert!(commands.try_recv().is_err());
     }
 }

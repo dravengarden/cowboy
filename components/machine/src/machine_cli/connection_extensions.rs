@@ -2,7 +2,105 @@
 use super::*;
 use crate::mcp_binding::TransportRequest;
 
+/// Read the same host-owned configuration used for execution keeper startup.
+/// The local bridge never resolves an executable through an ambient PATH.
+pub(super) fn execution_paths(
+    args: &Args,
+    worker_command: &Path,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let config_path = args.execution_config.clone().or_else(|| {
+        args.service_id
+            .as_ref()
+            .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
+    });
+    let cli = resolve_local_cli(config_path.as_deref(), worker_command);
+    (config_path, cli)
+}
+
+fn resolve_local_cli(config_path: Option<&Path>, worker_command: &Path) -> Option<PathBuf> {
+    use sha2::Digest as _;
+
+    let configured = if let Some(path) = config_path {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.len() > 16 * 1024 {
+            return None;
+        }
+        let config: execution::Configuration = serde_json::from_slice(&bytes).ok()?;
+        config.agent_cli
+    } else {
+        None
+    };
+    let path = if let Some(cli) = configured {
+        crate::execution_protocol::agent_cli_directory(&cli).ok()?;
+        let path = PathBuf::from(&cli.command);
+        local_cli_command(&path)?;
+        // Unlike split launches there is no keeper to verify this pin.
+        let mut file = std::fs::File::open(&path).ok()?;
+        let mut hash = sha2::Sha256::new();
+        std::io::copy(&mut file, &mut hash).ok()?;
+        if format!("{:x}", hash.finalize()) != cli.sha256 {
+            return None;
+        }
+        path
+    } else {
+        if !worker_command.is_absolute() {
+            return None;
+        }
+        worker_command
+            .with_file_name("cowboy")
+            .canonicalize()
+            .ok()?
+    };
+    local_cli_command(&path)?;
+    Some(path)
+}
+
+fn local_cli_command(path: &Path) -> Option<&str> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let command = path.to_str()?;
+    if !path.is_absolute()
+        || !command.ends_with("/cowboy")
+        || command.len() > 4096
+        || command.contains(':')
+        || command.chars().any(char::is_control)
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let metadata = path.metadata().ok()?;
+    (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(command)
+}
+
+#[cfg(target_os = "linux")]
+async fn native_prepare_reply(
+    colocated: bool,
+    cli: Option<&Path>,
+    prepare: impl std::future::Future<Output = Result<serde_json::Value>>,
+) -> Result<serde_json::Value> {
+    let command = if colocated {
+        Some(
+            cli.and_then(local_cli_command)
+                .context("colocated MCP requires a verified local Cowboy CLI")?,
+        )
+    } else {
+        None
+    };
+    let mut reply = prepare.await?;
+    if let Some(command) = command {
+        reply
+            .as_object_mut()
+            .context("invalid MCP native preparation reply")?
+            .insert("command".into(), serde_json::json!(command));
+    }
+    Ok(reply)
+}
+
 pub(super) struct McpLink {
+    #[cfg(target_os = "linux")]
+    local_cli: Option<PathBuf>,
     #[cfg(target_os = "linux")]
     sessions: Arc<crate::machine_plugins::McpSessions>,
     #[cfg(target_os = "linux")]
@@ -16,12 +114,30 @@ impl McpLink {
         let _ = scope;
         Self {
             #[cfg(target_os = "linux")]
+            local_cli: None,
+            #[cfg(target_os = "linux")]
             sessions: Arc::new(crate::machine_plugins::McpSessions::new(scope)),
             #[cfg(target_os = "linux")]
             scope: Arc::downgrade(scope),
             #[cfg(target_os = "linux")]
             capacity: Arc::new(tokio::sync::Semaphore::new(8)),
         }
+    }
+
+    pub(super) fn attach(config: &ControllerConfig) -> (Arc<PluginExecutionScope>, Self) {
+        let scope = Arc::new(PluginExecutionScope::new(
+            config.service_id.as_deref(),
+            &config.machine_id,
+        ));
+        let link = Self::new(&scope);
+        #[cfg(target_os = "linux")]
+        let link = Self {
+            local_cli: config.mcp_cli.clone(),
+            ..link
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = &config.mcp_cli;
+        (scope, link)
     }
 
     #[cfg(target_os = "linux")]
@@ -82,11 +198,17 @@ impl McpLink {
         };
         let sessions = Arc::clone(&self.sessions);
         let scope = self.scope.clone();
+        let local_cli = self.local_cli.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let result = match request {
                 TransportRequest::PrepareNative { profile } => {
-                    sessions.prepare_native(&store, *profile).await
+                    native_prepare_reply(
+                        profile.execution_machine == profile.runtime_machine,
+                        local_cli.as_deref(),
+                        sessions.prepare_native(&store, *profile),
+                    )
+                    .await
                 }
                 TransportRequest::Open { profile } => sessions
                     .open(&store, *profile)

@@ -31,19 +31,33 @@ pub(super) fn freeze(
         return Ok(None);
     };
     ensure!(
-        capable
-            && !args.system
-            && args
-                .execution_binding
-                .as_ref()
-                .is_some_and(|binding| binding
-                    .decode()
-                    .is_ok_and(|binding| binding.managed.is_none())),
+        accepts_mcp(args, capable),
         "MCP requires a capable bound ordinary worker"
     );
     let path =
         std::env::var_os("COWBOY_SESSION_EXTENSIONS").context("required MCP descriptor missing")?;
     snapshot(plan, std::path::Path::new(&path)).map(Some)
+}
+
+fn accepts_mcp(args: &super::WorkerArgs, capable: bool) -> bool {
+    capable
+        && !args.system
+        && args.execution_binding.as_ref().is_some_and(|binding| {
+            if binding.is_colocated() {
+                binding.colocated().is_some_and(|colocated| {
+                    colocated.accepts_launch(
+                        &args.provider,
+                        &args.session_id,
+                        &args.provider_account_id,
+                        &args.cwd.display().to_string(),
+                    )
+                })
+            } else {
+                binding
+                    .decode()
+                    .is_ok_and(|binding| binding.managed.is_none())
+            }
+        })
 }
 
 fn snapshot(
@@ -70,6 +84,56 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn colocated_mcp_freeze_admits_only_finalized_matching_ordinary_workers() {
+        use crate::execution_environment::ExecutionBinding;
+        let mut args = super::super::execution_launch::colocated_worker_args();
+        args.mcp_plan = Some(Box::new(serde_json::from_value(json!({
+            "schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
+        })).unwrap()));
+        assert!(accepts_mcp(&args, true));
+        assert!(!accepts_mcp(&args, false));
+        assert!(freeze(&args, false).is_err());
+        for fault in [
+            "pending", "account", "cwd", "session", "provider", "system", "missing",
+        ] {
+            let mut changed = super::super::execution_launch::colocated_worker_args();
+            changed.mcp_plan = args.mcp_plan.clone();
+            match fault {
+                "pending" => {
+                    let pending = changed
+                        .execution_binding
+                        .as_ref()
+                        .unwrap()
+                        .colocated()
+                        .unwrap()
+                        .pending;
+                    changed.execution_binding = Some(ExecutionBinding::from_record(json!(pending)));
+                }
+                "account" => changed.provider_account_id = Default::default(),
+                "cwd" => changed.cwd = "/source/repo".into(),
+                "session" => changed.session_id = "other".into(),
+                "provider" => changed.provider = "codex".into(),
+                "system" => changed.system = true,
+                "missing" => changed.execution_binding = None,
+                _ => unreachable!(),
+            }
+            assert!(!accepts_mcp(&changed, true), "{fault}");
+            assert!(freeze(&changed, true).is_err(), "{fault}");
+        }
+        // The existing split ordinary worker path is still admitted, but
+        // a managed split worker cannot receive the plan.
+        let mut split = crate::execution_environment::fixture().decode().unwrap();
+        args.execution_binding = Some(ExecutionBinding::from_record(json!(split)));
+        assert!(accepts_mcp(&args, true));
+        split.managed = Some(crate::execution_environment::ManagedBindingV1 {
+            parent_session_id: "managed-parent".into(),
+            profile: cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+        });
+        args.execution_binding = Some(ExecutionBinding::from_record(json!(split)));
+        assert!(!accepts_mcp(&args, true));
+    }
 
     #[test]
     fn mandatory_plan_is_private_exact_and_frozen_for_the_worker() {
