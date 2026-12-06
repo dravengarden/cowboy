@@ -8,6 +8,7 @@ import {
 import {
   Action,
   CloseAction,
+  KeyClaim,
   Stack,
   Text,
   UI_FONT_FAMILY,
@@ -17,6 +18,7 @@ import {
   UI_TYPE,
   UI_WEIGHT,
 } from "@cowboy/web/ui";
+import { exclusiveLayerOpen, imeOwnsKey } from "./desktopKeyOwnership";
 
 export interface BtwExchange {
   readonly question: string;
@@ -54,26 +56,53 @@ export function DesktopBtwOverlay({
   const [input, setInput] = useState("");
   const [exchanges, setExchanges] = useState<BtwExchange[]>([DEFAULT_EXCHANGE]);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const latestQuestionRef = useRef("");
   const promoteRef = useRef(onPromoteToFork);
   promoteRef.current = onPromoteToFork;
+  // The host passes an inline `onClose`; a ref keeps the mount effect from
+  // re-running (and re-focusing the field) on every host render.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
+    // L22: focus returns to the opener (the Prompt) when the side question closes.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const root = rootRef.current;
     inputRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (e.key === "Escape") {
+      // R3-10 / L82: IME composition and any layer stacked above this one
+      // (Stop confirm, workspace modals, menus) own the keys; the overlay is
+      // the lowest exclusive layer (zIndex 38), so any other open layer is on top.
+      if (e.isComposing || imeOwnsKey(e) || exclusiveLayerOpen(root)) return;
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        if (!e.repeat) closeRef.current();
       } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) promoteRef.current(latestQuestionRef.current);
       }
     };
+    // L72: a press outside the overlay dismisses it (its own Prompt chip
+    // toggles it instead; presses inside another layer belong to that layer).
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element) || root?.contains(target)) return;
+      if (target.closest('[data-ui-prompt-chip="btw"]')) return;
+      if (exclusiveLayerOpen(root)) return;
+      closeRef.current();
+    };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose]);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || root?.contains(active) === true;
+      if (lost && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, []);
 
   const submitQuestion = () => {
     const q = input.trim();
@@ -92,7 +121,9 @@ export function DesktopBtwOverlay({
   latestQuestionRef.current = latestQuestion;
 
   return (
+    <KeyClaim keys={["Esc", "⌘↵"]} active layer>
     <Box
+      ref={rootRef}
       data-ui-btw-overlay="open"
       // R2-04: an exclusive layer — the hub, sidebar and stage routers yield
       // every key while it is open (desktopKeyOwnership), so `[`/`]`, `⌃-`
@@ -269,5 +300,6 @@ export function DesktopBtwOverlay({
         </Action>
       </Box>
     </Box>
+    </KeyClaim>
   );
 }

@@ -32,6 +32,8 @@ import {
   KeyClaim,
 } from "@cowboy/web/ui";
 import { desktopKeyIntent } from "@cowboy/web/desktop/commands/keyIntent";
+import { isMac } from "@cowboy/web/platform";
+import { isBrowserChord } from "./desktopKeyOwnership";
 import { useHostAppearance } from "./CockpitThemeStage";
 
 /**
@@ -990,13 +992,28 @@ function PickerBody({
       if (intent.owner === "ime") return;
       const { key } = intent;
       const ctrl = event.ctrlKey && !event.metaKey && !event.altKey;
+      const mods = event.metaKey || event.ctrlKey || event.altKey;
       const handled = (): void => event.preventDefault();
+      // Browser / OS chords pass through before any binding (R3-06): ⌃Tab /
+      // ⌘⌥Arrow tab switching, ⌘↑↓, ⇧Esc Task Manager, ⌘R … On macOS ⌃N /
+      // ⌃P are Emacs motions, not Chrome's (⌘N / ⌘P are).
+      if (isBrowserChord(event) && !(isMac && ctrl)) return;
+      if (key === "Escape" && (mods || event.shiftKey)) return;
 
       // Motions shared by both modes.
-      if (key === "ArrowDown" || (ctrl && key === "n")) return handled(), move(1);
-      if (key === "ArrowUp" || (ctrl && key === "p")) return handled(), move(-1);
-      if (key === "Tab") return handled(), switchGroup();
-      if (key === "Enter") return handled(), keep(cursorDef);
+      if ((key === "ArrowDown" || key === "ArrowUp") && mods) return;
+      if (key === "ArrowDown" || (isMac && ctrl && key === "n")) return handled(), move(1);
+      if (key === "ArrowUp" || (isMac && ctrl && key === "p")) return handled(), move(-1);
+      if (key === "Tab") {
+        if (mods) return; // ⌃Tab / ⌃⇧Tab are Chrome's tab switching.
+        return handled(), switchGroup();
+      }
+      if (key === "Enter") {
+        if (mods) return;
+        handled();
+        if (!event.repeat) keep(cursorDef);
+        return;
+      }
 
       if (filtering) {
         // The field owns its keys only while it has focus; a click elsewhere

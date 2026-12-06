@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
-import { isBareModifierKey, usePendingG } from "./desktopFormRows";
+import { isBareModifierKey, layerAbove, usePendingG } from "./desktopFormRows";
+import { imeOwnsKey, isBrowserChord } from "./desktopKeyOwnership";
 import {
   CheckRounded,
   CleaningServicesOutlined,
@@ -378,18 +379,6 @@ export const REPEAT_CHORD = {
   reload: { keys: "␣TL" },
 } as const satisfies Record<string, RepeatChord>;
 
-/** Browser / OS chords a confirm must not swallow (copy, paste, reload, quit…). */
-const isBrowserChord = (e: KeyboardEvent) => {
-  if (!isMod(e) || e.altKey) return false;
-  const key = e.key.toLowerCase();
-  // ⌘⇧T reopen tab, ⌘⇧W close window, ⌘⇧R hard reload, ⌘⇧N private
-  // window, ⌘⇧[ / ⌘⇧] previous / next tab.
-  if (e.shiftKey) return ["t", "w", "r", "n", "[", "]", "{", "}"].includes(key);
-  // ⌘[ / ⌘] are macOS browser Back / Forward.
-  return ["c", "v", "x", "a", "r", "w", "q", "t", "n", "l", "h", "m", "[", "]"].includes(key);
-};
-
-
 /**
  * Confirm keys, captured on `window` so the confirm owns them before the
  * Prompt or the cockpit: `⌘↵` confirms, the repeat chord confirms, `⇧↵` runs
@@ -404,16 +393,24 @@ export function useConfirmKeys(handlers: {
   onCancel: () => void;
   repeat?: RepeatChord | undefined;
   alternative?: (() => void) | undefined;
-}): void {
+}): React.RefObject<HTMLDivElement | null> {
   const latest = useRef(handlers);
   latest.current = handlers;
+  /** The confirm's layer root (`PromptConfirmLayer`), for key ownership. */
+  const layerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     /** First stroke of a two-stroke repeat sequence (`Z` of `ZQ`). */
     let pending: string | null = null;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing || imeOwnsKey(e)) return;
+      // L82: a layer stacked above the confirm (opened after it) owns the keys.
+      if (layerAbove(layerRef.current, "subtree")) return;
       // R2-07: modifiers alone never reset the `Z`→`Q` sequence.
       if (isBareModifierKey(e.key)) return;
+      // R3-06 / L82: browser / OS chords (shared `isBrowserChord`: copy, undo,
+      // reload, zoom, ⌘1…9, find, print, DevTools…) pass straight through —
+      // checked before anything is stopped or prevented.
+      if (isBrowserChord(e)) return;
       const cur = latest.current;
       const seq = cur.repeat?.sequence;
       const prev = pending;
@@ -431,12 +428,13 @@ export function useConfirmKeys(handlers: {
       }
       if (e.key === "Tab" && !isMod(e) && !e.altKey) return;
       e.stopImmediatePropagation();
-      if (!isBrowserChord(e)) e.preventDefault();
+      e.preventDefault();
       run?.();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  return layerRef;
 }
 
 /**
@@ -448,14 +446,17 @@ export function useConfirmKeys(handlers: {
 export function PromptConfirmLayer({
   onDismiss,
   zIndex = 50,
+  layerRef,
   children,
 }: {
   onDismiss: () => void;
   zIndex?: number | undefined;
+  /** From `useConfirmKeys`: the confirm's keys yield to layers stacked above it. */
+  layerRef?: React.Ref<HTMLDivElement> | undefined;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <Box data-ui-confirm-layer="" sx={{ position: "fixed", inset: 0, zIndex }}>
+    <Box ref={layerRef} data-ui-confirm-layer="" sx={{ position: "fixed", inset: 0, zIndex }}>
       <KeyClaim keys={["Esc", "⌘↵", "⇧↵", "↵"]} active>
         <ModalLayer zIndex={zIndex} onDismiss={onDismiss}>
           {children}
@@ -485,9 +486,9 @@ export function CacheConfirmModal({
   onFork?: (() => void) | undefined;
   onCancel: () => void;
 }): React.JSX.Element {
-  useConfirmKeys({ onConfirm: onApply, onCancel, alternative: onFork });
+  const layerRef = useConfirmKeys({ onConfirm: onApply, onCancel, alternative: onFork });
   return (
-    <PromptConfirmLayer onDismiss={onCancel} zIndex={60}>
+    <PromptConfirmLayer onDismiss={onCancel} zIndex={60} layerRef={layerRef}>
       <CacheImpactConfirm
         sessionLabel={sessionLabel}
         cache={cache}
@@ -517,14 +518,14 @@ export function PromptInterruptConfirm({
   onCancel,
 }: PromptInterruptConfirmProps): React.JSX.Element {
   const tokens = useUiTokens();
-  useConfirmKeys({ onConfirm, onCancel, repeat, alternative: alternative?.run });
+  const layerRef = useConfirmKeys({ onConfirm, onCancel, repeat, alternative: alternative?.run });
   const sections: { id: string; label: string; items: readonly string[]; glyph: React.ReactNode; tone: "error" | "secondary" }[] = [
     { id: "stops", label: "Stops", items: stops, glyph: <StopCircleOutlined />, tone: "error" },
     { id: "lost", label: "Lost", items: lost, glyph: <RemoveCircleOutlineRounded />, tone: "error" },
     { id: "keeps", label: "Keeps running / kept", items: keeps, glyph: <CheckRounded />, tone: "secondary" },
   ];
   return (
-    <PromptConfirmLayer onDismiss={onCancel}>
+    <PromptConfirmLayer onDismiss={onCancel} layerRef={layerRef}>
     <Overlay
       intent="confirm"
       surface="desktop"

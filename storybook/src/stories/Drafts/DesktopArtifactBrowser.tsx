@@ -62,7 +62,7 @@ import {
 import { DesktopDocReview } from "./DesktopDocReview";
 import { DisclosureChevron } from "./RedesignedTranscriptParts";
 import { isBareModifierKey, usePendingG } from "./desktopFormRows";
-import { isKeyOwnedElsewhere, physicalKey } from "./desktopKeyOwnership";
+import { desktopClaims, imeOwnsKey, isEditableTarget, isKeyOwnedElsewhere, physicalKey } from "./desktopKeyOwnership";
 import {
   BinaryViewer,
   CodeViewer,
@@ -561,6 +561,15 @@ export function DesktopArtifactBrowser({
   const localLeaderRef = useRef(false);
   const pendingG = usePendingG();
   const bracketRef = useRef<{ dir: -1 | 1; timer: number } | null>(null);
+  /** A text field inside the pane holds focus (filter, switcher, note composer). */
+  const [textFocused, setTextFocused] = useState(false);
+  // A pending `]`/`[` timer never fires after unmount (L-23).
+  useEffect(
+    () => () => {
+      if (bracketRef.current) window.clearTimeout(bracketRef.current.timer);
+    },
+    [],
+  );
   const seqRef = useRef(0);
   const [now] = useState(() => Date.now());
 
@@ -798,8 +807,29 @@ export function DesktopArtifactBrowser({
   // Pane-level keys run in the capture phase so they win over the viewer's own.
   const onPaneKeyDownCapture = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const native = e.nativeEvent;
+    // Our own switcher / More is an exclusive layer *inside* the pane, so the
+    // pane root cannot be its owner (`layer.contains(root)` is false, R3-04):
+    // while one is open it owns every key; the pane only closes it on a bare
+    // Esc that reaches here (its field, when focused, handles its own Esc).
+    const popup = switcherOpen ? switcherRef.current : moreOpen ? moreRef.current : null;
+    if (switcherOpen || moreOpen) {
+      if (e.key !== "Escape" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+      // The innermost layer of ours (More's CommandMenu is a layer inside the
+      // More box) is the owner, so only a layer outside ours holds the key.
+      const inner = popup?.querySelectorAll("[data-ui-exclusive-layer]");
+      const owner = inner?.length ? inner[inner.length - 1] : popup;
+      if (isKeyOwnedElsewhere(native, { owner, ignoreOwnRegions: true })) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (switcherOpen) closeSwitcher();
+      else {
+        setMoreOpen(false);
+        focusRegion(region ?? "viewer");
+      }
+      return;
+    }
     // One ownership rule (desktopKeyOwnership): IME, any exclusive layer that
-    // is not ours (our switcher / More live inside the pane), a text field.
+    // is not ours, a text field.
     if (isKeyOwnedElsewhere(native, { owner: rootRef.current, ignoreOwnRegions: true, yieldChordsInText: true }))
       return;
     if (isBareModifierKey(e.key)) return;
@@ -827,13 +857,6 @@ export function DesktopArtifactBrowser({
         return;
       }
       if (state === "root" && LEADER_GROUP_KEYS.has(k)) leaderRef.current = "group";
-      return;
-    }
-    if (e.key === "Escape" && (moreOpen || switcherOpen)) {
-      e.preventDefault();
-      e.stopPropagation();
-      setMoreOpen(false);
-      setSwitcherOpen(false);
       return;
     }
     if (mod && !e.altKey && e.key === "Enter") {
@@ -966,12 +989,14 @@ export function DesktopArtifactBrowser({
   };
 
   const onSwitcherKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // IME composition owns Enter / Esc / arrows (K-07).
+    if (imeOwnsKey(e.nativeEvent)) return;
     const down = e.key === "ArrowDown" || (e.ctrlKey && (e.key === "n" || e.key === "j"));
     const up = e.key === "ArrowUp" || (e.ctrlKey && (e.key === "p" || e.key === "k"));
     if (down || up) {
       e.preventDefault();
       setSwitcherCursor((c) => Math.max(0, Math.min(switcherRows.length - 1, c + (down ? 1 : -1))));
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && !e.repeat) {
       e.preventDefault();
       const r = switcherRows[safeSwitcherCursor]?.row;
       if (r) {
@@ -1254,11 +1279,13 @@ export function DesktopArtifactBrowser({
       data-artifact-folded={folded ? "true" : "false"}
       data-desktop-keys="own"
       // `[f` `]f` and the viewers' `[` `]` chords: the pane owns the brackets.
-      data-desktop-claims="[ ]"
+      data-desktop-claims={desktopClaims("[", "]")}
       onKeyDownCapture={onPaneKeyDownCapture}
+      onFocusCapture={(e) => setTextFocused(isEditableTarget(e.target))}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setRegion(null);
+          setTextFocused(false);
         }
       }}
       sx={{
@@ -1396,7 +1423,9 @@ export function DesktopArtifactBrowser({
                       onFocus={() => setFilterFocused(true)}
                       onBlur={() => setFilterFocused(false)}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") {
+                        // IME composition owns Esc / ↵ / arrows (K-07).
+                        if (imeOwnsKey(e.nativeEvent)) return;
+                        if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
                           e.preventDefault();
                           e.stopPropagation();
                           setFilterOpen(false);
@@ -1633,6 +1662,8 @@ export function DesktopArtifactBrowser({
               label="Approve this revision"
               icon={<CheckCircleOutlineRounded fontSize="inherit" />}
               shortcut="⌘⇧↵"
+              // A focused text field keeps its chords: ⌘⇧↵ waits until it is left (L-18).
+              inScope={!textFocused}
               onClick={onApprove}
             />
           ) : null}
@@ -1655,9 +1686,13 @@ export function DesktopArtifactBrowser({
             ref={switcherRef}
             role="dialog"
             aria-label="Switch file"
+            // A click on its list or footer keeps focus in the switcher (not
+            // <body>), so the pane still hears its Esc (R3-04).
+            tabIndex={-1}
             // An exclusive layer (desktopKeyOwnership): nothing behind it acts on keys (R2-04).
             data-ui-exclusive-layer=""
             sx={{
+              outline: "none",
               position: "absolute",
               top: uiSize(folded ? 70 : 40),
               left: uiSize(10),
@@ -1762,7 +1797,9 @@ export function DesktopArtifactBrowser({
         <Box
           ref={moreRef}
           data-ui-exclusive-layer=""
+          tabIndex={-1}
           sx={{
+            outline: "none",
             position: "absolute",
             top: uiSize(folded ? 70 : 64),
             right: uiSize(10),

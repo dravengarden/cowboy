@@ -1,5 +1,5 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   UI_FONT_FAMILY,
   UI_MOTION,
@@ -12,6 +12,8 @@ import {
 import { Keycap } from "../primitives/Keycap";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { useUiScale } from "../primitives/useUiScale";
+import { useQuotaFit } from "./useQuotaFit";
 
 export interface QuotaWindowReading {
   /** Short window label (`5h`, `W`, `Weekly`). */
@@ -68,6 +70,8 @@ function useAdaptiveQuotaDensity(
   adaptive: boolean,
 ): "full" | "compact" | "pill" {
   const [resolved, setResolved] = useState<"full" | "compact" | "pill">(density);
+  // The breakpoints are design px (L50): compare the host in design px.
+  const scale = useUiScale();
 
   useEffect(() => {
     if (!adaptive || density !== "full") {
@@ -78,7 +82,7 @@ function useAdaptiveQuotaDensity(
     const host = el?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? el?.parentElement;
     if (!host) return undefined;
     const sync = () => {
-      const w = host.clientWidth;
+      const w = host.clientWidth / scale;
       if (w <= 0) return;
       const next: "full" | "compact" | "pill" = w < 940 ? "pill" : w < 1220 ? "compact" : "full";
       setResolved((prev) => (prev === next ? prev : next));
@@ -88,7 +92,7 @@ function useAdaptiveQuotaDensity(
     const observer = new ResizeObserver(sync);
     observer.observe(host);
     return () => observer.disconnect();
-  }, [adaptive, density, ref]);
+  }, [adaptive, density, ref, scale]);
 
   return adaptive && density === "full" ? resolved : density;
 }
@@ -404,14 +408,6 @@ function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReadin
 }
 
 /**
- * Steps `fit` up until the strip no longer overflows. More room — the bar
- * growing, a sibling chip shrinking or leaving, or the global font scale
- * changing the root font size (L50) — restarts from full detail; less room
- * (the strip itself squeezed) re-measures and sheds. The overflow check runs
- * only when `fit`, the accounts or a measurement changes, never on every
- * render.
- */
-/**
  * At the last fit step an account still too wide clips its own tail, never
  * the strip's trailing keycap (`␣TU`). Before that the accounts stay rigid so
  * the strip's overflow drives the fit.
@@ -422,94 +418,6 @@ function quotaAccountShrink(atMaxFit: boolean): Record<string, unknown> {
 
 function quotaMaxFit(accounts: readonly QuotaAccountReading[]): number {
   return 3 + Math.max(0, accounts.length - 1);
-}
-
-function useQuotaFit(
-  ref: React.RefObject<HTMLButtonElement | null>,
-  accounts: readonly QuotaAccountReading[],
-): QuotaFit {
-  const maxFit = quotaMaxFit(accounts);
-  const [fit, setFit] = useState<QuotaFit>(0);
-  const [epoch, setEpoch] = useState(0);
-  useLayoutEffect(() => {
-    setFit(0);
-  }, [accounts]);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && fit < maxFit && el.scrollWidth > el.clientWidth + 1) setFit(fit + 1);
-  }, [ref, fit, maxFit, epoch, accounts]);
-  useEffect(() => {
-    const el = ref.current;
-    const host = el?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? el?.parentElement;
-    if (!el || !host) return undefined;
-    const refit = (): void => {
-      setFit(0);
-      setEpoch((n) => n + 1);
-    };
-    const remeasure = (): void => setEpoch((n) => n + 1);
-    // Room the strip may take: the host minus every rigid sibling. Growing
-    // spacers (flex-grow) only fill what is left, so they never count.
-    const siblings = (): HTMLElement[] =>
-      Array.from(el.parentElement?.children ?? []).filter(
-        (c): c is HTMLElement => c instanceof HTMLElement && c !== el,
-      );
-    const room = (): number => {
-      let used = 0;
-      for (const sib of siblings()) {
-        const style = getComputedStyle(sib);
-        if (style.position === "absolute" || style.position === "fixed") continue;
-        if (Number.parseFloat(style.flexGrow) > 0) continue;
-        used += sib.getBoundingClientRect().width;
-      }
-      return host.clientWidth - used;
-    };
-    let lastRoom = room();
-    let elWidth = el.clientWidth;
-    let rootFont = getComputedStyle(document.documentElement).fontSize;
-    const check = (): void => {
-      const nextRoom = room();
-      const nextEl = el.clientWidth;
-      if (nextRoom > lastRoom + 1) refit();
-      else if (nextRoom < lastRoom - 1 || nextEl < elWidth - 1) remeasure();
-      lastRoom = nextRoom;
-      elWidth = nextEl;
-    };
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(check);
-    const observeAll = (): void => {
-      if (!resize) return;
-      resize.disconnect();
-      resize.observe(host);
-      resize.observe(el);
-      for (const sib of siblings()) resize.observe(sib);
-    };
-    observeAll();
-    // Siblings appearing or leaving change the room without resizing the host.
-    const children =
-      typeof MutationObserver === "undefined" || !el.parentElement
-        ? undefined
-        : new MutationObserver(() => {
-            observeAll();
-            check();
-          });
-    if (el.parentElement) children?.observe(el.parentElement, { childList: true });
-    const scale =
-      typeof MutationObserver === "undefined"
-        ? undefined
-        : new MutationObserver(() => {
-            const next = getComputedStyle(document.documentElement).fontSize;
-            if (next !== rootFont) {
-              rootFont = next;
-              refit();
-            }
-          });
-    scale?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
-    return () => {
-      resize?.disconnect();
-      children?.disconnect();
-      scale?.disconnect();
-    };
-  }, [ref]);
-  return fit;
 }
 
 function CompactQuotaButton({
@@ -529,7 +437,7 @@ function CompactQuotaButton({
   sx?: SxProps<Theme> | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const fit = useQuotaFit(rootRef, accounts);
+  const fit = useQuotaFit(rootRef, accounts, quotaMaxFit(accounts));
   const shown = fittedAccounts(accounts, fit);
 
   return (

@@ -8,7 +8,12 @@ import {
   type UiDensity,
   uiSize,
   UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { FirstLineGlyph } from "./FirstLineGlyph";
 import { useUiTokens } from "./useUiTokens";
+
+/** The title line the leading glyph aligns to (design px / line-height). */
+const TITLE_PX = { desktop: 11.5, touch: 13.5 } as const;
+const TITLE_LINE_HEIGHT = 1.3;
 
 export type RowKind = "list" | "tree" | "kv";
 
@@ -51,65 +56,72 @@ function RowSlots({
 }): React.JSX.Element {
   return (
     <>
-      {leading ? (
-        <Box
-          component="span"
-          sx={{
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-            color: selected ? tokens.accent.fg : tokens.text.secondary,
-          }}
-        >
-          {leading}
-        </Box>
-      ) : null}
+      {/* Leading glyph and text block centre in the row together; the glyph
+          sits on the title line, never on the middle of a two-line block (D-07). */}
       <Box
         sx={{
           flex: 1,
           minWidth: 0,
           display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          gap: "2px",
-          textAlign: "left",
+          alignItems: "flex-start",
+          gap: uiSize(8),
         }}
       >
+        {leading ? (
+          <FirstLineGlyph
+            linePx={isTouch ? TITLE_PX.touch : TITLE_PX.desktop}
+            lineHeight={TITLE_LINE_HEIGHT}
+            sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}
+          >
+            {leading}
+          </FirstLineGlyph>
+        ) : null}
         <Box
-          component="span"
           sx={{
-            fontSize: isTouch ? UI_TYPE.lg : UI_TYPE.md,
-            fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
-            color: selected
-              ? tokens.text.primary
-              : kind === "kv"
-                ? tokens.text.secondary
-                : tokens.text.primary,
-            lineHeight: 1.3,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+            gap: "2px",
+            textAlign: "left",
           }}
         >
-          {title}
-        </Box>
-        {subtitle ? (
           <Box
             component="span"
             sx={{
-              fontSize: isTouch ? UI_TYPE.md : UI_TYPE.sm,
-              fontWeight: UI_WEIGHT.regular,
-              color: tokens.text.muted,
-              lineHeight: 1.25,
+              fontSize: isTouch ? UI_TYPE.lg : UI_TYPE.md,
+              fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+              color: selected
+                ? tokens.text.primary
+                : kind === "kv"
+                  ? tokens.text.secondary
+                  : tokens.text.primary,
+              lineHeight: TITLE_LINE_HEIGHT,
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
             }}
           >
-            {subtitle}
+            {title}
           </Box>
-        ) : null}
+          {subtitle ? (
+            <Box
+              component="span"
+              sx={{
+                fontSize: isTouch ? UI_TYPE.md : UI_TYPE.sm,
+                fontWeight: UI_WEIGHT.regular,
+                color: tokens.text.muted,
+                lineHeight: 1.25,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {subtitle}
+            </Box>
+          ) : null}
+        </Box>
       </Box>
       {trailing ? (
         <Box

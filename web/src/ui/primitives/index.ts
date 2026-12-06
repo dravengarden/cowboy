@@ -1,13 +1,17 @@
 export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { OpensChevron } from "./OpensChevron";
 export { DropdownCaret } from "./DropdownCaret";
+export { useUiScale } from "./useUiScale";
 export {
   EXCLUSIVE_LAYER_ATTRIBUTE,
   EXCLUSIVE_LAYER_SELECTOR,
   GLOBAL_CHORDS,
+  isBareEscape,
   isGlobalKey,
+  KeyLayerGate,
   KeyScope,
   type KeyScopeKind,
+  useKeyLayerLive,
   useKeyScope,
 } from "./KeyScope";
 export {
@@ -16,6 +20,7 @@ export {
   KeyClaim,
   KeyClaimRoot,
   resolveClaim,
+  useModalLayer,
   useKeyClaim,
   useKeyClaimed,
 } from "./KeyClaim";

@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
-import { isMac } from "@cowboy/web/platform";
 import {
   AlternateEmailOutlined,
   AttachFileOutlined,
@@ -322,7 +321,7 @@ const FORMATS = [
  *   pickers while typing; picks become chips above the text.
  * - Normal (Esc): `i`/`Enter` insert, `ZZ` save / `ZQ` discard a queued or
  *   draft buffer, `[q`/`]q` walk send order, `k`/`↑` on an empty New Prompt
- *   recalls the last queued prompt. Insert: `⌥K` arms the Prompt leader.
+ *   recalls the last queued prompt. Insert: the hub's `⌘K` (macOS) / `⌥K` arms the leader.
  */
 export function DesktopPromptPane({
   focused,
@@ -393,14 +392,32 @@ export function DesktopPromptPane({
   const [autoDrainByTarget, setAutoDrainByTarget] = useState<
     Partial<Record<PromptTarget, boolean>>
   >({});
-  const [insertLeader, setInsertLeader] = useState(false);
   const [caret, setCaret] = useState(0);
   /** Selection end; `⌫` removes a chip only from a collapsed caret at 0. */
   const [selEnd, setSelEnd] = useState(0);
   const [editorFocused, setEditorFocused] = useState(false);
+  /** C-06: Normal-mode keys (`ZZ`, `ZQ`, `X`) act only while the canvas itself has focus. */
+  const [canvasFocused, setCanvasFocused] = useState(false);
   const pasteSeq = useRef(1);
   const normalSeq = useRef<string | null>(null);
   const normalSeqTimer = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  // L-22: simulated deliveries / retries / previews never fire after unmount.
+  const pendingTimers = useRef(new Set<ReturnType<typeof globalThis.setTimeout>>());
+  const later = (fn: () => void, ms: number) => {
+    const id = globalThis.setTimeout(() => {
+      pendingTimers.current.delete(id);
+      fn();
+    }, ms);
+    pendingTimers.current.add(id);
+  };
+  useEffect(() => {
+    const timers = pendingTimers.current;
+    return () => {
+      for (const id of timers) globalThis.clearTimeout(id);
+      timers.clear();
+      if (normalSeqTimer.current !== null) globalThis.clearTimeout(normalSeqTimer.current);
+    };
+  }, []);
   const autoDrain = autoDrainByTarget[promptTarget] ?? true;
   const setAutoDrain = (next: boolean) =>
     setAutoDrainByTarget((prev) => ({ ...prev, [promptTarget]: next }));
@@ -428,6 +445,8 @@ export function DesktopPromptPane({
     setChipsByBuffer((prev) => ({ ...prev, [bufferKey]: updater(prev[bufferKey] ?? EMPTY_CHIPS) }));
   const chipCount = (chips.invocation ? 1 : 0) + chips.references.length + chips.attachments.length;
 
+  /** Chips each pending buffer had when it was opened (`ZQ` restores them). */
+  const chipsAtOpen = useRef<Record<string, Chips | undefined>>({});
   const rowState = (id: string): QueueRowState => rowOverrides[id] ?? queueRowSeed(id);
   const patchRow = (id: string, patch: Partial<QueueRowState>) =>
     setRowOverrides((prev) => ({ ...prev, [id]: { ...(prev[id] ?? queueRowSeed(id)), ...patch } }));
@@ -460,6 +479,8 @@ export function DesktopPromptPane({
   // -------------------------------------------------------------------------
 
   const openPendingBuffer = (item: PendingPromptItem, mode: "insert" | "normal" = "insert") => {
+    // L-03: discarding edits restores the chips the buffer opened with.
+    chipsAtOpen.current[`${item.kind}:${item.id}`] = chipsByBuffer[`${item.kind}:${item.id}`];
     setActiveBuffer({ kind: item.kind, item });
     setBufferDraft(item.text);
     const seeded = rowState(item.id);
@@ -493,6 +514,8 @@ export function DesktopPromptPane({
       setQueueItems((prev) =>
         prev.map((q) => (q.id === activeBuffer.item.id ? { ...q, text: bufferDraft } : q)),
       );
+      // L-03: the queued row keeps its skill revision, references and attachments.
+      patchRow(activeBuffer.item.id, chipRowMeta(chips));
       onNotify("Saved queued prompt · auto-drain hold released");
     } else if (activeBuffer.kind === "draft") {
       setDraftItems((prev) =>
@@ -502,6 +525,7 @@ export function DesktopPromptPane({
       );
       onNotify("Saved Session draft");
     }
+    chipsAtOpen.current[bufferKey] = chips;
     if (closeAfter) setActiveBuffer({ kind: "prompt" });
   };
 
@@ -518,9 +542,12 @@ export function DesktopPromptPane({
   };
   const discardBufferNow = () => {
     if (activeBuffer.kind === "prompt") return;
+    // L-03: back to the chips the buffer opened with, never an empty set.
+    const restored = chipsAtOpen.current[bufferKey];
     setChipsByBuffer((prev) => {
       const next = { ...prev };
-      delete next[bufferKey];
+      if (restored) next[bufferKey] = restored;
+      else delete next[bufferKey];
       return next;
     });
     setActiveBuffer({ kind: "prompt" });
@@ -621,16 +648,7 @@ export function DesktopPromptPane({
       return;
     }
     const item = newPendingItem("queued", text, position === "first" ? "Queue first" : "Next turn");
-    if (chips.invocation?.revision || chips.attachments.length || chips.references.length) {
-      patchRow(item.id, {
-        status: "queued",
-        skill: chips.invocation?.revision
-          ? { name: chips.invocation.name, revision: chips.invocation.revision }
-          : undefined,
-        attachments: chips.attachments,
-        references: chips.references,
-      });
-    }
+    if (hasChipMeta(chips)) patchRow(item.id, { status: "queued", ...chipRowMeta(chips) });
     setQueueItems((prev) => (position === "first" ? [item, ...prev] : [...prev, item]));
     clearNewPrompt();
     setCompanionTab("queue");
@@ -658,7 +676,7 @@ export function DesktopPromptPane({
   /** Simulated delivery of a queued row: sending glyph, then it leaves the queue. */
   const sendQueuedNow = (item: PendingPromptItem, steer: boolean) => {
     patchRow(item.id, { status: "sending" });
-    globalThis.setTimeout(() => {
+    later(() => {
       mock.submitPreviewPrompt(sessionId, item.text, false);
       setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
       onNotify(`${steer ? "Steered into the running turn" : "Sent"} → ${targetMeta.shortLabel}`);
@@ -811,7 +829,6 @@ export function DesktopPromptPane({
   // -------------------------------------------------------------------------
 
   const openPicker = (mode: PromptPickerMode) => {
-    setInsertLeader(false);
     setPopover({ kind: "picker", mode });
   };
 
@@ -889,7 +906,7 @@ export function DesktopPromptPane({
         const reader = new FileReader();
         reader.onload = () => {
           const url = typeof reader.result === "string" ? reader.result : undefined;
-          globalThis.setTimeout(() => {
+          later(() => {
             setChips((prev) => ({
               ...prev,
               attachments: prev.attachments.map((a) =>
@@ -941,7 +958,6 @@ export function DesktopPromptPane({
   // -------------------------------------------------------------------------
 
   const runPromptAction = (action: PromptRequestAction) => {
-    setInsertLeader(false);
     if (action === "slash") openPicker("slash");
     else if (action === "reference") openPicker("reference");
     else if (action === "attach") openPicker("attach");
@@ -1067,7 +1083,7 @@ export function DesktopPromptPane({
   /**
    * K-04: the Prompt's own chords work the same in Insert (textarea) and
    * Normal (canvas): `⌘↵` Send, `⌘⇧↵` Steer, `⌘S` save, `⌥↵` delivery,
-   * `⌥K` Prompt leader (Windows/Linux), `⌘.` / `⌘⇧.` / `⌘⇧L` confirms and the
+   * `⌘.` / `⌘⇧.` / `⌘⇧L` confirms and the
    * format chords. Returns true when the key was handled (and consumed).
    */
   const handlePromptChord = (e: React.KeyboardEvent<HTMLElement>): boolean => {
@@ -1086,30 +1102,10 @@ export function DesktopPromptPane({
       e.preventDefault();
       e.stopPropagation();
     };
-    // ⌥K arms the Prompt leader from Insert (Space must type here).
-    if (insertLeader) {
-      stop();
-      setInsertLeader(false);
-      const map: Record<string, PromptRequestAction> = {
-        "/": "slash",
-        f: "reference",
-        h: "schedule",
-        j: "run-next",
-        m: "format",
-      };
-      const action = map[lk] ?? (lk === "e" ? "more" : undefined);
-      if (action) runPromptAction(action);
-      else if (lk === "q" || lk === "d" || lk === "l")
-        toggleCompanion(lk === "q" ? "queue" : lk === "d" ? "drafts" : "plan");
-      return true;
-    }
-    // C-03: `⌥K` only off macOS, where it is the documented prefix; on macOS
-    // `⌥K` types `˚` and the prefix is `⌘K` (the hub's, which reaches Insert).
-    if (!isMac && e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
-      stop();
-      setInsertLeader(true);
-      return true;
-    }
+    // R3-14: the workspace prefix (`⌘K` on macOS, `⌥K` elsewhere) belongs to
+    // the hub on every platform — it reaches Insert there and its leader runs
+    // the Prompt actions (␣/ ␣F ␣H ␣J ␣M ␣E). The Prompt keeps no second,
+    // non-Mac-only `⌥K` leader with its own key set.
     if (e.altKey && !mod && e.key === "Enter") {
       stop();
       setPopover({
@@ -1184,7 +1180,6 @@ export function DesktopPromptPane({
     if (provider === "antigravity") return "/summarize";
     return "/compact";
   }, [provider]);
-  const leaderState = insertLeader ? ("active" as const) : undefined;
   const delegated = promptTarget === "conv" ? DELEGATED_INPUTS : [];
   const caretAtStart = caret === 0 && selEnd === 0;
 
@@ -1329,8 +1324,9 @@ export function DesktopPromptPane({
         >
           {/* D-08: keyed chrome is glyph + keycap; Rich / Raw reads from the glyph. */}
           {sourceMode ? <CodeOutlined /> : <NotesOutlined />}
-          <Keycap keys="␣M" size="xs" />
+          {/* L68: the dropdown caret sits before its keycap. */}
           <DropdownCaret open={popover?.kind === "format"} />
+          <Keycap keys="␣M" size="xs" />
         </ButtonBase>
       ),
     },
@@ -1533,7 +1529,6 @@ export function DesktopPromptPane({
           label="Schedule — fires into the queue later"
           icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣H"
-          keyState={leaderState}
           active={popover?.kind === "schedule"}
           onClick={() => setPopover({ kind: "schedule" })}
           dataId="schedule"
@@ -1548,7 +1543,6 @@ export function DesktopPromptPane({
           label="Run next — put this at the head of the queue"
           icon={<SkipNextRounded sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣J"
-          keyState={leaderState}
           onClick={runNext}
           dataId="run-next"
         />
@@ -1589,7 +1583,6 @@ export function DesktopPromptPane({
           label={`Fork ${targetMeta.shortLabel} — side session with the same history`}
           icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣TF"
-          keyState={leaderState}
           onClick={() => foldableActions.fork?.run()}
           dataId="fork"
         />
@@ -1604,7 +1597,6 @@ export function DesktopPromptPane({
           label={btwOpen ? "Close side question" : "Side question — never enters the transcript"}
           icon={<QuickreplyOutlined sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣?"
-          keyState={leaderState}
           active={btwOpen}
           onClick={() => onToggleBtw?.()}
           dataId="btw"
@@ -1623,7 +1615,6 @@ export function DesktopPromptPane({
           }
           icon={<MoreHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="␣E"
-          keyState={leaderState}
           opens
           active={popover?.kind === "more"}
           onClick={() => setPopover({ kind: "more" })}
@@ -1991,7 +1982,7 @@ export function DesktopPromptPane({
             }}
             onRetry={(item) => {
               patchRow(item.id, { status: "sending", failure: undefined });
-              globalThis.setTimeout(() => {
+              later(() => {
                 patchRow(item.id, {
                   status: "queued",
                   attempts: (rowState(item.id).attempts ?? 0) + 1,
@@ -2022,10 +2013,17 @@ export function DesktopPromptPane({
             onEnqueue={(item) => {
               if (activeBuffer.kind !== "prompt" && activeBuffer.item.id === item.id)
                 setActiveBuffer({ kind: "prompt" });
+              // L-03: the queued row carries the draft's chips (payload + metadata).
+              const payload = draftPayload(item, item.text);
+              if (!payload) {
+                onNotify("The draft is empty");
+                return;
+              }
+              carryDraftChips(item);
               setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
               setQueueItems((prev) => [
                 ...prev,
-                { ...item, kind: "queued", meta: "Enqueued from Drafts" },
+                { ...item, kind: "queued", text: payload, meta: "Enqueued from Drafts" },
               ]);
               setCompanionTab("queue");
               onNotify("Draft → Queue (next turn)");
@@ -2085,7 +2083,7 @@ export function DesktopPromptPane({
               icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
               shortcut="ZZ"
               // Normal-mode keys: inactive while the editor (Insert) has focus.
-              keyState={focused && !editorFocused ? undefined : "inactive"}
+              keyState={focused && canvasFocused ? undefined : "inactive"}
               onClick={() => saveBuffer(true)}
               dataId="zz"
             />
@@ -2094,7 +2092,7 @@ export function DesktopPromptPane({
               icon={<DeleteOutlineOutlined sx={{ fontSize: uiSize(13.5) }} />}
               shortcut="ZQ"
               tone="danger"
-              keyState={focused && !editorFocused ? undefined : "inactive"}
+              keyState={focused && canvasFocused ? undefined : "inactive"}
               onClick={discardBuffer}
               dataId="zq"
             />
@@ -2130,7 +2128,7 @@ export function DesktopPromptPane({
                   }}
                 >
                   <CloseRounded sx={{ fontSize: uiSize(12.5) }} />
-                  <Keycap keys="X" size="xs" state={focused && !editorFocused ? "available" : "inactive"} />
+                  <Keycap keys="X" size="xs" state={focused && canvasFocused ? "available" : "inactive"} />
                 </ButtonBase>
               </Stack>
               <Text
@@ -2151,6 +2149,10 @@ export function DesktopPromptPane({
         tabIndex={-1}
         data-desktop-region="composer"
         data-ui-prompt-canvas="true"
+        onFocus={(e) => setCanvasFocused(e.target === canvasRef.current)}
+        onBlur={(e) => {
+          if (e.target === canvasRef.current) setCanvasFocused(false);
+        }}
         onKeyDown={(e) => {
           if (e.target !== canvasRef.current || e.nativeEvent.isComposing) return;
           if (handlePromptChord(e)) return;
@@ -2162,7 +2164,9 @@ export function DesktopPromptPane({
           if (normalSeqTimer.current !== null) globalThis.clearTimeout(normalSeqTimer.current);
           normalSeqTimer.current = null;
           let handled = true;
-          if (prev !== null && (e.metaKey || e.ctrlKey || e.altKey)) handled = false;
+          // Normal-mode grammar is bare keys only: `⌘A`, `⌘K` (the hub leader),
+          // `⌃K`… never enter Insert or recall (L82 browser / app chords pass).
+          if (e.metaKey || e.ctrlKey || e.altKey) handled = false;
           else if (prev === "Z" && (k === "Z" || k === "Q")) {
             if (k === "Z") saveBuffer(true);
             else discardBuffer();
@@ -2189,7 +2193,7 @@ export function DesktopPromptPane({
           } else if ((k === "x" || k === "X") && stagedCitation && !e.metaKey && !e.ctrlKey && !e.altKey) {
             if (!e.repeat) {
               onClearCitation();
-              onNotify("Staged context cleared · Space Y compiles it again");
+              onNotify("Staged context cleared · ␣Y compiles it again");
             }
           } else if (k === "Escape" && activeBuffer.kind !== "prompt") {
             // Never drop edits silently: a dirty draft saves itself; a dirty
@@ -2339,7 +2343,6 @@ export function DesktopPromptPane({
           }}
           onBlur={() => {
             setEditorFocused(false);
-            setInsertLeader(false);
           }}
           onSelect={(e) => {
             setCaret(e.currentTarget.selectionStart ?? 0);
@@ -2432,29 +2435,6 @@ export function DesktopPromptPane({
           }}
         />
         </KeyClaim>
-
-        {insertLeader ? (
-          <Box
-            sx={{
-              position: "absolute",
-              right: uiSize(10),
-              bottom: uiSize(8),
-              display: "inline-flex",
-              alignItems: "center",
-              gap: uiSize(4),
-              px: uiSize(6),
-              height: uiSize(22),
-              borderRadius: `${String(UI_RADIUS.control)}px`,
-              bgcolor: tokens.accent.softBg,
-              border: `1px solid ${tokens.accent.softBorder}`,
-            }}
-          >
-            <Keycap keys="␣" size="xs" state="active" />
-            <Text role="micro" tone="accent">
-              Prompt leader · / F H J M E · L Q D
-            </Text>
-          </Box>
-        ) : null}
 
         <input
           ref={fileInputRef}
@@ -2861,6 +2841,12 @@ export function DesktopPromptPane({
     );
   }
 
+  /** L-03: a draft moving to the Queue keeps its skill revision, references and attachments. */
+  function carryDraftChips(item: PendingPromptItem) {
+    const draftChips = chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS;
+    if (hasChipMeta(draftChips)) patchRow(item.id, { status: "queued", ...chipRowMeta(draftChips) });
+  }
+
   /** L73: sending a draft queues it while a turn runs; idle, it starts a turn. */
   function sendDraft(item: PendingPromptItem, text: string) {
     const payload = draftPayload(item, text);
@@ -2872,6 +2858,7 @@ export function DesktopPromptPane({
     if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id)
       setActiveBuffer({ kind: "prompt" });
     if (isRunning) {
+      carryDraftChips(item);
       setQueueItems((prev) => [
         ...prev,
         { ...item, kind: "queued", text: payload, meta: "Next turn · from Drafts" },
@@ -3045,4 +3032,17 @@ function FormatTool({
       {icon}
     </ButtonBase>
   );
+}
+
+/** L-03: a buffer's chips as queued-row metadata. */
+function hasChipMeta(c: Chips): boolean {
+  return Boolean(c.invocation?.revision) || c.attachments.length > 0 || c.references.length > 0;
+}
+
+function chipRowMeta(c: Chips): Pick<QueueRowState, "skill" | "attachments" | "references"> {
+  return {
+    skill: c.invocation?.revision ? { name: c.invocation.name, revision: c.invocation.revision } : undefined,
+    attachments: c.attachments,
+    references: c.references,
+  };
 }

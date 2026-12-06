@@ -282,7 +282,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
     } else if ((k === "Enter" && !e.repeat) || (inline && k === "Tab")) pick(cursor);
     else if (k === "Enter") {
       // OS key repeat never inserts twice.
-    } else if (k === "Escape") {
+    } else if (k === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (!inline && fieldMode === "insert") {
         setFieldMode("normal");
         shellRef.current?.focus();

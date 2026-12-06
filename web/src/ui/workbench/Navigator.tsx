@@ -1,10 +1,11 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
 import { KeyClaim } from "../primitives/KeyClaim";
+import { isBareEscape } from "../primitives/KeyScope";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { ChromeAction } from "./ChromeAction";
 import { ChromeGroup } from "./ChromeGroup";
@@ -25,6 +26,17 @@ export interface NavigatorProps {
   onViewChange?: ((id: string) => void) | undefined;
   /** Leader chord shown on the view switcher (views are picked with its digits). */
   viewsChord?: string | undefined;
+  /**
+   * Controlled open state of the view switcher, so the app's leader handler
+   * (`␣S`) can open it. Omit both to let the Navigator keep it.
+   */
+  viewsMenuOpen?: boolean | undefined;
+  onViewsMenuOpenChange?: ((open: boolean) => void) | undefined;
+  /**
+   * Section title. With `views` the switcher names the view; a title that is
+   * not just the view's name (a location inside it, `FOLDER · CARDEA`) is
+   * kept beside the switcher as a breadcrumb.
+   */
   title: string;
   /** Whether the Navigator sidebar currently owns active Desktop keyboard focus. */
   focused?: boolean | undefined;
@@ -70,9 +82,107 @@ function DefaultSearchGlyph(): React.JSX.Element {
   );
 }
 
+/** The open inline filter: replaces the header row in place, same height. */
+function NavigatorFilterRow({
+  filterQuery,
+  filterPlaceholder,
+  filterIcon,
+  onFilterOpenChange,
+  onFilterQueryChange,
+}: {
+  filterQuery: string;
+  filterPlaceholder: string;
+  filterIcon?: ReactNode | undefined;
+  onFilterOpenChange: (open: boolean) => void;
+  onFilterQueryChange?: ((query: string) => void) | undefined;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // The filter owns Esc only while its field has focus (L74): an open but
+  // blurred filter must not dim every other Esc in the workspace.
+  const [inputFocused, setInputFocused] = useState(false);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const closeFilter = () => {
+    onFilterQueryChange?.("");
+    onFilterOpenChange(false);
+  };
+
+  return (
+    // The focused filter consumes Esc itself (L74): its cap is the live one.
+    <KeyClaim keys={["Esc"]} active={inputFocused}>
+      <Box
+        data-ui-navigator-filter="open"
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(6),
+          px: uiSize(8),
+          height: uiSize(32),
+          flexShrink: 0,
+          borderBottom: `1px solid ${tokens.accent.softBorder}`,
+          bgcolor: tokens.accent.focusFill,
+        }}
+      >
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
+        >
+          {filterIcon ?? <DefaultSearchGlyph />}
+        </Box>
+        <input
+          ref={inputRef}
+          aria-label={filterPlaceholder}
+          value={filterQuery}
+          placeholder={filterPlaceholder}
+          onChange={(e) => onFilterQueryChange?.(e.target.value)}
+          onFocus={() => setInputFocused(true)}
+          onBlur={() => setInputFocused(false)}
+          onKeyDown={(e) => {
+            // A plain Esc only: `⌘⇧Esc` and IME candidate keys pass (L82).
+            if (isBareEscape(e.nativeEvent)) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeFilter();
+            }
+          }}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            border: 0,
+            outline: "none",
+            background: "transparent",
+            color: tokens.text.primary,
+            fontFamily: UI_FONT_FAMILY.ui,
+            fontSize: UI_TYPE.sm,
+          }}
+        />
+        <ButtonBase
+          aria-label="Close list filter"
+          onClick={closeFilter}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            p: "1px",
+            // L36: the ~16px cap is hit as a 28px target.
+            ...uiHitSlop(16),
+          }}
+        >
+          <Keycap keys="Esc" size="xs" />
+        </ButtonBase>
+      </Box>
+    </KeyClaim>
+  );
+}
+
 function NavigatorHeaderRow({
   title,
   titleNode,
+  crumb,
   headerActions,
   filterOpen,
   filterQuery,
@@ -85,6 +195,8 @@ function NavigatorHeaderRow({
   title: string;
   /** Replaces the overline title (e.g. the view switcher). */
   titleNode?: ReactNode | undefined;
+  /** With `titleNode`: a location inside the view, shown after it. */
+  crumb?: string | undefined;
   headerActions?: ReactNode | undefined;
   filterOpen: boolean;
   filterQuery: string;
@@ -94,80 +206,15 @@ function NavigatorHeaderRow({
   onFilterOpenChange?: ((open: boolean) => void) | undefined;
   onFilterQueryChange?: ((query: string) => void) | undefined;
 }): React.JSX.Element {
-  const tokens = useUiTokens();
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (filterOpen) inputRef.current?.focus();
-  }, [filterOpen]);
-
-  const closeFilter = () => {
-    onFilterQueryChange?.("");
-    onFilterOpenChange?.(false);
-  };
-
   if (filterOpen && onFilterOpenChange) {
     return (
-      // The open filter consumes Esc itself (L74): its cap is the live one.
-      <KeyClaim keys={["Esc"]} active>
-        <Box
-          data-ui-navigator-filter="open"
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: uiSize(6),
-            px: uiSize(8),
-            height: uiSize(32),
-            flexShrink: 0,
-            borderBottom: `1px solid ${tokens.accent.softBorder}`,
-            bgcolor: tokens.accent.focusFill,
-          }}
-        >
-          <Box
-            component="span"
-            sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
-          >
-            {filterIcon ?? <DefaultSearchGlyph />}
-          </Box>
-          <input
-            ref={inputRef}
-            aria-label={filterPlaceholder}
-            value={filterQuery}
-            placeholder={filterPlaceholder}
-            onChange={(e) => onFilterQueryChange?.(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                closeFilter();
-              }
-            }}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              border: 0,
-              outline: "none",
-              background: "transparent",
-              color: tokens.text.primary,
-              fontFamily: UI_FONT_FAMILY.ui,
-              fontSize: UI_TYPE.sm,
-            }}
-          />
-          <ButtonBase
-            aria-label="Close list filter"
-            onClick={closeFilter}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              p: "1px",
-            }}
-          >
-            <Keycap keys="Esc" size="xs" />
-          </ButtonBase>
-        </Box>
-      </KeyClaim>
+      <NavigatorFilterRow
+        filterQuery={filterQuery}
+        filterPlaceholder={filterPlaceholder}
+        filterIcon={filterIcon}
+        onFilterOpenChange={onFilterOpenChange}
+        onFilterQueryChange={onFilterQueryChange}
+      />
     );
   }
 
@@ -180,16 +227,20 @@ function NavigatorHeaderRow({
         justifyContent: "space-between",
         gap: uiSize(8),
         px: uiSize(10),
-        height: uiSize(30),
+        // L36: ≥ 32px, the same height as the open filter (no jump on `/`).
+        height: uiSize(32),
         flexShrink: 0,
       }}
     >
       {/* The title yields width to the actions: they keep their keys, a long
           title truncates. */}
-      <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, flex: "1 1 auto" }}>
-        {titleNode ?? (
-          <Text role="overline" tone="muted">
-            {title}
+      <Box
+        sx={{ display: "flex", alignItems: "center", gap: uiSize(6), minWidth: 0, flex: "1 1 auto" }}
+      >
+        {titleNode}
+        {titleNode && !crumb ? null : (
+          <Text role="overline" tone="muted" truncate sx={{ minWidth: 0 }}>
+            {titleNode ? crumb : title}
           </Text>
         )}
       </Box>
@@ -219,6 +270,8 @@ function NavigatorHeaderRow({
 export function Navigator({
   views,
   viewsChord,
+  viewsMenuOpen,
+  onViewsMenuOpenChange,
   activeViewId,
   onViewChange,
   title,
@@ -238,7 +291,20 @@ export function Navigator({
   sx,
 }: NavigatorProps): React.JSX.Element {
   const tokens = useUiTokens();
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [ownViewMenuOpen, setOwnViewMenuOpen] = useState(false);
+  const viewMenuOpen = viewsMenuOpen ?? ownViewMenuOpen;
+  const setViewMenuOpen = (open: boolean): void => {
+    if (viewsMenuOpen === undefined) setOwnViewMenuOpen(open);
+    onViewsMenuOpenChange?.(open);
+  };
+  const switcher = Boolean(views && views.length > 0 && onViewChange);
+  const activeView = views?.find((v) => v.id === activeViewId) ?? views?.[0];
+  // A title that only names the view (`WORKSPACES` for Workspace) adds
+  // nothing beside the switcher; a location inside it is the breadcrumb.
+  const crumb =
+    switcher && activeView && !title.toUpperCase().startsWith(activeView.label.toUpperCase())
+      ? title
+      : undefined;
 
   return (
     <FocusFrame
@@ -269,7 +335,7 @@ export function Navigator({
         <NavigatorHeaderRow
           title={title}
           titleNode={
-            views && views.length > 0 && onViewChange ? (
+            switcher && views && onViewChange ? (
               // The section title IS the view switcher (FOCUS.md "Sidebar views"):
               // one ChoiceMenu chip, `␣S` then the view's digit — no extra row.
               <ChoiceMenu
@@ -289,7 +355,10 @@ export function Navigator({
                       {view.icon}
                     </Box>
                   ),
-                  detail: view.count !== undefined ? `${String(view.count)} items` : undefined,
+                  detail:
+                    view.count !== undefined
+                      ? `${String(view.count)} ${view.count === 1 ? "item" : "items"}`
+                      : undefined,
                 }))}
                 value={activeViewId ?? views[0]!.id}
                 onChange={(id) => onViewChange(id)}
@@ -298,6 +367,7 @@ export function Navigator({
               />
             ) : undefined
           }
+          crumb={crumb}
           headerActions={headerActions}
           filterOpen={filterOpen}
           filterQuery={filterQuery}

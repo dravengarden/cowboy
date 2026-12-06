@@ -1,3 +1,5 @@
+import { UI_FONT_FAMILY, UI_WEIGHT } from "../tokens/designTokens";
+
 export interface TabWidthSpec {
   readonly id: string;
   readonly label: string;
@@ -31,6 +33,10 @@ export interface AdaptiveTabLayoutOptions {
   readonly gap?: number | undefined;
   readonly measureText?: ((text: string, font: string) => number) | undefined;
 }
+
+/** Tab label and keycap type steps (design px; `UI_TYPE.md` / `UI_TYPE.xs`). */
+const LABEL_PX = 11.5;
+const KEYCAP_PX = 9.5;
 
 let cachedCanvasCtx: CanvasRenderingContext2D | null | undefined;
 
@@ -69,8 +75,12 @@ export function estimateTabPreferredWidth(
   measureText: (text: string, font: string) => number = defaultMeasureText,
 ): number {
   const bounds = LEVEL_BOUNDS[level];
-  const labelFont = `${spec.active ? 640 : 500} 12.5px system-ui, -apple-system, sans-serif`;
-  const monoFont = "680 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+  // Design px at the default scale: `TabStrip` measures its room in design
+  // px too (measured CSS px / font scale), so every width here is design px
+  // and the strip renders allocations with `uiSize` (L50). Fonts match the
+  // tab label (`UI_TYPE.md`) and its keycap (`UI_TYPE.xs`).
+  const labelFont = `${String(spec.active ? UI_WEIGHT.strong : UI_WEIGHT.medium)} ${String(LABEL_PX)}px ${UI_FONT_FAMILY.ui}`;
+  const monoFont = `${String(UI_WEIGHT.strong)} ${String(KEYCAP_PX)}px ${UI_FONT_FAMILY.mono}`;
 
   const padX = compact ? 15 : 18;
   const gapPx = compact ? 5 : 6;

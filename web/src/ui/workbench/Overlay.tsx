@@ -1,10 +1,10 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "./CloseAction";
 import { Keycap } from "../primitives/Keycap";
-import { claimKeys, KeyClaim } from "../primitives/KeyClaim";
-import { KeyScope } from "../primitives/KeyScope";
+import { claimKeys, KeyClaim, useModalLayer } from "../primitives/KeyClaim";
+import { isBareEscape, KeyLayerGate, KeyScope } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -16,21 +16,42 @@ export interface OverlayShortcutHint {
   readonly label: string;
 }
 
-type FooterHint = OverlayShortcutHint & { readonly claimHint: boolean };
+/** One keycap of a footer hint; only the `Esc` cap of a mode hint is a claim hint. */
+export interface FooterHintCap {
+  readonly keys: string;
+  readonly claimHint: boolean;
+}
+
+type FooterHint = OverlayShortcutHint & {
+  /** True when the hint's `Esc` describes a field's claim (see `caps`). */
+  readonly claimHint: boolean;
+  /** The caps to draw: a compound mode hint (`H Esc · back`) splits so `H` stays live. */
+  readonly caps: readonly FooterHintCap[];
+};
 
 /**
- * A footer `Esc` hint that only restates what the header × does. A mode exit
- * (`stop filter`, `Normal`, `list`, `cancel` labelling) is not closing.
+ * A footer `Esc` hint that only restates what the header × does (L79: Close /
+ * Cancel / Dismiss). A mode exit (`stop filter`, `Normal`, `back to list`) is
+ * not closing.
  */
-const CLOSE_MEANING = /^(close|dismiss)\b/i;
+const CLOSE_MEANING = /^(close|cancel|dismiss)\b/i;
+
+/** The keys of a compound label, one cap each (`H Esc`, `h/Esc`). */
+function splitHintKeys(keys: string): string[] {
+  return keys
+    .trim()
+    .split(/\s+|\//)
+    .filter((k) => k.length > 0);
+}
 
 /**
  * Footer hints after the one-live-binding rule (L74/L79). With a header ×
  * (`CloseAction`, Esc), an `Esc` hint that merely restates closing is dropped
  * (`H Esc · close` keeps `H`). An `Esc` hint with another meaning (`Normal`,
- * `stop filter`) is a mode the focused field owns: it stays, drawn as a claim
- * hint — live only while a `KeyClaim` inside the modal holds Esc, which also
- * dims the header ×.
+ * `stop filter`) is a mode the focused field owns: it stays, its `Esc` cap
+ * drawn as a claim hint — live only while a `KeyClaim` inside the modal holds
+ * Esc, which also dims the header ×. The other keys of a compound mode hint
+ * (`H` in `H Esc · back`) are ordinary caps and stay live.
  */
 export function overlayFooterHints(
   shortcuts: readonly OverlayShortcutHint[],
@@ -39,16 +60,24 @@ export function overlayFooterHints(
   return shortcuts.flatMap((hint): FooterHint[] => {
     const keys = claimKeys(hint.keys);
     const esc = keys.includes("Esc");
-    if (!hasClose || !esc) return [{ ...hint, claimHint: false }];
+    const plain = (k: string): FooterHintCap => ({ keys: k, claimHint: false });
+    if (!hasClose || !esc) return [{ ...hint, claimHint: false, caps: [plain(hint.keys)] }];
+    const isEsc = (k: string): boolean => claimKeys(k)[0] === "Esc";
+    const rest = splitHintKeys(hint.keys).filter((k) => !isEsc(k));
     if (CLOSE_MEANING.test(hint.label.trim())) {
       // Keep the other keys of a compound label (`H Esc` → `H`).
-      const rest = hint.keys
-        .trim()
-        .split(/\s+|\//)
-        .filter((k) => k.length > 0 && claimKeys(k)[0] !== "Esc");
-      return rest.length > 0 ? [{ ...hint, keys: rest.join(" "), claimHint: false }] : [];
+      const joined = rest.join(" ");
+      return rest.length > 0
+        ? [{ ...hint, keys: joined, claimHint: false, caps: [plain(joined)] }]
+        : [];
     }
-    return [{ ...hint, claimHint: true }];
+    return [
+      {
+        ...hint,
+        claimHint: true,
+        caps: [...rest.map(plain), { keys: "Esc", claimHint: true }],
+      },
+    ];
   });
 }
 
@@ -148,7 +177,9 @@ function OverlayFooter({
                 key={`${hint.keys}-${hint.label}`}
                 sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}
               >
-                <Keycap keys={hint.keys} size="xs" claimHint={hint.claimHint} />
+                {hint.caps.map((cap) => (
+                  <Keycap key={cap.keys} keys={cap.keys} size="xs" claimHint={cap.claimHint} />
+                ))}
                 <Text role="micro" tone="muted">
                   {hint.label}
                 </Text>
@@ -351,40 +382,13 @@ export interface ModalLayerProps {
 }
 
 /**
- * Open modal layers. Order is mount order, taken during render (parents
+ * Stacking order of modal layers: mount order, taken during render (parents
  * render before their children, so a modal and a nested modal opened in the
- * same commit stack correctly — effects would run child first). The layer with
- * the highest order is on top: only it answers `Esc` and keeps its keys live.
+ * same commit stack correctly — effects would run child first). The open
+ * layers themselves live in the nearest `KeyClaimRoot` (`useModalLayer`), so
+ * two story cards never cover each other. The counter only has to grow.
  */
-class LayerStack {
-  private open: readonly number[] = [];
-  private readonly listeners = new Set<() => void>();
-  readonly subscribe = (l: () => void): (() => void) => {
-    this.listeners.add(l);
-    return () => this.listeners.delete(l);
-  };
-  readonly top = (): number | undefined =>
-    this.open.length === 0 ? undefined : Math.max(...this.open);
-  add(order: number): void {
-    this.open = [...this.open, order];
-    this.emit();
-  }
-  remove(order: number): void {
-    this.open = this.open.filter((o) => o !== order);
-    this.emit();
-  }
-  private emit(): void {
-    for (const l of this.listeners) l();
-  }
-}
-
-const LAYERS = new LayerStack();
 let nextLayerOrder = 0;
-
-/** Test seam: the order of the topmost open layer. */
-export function topModalLayerOrder(): number | undefined {
-  return LAYERS.top();
-}
 
 /** The keys a modal owns while it is open (L74): nothing behind it shows them live. */
 const MODAL_KEYS = ["Esc", "↵", "⌘↵"] as const;
@@ -399,7 +403,11 @@ const MODAL_KEYS = ["Esc", "↵", "⌘↵"] as const;
  * placement, so a modal can never drift off-center.
  *
  * Keys: the modal is the focused region (`KeyScope focused`), and it claims
- * `Esc`/`↵`/`⌘↵` so the page behind never shows a second live binding.
+ * `Esc`/`↵`/`⌘↵` so the page behind never shows a second live binding. While
+ * another modal covers it (nested, or a sibling layer opened from elsewhere)
+ * its `KeyLayerGate` is shut: every keycap inside is inactive, global ones
+ * and regions that mark themselves focused included, and its claims own no
+ * key.
  */
 export function ModalLayer({
   onDismiss,
@@ -416,23 +424,21 @@ export function ModalLayer({
     nextLayerOrder += 1;
     return nextLayerOrder;
   });
-  const top = useSyncExternalStore(LAYERS.subscribe, LAYERS.top, LAYERS.top);
-  // Before the first effect registers this layer it is the newest one.
-  const isTop = top === undefined || top <= order;
-  useEffect(() => {
-    LAYERS.add(order);
+  const { isTop, isTopNow } = useModalLayer(order);
+  const isTopNowRef = useRef(isTopNow);
+  isTopNowRef.current = isTopNow;
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!escapeRef.current || event.key !== "Escape" || event.isComposing) return;
-      if (event.defaultPrevented || LAYERS.top() !== order) return;
+      // Only a plain Esc: `⌘⇧Esc` (release a captured browser) and other
+      // chords pass through; a held Esc never closes a stack of modals.
+      if (!escapeRef.current || !isBareEscape(event)) return;
+      if (event.defaultPrevented || !isTopNowRef.current()) return;
       event.preventDefault();
       dismissRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      LAYERS.remove(order);
-    };
-  }, [order]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   // A backdrop click dismisses only when the press also started on the
   // backdrop: a text selection dragged out of the modal never closes it.
   const pressedBackdrop = useRef(false);
@@ -473,12 +479,14 @@ export function ModalLayer({
         }}
       >
         {/* Only the topmost modal is the focused region: a modal under a
-            nested one shows no live key (L74). */}
-        <KeyScope focused={isTop}>
-          <KeyClaim keys={MODAL_KEYS} active layer>
-            {children}
-          </KeyClaim>
-        </KeyScope>
+            nested or sibling one shows no live key (L74). */}
+        <KeyLayerGate live={isTop}>
+          <KeyScope focused={isTop}>
+            <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
+              {children}
+            </KeyClaim>
+          </KeyScope>
+        </KeyLayerGate>
       </Box>
     </Box>
   );

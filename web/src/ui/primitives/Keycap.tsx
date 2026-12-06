@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
-import { isGlobalKey, type KeyScopeKind, useKeyScope } from "./KeyScope";
+import { isGlobalKey, type KeyScopeKind, useKeyLayerLive, useKeyScope } from "./KeyScope";
 import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
 import { useKeyClaim } from "./KeyClaim";
 import { useUiTokens } from "./useUiTokens";
@@ -47,6 +47,7 @@ export function restingKeycapState({
   claimed,
   hinted,
   claimHint,
+  layerLive = true,
 }: {
   state: KeycapState;
   global: boolean;
@@ -56,7 +57,10 @@ export function restingKeycapState({
   /** An element inside the cap's own layer owns one of its keys (see `resolveClaim`). */
   hinted: boolean;
   claimHint: boolean;
+  /** False inside a modal another modal covers: every cap there is inactive, global ones too. */
+  layerLive?: boolean | undefined;
 }): KeycapState {
+  if (!layerLive) return "inactive";
   if (scopeFocused === false && !global) return "inactive";
   if (claimHint ? !hinted : claimed) return "inactive";
   return state;
@@ -160,7 +164,9 @@ export function Keycap({
   // Both apply to `active` caps too — an armed look never outranks focus.
   const scope = useKeyScope();
   const claim = useKeyClaim(keys);
+  const layerLive = useKeyLayerLive();
   const resting = restingKeycapState({
+    layerLive,
     state,
     global: isGlobalKey(keys, scopeKind),
     scopeFocused: scope === null ? null : scope.focused,

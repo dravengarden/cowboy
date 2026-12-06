@@ -55,6 +55,8 @@ import {
   type DesktopTranscriptData,
 } from "./DesktopTranscriptRows";
 import { DesktopConversationReader } from "./DesktopConversationReader";
+import { isLeaderKey } from "./DesktopArtifactViewers";
+import { imeOwnsKey } from "./desktopKeyOwnership";
 import {
   DesktopEmptyConversation,
   DesktopTranscriptSkeleton,
@@ -320,7 +322,7 @@ export function RealTranscriptFeed({
                   sx={{
                     fontSize: UI_TYPE.xs,
                     fontWeight: 620,
-                    color: tokens.accent.main,
+                    color: tokens.accent.fg,
                     px: uiSize(4),
                   }}
                 >
@@ -620,8 +622,12 @@ export function RealTranscriptFeed({
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setScrollbackOwns(false);
           }}
           onKeyDown={(e) => {
-            // Plain `r` only: ⌘R / ⌃R stay the browser's reload.
+            // Plain `r` only: ⌘R / ⌃R stay the browser's reload. An armed
+            // cockpit leader owns the key (`␣TR` / `␣WR` / `␣VR`, R3-08), and
+            // IME composition owns every key.
             if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+            if (e.defaultPrevented || imeOwnsKey(e.nativeEvent) || isLeaderKey(e)) return;
+            if (document.documentElement.dataset.desktopLeader === "armed") return;
             if (e.key === "r" || e.key === "R") {
               e.preventDefault();
               e.stopPropagation();

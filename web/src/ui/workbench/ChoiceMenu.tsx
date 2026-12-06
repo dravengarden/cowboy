@@ -97,6 +97,18 @@ export interface ChoiceMenuProps<T extends string> {
 /** How long the first `g` of `gg` waits for the second (Vim `timeoutlen`). */
 const G_TIMEOUT_MS = 1000;
 
+/** Keys that only modify the next press (`⇧` before `G`): they are not a press of their own. */
+const MODIFIER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "AltGraph",
+  "Fn",
+  "OS",
+]);
+
 /** What one key does in an open `ChoiceMenu`. */
 export type ChoiceMenuIntent =
   | { readonly kind: "choose"; readonly index: number }
@@ -198,6 +210,10 @@ function useChoiceMenuKeys<T extends string>({
       if (event.key === "Tab") return;
       event.preventDefault();
       event.stopPropagation();
+      // A bare modifier (⇧ on the way to `G`) neither acts nor breaks a
+      // pending `g`; a held `g` auto-repeating is not `gg` (D-01).
+      if (MODIFIER_ONLY_KEYS.has(event.key)) return;
+      if (event.repeat && event.key === "g") return;
       const now = event.timeStamp || Date.now();
       const gArmed = pendingG.current !== null && now - pendingG.current <= G_TIMEOUT_MS;
       pendingG.current = null;
@@ -292,6 +308,9 @@ export function ChoiceMenu<T extends string>({
       <ButtonBase
         ref={anchorRef}
         data-ui-choice-menu={label}
+        // ChromeGroup flattens only a resting neutral chip; open or toned
+        // triggers keep their fill (R3-17).
+        data-ui-choice-tone={tone}
         aria-label={current ? `${label}: ${current.title} (${chord})` : `${label} (${chord})`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -372,9 +391,11 @@ export function ChoiceMenu<T extends string>({
             data-ui-choice-menu-popup={label}
             sx={{ mt: uiSize(6) }}
           >
-            {/* The open menu is the focused region and owns its list keys. */}
+            {/* The open menu is the focused region and owns its list keys. It
+                is a layer of its own: a parent modal's footer claim hint
+                (`Esc · stop filter`) never describes the menu's Esc (R3-07). */}
             <KeyScope focused>
-              <KeyClaim keys={["Esc", "↵", ...grammarClaims]} active>
+              <KeyClaim keys={["Esc", "↵", ...grammarClaims]} active layer>
                 <Surface
                   variant="elevated"
                   radius="panel"
@@ -421,22 +442,37 @@ export function ChoiceMenu<T extends string>({
                         }}
                         sx={rowSx(focused)}
                       >
-                        <FirstLineGlyph
-                          linePx={11.5}
-                          lineHeight={1.48}
-                          sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}
+                        {/* Glyph and text block centre in the row together; the
+                            glyph sits on the title line, not the row's top (D-07). */}
+                        <Box
+                          sx={{
+                            flex: 1,
+                            minWidth: 0,
+                            display: "flex",
+                            alignItems: "flex-start",
+                            gap: uiSize(10),
+                          }}
                         >
-                          {option.icon}
-                        </FirstLineGlyph>
-                        <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                          <Text role="caption" weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}>
-                            {option.title}
-                          </Text>
-                          {option.detail ? (
-                            <Text role="micro" tone="muted">
-                              {option.detail}
+                          <FirstLineGlyph
+                            sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}
+                          >
+                            {option.icon}
+                          </FirstLineGlyph>
+                          <Box
+                            sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}
+                          >
+                            <Text
+                              role="caption"
+                              weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}
+                            >
+                              {option.title}
                             </Text>
-                          ) : null}
+                            {option.detail ? (
+                              <Text role="micro" tone="muted">
+                                {option.detail}
+                              </Text>
+                            ) : null}
+                          </Box>
                         </Box>
                         {option.trailing}
                         {selected ? (

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { exclusiveLayerOpen, imeOwnsKey, isBareKey } from "./desktopKeyOwnership";
 import { useOpenDraft } from "./draftDocContext";
 import { PlanArtifactSurface } from "./DesktopArtifactBrowser";
 import { DesktopCodeReview } from "./DesktopCodeReview";
@@ -72,6 +73,9 @@ export interface DesktopSurfaceContentProps {
   onNotify: (msg: string) => void;
 }
 
+/** Hold-Esc events already handled by one pane (every split pane mounts us). */
+const HOLD_ESC_HANDLED = new WeakSet<KeyboardEvent>();
+
 export function DesktopSurfaceContent({
   activeT2,
   promptTarget,
@@ -103,18 +107,28 @@ export function DesktopSurfaceContent({
 
   // Release a captured remote browser by holding Esc (the Keyboard Lock
   // convention: a tap still reaches the remote page). Replaces `⌘⇧Esc`,
-  // which is Windows' Task Manager (K-10).
+  // which is Windows' Task Manager (K-10). One owner per key (L82, R3-05):
+  // only a pane showing the remote browser listens, the first such pane to
+  // see the event marks it handled, and a hold releases once (never toggles
+  // back on); IME, an open modal / popup and `⇧Esc` (Chrome's Task Manager)
+  // are never taken.
+  const capturedRef = useRef(browserCaptured);
+  capturedRef.current = browserCaptured;
   useEffect(() => {
-    if (!browserCaptured) return;
+    if (!browserCaptured || activeT2 !== "browser") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        onToggleCapture();
-      }
+      if (e.key !== "Escape" || !e.repeat || e.shiftKey || !isBareKey(e)) return;
+      if (HOLD_ESC_HANDLED.has(e) || !capturedRef.current) return;
+      if (imeOwnsKey(e) || exclusiveLayerOpen()) return;
+      HOLD_ESC_HANDLED.add(e);
+      capturedRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleCapture();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [browserCaptured, onToggleCapture]);
+  }, [activeT2, browserCaptured, onToggleCapture]);
 
   const recipientName = metas[promptTarget].label;
 
@@ -271,7 +285,7 @@ export function DesktopSurfaceContent({
               flexShrink: 0,
               fontSize: UI_TYPE.xs,
               fontWeight: 620,
-              color: tokens.accent.main,
+              color: tokens.accent.fg,
               px: uiSize(4),
               borderRadius: `${String(UI_RADIUS.control)}px`,
               "&:focus-visible": { outline: `1px solid ${tokens.border.focus}` },
@@ -528,6 +542,7 @@ export function DesktopSurfaceContent({
         onBlur={() => setRemoteOwns(false)}
         onKeyDown={(e) => {
           if (browserCaptured || e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+          if (imeOwnsKey(e.nativeEvent)) return;
           e.preventDefault();
           e.stopPropagation();
           onToggleCapture();
@@ -547,7 +562,7 @@ export function DesktopSurfaceContent({
         }}
       >
         <Stack align="center" gap="sm">
-          <LanguageOutlined sx={{ fontSize: uiSize(28), color: tokens.accent.main }} />
+          <LanguageOutlined sx={{ fontSize: uiSize(28), color: tokens.accent.fg }} />
           <Text role="section">Isolated Remote Chromium Stream (OVH · Husky)</Text>
           <Text role="caption" tone="muted">
             Trusted host release bar always remains outside remote pixels — even in Stage Zen.

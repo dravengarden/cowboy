@@ -20,6 +20,7 @@ import {
   type CowboyUiTokens,
   UI_WEIGHT,
 } from "@cowboy/web/ui";
+import { imeOwnsKey } from "./desktopKeyOwnership";
 
 /*
  * Conversation approval dock (FOCUS.md "Approvals"), drawn with the v4
@@ -124,7 +125,8 @@ const READ_RE =
   /^(cat|ls|rg|grep|head|tail|wc|find|journalctl|git (status|diff|log|show))(\s|$)/;
 
 /** Flags that turn an otherwise read-only command into a write. */
-const WRITE_FLAG_RE = /(^|\s)(-delete|-exec(dir)?|-ok|-fprint\w*|-i|--in-place|-o|--output(=|\s))(\s|$)/;
+const WRITE_FLAG_RE =
+  /(^|\s)(-delete|-exec(dir)?|-ok(dir)?|-fprint\w*|-fls|-i|--in-place|-o|--output(=|\s))(\s|$)/;
 
 /** One simple command (no chaining) → its tier. */
 function classifySegment(segment: string): ApprovalRisk {
@@ -161,7 +163,9 @@ export function classifyApprovalRisk(subject: string): ApprovalRisk {
   if (PRODUCTION_RE.test(s)) return "production";
   // Delegation requests that are read-only by declaration (no shell syntax;
   // a newline is a command separator too).
-  if (/--tools read-only/.test(s) && !/[;&|<>`\n\r]|\$\(/.test(s)) return "read";
+  // Only a `delegate` invocation can declare itself read-only: a trailing
+  // `--tools read-only` on any other command is just an argument (L-10).
+  if (/^delegate\s(.*\s)?--tools read-only(\s|$)/.test(s) && !/[;&|<>`\n\r]|\$\(/.test(s)) return "read";
   // Command substitution, process substitution, heredocs and output
   // redirection can write anywhere: never read-only. (`2>&1` and `>/dev/null`
   // only discard output, so they don't count.)
@@ -316,9 +320,17 @@ export function ConversationApprovalDock({
     check();
     const ro = new ResizeObserver(check);
     ro.observe(outer);
-    return () => ro.disconnect();
+    // A font-scale change (root `font-size` on <html>) resizes the row
+    // without resizing the dock: re-measure then too (S-02).
+    const mo = new MutationObserver(check);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-font-scale"] });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, [risk, rowTooTightAt, compact]);
   const [course, setCourse] = useState("");
+  const [courseFocused, setCourseFocused] = useState(false);
   const courseRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     if (courseOpen) courseRef.current?.focus();
@@ -627,12 +639,16 @@ export function ConversationApprovalDock({
             placeholder="Tell the agent what to do instead"
             aria-label="Tell the agent what to do instead"
             onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setCourse(e.target.value)}
+            onFocus={() => setCourseFocused(true)}
+            onBlur={() => setCourseFocused(false)}
             onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              // IME composition owns Enter / Esc (K-07).
+              if (imeOwnsKey(e.nativeEvent)) return;
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey) {
                 e.preventDefault();
                 e.stopPropagation();
-                if (course.trim()) onSendCourse(course.trim());
-              } else if (e.key === "Escape") {
+                if (!e.repeat && course.trim()) onSendCourse(course.trim());
+              } else if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
                 e.preventDefault();
                 e.stopPropagation();
                 onCancelCourse();
@@ -674,7 +690,8 @@ export function ConversationApprovalDock({
         {courseOpen ? (
           // The open field owns Esc (Back); any outer Esc (the banner's
           // Collapse) shows inactive meanwhile (L74, one live Esc).
-          <KeyClaim keys={["Esc"]} active>
+          // Its Esc / ⌘↵ are the field's: live only while it has focus (C-05).
+          <KeyClaim keys={["Esc"]} active={courseFocused}>
             <Box sx={{ flex: 1 }} />
             <ButtonBase
               onClick={onCancelCourse}
@@ -693,7 +710,7 @@ export function ConversationApprovalDock({
               }}
             >
               Back
-              <Keycap keys="Esc" size="xs" />
+              <Keycap keys="Esc" size="xs" state={courseFocused ? "available" : "inactive"} />
             </ButtonBase>
             <ButtonBase
               disabled={!course.trim()}
@@ -713,7 +730,13 @@ export function ConversationApprovalDock({
               }}
             >
               Decline and send
-              <Keycap keys="⌘↵" size="xs" surface="onSolid" />
+              <Keycap
+                keys="⌘↵"
+                size="xs"
+                surface="onSolid"
+                // Nothing to send, or the field is not focused: ⌘↵ does nothing (D-01).
+                state={courseFocused && course.trim() ? "available" : "inactive"}
+              />
             </ButtonBase>
           </KeyClaim>
         ) : (

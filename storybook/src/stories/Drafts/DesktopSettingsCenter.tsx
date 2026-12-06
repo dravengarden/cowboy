@@ -530,7 +530,7 @@ function SegmentedChoice({
               gap: uiSize(4),
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: active ? tokens.accent.softBg : "transparent",
-              color: active ? tokens.accent.main : tokens.text.secondary,
+              color: active ? tokens.accent.fg : tokens.text.secondary,
               boxShadow: active ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
               fontFamily: UI_FONT_FAMILY.ui,
               ...UI_CHIP_LABEL,
@@ -1979,7 +1979,7 @@ export function DesktopWorkspaceModal({
   // Keep the cursor on a visible row.
   useEffect(() => {
     if (!flat.some((r) => r.def.id === cursorId) && flat[0]) setCursorId(flat[0].def.id);
-  });
+  }, [flat, cursorId]);
 
   useEffect(() => {
     if (!cursorId || anchoredFrame.current) return;
@@ -2624,7 +2624,7 @@ export function DesktopWorkspaceModal({
             sx={{
               gridArea: "glyph",
               alignSelf: "start",
-              color: disabled ? tokens.text.muted : isCursor ? tokens.accent.main : tokens.text.secondary,
+              color: disabled ? tokens.text.muted : isCursor ? tokens.accent.fg : tokens.text.secondary,
             }}
           >
             {def.glyph}
@@ -2734,8 +2734,18 @@ export function DesktopWorkspaceModal({
       value,
       readOnly: !editing,
       placeholder: def.placeholder,
-      onFocus: () => setEditingId(def.id),
-      onBlur: () => setEditingId((cur) => (cur === def.id ? null : cur)),
+      // A click into a field moves the row cursor there too, so Esc / ↵ act
+      // on the field being edited, not on a stale cursor row (L-02).
+      onFocus: () => {
+        setCursorId(def.id);
+        setEditingId(def.id);
+      },
+      onBlur: () => {
+        // Leaving a staged field (a click away) drops its unsaved draft: only
+        // ↵ saves a credential, a stale masked draft never lingers (L-02).
+        if (def.staged) dropDraft(def.id);
+        setEditingId((cur) => (cur === def.id ? null : cur));
+      },
       onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         const next = e.target.value;
         if (def.staged) setDrafts((prev) => ({ ...prev, [def.id]: next }));
@@ -2779,11 +2789,12 @@ export function DesktopWorkspaceModal({
                 {editing ? (def.staged ? "saves" : "done") : "edit"}
               </Text>
               {/* Second keys are keycaps, not prose (C-05). */}
-              {editing && ((def.staged && staged !== undefined) || (!def.staged && def.onSubmit)) ? (
+              {editing && (def.staged || def.onSubmit) ? (
                 <>
                   <Keycap keys={def.staged ? "Esc" : "↵"} size="xs" state="active" />
                   <Text role="micro" tone="muted">
-                    {def.staged ? "discards" : "adds"}
+                    {/* An untouched staged field still has one live Esc (C-05). */}
+                    {def.staged ? (staged !== undefined ? "discards" : "cancels") : "adds"}
                   </Text>
                 </>
               ) : null}
@@ -2831,7 +2842,7 @@ export function DesktopWorkspaceModal({
           width: railMode ? "100%" : "auto",
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: active ? tokens.accent.softBg : "transparent",
-          color: active ? tokens.accent.main : tokens.text.secondary,
+          color: active ? tokens.accent.fg : tokens.text.secondary,
           opacity: dim ? 0.45 : 1,
           fontFamily: UI_FONT_FAMILY.ui,
           fontSize: UI_TYPE.base,
@@ -2951,7 +2962,8 @@ export function DesktopWorkspaceModal({
         ...(cursorSteps ? [{ keys: "H L", label: "Change", priority: 0 }] : []),
         { keys: "⌫", label: "Reset", priority: 1 },
         { keys: "?", label: "Keys", priority: 0 },
-        { keys: cursorSteps ? "Esc" : "H Esc", label: "Back to list", priority: 0 },
+        // `H` is the card's own Back action (one cap per key, C-07).
+        { keys: "Esc", label: "Back to list", priority: 0 },
       ]
     : [
         { keys: "/", label: "Search", priority: 0 },

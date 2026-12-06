@@ -6,8 +6,10 @@
 // product-owned confirm sheet that shows the exact message, `⌘↵` again sends
 // it, `Esc` steps back out.
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { isBrowserChord } from "./desktopKeyOwnership";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { imeOwnsKey, isBrowserChord } from "./desktopKeyOwnership";
+import { isBareModifierKey } from "./desktopFormRows";
 import { Box, ButtonBase } from "@mui/material";
 import {
   ArrowDownwardOutlined,
@@ -103,6 +105,25 @@ export interface InteractiveWidgetCardProps {
   readonly onExit?: (() => void) | undefined;
 }
 
+/**
+ * Where a pane-level modal (`ModalLayer`, absolutely positioned) mounts: the
+ * work pane around `ref` — positioned, not scrolled, so the modal covers the
+ * visible pane — or the page when there is no pane (standalone stories).
+ * Mounting inside the reader would anchor it to the scrolled transcript
+ * (off-screen once scrolled) or clip it inside a card (R3-14).
+ */
+export function useWorkbenchModalHost(
+  ref: React.RefObject<HTMLElement | null>,
+  open: boolean,
+): HTMLElement | null {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    setHost(ref.current?.closest<HTMLElement>("[data-ui-work-pane]") ?? globalThis.document.body);
+  }, [open, ref]);
+  return open ? host : null;
+}
+
 export function InteractiveWidgetCard({
   document,
   handle,
@@ -153,8 +174,19 @@ export function InteractiveWidgetCard({
   useEffect(() => {
     if (!confirmOpen) return;
     const id = requestAnimationFrame(() => confirmRef.current?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(id);
+    return () => {
+      cancelAnimationFrame(id);
+      // Dismissing the confirm (Esc, ×, scrim, send) never drops focus to
+      // <body>: the card keeps the keyboard (R3-14).
+      requestAnimationFrame(() => {
+        const active = globalThis.document.activeElement;
+        if (!active || active === globalThis.document.body) rootRef.current?.focus({ preventScroll: true });
+      });
+    };
   }, [confirmOpen]);
+  // The confirm is a workbench modal (L8), not a card-sized one: it covers
+  // the work pane instead of the card's `overflow: hidden` box (R3-14).
+  const confirmHost = useWorkbenchModalHost(rootRef, confirmOpen);
 
   const toggleOption = (choice: ChoiceNode, value: string) => {
     setValues((prev) => {
@@ -220,18 +252,35 @@ export function InteractiveWidgetCard({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    // Browser / OS chords always pass (Cmd+R/W/T/L/Q…), even behind the confirm.
-    if (isBrowserChord(e.nativeEvent)) return;
+    if (imeOwnsKey(e.nativeEvent)) return;
+    // Browser / OS chords always pass (Cmd+R/W/T/L/Q…), even behind the confirm;
+    // so do ⇧Esc (Chrome's Task Manager) and a lone modifier.
+    if (isBrowserChord(e.nativeEvent) || isBareModifierKey(e.key)) return;
+    if (e.key === "Escape" && (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey)) return;
     if (globalThis.document.documentElement.dataset.desktopLeader === "armed" && !confirm) return;
     const mod = e.metaKey || e.ctrlKey;
     let handled = true;
     if (confirm) {
-      // The confirm is modal: Esc cancels, ⌘↵ sends, no other plain key leaks.
+      // The confirm is modal: Esc cancels, ⌘↵ sends, Tab cycles inside it, no
+      // other plain key leaks.
       if (e.key === "Escape") setConfirm(null);
       else if (mod && !e.shiftKey && !e.altKey && e.key === "Enter") {
         if (!e.repeat) send();
-      } else if (e.key === "Tab" || mod || e.altKey) handled = false;
+      } else if (e.key === "Tab" && !mod && !e.altKey) {
+        const box = confirmRef.current;
+        const stops = box
+          ? Array.from(box.querySelectorAll<HTMLElement>("button:not([disabled]), [tabindex]:not([tabindex='-1'])"))
+          : [];
+        if (stops.length) {
+          const at = stops.indexOf(globalThis.document.activeElement as HTMLElement);
+          const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
+          stops[next]?.focus();
+        }
+      } else if (mod || e.altKey) handled = false;
+    } else if (entered && (mod || e.altKey) && !(mod && e.key === "Enter")) {
+      // An entered widget binds bare keys and ⌘↵ only: app chords (⌘K, ⌥K,
+      // ⌘⇧P, ⌘., ⌃H–L window motion, ⌃-) reach the cockpit (R3-14).
+      handled = false;
     } else if (!entered) {
       if (mod && e.key === "Enter") prepareSubmit(undefined);
       else if ((e.key === "Enter" || e.key === "l" || e.key === "L") && fields.length > 0) {
@@ -342,7 +391,7 @@ export function InteractiveWidgetCard({
                 }}
               >
                 <FirstLineGlyph linePx={12.5} lineHeight={1.45}>
-                  <Icon sx={{ fontSize: uiSize(14), color: on ? tokens.accent.main : tokens.text.muted }} />
+                  <Icon sx={{ fontSize: uiSize(14), color: on ? tokens.accent.fg : tokens.text.muted }} />
                 </FirstLineGlyph>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Box sx={{ fontSize: UI_TYPE.base, lineHeight: 1.45, color: opt.tone ? tokens.tones[TONE[opt.tone]].fg : tokens.text.primary, fontWeight: on ? 620 : 500 }}>
@@ -414,7 +463,15 @@ export function InteractiveWidgetCard({
         }}
       >
         {node.label}
-        {focused ? <Keycap keys="↵" size="xs" surface={primary ? "onSolid" : "default"} /> : null}
+        {focused ? (
+          <Keycap
+            keys="↵"
+            size="xs"
+            surface={primary ? "onSolid" : "default"}
+            // A disabled answer is not reachable: its ↵ is dimmed (C-06).
+            state={node.disabled ? "inactive" : "available"}
+          />
+        ) : null}
       </ButtonBase>
     );
   };
@@ -705,7 +762,7 @@ export function InteractiveWidgetCard({
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             bgcolor: tokens.accent.softBg,
             border: `1px solid ${tokens.accent.softBorder}`,
-            color: tokens.accent.main,
+            color: tokens.accent.fg,
             display: "grid",
             placeItems: "center",
             flexShrink: 0,
@@ -740,10 +797,11 @@ export function InteractiveWidgetCard({
       <Box sx={{ p: uiSize(10), display: "flex", flexDirection: "column", gap: uiSize(10), opacity: sent ? 0.72 : 1 }}>
         {renderNode(document.root, "root")}
       </Box>
-      {confirm ? (
+      {confirm && confirmHost ? createPortal(
         // The card's confirm sits in the shared modal layer (L8): scrim click
-        // and Esc dismiss, and it owns Esc/⌘↵ while open.
-        <ModalLayer onDismiss={() => setConfirm(null)} zIndex={5}>
+        // and Esc dismiss, and it owns Esc/⌘↵ while open. React still bubbles
+        // its keys to the card's onKeyDown through the portal.
+        <ModalLayer onDismiss={() => setConfirm(null)} zIndex={50}>
           <Box
             ref={confirmRef}
             tabIndex={-1}
@@ -805,7 +863,8 @@ export function InteractiveWidgetCard({
               />
             </Box>
           </Box>
-        </ModalLayer>
+        </ModalLayer>,
+        confirmHost,
       ) : null}
     </Box>
   );

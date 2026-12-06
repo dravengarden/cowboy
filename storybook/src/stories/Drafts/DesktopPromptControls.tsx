@@ -49,7 +49,7 @@ export interface PromptChipProps {
   join?: "left" | "right" | undefined;
   /** L63 exception: rich-text formatting controls draw no keycap. */
   keycap?: boolean | undefined;
-  /** D-06: the chip opens a menu — the shared `DropdownCaret` follows the keycap. */
+  /** D-06: the chip opens a menu — the shared `DropdownCaret` precedes the keycap (L68). */
   opens?: boolean | undefined;
   dataId?: string | undefined;
 }
@@ -155,6 +155,8 @@ export function PromptChip({
           {text}
         </Box>
       ) : null}
+      {/* L68: a dropdown's caret sits before its keycap (`⋯ ▾ ␣E`). */}
+      {opens ? <DropdownCaret open={active} /> : null}
       {keycap ? (
         <Keycap
           keys={shortcut}
@@ -163,7 +165,6 @@ export function PromptChip({
           state={state}
         />
       ) : null}
-      {opens ? <DropdownCaret open={active} /> : null}
     </ButtonBase>
   );
 }
@@ -469,8 +470,11 @@ export function PromptMenu<T extends string>({
       const k = e.key;
       if (isBareModifierKey(k)) return;
       const prevG = pendingG.take();
+      // L82: the menu's grammar is bare keys; every ⌘ / ⌃ / ⌥ chord (browser,
+      // hub ⌘. / ⌘K) passes through untouched.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       let handled = true;
-      if (prevG && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (prevG) {
         // `gg`; any other continuation is consumed (FOCUS.md).
         if (k === "g") setCursor(edgeEnabled(1));
       } else if (k === "Escape") onClose();

@@ -592,7 +592,7 @@ export function RedesignedEmptyState({
             }
           : {
               icon: (
-                <AutoAwesomeOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
+                <AutoAwesomeOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.fg }} />
               ),
               title: "Start a conversation",
               subtitle: "Write in the Prompt pane or stage a doc/citation from any surface tab.",
@@ -707,7 +707,7 @@ export function RedesignedEmptyState({
             px: uiSize(6),
             height: uiSize(20),
             borderRadius: `${String(UI_RADIUS.control)}px`,
-            color: tokens.accent.main,
+            color: tokens.accent.fg,
             fontSize: UI_TYPE.xs,
             fontWeight: 620,
             "&:hover": { bgcolor: tokens.accent.softBg },
@@ -790,7 +790,7 @@ export function RedesignedEmptyState({
                 }}
               >
                 <Stack direction="row" gap="xxs" align="center" sx={{ color: tokens.text.primary }}>
-                  <Box component="span" sx={{ color: tokens.accent.main, display: "inline-flex" }}>
+                  <Box component="span" sx={{ color: tokens.accent.fg, display: "inline-flex" }}>
                     {cap.icon}
                   </Box>
                   <Text role="caption" weight={640}>
@@ -872,7 +872,7 @@ export function RedesignedWidgetCard({
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: tokens.accent.softBg,
               border: `1px solid ${tokens.accent.softBorder}`,
-              color: tokens.accent.main,
+              color: tokens.accent.fg,
               display: "grid",
               placeItems: "center",
               flexShrink: 0,
@@ -907,7 +907,7 @@ export function RedesignedWidgetCard({
               borderRadius: `${String(UI_RADIUS.inset)}px`,
               bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
               border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
-              color: open ? tokens.accent.main : tokens.text.secondary,
+              color: open ? tokens.accent.fg : tokens.text.secondary,
               fontSize: UI_TYPE.xs,
               fontWeight: 620,
               "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },

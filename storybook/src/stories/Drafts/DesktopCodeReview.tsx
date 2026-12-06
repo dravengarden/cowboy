@@ -77,6 +77,7 @@ import {
   type ReviewSymbolIndexEntry,
 } from "./codeReviewFixtures";
 import { isBareModifierKey, TIMEOUTLEN_MS } from "./desktopFormRows";
+import { desktopClaims } from "./desktopKeyOwnership";
 
 /** The cockpit's leader forwards `␣V<key>` here while Review is mounted. */
 export const REVIEW_LEADER_EVENT = "cowboy:review-leader";
@@ -526,7 +527,14 @@ export function DesktopCodeReview({
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    // A font-scale change alone (root `font-size`) may not resize the pane;
+    // the design width still changes, so re-measure then too (S-02, L-17).
+    const mo = new MutationObserver(measure);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-font-scale"] });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, []);
   const wide = designWidth >= WIDE_PX;
   const navColumn = designWidth >= NAV_COLUMN_PX && !navFolded;
@@ -980,6 +988,10 @@ export function DesktopCodeReview({
       }
       return;
     }
+    // Every other Ctrl chord belongs to the browser / cockpit (R3-02): only the
+    // declared Vim overrides (`INTENTIONAL_CHROME_VIM_OVERRIDES`) Ctrl-D/U page
+    // the buffer; wide Ctrl-J/K fall through to the cockpit's window motion.
+    if (e.ctrlKey && e.key !== "d" && e.key !== "u") return;
     // A lone modifier (Shift on the way to `gT` / `G`) is never a stroke (K-09).
     if (isBareModifierKey(e.key)) return;
     const prefix = Date.now() - pendingAtRef.current < TIMEOUTLEN_MS ? pendingRef.current : "";
@@ -995,11 +1007,14 @@ export function DesktopCodeReview({
     const half = Math.max(4, Math.floor((docScrollRef.current?.clientHeight ?? 400) / 2 / rowPx));
 
     if (k === "Escape") {
-      if (hover) setHover(null);
+      if (e.shiftKey) handled = false; // ⇧Esc is Chrome's Task Manager.
+      else if (hover) setHover(null);
       else if (navInset) setNavInset(false);
       else if (visualAnchor !== null) setVisualAnchor(null);
       else if (references && region === "insp") setReferences(null);
-      // Esc never leaves Review.
+      // Nothing of Review's own to close: Esc stays with the cockpit (Peek
+      // collapse, pending leader) instead of being swallowed (L-17).
+      else handled = false;
     } else if (region === "nav") {
       // An empty list (a filter with no match) keeps the cursor at 0, never -1 (L-17).
       const lastNav = Math.max(0, navRows.length - 1);
@@ -1247,13 +1262,16 @@ export function DesktopCodeReview({
             active={runningDelegation?.kind === "review"}
             onClick={() => delegate("review")}
           />
-          <ChromeAction
-            label={inspHidden ? "Show Inspector" : "Fold Inspector"}
-            icon={<ViewSidebarOutlined fontSize="inherit" sx={{ transform: wide ? "scaleX(-1)" : "rotate(90deg)" }} />}
-            shortcut="␣V]"
-            active={!inspHidden}
-            onClick={toggleInspector}
-          />
+          {/* While the Inspector shows, its own × folds it and carries ␣V]
+              (one cap per key, C-07); the bar offers it back once folded. */}
+          {inspHidden ? (
+            <ChromeAction
+              label="Show Inspector"
+              icon={<ViewSidebarOutlined fontSize="inherit" sx={{ transform: wide ? "scaleX(-1)" : "rotate(90deg)" }} />}
+              shortcut="␣V]"
+              onClick={toggleInspector}
+            />
+          ) : null}
         </>
       ) : (
         <ChoiceMenu
@@ -1619,7 +1637,7 @@ export function DesktopCodeReview({
       }}
     >
       <FirstLineGlyph linePx={12.5} lineHeight={1.45}>
-        <RateReviewOutlined sx={{ fontSize: uiSize(13), color: tokens.accent.main }} />
+        <RateReviewOutlined sx={{ fontSize: uiSize(13), color: tokens.accent.fg }} />
       </FirstLineGlyph>
       <Box sx={{ minWidth: 0, flex: 1 }}>
         <Text as="div" role="micro" tone="muted">{`Your note · L${String(n.from)}${n.to !== n.from ? `–L${String(n.to)}` : ""} · staged, not sent`}</Text>
@@ -1647,11 +1665,14 @@ export function DesktopCodeReview({
       }}
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), mb: uiSize(4), minWidth: 0 }}>
-        <RateReviewOutlined sx={{ fontSize: uiSize(13), color: tokens.accent.main }} />
+        <RateReviewOutlined sx={{ fontSize: uiSize(13), color: tokens.accent.fg }} />
         <Text role="micro" tone="secondary" truncate sx={{ flex: 1, fontFamily: UI_FONT_FAMILY.mono }}>
           {`${activePath}:L${String(lineOfRow(rows[composing.from]))}${composing.to !== composing.from ? `–L${String(lineOfRow(rows[composing.to]))}` : ""}`}
         </Text>
-        <ChromeAction label="Ask to revert" icon={<LowPriorityOutlined fontSize="inherit" />} shortcut="⌥⌘Z" onClick={() => saveNote("Please revert this change.")} />
+        {/* ⌥⌘Z is the note field's key: lit only while it has focus (C-06). */}
+        <KeyScope focused={noteFocused}>
+          <ChromeAction label="Ask to revert" icon={<LowPriorityOutlined fontSize="inherit" />} shortcut="⌥⌘Z" onClick={() => saveNote("Please revert this change.")} />
+        </KeyScope>
       </Box>
       <InputBase
         inputRef={noteRef}
@@ -1668,7 +1689,7 @@ export function DesktopCodeReview({
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.nativeEvent.isComposing) return;
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
             e.preventDefault();
             closeComposer();
           } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -1694,7 +1715,9 @@ export function DesktopCodeReview({
 
   const hoverCard = hover && hoverPos ? (
     <Box
-      role="dialog"
+      // Passive symbol details (Vim `K`), not a modal: `tooltip` keeps it out
+      // of the exclusive-layer roles so the cockpit leader still arms (R3-03).
+      role="tooltip"
       aria-label={`Hover · ${hover.name}`}
       sx={{
         position: "absolute",
@@ -1829,7 +1852,7 @@ export function DesktopCodeReview({
         minWidth: 0,
       }}
     >
-      <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 700, color: visualAnchor !== null ? tokens.accent.main : tokens.text.secondary }}>
+      <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 700, color: visualAnchor !== null ? tokens.accent.fg : tokens.text.secondary }}>
         {visualAnchor !== null ? "V-LINE" : "NORMAL"}
       </Box>
       <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, whiteSpace: "nowrap" }}>
@@ -1900,7 +1923,10 @@ export function DesktopCodeReview({
         <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(4), px: uiSize(6), flexShrink: 0 }}>
           <Box component="span" title="Previous / next file tab" sx={{ display: "inline-flex", gap: "2px" }}>
             <Keycap keys="gT" size="xs" state={region === "doc" ? "available" : "inactive"} />
-            <Keycap keys="gt" size="xs" state={region === "doc" ? "available" : "inactive"} />
+            {/* Folded tabs: the overflow badge carries `gt` (one cap per key, C-07). */}
+            {narrowTabs && tabItems.length > 1 ? null : (
+              <Keycap keys="gt" size="xs" state={region === "doc" ? "available" : "inactive"} />
+            )}
           </Box>
           {activeTabPreview ? (
             <ChromeAction label="Keep this tab" icon={<PushPinOutlined fontSize="inherit" />} shortcut="␣VP" onClick={keepTab} />
@@ -2065,7 +2091,7 @@ export function DesktopCodeReview({
                   {item.problem ? (
                     <SeverityGlyph severity={item.problem.severity} />
                   ) : (
-                    <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, color: tokens.accent.main, width: uiSize(14), textAlign: "center" }}>
+                    <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, color: tokens.accent.fg, width: uiSize(14), textAlign: "center" }}>
                       {inspTab === "hunks" ? "@@" : inspTab === "references" ? "→" : (KIND_GLYPH[item.meta] ?? "·")}
                     </Box>
                   )}
@@ -2108,8 +2134,9 @@ export function DesktopCodeReview({
       ref={rootRef}
       tabIndex={0}
       data-desktop-keys="own"
-      // `]c` `[f` `]d` `]u` and the list-tab keys: Review owns the brackets.
-      data-desktop-claims="[ ]"
+      // `]c` `[f` `]d` `]u` and the list-tab keys: Review owns the brackets;
+      // Esc only while it has something of its own to close (R3-01).
+      data-desktop-claims={desktopClaims("[", "]", (Boolean(hover) || navInset || visualAnchor !== null || (Boolean(references) && region === "insp")) && "Esc")}
       data-ui-code-review={wide ? "wide" : navColumn ? "medium" : "compact"}
       aria-label="Code Review"
       onKeyDown={onKeyDown}

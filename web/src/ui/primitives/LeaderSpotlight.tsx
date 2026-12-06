@@ -120,7 +120,7 @@ export function LeaderSpotlightProvider({
           [`[data-ui-leader='armed'] [data-ui-content] ${TARGETS}:has([data-slot-reach])`]: {
             opacity: 1,
           },
-          [`${TARGETS}:has([data-slot-hit='true'])`]: {
+          [`${TARGETS}${ENABLED}:has([data-slot-hit='true'])`]: {
             animation: "cowboy-slot-hit 240ms ease-out",
             "@media (prefers-reduced-motion: reduce)": {
               animation: "none",

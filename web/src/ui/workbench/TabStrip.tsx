@@ -18,6 +18,7 @@ import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
 import { ChromeAction } from "./ChromeAction";
 import { AddRounded } from "@mui/icons-material";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { useUiScale } from "../primitives/useUiScale";
 import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
 
 export interface TabStripItem {
@@ -60,23 +61,29 @@ export interface TabStripProps {
   sx?: SxProps<Theme> | undefined;
 }
 
+/**
+ * Room for the tabs, in design px (L50): measured CSS px divided by the font
+ * scale, so `tabStripLayout`'s floors and caps (design px) mean the same at
+ * 50% and 100% and the strip overflows into `+N` at the same tab count.
+ */
 function useAvailableTabWidth(
   rootRef: React.RefObject<HTMLDivElement | null>,
   trailingRef: React.RefObject<HTMLDivElement | null>,
   hasAdd: boolean,
+  scale: number,
 ): number {
   const [width, setWidth] = useState(0);
 
   const measure = useCallback(() => {
     const root = rootRef.current;
     if (!root) return;
-    const rootW = root.clientWidth;
-    const trailingW = trailingRef.current?.offsetWidth ?? 0;
+    const rootW = root.clientWidth / scale;
+    const trailingW = (trailingRef.current?.offsetWidth ?? 0) / scale;
     const addW = hasAdd ? 58 : 0;
     const reserve = (trailingW > 0 ? trailingW + 8 : 0) + addW + 4;
     const next = Math.max(0, rootW - reserve);
     setWidth((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
-  }, [hasAdd, rootRef, trailingRef]);
+  }, [hasAdd, rootRef, trailingRef, scale]);
 
   useEffect(() => {
     measure();
@@ -168,9 +175,10 @@ function TabStripTab({
         alignItems: "center",
         flexShrink: 0,
         height: isT1 ? uiSize(26) : uiSize(27),
-        width: allocatedWidth > 0 ? `${String(allocatedWidth)}px` : undefined,
+        // Allocations are design px (tabStripLayout), so they follow the scale.
+        width: allocatedWidth > 0 ? uiSize(allocatedWidth) : undefined,
         maxWidth:
-          allocatedWidth > 0 ? `${String(allocatedWidth)}px` : isT1 ? uiSize(268) : uiSize(244),
+          allocatedWidth > 0 ? uiSize(allocatedWidth) : isT1 ? uiSize(268) : uiSize(244),
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? activeBg : "transparent",
@@ -458,6 +466,9 @@ function TabOverflowButton({
         alignItems: "center",
         gap: uiSize(4),
         height: uiSize(24),
+        // L36: drawn as the 24px chip, hit as ≥ 28px — vertically only, it
+        // sits right next to the tabs.
+        ...uiHitSlop(24, "block"),
         px: uiSize(7),
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: tokens.surface.panel,
@@ -512,7 +523,8 @@ export function TabStrip({
   const trailingRef = useRef<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
 
-  const availableWidth = useAvailableTabWidth(rootRef, trailingRef, Boolean(onAdd));
+  const scale = useUiScale();
+  const availableWidth = useAvailableTabWidth(rootRef, trailingRef, Boolean(onAdd), scale);
   const overflowBtnReserve = overflowShortcut ? 78 : 58;
   const effectiveBudget =
     overflowCount > 0 && availableWidth > 0

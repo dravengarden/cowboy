@@ -6,7 +6,7 @@ import { readableProviderAccent } from "../providerVisual";
 import { contrastRatio } from "../ui/themes/color";
 import { tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
-import { uiSize } from "../ui/tokens/designTokens";
+import { uiSize, UI_WEIGHT } from "../ui/tokens/designTokens";
 
 /**
  * How a mark's `size` maps to CSS: `true` (legacy) authors `size` for a 16px
@@ -282,7 +282,7 @@ export function ProviderMarkStack({
           {labeled ? (
             <Typography
               variant="caption"
-              fontWeight={650}
+              fontWeight={UI_WEIGHT.strong}
               sx={{
                 minWidth: 0,
                 lineHeight: 1.3,

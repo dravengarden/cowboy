@@ -45,7 +45,9 @@ import {
   useUiTokens,
 } from "@cowboy/web/ui";
 import { isBareModifierKey, usePendingG } from "./desktopFormRows";
-import type { LightboxImage } from "./DesktopWidgets";
+import { desktopClaims, imeOwnsKey, isBareKey } from "./desktopKeyOwnership";
+import { type LightboxImage, useWorkbenchModalHost } from "./DesktopWidgets";
+import { createPortal } from "react-dom";
 
 export const CONVERSATION_FOCUS_EVENT = "cowboy:conversation-focus";
 
@@ -361,6 +363,12 @@ export function DesktopConversationReader({
     };
     const k = e.key;
     if (isBareModifierKey(k)) return;
+    // Ctrl binds only the declared reader paging overrides (⌃D ⌃U ⌃F ⌃B,
+    // INTENTIONAL_CHROME_VIM_OVERRIDES); every other Ctrl chord (⌃L, ⌃C, ⌃-,
+    // ⌃H–L window motion) passes through and never ends a pending `g` (K-09).
+    if (e.ctrlKey && !["d", "u", "f", "b"].includes(k)) return;
+    // ⇧Esc is Chrome's Task Manager.
+    if (k === "Escape" && e.shiftKey) return;
     // `gg` within timeoutlen; any other continuation is consumed (K-09).
     const g = pendingG.take();
     if (g && k !== "g") {
@@ -447,6 +455,8 @@ export function DesktopConversationReader({
     });
   });
 
+  const lightboxHost = useWorkbenchModalHost(rootRef, lightbox !== null);
+
   const ctx: ReaderContextValue = {
     cursorKey,
     owns,
@@ -464,8 +474,10 @@ export function DesktopConversationReader({
         ref={rootRef}
         tabIndex={0}
         data-desktop-keys="own"
-        // An entered interactive widget owns Esc (it steps out of the widget).
-        data-desktop-claims={widgetEntered ? "Esc" : undefined}
+        // An entered interactive widget owns Esc (it steps out of the widget),
+        // and so does a live message cursor / widget selection (Esc clears it).
+        // `desktopClaims` writes the canonical spelling (R3-01).
+        data-desktop-claims={desktopClaims((widgetEntered || cursorKey !== null || widgetIdx !== null) && "Esc")}
         onFocusCapture={(e) => {
           setWidgetEntered(
             (e.target as Element).closest?.('[data-reader-widget="interactive"]') !== null &&
@@ -530,7 +542,8 @@ export function DesktopConversationReader({
           onPause={pause}
         />
       </Box>
-      {lightbox ? (
+      {lightbox && lightboxHost ? createPortal(
+        // Covers the visible work pane, not the scrolled transcript (R3-14).
         <ResourceLightbox
           images={lightbox.images}
           index={lightbox.index}
@@ -542,7 +555,8 @@ export function DesktopConversationReader({
             focusReader();
           }}
           onNotify={onNotify}
-        />
+        />,
+        lightboxHost,
       ) : null}
     </ReaderContext.Provider>
   );
@@ -872,7 +886,10 @@ function ResourceLightbox({
         aria-label={`Image ${String(index + 1)} of ${String(images.length)}: ${image?.alt ?? ""}`}
         data-desktop-keys="own"
         onKeyDown={(e) => {
-          if (isLeaderArmed()) return;
+          if (isLeaderArmed() || imeOwnsKey(e.nativeEvent)) return;
+          // Browser / OS chords (⌘R, ⌘C, ⌘W, ⇧Esc …) and every other modified
+          // chord pass through untouched; the lightbox binds bare keys only (R3-06).
+          if (!isBareKey(e) || (e.shiftKey && e.key === "Escape") || isBareModifierKey(e.key)) return;
           const k = e.key;
           let handled = true;
           if (k === "Escape") onClose();

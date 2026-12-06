@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
 import { CallSplitOutlined } from "@mui/icons-material";
 import {
@@ -9,7 +9,7 @@ import {
   ToolCard,
   TurnFailureRecovery,
 } from "@cowboy/web/components";
-import { Action, Stack, Surface, Text, useUiTokens, uiSize } from "@cowboy/web/ui";
+import { Action, KeyScope, Stack, Surface, Text, useUiTokens, uiSize } from "@cowboy/web/ui";
 import { derive, type RenderItem } from "@cowboy/web/derive";
 import type { Envelope, SessionMeta } from "@cowboy/web/protocol";
 import type { WidgetDocument } from "../../../../contracts/widget-v1";
@@ -58,21 +58,52 @@ export function linkRowItem({
   key,
   title,
   status,
+  link = key.startsWith("fork") ? "fork" : "call",
 }: {
   key: string;
   title: string;
   status: "completed" | "failed" | "in_progress";
+  /** Glyph family: a fork branches, a call/review/delegation hands off (toolIcon). */
+  link?: "fork" | "call" | undefined;
 }): Extract<RenderItem, { kind: "tool" }> {
   return {
     kind: "tool",
     key,
     id: key,
-    toolName: "Call",
-    toolKind: "other",
+    toolName: link === "fork" ? "Fork" : "Call",
+    toolKind: link,
     title,
     status,
     rawInput: { link: key },
   } as Extract<RenderItem, { kind: "tool" }>;
+}
+
+/**
+ * A running task row's Stop. Its `x` only fires on the reader's selected task
+ * row (`data-reader-selected`, painted outside React), so the cap is lit only
+ * there (L-19, C-06); the click always works.
+ */
+function TaskStop({ onStop }: { onStop: () => void }): React.JSX.Element {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [selected, setSelected] = useState(false);
+  useEffect(() => {
+    const row = ref.current?.closest<HTMLElement>("[data-reader-widget]");
+    if (!row) return;
+    const read = () => setSelected(row.dataset.readerSelected === "true");
+    read();
+    const mo = new MutationObserver(read);
+    mo.observe(row, { attributes: true, attributeFilter: ["data-reader-selected"] });
+    return () => mo.disconnect();
+  }, []);
+  return (
+    <Box ref={ref} data-reader-stop="" sx={{ display: "flex", justifyContent: "flex-end", mt: uiSize(4) }}>
+      <KeyScope focused={selected}>
+        <Action variant="ghost" shortcut="x" shortcutScope="region" onClick={onStop}>
+          Stop
+        </Action>
+      </KeyScope>
+    </Box>
+  );
 }
 
 export function DesktopTranscriptRows({
@@ -264,15 +295,7 @@ export function DesktopTranscriptRows({
             />
             {state === "in_progress" ? (
               // The reader's `x` on a selected task row clicks `[data-reader-stop]` (L-19).
-              <Box data-reader-stop="" sx={{ display: "flex", justifyContent: "flex-end", mt: uiSize(4) }}>
-                <Action
-                  variant="ghost"
-                  shortcut="x"
-                  onClick={() => setStopCall({ id: call.call_id, who })}
-                >
-                  Stop
-                </Action>
-              </Box>
+              <TaskStop onStop={() => setStopCall({ id: call.call_id, who })} />
             ) : null}
           </Box>
         );

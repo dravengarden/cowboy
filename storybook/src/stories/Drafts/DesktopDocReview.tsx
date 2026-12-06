@@ -24,11 +24,11 @@ import {
   uiSize,
   UI_TYPE,
 } from "@cowboy/web/ui";
-import { MARKDOWN_CODE_FONT_SIZE } from "@cowboy/web/markdown/markdownStyles";
 import type { PlanParagraph } from "./cockpitFixtures";
 import { isLeaderKey, LEADER_GROUP_KEYS } from "./DesktopArtifactViewers";
 import { isBareModifierKey, usePendingG } from "./desktopFormRows";
-import { physicalKey } from "./desktopKeyOwnership";
+import { imeOwnsKey, isEditableTarget, physicalKey } from "./desktopKeyOwnership";
+import { markdownCodeFontSize } from "@cowboy/web/markdown/markdownStyles";
 
 /**
  * The review is always sendable text: every pending annotation becomes a
@@ -78,7 +78,18 @@ export interface DesktopDocReviewProps {
 }
 
 /** Inline Markdown in section text: `code`, **bold** and *emphasis* (V-01). */
-function InlineMarkdown({ text }: { text: string }): React.JSX.Element {
+/**
+ * Inline code keeps the shared Markdown code-to-prose proportion, snapped to a
+ * UI type step for its host text (R3-18, S-06): `markdownCodeFontSize(15)` in
+ * reading prose, `markdownCodeFontSize(11.5)` in caption-sized note cards.
+ */
+function InlineMarkdown({
+  text,
+  codeSize = markdownCodeFontSize(15),
+}: {
+  text: string;
+  codeSize?: string | undefined;
+}): React.JSX.Element {
   const tokens = useUiTokens();
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g);
   return (
@@ -91,8 +102,7 @@ function InlineMarkdown({ text }: { text: string }): React.JSX.Element {
               component="code"
               sx={{
                 fontFamily: UI_FONT_FAMILY.mono,
-                // The shared Markdown inline-code step (R2-18 / S-06).
-                fontSize: MARKDOWN_CODE_FONT_SIZE,
+                fontSize: codeSize,
                 px: "0.3em",
                 borderRadius: `${String(UI_RADIUS.tail)}px`,
                 bgcolor: tokens.surface.subtle,
@@ -194,11 +204,36 @@ export function DesktopDocReview({
     requestAnimationFrame(() => rootRef.current?.focus());
   };
 
+  /** Standalone `␣` leader (no cockpit hub on the page). */
+  const localLeaderRef = useRef(false);
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     // An owner upstream (the artifact pane, a layer) already used the key, or
     // it continues the hub's leader (`␣T R` must not resolve a note, R2-02).
     if (e.defaultPrevented || isLeaderKey(e)) return;
-    if (document.documentElement.dataset.desktopLeader === "armed") {
+    // IME composition owns every key, Esc and ⌘↵ included (L-18, K-07).
+    if (imeOwnsKey(e.nativeEvent)) return;
+    const hubLeader = document.documentElement.dataset.desktopLeader;
+    if (!embedded && hubLeader !== "armed") {
+      // Standalone (never mounted unembedded in the cockpit; a stale hub
+      // `idle` mark may linger in the preview iframe): a local leader so the footer's `␣Y`
+      // works here too (R3-08). Space arms it; the next key resolves it.
+      const bare = !e.metaKey && !e.ctrlKey && !e.altKey;
+      if (bare && e.key === " " && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        if (!e.repeat) localLeaderRef.current = !localLeaderRef.current;
+        return;
+      }
+      if (localLeaderRef.current && !isBareModifierKey(e.key)) {
+        localLeaderRef.current = false;
+        if (bare && !e.repeat && physicalKey(e.nativeEvent).toLowerCase() === "y") {
+          e.preventDefault();
+          e.stopPropagation();
+          onCopyText(text);
+        }
+        return;
+      }
+    }
+    if (hubLeader === "armed") {
       // The hub owns every leader key; standalone, the reader's footer `␣Y`
       // (copy the review) is read here and the hub closes its leader itself
       // (an unbound root key). Embedded, the artifact pane owns `␣Y`.
@@ -403,8 +438,11 @@ export function DesktopDocReview({
               return (
                 <Box
                   key={a.id}
-                  role="button"
-                  tabIndex={-1}
+                  // Not a button: it holds the Resolve / Remove actions, and
+                  // interactive controls never nest (D-11, V-07). The pointer
+                  // still selects it; the keyboard uses n / N.
+                  role="group"
+                  aria-label={`Note on ${a.section}`}
                   onClick={() => {
                     setNoteCursor(i);
                     const pi = paragraphs.findIndex((p) => p.section === a.section);
@@ -448,7 +486,7 @@ export function DesktopDocReview({
                     {`“${a.quote}”`}
                   </Text>
                   <Text role="caption" sx={{ display: "block", mt: uiSize(4) }}>
-                    <InlineMarkdown text={a.comment} />
+                    <InlineMarkdown text={a.comment} codeSize={markdownCodeFontSize(11.5)} />
                   </Text>
                   {focused ? (
                     // `r` / `x` are the reader's keys: live only while it owns focus (C-06).
@@ -501,6 +539,9 @@ export function DesktopDocReview({
               shortcut="␣Y"
               onClick={() => onCopyText(text)}
             />
+            {/* ⌘⇧↵ / ⌘↵ are the reader's keys: lit only while it owns focus and
+                the note field does not (C-06, L-18). */}
+            <KeyScope focused={owns && !composing}>
             <ChromeAction
               label="Approve this revision"
               icon={<CheckCircleOutlineRounded />}
@@ -516,6 +557,7 @@ export function DesktopDocReview({
               disabled={pending.length === 0}
               onClick={() => onStageText(text)}
             />
+            </KeyScope>
           </Box>
           )
         }

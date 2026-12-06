@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext } from "react";
+import { isImeKeyEvent } from "../../imeKey";
 
 /**
  * Key scope (requirements L70): a region's own keys only work while that
@@ -18,6 +19,36 @@ import { createContext, type ReactNode, useContext } from "react";
  */
 const KeyScopeContext = createContext<{ focused: boolean } | null>(null);
 
+/**
+ * Whether the modal layer around this point is the topmost one (L74, FOCUS.md
+ * "Only the topmost modal is a focused region"). Set by `ModalLayer`; `true`
+ * outside any modal. Unlike `KeyScope` it cannot be re-opened from inside: a
+ * region that marks itself focused (`<KeyScope focused>`) inside a covered
+ * modal still reads unfocused, and even global keycaps there dim — so a modal
+ * opened from another component tree (a sibling `ModalLayer`) silences
+ * everything underneath without the covered modal knowing about it.
+ */
+const KeyLayerLiveContext = createContext<boolean>(true);
+
+export function KeyLayerGate({
+  live,
+  children,
+}: {
+  live: boolean;
+  children: ReactNode;
+}): React.JSX.Element {
+  // A gate inside a covered layer stays shut.
+  const outer = useContext(KeyLayerLiveContext);
+  return (
+    <KeyLayerLiveContext.Provider value={outer && live}>{children}</KeyLayerLiveContext.Provider>
+  );
+}
+
+/** False inside a modal layer that another modal covers. */
+export function useKeyLayerLive(): boolean {
+  return useContext(KeyLayerLiveContext);
+}
+
 export function KeyScope({
   focused,
   children,
@@ -28,8 +59,39 @@ export function KeyScope({
   return <KeyScopeContext.Provider value={{ focused }}>{children}</KeyScopeContext.Provider>;
 }
 
+/**
+ * The focus of the nearest region; `null` outside any. Inside a covered modal
+ * layer every region reads unfocused, whatever its own `KeyScope` says.
+ */
 export function useKeyScope(): { focused: boolean } | null {
-  return useContext(KeyScopeContext);
+  const scope = useContext(KeyScopeContext);
+  const live = useContext(KeyLayerLiveContext);
+  if (live) return scope;
+  return UNFOCUSED;
+}
+
+const UNFOCUSED = { focused: false } as const;
+
+/**
+ * A plain `Esc` press a layer or field may consume (L72/L82): no modifier (so
+ * the app-global `⌘⇧Esc` and OS chords pass through), not an auto-repeat (a
+ * held `Esc` never closes a stack of modals), and not an IME candidate key.
+ */
+export function isBareEscape(
+  event: Pick<
+    KeyboardEvent,
+    "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat" | "isComposing" | "keyCode"
+  >,
+): boolean {
+  return (
+    event.key === "Escape" &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.repeat &&
+    !isImeKeyEvent(event)
+  );
 }
 
 /** Where a binding fires: from any focus, or only while its region has focus. */

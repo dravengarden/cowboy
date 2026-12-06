@@ -46,6 +46,7 @@ import { decodePatch } from "@cowboy/web/desktop/review/unifiedPatchDecoder";
 import { splitDiff, type SplitRowKind } from "@cowboy/web/desktop/review/splitDiffModel";
 import type { ArtifactFile, ArtifactNote, WorkItemMeta } from "./artifactBrowserFixtures";
 import { isBareModifierKey, TIMEOUTLEN_MS, usePendingG } from "./desktopFormRows";
+import { imeOwnsKey } from "./desktopKeyOwnership";
 
 /** A key sequence the browser hands to the open viewer (`[c`, `]` …). */
 export interface ViewerCommand {
@@ -335,11 +336,13 @@ export function NoteComposer({
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
+            // IME composition owns Esc / ↵ (K-07, L-16).
+            if (imeOwnsKey(e.nativeEvent)) return;
+            if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
               e.preventDefault();
               e.stopPropagation();
               onCancel();
-            } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.repeat) {
               e.preventDefault();
               e.stopPropagation();
               save();
@@ -1372,7 +1375,9 @@ export function LogViewer({
                   onFocus={() => setSearchFocused(true)}
                   onBlur={() => setSearchFocused(false)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") {
+                    // IME composition owns Esc / ↵ (K-07, L-16).
+                    if (imeOwnsKey(e.nativeEvent)) return;
+                    if (e.key === "Escape" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
                       e.preventDefault();
                       e.stopPropagation();
                       setSearching(false);
@@ -1380,7 +1385,7 @@ export function LogViewer({
                       rootRef.current
                         ?.querySelector<HTMLElement>("[data-artifact-viewer]")
                         ?.focus();
-                    } else if (e.key === "Enter") {
+                    } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey) {
                       e.preventDefault();
                       e.stopPropagation();
                       jump(e.shiftKey ? -1 : 1);
@@ -2018,7 +2023,9 @@ export function BinaryViewer({ file, focused, onNotify }: ArtifactViewerProps): 
         </Box>
         <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
           <ChromeAction
-            label="Open with another application ›"
+            label="Open with another application"
+            // It opens a chooser: the shared `opens` chevron, not a literal "›" (D-06).
+            opens
             icon={<OpenInNewOutlined fontSize="inherit" />}
             shortcut="o"
             inScope={focused}

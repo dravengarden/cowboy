@@ -1,8 +1,9 @@
 import {
   createContext,
   useContext,
-  useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -23,7 +24,16 @@ import {
  *
  * Claims live in the nearest `KeyClaimRoot` (one per app shell; one per card
  * on a Storybook board, so cards never dim each other). Without a root they
- * share one page-wide store.
+ * share one page-wide store. The root also keeps the stack of open modal
+ * layers (`ModalLayer`), so "topmost modal" is per root too.
+ *
+ * Modal layers rank before depth: only claims in the topmost open layer can
+ * own a key. A covered modal's claims (its field's `Esc`) never outrank the
+ * modal above it, even when that modal was opened from another component
+ * tree as a sibling layer with a shallower claim chain.
+ *
+ * Claims and layers register in layout effects, so a newly opened modal and
+ * the keycaps it silences change in the same frame (no live-key flash).
  */
 
 export interface Claim {
@@ -35,10 +45,16 @@ export interface Claim {
   readonly layer?: boolean | undefined;
   /** The innermost layer claim this claim sits in (itself for a layer); `null` outside any. */
   readonly layerId?: string | null | undefined;
+  /**
+   * Stacking order of the modal layer the claim sits in (`ModalLayer` mount
+   * order; 0 outside any). Claims below the topmost layer own no key.
+   */
+  readonly layerOrder?: number | undefined;
 }
 
 class ClaimStore {
   private claims: readonly Claim[] = [];
+  private layers: readonly number[] = [];
   private readonly listeners = new Set<() => void>();
   readonly subscribe = (l: () => void): (() => void) => {
     this.listeners.add(l);
@@ -53,6 +69,17 @@ class ClaimStore {
     this.claims = this.claims.filter((c) => c !== claim);
     this.emit();
   }
+  /** Order of the topmost open modal layer; `undefined` when none is open. */
+  readonly topLayer = (): number | undefined =>
+    this.layers.length === 0 ? undefined : Math.max(...this.layers);
+  addLayer(order: number): void {
+    this.layers = [...this.layers, order];
+    this.emit();
+  }
+  removeLayer(order: number): void {
+    this.layers = this.layers.filter((o) => o !== order);
+    this.emit();
+  }
   private emit(): void {
     for (const l of this.listeners) l();
   }
@@ -61,8 +88,13 @@ class ClaimStore {
 const PAGE_STORE = new ClaimStore();
 const ClaimStoreContext = createContext<ClaimStore>(PAGE_STORE);
 const ClaimChainContext = createContext<readonly string[]>([]);
-/** The innermost layer claim (modal) around this point of the tree. */
-const ClaimLayerContext = createContext<string | null>(null);
+/** The innermost layer claim (modal or menu) around this point of the tree. */
+interface ClaimLayer {
+  readonly id: string;
+  /** Stacking order of the modal layer it belongs to (0: page). */
+  readonly order: number;
+}
+const ClaimLayerContext = createContext<ClaimLayer | null>(null);
 
 /** An isolated claim world: claims inside never affect keycaps outside. */
 export function KeyClaimRoot({ children }: { children: ReactNode }): React.JSX.Element {
@@ -114,10 +146,16 @@ export function claimKeys(keys: string): readonly string[] {
   return [...new Set(out.map(claimKey))];
 }
 
-/** The claim that owns `key` right now: deepest first, then the latest. */
+/**
+ * The claim that owns `key` right now: only claims in the topmost modal layer
+ * compete; among them the deepest wins, then the latest.
+ */
 export function claimOwner(claims: readonly Claim[], key: string): Claim | undefined {
+  let top = 0;
+  for (const c of claims) top = Math.max(top, c.layerOrder ?? 0);
   let owner: Claim | undefined;
   for (const c of claims) {
+    if ((c.layerOrder ?? 0) < top) continue;
     if (!c.keys.includes(key)) continue;
     if (owner === undefined || c.depth >= owner.depth) owner = c;
   }
@@ -158,6 +196,7 @@ export function KeyClaim({
   keys,
   active,
   layer = false,
+  layerOrder,
   children,
 }: {
   keys: readonly string[];
@@ -168,26 +207,74 @@ export function KeyClaim({
    * itself or a layer opened above it.
    */
   layer?: boolean | undefined;
+  /**
+   * With `layer`: the modal's stacking order (`ModalLayer` passes its mount
+   * order). Omitted, a layer (a dropdown menu) sits in its parent's stack slot.
+   */
+  layerOrder?: number | undefined;
   children: ReactNode;
 }): React.JSX.Element {
   const id = useId();
   const store = useContext(ClaimStoreContext);
   const chain = useContext(ClaimChainContext);
   const outerLayer = useContext(ClaimLayerContext);
-  const layerId = layer ? id : outerLayer;
+  const order = layer && layerOrder !== undefined ? layerOrder : (outerLayer?.order ?? 0);
+  const layerId = layer ? id : (outerLayer?.id ?? null);
   const joined = keys.flatMap(claimKeys).join("\u0000");
   const depth = chain.length;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
-    const claim: Claim = { id, keys: joined.split("\u0000"), depth, layer, layerId };
+    const claim: Claim = {
+      id,
+      keys: joined.split("\u0000"),
+      depth,
+      layer,
+      layerId,
+      layerOrder: order,
+    };
     store.add(claim);
     return () => store.remove(claim);
-  }, [active, id, joined, depth, layer, layerId, store]);
+  }, [active, id, joined, depth, layer, layerId, order, store]);
+  const [chainValue, layerValue] = useChainValues(chain, id, layerId, order);
   return (
-    <ClaimChainContext.Provider value={[...chain, id]}>
-      <ClaimLayerContext.Provider value={layerId}>{children}</ClaimLayerContext.Provider>
+    <ClaimChainContext.Provider value={chainValue}>
+      <ClaimLayerContext.Provider value={layerValue}>{children}</ClaimLayerContext.Provider>
     </ClaimChainContext.Provider>
   );
+}
+
+/** Stable context values, so keycaps below do not re-render on every parent render. */
+function useChainValues(
+  chain: readonly string[],
+  id: string,
+  layerId: string | null,
+  order: number,
+): [readonly string[], ClaimLayer | null] {
+  const chainValue = useMemo(() => [...chain, id], [chain, id]);
+  const layerValue = useMemo(
+    () => (layerId === null ? null : { id: layerId, order }),
+    [layerId, order],
+  );
+  return [chainValue, layerValue];
+}
+
+/**
+ * Registers an open modal layer of stacking `order` in the nearest claim root
+ * (layout effect: no frame where two modals both look topmost). `isTop` is
+ * true while no later layer is open; `isTopNow` reads it at event time.
+ */
+export function useModalLayer(order: number): { isTop: boolean; isTopNow: () => boolean } {
+  const store = useContext(ClaimStoreContext);
+  const top = useSyncExternalStore(store.subscribe, store.topLayer, store.topLayer);
+  useLayoutEffect(() => {
+    store.addLayer(order);
+    return () => store.removeLayer(order);
+  }, [store, order]);
+  return {
+    // Before its layout effect registers it, a layer is the newest one.
+    isTop: top === undefined || top <= order,
+    isTopNow: () => store.topLayer() === order,
+  };
 }
 
 /** Claim state of a keycap label in its current tree position. */
@@ -195,8 +282,8 @@ export function useKeyClaim(keys: string): { claimed: boolean; owned: boolean; h
   const store = useContext(ClaimStoreContext);
   const all = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const chain = useContext(ClaimChainContext);
-  const layerId = useContext(ClaimLayerContext);
-  return resolveClaim(all, chain, keys, layerId);
+  const layer = useContext(ClaimLayerContext);
+  return resolveClaim(all, chain, keys, layer?.id ?? null);
 }
 
 /** True when another (focused) owner has claimed this keycap's key. */

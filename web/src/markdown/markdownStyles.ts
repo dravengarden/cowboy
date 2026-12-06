@@ -1,6 +1,12 @@
 import type { Theme } from "@mui/material";
 import { CSS_TOKENS as colors, cssTint, tokenVar } from "../ui/themes/variables";
-import { UI_FONT_FAMILY, UI_TYPE_STEPS, UI_WEIGHT, uiTypeEm } from "../ui/tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_TYPE_STEPS,
+  UI_WEIGHT,
+  uiSize,
+  uiTypeEm,
+} from "../ui/tokens/designTokens";
 
 // Markdown sizes are relative to the prose they sit in, so Mobile keeps its
 // proportions. Desktop transcript prose is `UI_TYPE.lg` (13.5), where these land
@@ -8,6 +14,22 @@ import { UI_FONT_FAMILY, UI_TYPE_STEPS, UI_WEIGHT, uiTypeEm } from "../ui/tokens
 const [, , MD_STEP, , LG_STEP, XL_STEP, XXL_STEP] = UI_TYPE_STEPS;
 /** Inline and fenced code: one step `md` inside `lg` prose. */
 export const MARKDOWN_CODE_FONT_SIZE = uiTypeEm(MD_STEP, LG_STEP);
+
+/**
+ * Inline code for markdown set in a context other than `lg` prose (a review
+ * pane's `reading` body at `xl`, a `caption` note at `md`): the same
+ * code-to-prose proportion, snapped to the nearest type step so it never
+ * lands off-scale (S-06: `0.8519em` gives 12.78px in `reading`, 9.80px in
+ * `caption`). Pass the context's type step in design px (`UI_TYPE_STEPS`).
+ */
+export function markdownCodeFontSize(contextStep: number): string {
+  const target = (contextStep * MD_STEP) / LG_STEP;
+  let best: number = UI_TYPE_STEPS[0];
+  for (const step of UI_TYPE_STEPS) {
+    if (Math.abs(step - target) < Math.abs(best - target)) best = step;
+  }
+  return uiSize(best);
+}
 
 export const MARKDOWN_BASE_SX = {
   wordBreak: "break-word",
@@ -61,8 +83,14 @@ export const MARKDOWN_INVERT_SX = {
   },
   "& [data-md-quote='true']": {
     ...MARKDOWN_BASE_SX["& [data-md-quote='true']"],
-    borderColor: cssTint(colors.accent.onSolid, 0.4),
-    color: cssTint(colors.accent.onSolid, 0.85),
+    // The base quote fill is a page surface: on the accent bubble it put
+    // on-solid ink on a page-coloured box (1.05–1.10:1, R3-18). Any on-solid
+    // tint fill also costs contrast (the worst theme's on-solid/solid pair is
+    // only 4.71:1), so an inverted quote is an unfilled hairline box with
+    // full on-solid ink — never a side stripe (L9).
+    bgcolor: "transparent",
+    border: `1px solid ${cssTint(colors.accent.onSolid, 0.4)}`,
+    color: colors.accent.onSolid,
   },
 } as const;
 

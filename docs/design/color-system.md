@@ -184,3 +184,5 @@ OS and switches between the two slots.
   a selected row and a focus ring — the cases themes most often get wrong.
 - The theme picker is also a Command Palette entry ("Theme: …") and every
   theme is searchable by name in `␣␣` (`:theme tokyo`).
+
+Quotes inside inverted (solid accent) bubbles have no fill: a hairline border and 100 % `accent.onSolid` text, which holds ≥ 4.71:1 in every registered theme (a tinted fill drops to 3.24:1).

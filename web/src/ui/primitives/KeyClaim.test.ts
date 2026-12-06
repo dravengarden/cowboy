@@ -6,7 +6,7 @@ const claim = (
   id: string,
   keys: string[],
   depth = 0,
-  extra: Partial<Pick<Claim, "layer" | "layerId">> = {},
+  extra: Partial<Pick<Claim, "layer" | "layerId" | "layerOrder">> = {},
 ): Claim => ({ id, keys, depth, ...extra });
 
 describe("claimKeys", () => {
@@ -130,5 +130,69 @@ describe("claim hints and modal layers (R2-05)", () => {
   });
   test("compound hints resolve through any key", () => {
     expect(resolveClaim([field, modal], footer, "H Esc", "modal").hinted).toBe(true);
+  });
+});
+
+describe("modal layers rank before depth (R3-07)", () => {
+  // Settings (layer 1) with a focused footer field; the Theme Picker opened
+  // from another tree as a sibling ModalLayer (layer 2): shallower chain.
+  const settings = claim("settings", ["Esc", "↵", "⌘↵"], 0, {
+    layer: true,
+    layerId: "settings",
+    layerOrder: 1,
+  });
+  const settingsField = claim("settings-field", ["Esc", "j"], 1, {
+    layerId: "settings",
+    layerOrder: 1,
+  });
+  const picker = claim("picker", ["Esc", "↵", "⌘↵"], 0, {
+    layer: true,
+    layerId: "picker",
+    layerOrder: 2,
+  });
+  const all = [settingsField, settings, picker];
+
+  test("the topmost sibling layer owns Esc, whatever the covered layer's depth", () => {
+    expect(claimOwner(all, "Esc")?.id).toBe("picker");
+    // The picker's header × stays live…
+    expect(resolveClaim(all, ["picker"], "Esc", "picker").claimed).toBe(false);
+    // …and the covered field cannot dim the picker's own `j`.
+    expect(resolveClaim(all, ["picker"], "J", "picker").owned).toBe(false);
+  });
+  test("a covered layer's caps read as claimed by the layer above", () => {
+    expect(resolveClaim(all, ["settings"], "Esc", "settings").claimed).toBe(true);
+    expect(resolveClaim(all, ["settings"], "Esc", "settings").hinted).toBe(false);
+  });
+  test("closing the top layer hands ownership back to the covered field", () => {
+    expect(claimOwner([settingsField, settings], "Esc")?.id).toBe("settings-field");
+  });
+  test("a dropdown menu inside a modal is a layer: it never lights the modal's claim hint", () => {
+    const menu = claim("menu", ["Esc", "↵", "j", "k"], 1, {
+      layer: true,
+      layerId: "menu",
+      layerOrder: 1,
+    });
+    const hint = resolveClaim([menu, settings], ["settings"], "Esc", "settings");
+    expect(hint.claimed).toBe(true);
+    expect(hint.hinted).toBe(false);
+  });
+});
+
+describe("restingKeycapState in a covered modal (R3-07/R3-16)", () => {
+  const base = {
+    state: "available" as const,
+    global: false,
+    scopeFocused: true,
+    claimed: false,
+    hinted: false,
+    claimHint: false,
+  };
+  test("every cap dims, global and self-focused ones too", () => {
+    expect(restingKeycapState({ ...base, layerLive: false })).toBe("inactive");
+    expect(restingKeycapState({ ...base, global: true, layerLive: false })).toBe("inactive");
+    expect(restingKeycapState({ ...base, state: "active", layerLive: false })).toBe("inactive");
+  });
+  test("the topmost layer is unaffected", () => {
+    expect(restingKeycapState({ ...base, layerLive: true })).toBe("available");
   });
 });

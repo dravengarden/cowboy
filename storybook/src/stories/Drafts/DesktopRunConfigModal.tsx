@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
-import { isBareModifierKey, usePendingG } from "./desktopFormRows";
+import { isBareModifierKey, layerAbove, usePendingG } from "./desktopFormRows";
+import { imeOwnsKey, isEditableTarget } from "./desktopKeyOwnership";
 import {
   CallSplitOutlined,
   CheckBoxOutlineBlankOutlined,
@@ -776,13 +777,21 @@ export function DesktopRunConfigModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
   keyHandler.current = (event: KeyboardEvent): void => {
-    if (event.isComposing || event.defaultPrevented) return;
+    if (event.isComposing || imeOwnsKey(event) || event.defaultPrevented) return;
     const mod = event.metaKey || event.ctrlKey;
     // The cache / replace confirms own the keyboard (captured in their layer).
     if (cacheConfirm || replaceConfirm) return;
+    // L82: a popup stacked above the modal (a menu, a nested confirm) owns
+    // every key; layers beneath it (the BTW overlay) do not silence it.
+    if (layerAbove(rootRef.current)) return;
+    // R3-09: a focused text field owns its text keys and native undo — held
+    // `Space` and `⌘Z` / `⌘⇧Z` stay in the field (never the modal's Revert).
+    const editable = isEditableTarget(event.target);
+    const undoKey = mod && !event.altKey && event.key.toLowerCase() === "z";
     // OS key repeat never applies, replaces or toggles twice.
     // Held browser chords (⌘[ Back, ⌘C…) keep repeating natively.
-    if (event.repeat && (event.key === "Enter" || event.key === " " || (mod && event.key.toLowerCase() === "z"))) {
+    if (event.repeat && (event.key === "Enter" || event.key === " " || undoKey)) {
+      if (editable && event.key !== "Enter") return;
       event.preventDefault();
       return;
     }
@@ -795,14 +804,13 @@ export function DesktopRunConfigModal({
       else if (unsaved) handleApply();
       return;
     }
-    if (mod && event.key.toLowerCase() === "z" && previous) {
+    if (undoKey && !event.shiftKey && !editable && previous) {
       event.preventDefault();
       handleRevert();
       return;
     }
     const target = event.target as HTMLElement | null;
-    const tag = target?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA") {
+    if (editable) {
       if (event.key === "Escape") {
         event.preventDefault();
         target?.blur();
@@ -1019,10 +1027,20 @@ export function DesktopRunConfigModal({
                 ]),
           {
             keys: "Esc",
-            label: unsaved ? (discardArmed ? "Confirm discard" : "Warn / Discard") : "Close",
+            label: typing
+              ? "Leave field"
+              : unsaved
+                ? discardArmed
+                  ? "Confirm discard"
+                  : "Warn / Discard"
+                : "Close",
           },
         ]}
       >
+        {/* R3-11 / L74: while a field types (Esc leaves it) or edits are
+            unsaved (Esc warns, then discards), Esc does not simply close —
+            the claim keeps the footer `Esc` hint live and dims the header ×. */}
+        <KeyClaim keys={["Esc"]} active={typing || unsaved}>
         <Box
           ref={rootRef}
           tabIndex={-1}
@@ -1684,6 +1702,7 @@ export function DesktopRunConfigModal({
           </FocusFrame>
         </Box>
         </Box>
+        </KeyClaim>
       </Overlay>
       {cacheConfirm ? (
         <CacheConfirmModal
