@@ -23,7 +23,6 @@ test("the remote Machine browser viewer owns every key while focused", async () 
   assertEquals(remoteViewerOwnsKey({ target: null }), false);
   // The global router stands aside first: before input Vim, the workspace
   // prefix, Space and the modal leader can claim the key.
-  const { readFile } = await import("node:fs/promises");
   const router = await readDesktopCommandProviderSource();
   const start = router.indexOf("const onKeyDown = (event: KeyboardEvent): void => {");
   const bypass = router.indexOf("if (remoteViewerOwnsKey(event)) return;", start);

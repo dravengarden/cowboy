@@ -6,8 +6,15 @@
 // calling openSession. No ambient activeSessionId or sessions[0] fallback.
 import type { Attachment } from "../../attachments";
 import type { DeliveryMode } from "../../deliveryPolicy";
-import { createStageStore, type StageStore, validId } from "./deviceLocalStore";
-import type { PaneSlotId, StageSurface } from "./tilingStore";
+import {
+  createStageStore,
+  isRecord,
+  type LocalStageStorage,
+  stageStorage,
+  type StageStore,
+  validId,
+} from "./deviceLocalStore";
+import { PANE_SLOTS, type PaneSlotId, type StageSurface } from "./tilingStore";
 
 export interface PromptTarget {
   readonly sessionId: string;
@@ -47,10 +54,32 @@ export function createPromptTargetState(): PromptTargetState {
   };
 }
 
-export function createPromptTargetStore(): StageStore<PromptTargetState> {
-  // The real draft repository owns durable content. Do not copy attachments
-  // or unsent text to a second localStorage store.
-  return createStageStore(createPromptTargetState());
+/** Persist the target/pin only when a workspace identity is provided.
+ * The real draft repository owns durable content; never make a second
+ * localStorage copy of attachments or unsent text. Restored bindings have
+ * no write authority until fresh writable-target facts are projected. */
+export function createPromptTargetStore(
+  workspaceId?: string,
+  storage: LocalStageStorage | null = stageStorage(),
+): StageStore<PromptTargetState> {
+  const initial = createPromptTargetState();
+  if (!workspaceId) return createStageStore(initial);
+  return createStageStore(initial, {
+    key: `cowboy.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`,
+    storage,
+    decode: (raw) => {
+      if (!isRecord(raw) || !isRecord(raw.target) || !validId(raw.target.sessionId)) return initial;
+      const paneId = PANE_SLOTS.find((id) => id === (raw.target as Record<string, unknown>).paneId);
+      return paneId === undefined
+        ? initial
+        : {
+            ...initial,
+            target: { sessionId: raw.target.sessionId, paneId },
+            pinned: raw.pinned === true,
+          };
+    },
+    encode: ({ target, pinned }) => ({ target, pinned }),
+  });
 }
 
 function sameTarget(a: PromptTarget | null, b: PromptTarget | null): boolean {

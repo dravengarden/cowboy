@@ -151,7 +151,7 @@ export function regionClaimsKey(
     return true;
   for (
     let el = element.closest("[data-desktop-claims]");
-    el && el !== owner;
+    el && (!owner || (el !== owner && owner.contains(el)));
     el = el.parentElement?.closest("[data-desktop-claims]") ?? null
   ) {
     if (

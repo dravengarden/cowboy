@@ -224,3 +224,26 @@ test("a pinned target follows the same session through a deterministic slot swap
   assert.equal(moved.pinned, true);
   assert.equal(boundPromptTarget(setWritableTargets(moved, [b])), null);
 });
+
+test("an optionally persisted device-local pin restores without draft content or write authority", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  const store = createPromptTargetStore("workspace-a", storage);
+  store.update(() => togglePromptPin(edit(ready(), "private draft", [attachment])));
+  assert.ok(
+    [...values.values()].every(
+      (value) => !value.includes("private draft") && !value.includes("file A"),
+    ),
+  );
+  const restored = createPromptTargetStore("workspace-a", storage).get();
+  assert.equal(restored.pinned, true);
+  assert.deepEqual(restored.target, a);
+  assert.equal(boundPromptTarget(restored), null);
+  assert.deepEqual(restored.drafts, new Map());
+  assert.equal(createPromptTargetStore("workspace-b", storage).get().target, null);
+});

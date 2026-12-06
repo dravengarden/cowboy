@@ -102,7 +102,7 @@ function stepJump(
 export function jumpBack(
   state: JumplistState,
   current: JumpLocation,
-  available = (_: JumpLocation) => true,
+  available: (location: JumpLocation) => boolean = () => true,
 ): JumpResult {
   return stepJump(state, current, "back", available);
 }
@@ -110,7 +110,7 @@ export function jumpBack(
 export function jumpForward(
   state: JumplistState,
   current: JumpLocation,
-  available = (_: JumpLocation) => true,
+  available: (location: JumpLocation) => boolean = () => true,
 ): JumpResult {
   return stepJump(state, current, "forward", available);
 }
