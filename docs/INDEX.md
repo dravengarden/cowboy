@@ -15,6 +15,8 @@ primary phone/desktop product path.
 
 ## Reading order
 
+- [`design/color-usage-audit.md`](design/color-usage-audit.md) — Static colour inventory and semantic-role migration candidates
+
 - [`workspace-documents.md`](workspace-documents.md) — Unified Draft/Session navigation, shared directories, content ownership, migration and Undo
 - [`editor-plugins.md`](editor-plugins.md) — Installable sandboxed editor plugins (manifest, API, lifecycle, isolation) and Desktop editing parity with Obsidian 1.13.7
 
