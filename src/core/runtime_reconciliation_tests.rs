@@ -208,6 +208,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
+            worker_pinned: false,
             supports_current_turn: false,
             wrap_up_steering: false,
             recoverable_live_worker: false,

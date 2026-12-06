@@ -541,3 +541,227 @@ pub(crate) fn execute_guarded_purge(
     );
     first_error.map_or(Ok(()), Err)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{SessionOrigin, SessionRegistration};
+    use crate::execution_environment::{
+        COLOCATED_PENDING_PHASE, ColocatedPendingV1, ExecutionBinding, WorkspaceLocation,
+    };
+    use crate::provider_account::ProviderAccountId;
+    use crate::runtime_wire::{CoreCommand, WorkerSnapshot};
+
+    fn colocated_binding(session_id: &str, account: &ProviderAccountId) -> ExecutionBinding {
+        let pending = ColocatedPendingV1 {
+            schema: 1,
+            phase: COLOCATED_PENDING_PHASE.to_owned(),
+            preparation_id: "prep-1".to_owned(),
+            session_id: session_id.to_owned(),
+            machine_id: "hawk".to_owned(),
+            workspace_id: "cowboy".to_owned(),
+            source_path: "/sources/cowboy".to_owned(),
+            account_id: account.clone(),
+            base_session_id: None,
+            include_uncommitted: None,
+        };
+        let colocated = pending
+            .finalize(
+                WorkspaceLocation {
+                    id: "cowboy".to_owned(),
+                    worktree_id: session_id.to_owned(),
+                    source_path: "/sources/cowboy".to_owned(),
+                    cwd: format!("/tasks/{session_id}"),
+                },
+                "incarnation-1".to_owned(),
+            )
+            .expect("valid colocated binding");
+        ExecutionBinding::from_record(serde_json::json!(colocated))
+    }
+
+    fn live_pinned_worker_snapshot(session_id: &str, pins: Option<u32>) -> WorkerSnapshot {
+        let mut snapshot = super::super::peer_notices::tests::worker(session_id, "running");
+        snapshot.background_tasks = Some(0);
+        snapshot.reports_worker_pins = true;
+        snapshot.worker_pinned_background_tasks = pins;
+        snapshot
+    }
+
+    #[tokio::test]
+    async fn colocated_pinned_session_refuses_trash_exposes_worker_pinned_and_deletes_permanently()
+    {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let session_id = "sess-colocated-pinned";
+        let account: ProviderAccountId = "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        let binding = colocated_binding(session_id, &account);
+        state.hub.create_session(SessionRegistration {
+            id: session_id.to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: "0.2.72".to_owned(),
+            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+            provider_account_id: account,
+            provider_auth_generation: Some(1),
+            provider_behavior: Some(crate::provider::legacy_behavior("antigravity")),
+            machine_id: "hawk".to_owned(),
+            workspace_id: Some("cowboy".to_owned()),
+            workspace_name: Some("cowboy".to_owned()),
+            workspace_source_path: Some("/sources/cowboy".to_owned()),
+            execution_binding: Some(binding),
+            cwd: format!("/tasks/{session_id}"),
+            title: "fix a bug".to_owned(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some(super::super::capability_exposure::test_support::OWNER_ID.into()),
+            owner_username: Some("owner".to_owned()),
+        });
+        let meta = state.hub.session_info(session_id).unwrap().meta;
+        assert!(meta.require_colocated_admission().is_ok());
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .insert_session(&meta)
+            .await
+            .unwrap();
+        let snapshot = live_pinned_worker_snapshot(session_id, None);
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+            state.hub.clone(),
+            vec![snapshot.clone()],
+        );
+        runtime.connect_for_test();
+        state.runtime_router.install("hawk".into(), runtime.clone());
+        state.hub.set_status(session_id, Status::Running, None);
+        state.hub.observe_worker_background_snapshot(&snapshot);
+
+        assert!(state.supervisor.has_live_worker(session_id));
+        assert_eq!(state.hub.worker_pins(session_id), None);
+        let listed = state
+            .hub
+            .session_list_for_client(|_| true)
+            .into_iter()
+            .find(|session| session.id == session_id)
+            .expect("listed session");
+        assert_eq!(listed.background_tasks, 0);
+        assert!(listed.worker_pinned);
+        assert!(
+            state
+                .hub
+                .session_info(session_id)
+                .unwrap()
+                .meta
+                .worker_pinned
+        );
+
+        let principal = ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let err = trash(state, &principal, &[], &[session_id.to_owned()])
+            .await
+            .expect_err("pinned live worker must not move to Trash");
+        assert!(
+            err.contains("background work") || err.contains("has not reported task state"),
+            "unexpected refusal: {err}"
+        );
+
+        let mut rx = state.hub.subscribe();
+        delete_now(state, session_id).expect("permanent delete stops pinned colocated worker");
+        assert!(state.hub.session_info(session_id).is_none());
+        assert!(runtime.pending_for_test().iter().any(|command| matches!(
+            command,
+            CoreCommand::StopSession { session_id: id, .. } if id == session_id
+        )));
+        let removed = std::iter::from_fn(|| rx.try_recv().ok())
+            .find(|frame| frame.sessions_seq().is_some())
+            .expect("permanent delete broadcasts SessionRemoved");
+        assert!(matches!(
+            removed.outbound(),
+            crate::core::Outbound::SessionRemoved { session_id: id } if id == session_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn unpinned_colocated_worker_clears_worker_pinned_and_moves_to_trash() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let session_id = "sess-colocated-unpin";
+        let account: ProviderAccountId = "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        let binding = colocated_binding(session_id, &account);
+        state.hub.create_session(SessionRegistration {
+            id: session_id.to_owned(),
+            provider: "antigravity".to_owned(),
+            provider_version: "0.2.72".to_owned(),
+            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+            provider_account_id: account,
+            provider_auth_generation: Some(1),
+            provider_behavior: Some(crate::provider::legacy_behavior("antigravity")),
+            machine_id: "hawk".to_owned(),
+            workspace_id: Some("cowboy".to_owned()),
+            workspace_name: Some("cowboy".to_owned()),
+            workspace_source_path: Some("/sources/cowboy".to_owned()),
+            execution_binding: Some(binding),
+            cwd: format!("/tasks/{session_id}"),
+            title: "idle after pin".to_owned(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some(super::super::capability_exposure::test_support::OWNER_ID.into()),
+            owner_username: Some("owner".to_owned()),
+        });
+        let meta = state.hub.session_info(session_id).unwrap().meta;
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .insert_session(&meta)
+            .await
+            .unwrap();
+        let snapshot = live_pinned_worker_snapshot(session_id, None);
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+            state.hub.clone(),
+            vec![snapshot.clone()],
+        );
+        runtime.connect_for_test();
+        state.runtime_router.install("hawk".into(), runtime);
+        state.hub.set_status(session_id, Status::Running, None);
+        state.hub.observe_worker_background_snapshot(&snapshot);
+        assert!(
+            state
+                .hub
+                .session_info(session_id)
+                .unwrap()
+                .meta
+                .worker_pinned
+        );
+
+        let mut rx = state.hub.subscribe();
+        state
+            .hub
+            .observe_worker_background_level(session_id, 0, Some(Some(0)));
+        assert!(
+            !state
+                .hub
+                .session_info(session_id)
+                .unwrap()
+                .meta
+                .worker_pinned
+        );
+        let update = rx.try_recv().expect("unpin broadcasts updated session");
+        assert!(matches!(
+            update.outbound(),
+            crate::core::Outbound::SessionUpdated { session }
+                if session.id == session_id && !session.worker_pinned
+        ));
+
+        let principal = ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        trash(state, &principal, &[], &[session_id.to_owned()])
+            .await
+            .expect("unpinned live worker can move to Trash");
+        assert!(state.hub.session_is_trashed(session_id));
+    }
+}

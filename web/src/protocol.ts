@@ -274,6 +274,10 @@ export interface SessionMeta {
   /** Native background tasks the agent still waits on after its prompt turn
    *  ended. Presentation only; it never holds the queue. Absent = none. */
   background_tasks?: number;
+  /** True while this session has a live worker whose task pin count is not
+   *  known to be zero. Moving it to Trash is refused; clients offer permanent
+   *  deletion instead. Absent/false otherwise. Transient. */
+  readonly worker_pinned?: boolean;
   /** True while this session sits in a Controller-projected `crashed` hold
    *  for a recoverable turn failure whose native worker is still alive and
    *  reusable. Absent/false whenever the worker is gone or disconnected. */

@@ -36,7 +36,7 @@ export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
 import { retainTranscriptViewportSessions } from "../transcriptViewportStore";
 import { movedToTrash } from "../trashFeedback";
-import { sessionIsWorking } from "../trashModel";
+import { sessionForPermanentDeleteFallback, sessionIsWorking } from "../trashModel";
 import { useBootPresentation } from "../useBootPresentation";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
@@ -108,7 +108,9 @@ export function useAppDialogAndSplitterState(args: {
       setPendingDelete(session);
       return;
     }
-    movedToTrash(session, trashItems({ sessions: [session.id] }));
+    movedToTrash(session, trashItems({ sessions: [session.id] }), {
+      onPinnedRefusal: () => setPendingDelete(sessionForPermanentDeleteFallback(session)),
+    });
   };
   const newSessionFolderRef = useRef<string | null>(null);
   const [pendingRename, setPendingRename] = useState<SessionMeta | null>(null);

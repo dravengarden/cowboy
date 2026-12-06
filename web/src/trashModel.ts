@@ -301,7 +301,27 @@ export interface FolderDeletePlan {
 export function sessionIsWorking(session: SessionMeta): boolean {
   return session.status === "busy" ||
     waitingOnBackground(session.status, session.background_tasks) ||
-    (session.background_tasks ?? 0) > 0;
+    (session.background_tasks ?? 0) > 0 ||
+    session.worker_pinned === true;
+}
+
+/** True when a Trash refusal error means the session has background work or a
+ *  worker that has not reported task state and must be permanently deleted. */
+export function isPinnedTrashRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const message = error.message.toLowerCase();
+  return message.includes("background work") ||
+    message.includes("has not reported task state");
+}
+
+/** Copy of `session` shaped to open `DeleteSessionShell` directly in permanent
+ *  delete mode after a Controller pinned-worker Trash refusal. */
+export function sessionForPermanentDeleteFallback(session: SessionMeta): SessionMeta {
+  return {
+    ...session,
+    status: session.status === "busy" ? "running" : session.status,
+    worker_pinned: true,
+  };
 }
 
 export function folderDeletePlan(

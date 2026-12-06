@@ -31,3 +31,24 @@ test("a pending environment stop acknowledges deletion and keeps the row busy", 
   assert(storeSource.includes("reportRetainedClosures(msg.sessions)"));
   assert(appSource.includes("deletingSessionIds.has(s.id) || s.closing === true"));
 });
+
+test("pinned workers and pinned Trash refusals open permanent deletion", async () => {
+  const deleteShell = await readFile(new URL("./DeleteSessionShell.tsx", import.meta.url), "utf8");
+  assert(deleteShell.includes("worker_pinned === true"));
+  assert(deleteShell.includes("has not reported task state"));
+  assert(deleteShell.includes("Delete permanently"));
+  assert(appSource.includes("onPinnedRefusal"));
+  assert(appSource.includes("sessionForPermanentDeleteFallback"));
+
+  const { movedToTrash } = await import("./trashFeedback.ts");
+  let fallbackTriggered = 0;
+  movedToTrash(
+    { id: "sess-pinned", title: "Pinned", provider: "antigravity", cwd: "/tmp", status: "running" },
+    Promise.reject(
+      new Error("This session has background work or its worker has not reported task state."),
+    ),
+    { onPinnedRefusal: () => { fallbackTriggered += 1; } },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(fallbackTriggered, 1);
+});
