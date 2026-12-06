@@ -28,7 +28,9 @@ export function pickViewportMessageCopyId(
   viewTop: number,
   viewBottom: number,
 ): string | null {
-  const visible = candidates.filter((c) => rectIntersectsViewport(c.top, c.bottom, viewTop, viewBottom));
+  const visible = candidates.filter((c) =>
+    rectIntersectsViewport(c.top, c.bottom, viewTop, viewBottom),
+  );
   if (visible.length === 0) return null;
   const focalY = viewTop + (viewBottom - viewTop) * 0.45;
   const spanning = visible.find((c) => c.top <= focalY && c.bottom >= focalY);
@@ -48,8 +50,9 @@ export function pickViewportMessageCopyId(
   return best.copyId;
 }
 
-function resolveTranscriptCopyId(region: HTMLElement): string | null {
-  const scroller = region.querySelector<HTMLElement>("[data-desktop-transcript-scroller]") ?? region;
+export function resolveTranscriptCopyId(region: HTMLElement): string | null {
+  const scroller =
+    region.querySelector<HTMLElement>("[data-desktop-transcript-scroller]") ?? region;
   const viewRect = scroller.getBoundingClientRect();
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const focusedWrap = active?.closest<HTMLElement>("[data-message-copy-id]") ?? null;
