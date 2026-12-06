@@ -121,6 +121,29 @@ Each `SKILL.md` states:
    speculative/hypothetical/style nitpicks with a 1-line rationale, stop once no
    concrete blocking defect remains (never chase `approve` across extra rounds),
    and fence follow-up rounds to prior blocking fixes + regressions only.
+5. **GPT 6.2 (`sol-6-2-*` / `astra-*`) over-defensive safety guard
+   (`prepare-delegation/SKILL.md` and `dispatch-plan/SKILL.md`)**: explicitly
+   warns planners that latest GPT 6.2 Sol and Astra have aggressive
+   over-defensive safety/cybersecurity classifiers that can abruptly interrupt
+   legitimate first-party engineering tasks mid-execution:
+   - **Routing**: avoid assigning tasks centered on auth/credentials/secrets,
+     firewall/nftables/TUN/proxy/low-level networking, crypto/TLS/PKI,
+     sandbox/access-control enforcement, or binary/process inspection to GPT 6.2
+     Sol/Astra (route to Claude/Antigravity or keep in the planner unless the
+     user explicitly requested GPT 6.2).
+   - **Brief phrasing**: for tasks delegated to GPT 6.2 Sol/Astra, frame briefs,
+     titles, and constraints strictly in plain first-party local repository
+     engineering terms (exact repo paths, structs, config keys, tests; neutral
+     terms such as correctness, durability, concurrency, access settings,
+     account state, network configuration), avoiding adversarial or
+     security-trigger phrasing (`bypass`, `exploit`, `attack`, `spoof`,
+     `intercept`, `inject`, `hijack`, `evade`, `hack`, `steal`, `override
+     security`) and raw credentials/keys.
+   - **Terminal refusal handling**: treat a GPT 6.2 safety refusal (`refusal`,
+     `cyber_flag`, policy stop) as terminal for that GPT 6.2 executor—never
+     retry or reword to evade a safety classifier on GPT 6.2; inspect and handle
+     legitimate first-party work in the planner, reassign to a non-GPT provider
+     if appropriate, or report to the user.
 
 ### D2. Skill Config Storage (`preferences` scope `"skills"`)
 
