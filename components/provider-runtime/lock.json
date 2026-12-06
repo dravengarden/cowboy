@@ -203,7 +203,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.60",
+      "version": "1.0.61",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -252,7 +252,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:f2af78d754c2fae2d91b110901e886c2f8e8133ec5733bc6fdb3e9d40c67e2de",
+      "integrity": "sha256:f070fe417e28cab751c004a3456b5c56f196b0b229876604d78308ff45935dfa",
       "bundle_node": false
     }
   }
