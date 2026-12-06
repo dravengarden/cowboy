@@ -104,9 +104,7 @@ fn token_structurally_valid(token: &Map<String, Value>) -> bool {
     }
     if let Some(expires_in) = token.get("expires_in")
         && !expires_in.is_null()
-        && !expires_in
-            .as_f64()
-            .is_some_and(|value| value.is_finite())
+        && !expires_in.as_f64().is_some_and(|value| value.is_finite())
     {
         return false;
     }
@@ -241,7 +239,11 @@ impl RenewalBypass {
         generation: u64,
     ) {
         let key = (account.clone(), provider.to_owned());
-        if self.0.get(&key).is_some_and(|recorded| *recorded < generation) {
+        if self
+            .0
+            .get(&key)
+            .is_some_and(|recorded| *recorded < generation)
+        {
             self.0.remove(&key);
         }
     }
@@ -265,9 +267,11 @@ impl MachinePluginStore {
         provider_id: &str,
         generation: u64,
     ) {
-        self.antigravity_renewal_bypass
-            .lock()
-            .clear_older(&self.account_id, provider_id, generation);
+        self.antigravity_renewal_bypass.lock().clear_older(
+            &self.account_id,
+            provider_id,
+            generation,
+        );
     }
 
     /// Whether every writable runtime projection already holds exactly this
@@ -628,14 +632,24 @@ mod tests {
         // and clears automatically once a newer generation is applied.
         let short = document("refresh-1", "access-2", now + 55 * MINUTE);
         assert!(candidates(&short).is_empty());
-        fixture.scoped.record_antigravity_renewal_bypass("antigravity", 2);
+        fixture
+            .scoped
+            .record_antigravity_renewal_bypass("antigravity", 2);
         assert_eq!(candidates(&short), [bundle_of(&short)]);
         fixture
             .store
             .apply_auth(&fixture.envelope(3, &bundle_of(&short)))
             .await
             .unwrap();
-        assert!(!fixture.scoped.antigravity_renewal_bypassed("antigravity", 2));
-        assert!(!fixture.scoped.antigravity_renewal_bypassed("antigravity", 3));
+        assert!(
+            !fixture
+                .scoped
+                .antigravity_renewal_bypassed("antigravity", 2)
+        );
+        assert!(
+            !fixture
+                .scoped
+                .antigravity_renewal_bypassed("antigravity", 3)
+        );
     }
 }

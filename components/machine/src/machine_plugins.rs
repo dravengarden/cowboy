@@ -363,7 +363,8 @@ pub struct MachinePluginStore {
     /// retry deadline. A rejected projection stays on disk until replaced, so
     /// without this every credential-directory event would probe it again.
     refresh_probe_failures: std::sync::Arc<parking_lot::Mutex<auth_refresh::ProbeFailures>>,
-    antigravity_renewal_bypass: std::sync::Arc<parking_lot::Mutex<antigravity_refresh::RenewalBypass>>,
+    antigravity_renewal_bypass:
+        std::sync::Arc<parking_lot::Mutex<antigravity_refresh::RenewalBypass>>,
     telemetry_export: std::sync::Arc<tokio::sync::Mutex<()>>,
     code_runtimes: std::sync::Arc<CodeRuntimeHost>,
     operations: std::sync::Arc<operations::Journal>,

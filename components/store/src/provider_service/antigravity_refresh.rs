@@ -105,9 +105,7 @@ fn token_structurally_valid(token: &Map<String, Value>) -> bool {
     }
     if let Some(expires_in) = token.get("expires_in")
         && !expires_in.is_null()
-        && !expires_in
-            .as_f64()
-            .is_some_and(|value| value.is_finite())
+        && !expires_in.as_f64().is_some_and(|value| value.is_finite())
     {
         return false;
     }
