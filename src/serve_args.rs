@@ -229,6 +229,16 @@ pub struct ServeArgs {
     #[arg(long = "provider-runtime-machine", value_name = "PROVIDER=MACHINE")]
     pub provider_runtime_machines: Vec<String>,
 
+    /// Prefer runtime Machines for a Provider's automatic placement, in the
+    /// declared order. Preferences never widen host or project admission.
+    #[arg(
+        long = "provider-preferred-runtime-machine",
+        env = "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES",
+        value_name = "PROVIDER=MACHINE",
+        value_delimiter = ','
+    )]
+    pub provider_preferred_runtime_machines: Vec<String>,
+
     /// Machines this Controller may execute Code reads for on its OWN
     /// filesystem. A Machine declares its connection mode in its authenticated
     /// hello, and that declaration is not evidence of where it runs: an
@@ -322,8 +332,50 @@ impl ServeArgs {
         args.telemetry_writer_policy = None;
         args.telemetry_managed_export_policy = None;
         args.telemetry_plugin_config = None;
+        args.provider_preferred_runtime_machines.clear();
         args.product_auth_enabled = false;
         args.allow_colocated_trusted_unattended = false;
         args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    #[derive(Parser)]
+    struct ServeOnly {
+        #[command(flatten)]
+        args: ServeArgs,
+    }
+
+    #[test]
+    fn provider_preferred_runtime_machine_flag_preserves_repeat_and_delimiter_order() {
+        let args = ServeOnly::try_parse_from([
+            "cowboy",
+            "--provider-preferred-runtime-machine",
+            "codex=ovh,antigravity=hawk",
+            "--provider-preferred-runtime-machine",
+            "codex=hawk",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(
+            args.provider_preferred_runtime_machines,
+            ["codex=ovh", "antigravity=hawk", "codex=hawk"]
+        );
+        let command = ServeOnly::command();
+        let argument = command
+            .get_arguments()
+            .find(|argument| argument.get_long() == Some("provider-preferred-runtime-machine"))
+            .unwrap();
+        assert_eq!(
+            argument.get_env(),
+            Some(std::ffi::OsStr::new(
+                "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES"
+            ))
+        );
+        assert_eq!(argument.get_value_delimiter(), Some(','));
     }
 }

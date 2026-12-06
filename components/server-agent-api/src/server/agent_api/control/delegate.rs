@@ -345,6 +345,7 @@ async fn resolve_runtime(
         .collect();
     enrolled.sort_unstable();
     let candidates = runtime_candidates(
+        state.supervisor.preferred_runtime_machines(provider),
         target,
         &parent.machine_id,
         policy.default_runtime_machine_id.as_deref(),
@@ -443,6 +444,7 @@ pub(super) fn mcp_runtime_allowed(
 }
 
 fn runtime_candidates<'a>(
+    preferred: &'a [String],
     target: &'a str,
     parent: &'a str,
     default: Option<&'a str>,
@@ -450,9 +452,10 @@ fn runtime_candidates<'a>(
     enrolled: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
     let mut seen = std::collections::HashSet::new();
-    [Some(target), Some(parent), default]
-        .into_iter()
-        .flatten()
+    preferred
+        .iter()
+        .map(String::as_str)
+        .chain([Some(target), Some(parent), default].into_iter().flatten())
         .chain(enrolled.iter().copied())
         // A remote caller can only place a session on its own execution Machine
         // and use that Machine or its current runtime for the Provider.
@@ -512,8 +515,14 @@ mod tests {
                 ("codex", "codex/sol-max", "hawk"),
                 ("claude-code", "claude-code/opus-high", "ovh"),
             ] {
-                let candidates =
-                    runtime_candidates("hawk", "ovh", default, true, &["elsewhere", "hawk", "ovh"]);
+                let candidates = runtime_candidates(
+                    &[],
+                    "hawk",
+                    "ovh",
+                    default,
+                    true,
+                    &["elsewhere", "hawk", "ovh"],
+                );
                 let runtime = select_runtime(candidates, Some(preset), |machine| async move {
                     match (provider, machine) {
                         ("codex", "hawk") | ("claude-code", "ovh") => Ok(vec![preset.to_owned()]),
@@ -531,6 +540,7 @@ mod tests {
     async fn delegate_tries_other_enrolled_machines_and_returns_definite_reasons() {
         let candidates = || {
             runtime_candidates(
+                &[],
                 "hawk",
                 "ovh",
                 Some("default"),
@@ -573,10 +583,84 @@ mod tests {
             ])
         );
         assert_eq!(
-            runtime_candidates("hawk", "ovh", Some("default"), false, &["spare", "hawk"])
-                .collect::<Vec<_>>(),
+            runtime_candidates(
+                &[],
+                "hawk",
+                "ovh",
+                Some("default"),
+                false,
+                &["spare", "hawk"]
+            )
+            .collect::<Vec<_>>(),
             ["hawk", "ovh"]
         );
+    }
+
+    #[tokio::test]
+    async fn delegate_prefers_a_ready_provider_runtime_before_local_placement() {
+        let preferences = crate::project_placement::RuntimePreferences::parse(&[
+            "codex=ovh".into(),
+            "antigravity=hawk".into(),
+        ])
+        .unwrap();
+        let enrolled = ["falcon", "hawk", "ovh"];
+        for preferred_ready in [true, false] {
+            let candidates = runtime_candidates(
+                preferences.preferred("codex"),
+                "hawk",
+                "hawk",
+                Some("falcon"),
+                true,
+                &enrolled,
+            );
+            let runtime = select_runtime(candidates, Some("codex/sol-max"), |machine| async move {
+                if machine == "ovh" && !preferred_ready {
+                    Err("machine_disconnected")
+                } else {
+                    Ok(vec!["codex/sol-max".into()])
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(runtime, if preferred_ready { "ovh" } else { "hawk" });
+        }
+        let candidates = runtime_candidates(
+            preferences.preferred("antigravity"),
+            "falcon",
+            "ovh",
+            Some("ovh"),
+            true,
+            &enrolled,
+        );
+        let runtime = select_runtime(candidates, Some("antigravity/pro"), |_| async {
+            Ok(vec!["antigravity/pro".into()])
+        })
+        .await
+        .unwrap();
+        assert_eq!(runtime, "hawk");
+    }
+
+    #[test]
+    fn delegate_preferences_keep_non_colocated_callers_within_their_machines() {
+        let preferred = ["spare".into(), "ovh".into(), "hawk".into(), "ovh".into()];
+        let enrolled = ["default", "hawk", "ovh", "spare", "zeta"];
+        for (colocated, expected) in [
+            (true, vec!["spare", "ovh", "hawk", "default", "zeta"]),
+            (false, vec!["ovh", "hawk"]),
+        ] {
+            assert_eq!(
+                runtime_candidates(
+                    &preferred,
+                    "hawk",
+                    "ovh",
+                    Some("default"),
+                    colocated,
+                    &enrolled,
+                )
+                .collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

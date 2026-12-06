@@ -67,9 +67,9 @@ analysis retain their existing snapshot and read-only contracts.
   native memories, and refuses to start while any ExecPolicy `allow` rule exists
   (those run commands outside the sandbox).
 - **Split placement.** Execution never moves off the parent's execution
-  Machine. When host policy places the Provider's runtime elsewhere (Claude is
-  pinned to OVH), a Machine allowed to run it — the parent's runtime first —
-  runs the child against that Machine's snapshot. Both Machines must speak
+  Machine. When runtime placement selects another Machine (Claude may be
+  pinned to OVH), that Machine runs the child against the execution Machine's
+  snapshot. Both Machines must speak
   protocol 29 and the exact Provider generation must accept the target executor.
   The runtime Machine prepares a private entry (`PrepareRuntime`); the target
   starts a keeper over the snapshot (`PrepareManagedEnvironment`) and returns an
@@ -132,12 +132,24 @@ the native conversation and model/tool execution. The originating project's
 workflow owns the task, prompts, rounds, findings, acceptance and durable project
 artifacts. Cowboy does not implement a second Spec Kit or a generic agent planner.
 
-The default placement is the parent's execution target. For a Claude session
-whose runtime is OVH and execution target is Hawk, the child Codex runtime and
-tools are on Hawk. This is intentional target-local execution, not another OVH
-Remote session. No prompt needs to know where its parent model process runs.
-The symmetric Codex-to-Claude case has the same rule. A missing target Provider
-or authentication returns an actionable refusal; it never silently runs elsewhere.
+For fresh calls (`calls.start`, `review.start` and `calls.capabilities`
+placement discovery), the Controller tries eligible Provider-specific preferred
+runtimes first, in host declaration order
+(`--provider-preferred-runtime-machine` or
+`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`, see
+[runtime policy](native-projects.md#runtime-policy)). It then tries the parent's
+execution Machine, the parent's runtime, and other enrolled Machines in
+ID order. All split candidates must satisfy `--provider-runtime-machine`,
+`project-placement.json` and the existing readiness checks. A pinned
+generation, the context-only output contract preference, and terminal account
+admission errors keep their existing precedence. Continued children retain
+their bindings.
+
+Without a Provider preference, the default is target-local execution: for a
+Claude session whose runtime is OVH and execution target is Hawk, a ready Codex
+child runs on Hawk. No prompt needs to know where its parent model process
+runs. A local authentication refusal is not bypassed by fallback, and execution
+never moves to another Machine.
 
 ### Ownership and native coverage
 
@@ -790,8 +802,9 @@ corrected reply at most twice inside the same turn, and sends only a validated
 reply as the final message; otherwise the round ends with
 `structured_output_invalid`. Its child always runs split, on a Machine allowed
 by Provider and project placement policy whose keeper supplies the execution
-descriptor the adapter requires; a parent executing on that Machine itself
-gets `runtime_policy`. Placement policy is checked when the call is admitted; a
+descriptor the adapter requires. A preferred runtime matching the execution
+Machine is excluded; if there is no allowed split candidate, the call gets
+`runtime_policy`. Placement policy is checked when the call is admitted; a
 later policy change applies to new calls. Enabling calls for a session
 (including "Allow for this session" on another agent's request) is the owner's
 consent to these calls; there is no separate Antigravity approval. Rollback

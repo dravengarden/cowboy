@@ -40,6 +40,16 @@ own output tokens). This action makes those steps deterministic.
    (`unknown_workspace` with the valid ids); Machine placement (same rules as
    `sessions.create`); `task_id` and `base` formats; `share_calls` ownership
    and terminal state (`call_not_shareable`).
+   The runtime search tries the Controller's ordered per-Provider preferences
+   (`--provider-preferred-runtime-machine` or
+   `COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then the selected execution
+   Machine, the planner's runtime, the Service default from
+   `project-placement.json`, and remaining enrolled Machines in ID order.
+   Candidates must still satisfy hard `--provider-runtime-machine` restrictions,
+   project placement policy, and the existing readiness and preset checks.
+   A non-colocated planner remains limited to its execution and runtime Machines;
+   preferences cannot expand that scope. The chosen runtime is passed explicitly
+   to session creation; directory runtime defaults do not replace it.
 2. **Compose `initial_prompt`** deterministically:
    - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V3`
      since 2026-12-05) with the contract block of the `dispatch-plan` skill

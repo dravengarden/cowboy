@@ -83,8 +83,8 @@ Cowboy Service persists `<data-dir>/project-placement.json`. Each enrolled
 Machine can offer projects, run AI locally, remotely, in either mode, or disable
 new AI placement. Remote policy may restrict target Machines. One Machine can
 be preferred for AI; this is a preference among compatible installations, never
-a fallback around a denied policy. If that Machine is unavailable, the user
-must explicitly choose a different installation. `COWBOY_EXECUTION_RUNTIME_MACHINE` is only a
+a fallback around a denied policy. An explicitly selected installation in the
+picker does not fall back if unavailable. `COWBOY_EXECUTION_RUNTIME_MACHINE` is only a
 bootstrap preference until a policy is saved, no longer the feature switch.
 
 Both enrolled-Machine creation endpoints enforce policy independently from the
@@ -99,7 +99,38 @@ Machines enroll. Provider variants retain independent identities and policies.
 Multiple entries for one Provider form an allowlist. This host restriction
 intersects project placement; an editable preference cannot override it.
 
-Admission covers the picker, both creation APIs, legacy local creation,
+For automatic placement the Controller host can also supply ordered,
+Provider-specific hints with repeated
+`--provider-preferred-runtime-machine PROVIDER=MACHINE` arguments (for example
+`codex=ovh` then `codex=hawk`), or the comma-separated environment variable
+`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=ovh,antigravity=hawk`.
+The first occurrence of each Provider/Machine pair determines its order.
+These are preferences, not an allowlist: both `--provider-runtime-machine`
+and `project-placement.json` still govern admission. Managed calls and
+delegations try preferred eligible runtimes before their ordinary candidates;
+Antigravity managed calls must still use split execution.
+
+For ordinary non-system session creation on an enrolled Machine, an explicit
+`runtime_machine_id` or directory `runtime_machine` selection wins. If the
+request omits the runtime and the resolved directory defaults have no
+`runtime_machine` field, Cowboy tries the Provider's preferred runtimes that are
+enrolled, connected, not draining, permitted for this project and have the
+Provider installed. If none qualify and host restrictions allow exactly one
+runtime for the Provider, that Machine is the default when project policy
+allows it, even if unavailable. Otherwise the existing Service default for
+directory requests, or local placement, applies.
+A preferred eligible runtime matching the project Machine can override a
+different Service default. Usual account, generation and executor admission
+still applies to the selected placement. Internally reserved creation requests
+(such as native forks and continuations) retain their preselected placement.
+
+Both host lists are Controller startup configuration, not new persisted or
+agent-editable fields. Use the preference environment variable in host
+configuration for rollback compatibility: an older Controller ignores the
+unknown variable (but would reject the new CLI flag). This does not relax the
+separate hard restrictions, and neither list relocates an existing session.
+
+Hard restrictions apply to the picker, both creation APIs, legacy local creation,
 restored worker launches and new prompts, temporary login executors, and exact
 Plugin usage commands. An unavailable permitted Machine produces an error;
 the Controller does not choose a disallowed Machine. Existing turns are not
@@ -111,7 +142,7 @@ maintenance on its original Machine. Never substitute Session deletion for that
 operation. Native processes that were already running can continue background
 work, so inspect existing sessions before activating a new restriction.
 
-The arguments are startup configuration, not a new persistent schema or Machine
+The hard restriction arguments are startup configuration, not a new persistent schema or Machine
 wire field. Keep them in the machine-owned service definition. An older
 Controller refuses the unknown argument; a recovery binary must support the
 same restriction before it can replace an enforcing Controller. Removing the
