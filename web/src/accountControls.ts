@@ -188,7 +188,7 @@ const QUOTA_GROUP_LABELS: Record<string, string> = { gemini: "Gemini", claude_gp
 export function quotaGroup(model: string | undefined): string | undefined {
   const value = model?.trim().toLowerCase() ?? "";
   // Argon draws on a separate quota that no group tracks.
-  if (value.includes("argon")) return undefined;
+  if (value.includes("argon") || value.includes("orchestrator")) return undefined;
   if (value.startsWith("gemini")) return "gemini";
   if (value.startsWith("claude") || value.startsWith("gpt")) return "claude_gpt";
   return undefined;
@@ -217,8 +217,8 @@ export function controlReasonText(reason: string | null | undefined): string | u
   if (!reason) return undefined;
   if (reason === "rate_limited") return "All models of this account";
   const scope = rateLimitScope(reason);
-  if (scope === "gemini") return "Claude and GPT models still run";
-  if (scope === "claude_gpt") return "Gemini models still run";
+  if (scope === "gemini") return "Gemini models of this account · Claude and GPT models still run";
+  if (scope === "claude_gpt") return "Claude and GPT models of this account · Gemini models still run";
   if (scope) return `${scope.replaceAll("_", " ")} models only`;
   if (reason.startsWith("policy_violation:")) return `A built-in tool ran (${reason.slice("policy_violation:".length)})`;
   const known: Record<string, string> = {
