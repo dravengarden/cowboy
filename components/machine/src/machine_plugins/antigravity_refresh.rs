@@ -45,11 +45,78 @@ fn token(document: &Map<String, Value>) -> Option<&Map<String, Value>> {
     document.get("token")?.as_object()
 }
 
+fn valid_oauth_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 8192
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
 fn non_empty_string<'a>(token: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
     token
         .get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
+}
+
+fn parse_expiry_value(field: &str, value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|time| time.timestamp_millis()),
+        Value::Number(number) => {
+            let value = number.as_f64().filter(|value| value.is_finite())?;
+            // Match `auth-probe.mjs` `expiry`: only `expires_at` below `1e12`
+            // is interpreted as Unix seconds; `expiry` and `expiry_date` are
+            // milliseconds. Float-to-integer casts saturate.
+            #[allow(clippy::cast_possible_truncation)]
+            let millis = (if field == "expires_at" && value < 1e12 {
+                value * 1000.0
+            } else {
+                value
+            }) as i64;
+            Some(millis)
+        }
+        _ => None,
+    }
+}
+
+fn token_structurally_valid(token: &Map<String, Value>) -> bool {
+    let Some(refresh) = non_empty_string(token, "refresh_token") else {
+        return false;
+    };
+    if !valid_oauth_token(refresh) {
+        return false;
+    }
+    if let Some(access) = token.get("access_token") {
+        match access {
+            Value::Null => {}
+            Value::String(text) if text.is_empty() || valid_oauth_token(text) => {}
+            _ => return false,
+        }
+    }
+    for field in EXPIRY_FIELDS {
+        if let Some(value) = token.get(field)
+            && !value.is_null()
+            && parse_expiry_value(field, value).is_none()
+        {
+            return false;
+        }
+    }
+    if let Some(expires_in) = token.get("expires_in")
+        && !expires_in.is_null()
+        && !expires_in
+            .as_f64()
+            .is_some_and(|value| value.is_finite())
+    {
+        return false;
+    }
+    if let Some(token_type) = token.get("token_type")
+        && !token_type.is_null()
+        && !token_type.is_string()
+    {
+        return false;
+    }
+    true
 }
 
 fn stable_fields_equal(left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
@@ -64,8 +131,9 @@ fn stable_fields_equal(left: &Map<String, Value>, right: &Map<String, Value>) ->
 }
 
 /// Whether `incoming` only renews the access token of `current`: same
-/// Antigravity method and bundle keys, the same non-empty refresh token, and
-/// no other credential, identity or client field changed.
+/// Antigravity method and bundle keys, the same non-empty refresh token, valid
+/// OAuth token structure on both sides, and no other credential, identity or
+/// client field changed.
 pub(super) fn is_same_refresh_token_access_renewal(
     current: &PortableCredentialBundle,
     incoming: &PortableCredentialBundle,
@@ -91,6 +159,8 @@ pub(super) fn is_same_refresh_token_access_renewal(
     let refresh = non_empty_string(current_token, "refresh_token");
     refresh.is_some()
         && refresh == non_empty_string(incoming_token, "refresh_token")
+        && token_structurally_valid(current_token)
+        && token_structurally_valid(incoming_token)
         && current.len() == incoming.len()
         && current
             .iter()
@@ -99,24 +169,14 @@ pub(super) fn is_same_refresh_token_access_renewal(
 }
 
 /// The access token's expiry in Unix milliseconds: an RFC 3339 string, or a
-/// number in milliseconds (Unix seconds below `1e12`).
+/// number in milliseconds (`expires_at` below `1e12` is Unix seconds).
 pub(super) fn antigravity_token_expiry_ms(bundle: &PortableCredentialBundle) -> Option<i64> {
     let document = oauth_document(bundle)?;
     let token = token(&document)?;
-    let value = EXPIRY_FIELDS.iter().find_map(|field| token.get(*field))?;
-    match value {
-        Value::String(text) => chrono::DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|time| time.timestamp_millis()),
-        Value::Number(number) => {
-            let value = number.as_f64().filter(|value| value.is_finite())?;
-            // Float-to-integer casts saturate.
-            #[allow(clippy::cast_possible_truncation)]
-            let millis = (if value < 1e12 { value * 1000.0 } else { value }) as i64;
-            Some(millis)
-        }
-        _ => None,
-    }
+    let (field, value) = EXPIRY_FIELDS
+        .iter()
+        .find_map(|field| token.get(*field).map(|value| (*field, value)))?;
+    parse_expiry_value(field, value)
 }
 
 /// Whether offering `proposed` over `current` would only churn generations:
@@ -144,7 +204,72 @@ pub(super) fn antigravity_refresh_redundant(
             .is_none_or(|expiry| expiry < current_expiry.saturating_add(RENEWAL_MARGIN_MS))
 }
 
+/// Generations whose explicit portable renewal was triggered by the Controller
+/// (e.g. recovering an explicitly rejected credential before nominal expiry)
+/// so the Machine must not suppress their resulting refresh candidate.
+#[derive(Default)]
+pub(super) struct RenewalBypass(
+    std::collections::BTreeMap<(crate::provider_account::ProviderAccountId, String), u64>,
+);
+
+impl RenewalBypass {
+    pub(super) fn record(
+        &mut self,
+        account: &crate::provider_account::ProviderAccountId,
+        provider: &str,
+        generation: u64,
+    ) {
+        self.0
+            .insert((account.clone(), provider.to_owned()), generation);
+    }
+
+    pub(super) fn active(
+        &self,
+        account: &crate::provider_account::ProviderAccountId,
+        provider: &str,
+        generation: u64,
+    ) -> bool {
+        self.0
+            .get(&(account.clone(), provider.to_owned()))
+            .is_some_and(|recorded| *recorded == generation)
+    }
+
+    pub(super) fn clear_older(
+        &mut self,
+        account: &crate::provider_account::ProviderAccountId,
+        provider: &str,
+        generation: u64,
+    ) {
+        let key = (account.clone(), provider.to_owned());
+        if self.0.get(&key).is_some_and(|recorded| *recorded < generation) {
+            self.0.remove(&key);
+        }
+    }
+}
+
 impl MachinePluginStore {
+    pub(super) fn record_antigravity_renewal_bypass(&self, provider_id: &str, generation: u64) {
+        self.antigravity_renewal_bypass
+            .lock()
+            .record(&self.account_id, provider_id, generation);
+    }
+
+    pub(super) fn antigravity_renewal_bypassed(&self, provider_id: &str, generation: u64) -> bool {
+        self.antigravity_renewal_bypass
+            .lock()
+            .active(&self.account_id, provider_id, generation)
+    }
+
+    pub(super) fn clear_older_antigravity_renewal_bypass(
+        &self,
+        provider_id: &str,
+        generation: u64,
+    ) {
+        self.antigravity_renewal_bypass
+            .lock()
+            .clear_older(&self.account_id, provider_id, generation);
+    }
+
     /// Whether every writable runtime projection already holds exactly this
     /// bundle: credential files (shared through the canonical projection) and
     /// each generation's environment. Any unreadable projection counts as a
@@ -496,5 +621,21 @@ mod tests {
         // A rotated refresh token is always offered.
         let rotated = document("refresh-2", "access-2", now + 60 * MINUTE);
         assert_eq!(candidates(&rotated), [bundle_of(&rotated)]);
+        // A malformed on-disk projection is never suppressed as a harmless renewal.
+        let malformed = r#"{"token":{"refresh_token":"refresh-1","access_token":"access-2","expiry":"invalid"},"auth_method":"google"}"#;
+        assert_eq!(candidates(malformed), [bundle_of(malformed)]);
+        // An explicit renewal bypass surfaces even a short renewal for recovery,
+        // and clears automatically once a newer generation is applied.
+        let short = document("refresh-1", "access-2", now + 55 * MINUTE);
+        assert!(candidates(&short).is_empty());
+        fixture.scoped.record_antigravity_renewal_bypass("antigravity", 2);
+        assert_eq!(candidates(&short), [bundle_of(&short)]);
+        fixture
+            .store
+            .apply_auth(&fixture.envelope(3, &bundle_of(&short)))
+            .await
+            .unwrap();
+        assert!(!fixture.scoped.antigravity_renewal_bypassed("antigravity", 2));
+        assert!(!fixture.scoped.antigravity_renewal_bypassed("antigravity", 3));
     }
 }

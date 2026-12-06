@@ -363,6 +363,7 @@ pub struct MachinePluginStore {
     /// retry deadline. A rejected projection stays on disk until replaced, so
     /// without this every credential-directory event would probe it again.
     refresh_probe_failures: std::sync::Arc<parking_lot::Mutex<auth_refresh::ProbeFailures>>,
+    antigravity_renewal_bypass: std::sync::Arc<parking_lot::Mutex<antigravity_refresh::RenewalBypass>>,
     telemetry_export: std::sync::Arc<tokio::sync::Mutex<()>>,
     code_runtimes: std::sync::Arc<CodeRuntimeHost>,
     operations: std::sync::Arc<operations::Journal>,
@@ -468,6 +469,7 @@ impl MachinePluginStore {
             native_observations: std::sync::Arc::default(),
             auth_candidates: std::sync::Arc::default(),
             refresh_probe_failures: std::sync::Arc::default(),
+            antigravity_renewal_bypass: std::sync::Arc::default(),
             telemetry_export: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             code_runtimes: std::sync::Arc::new(CodeRuntimeHost::default()),
             operations: std::sync::Arc::new(operations),
@@ -2157,6 +2159,12 @@ impl MachinePluginStore {
             &provider_auth_root,
             provider_auth_root.parent().unwrap_or(&provider_auth_root),
         ])?;
+        if auth_generation_advanced {
+            self.clear_older_antigravity_renewal_bypass(
+                &envelope.provider_id,
+                envelope.auth_generation,
+            );
+        }
         Ok(PluginInventoryReceipt {
             provider_id: envelope.provider_id.clone(),
             auth_generation: envelope.auth_generation,
@@ -3413,6 +3421,13 @@ impl MachinePluginStore {
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let bypassed = self
+            .latest_auth_envelope(&package.manifest.id)
+            .ok()
+            .flatten()
+            .is_some_and(|env| {
+                self.antigravity_renewal_bypassed(&package.manifest.id, env.auth_generation)
+            });
         for generation in self.writable_auth_projection_generations(package)? {
             let metadata = read_materialization_metadata(&generation)?;
             ensure!(
@@ -3432,9 +3447,13 @@ impl MachinePluginStore {
                 }
             };
             // Concurrent `agy` workers each renew a still-fresh access token;
-            // none of those renewals is worth a Service generation.
+            // none of those renewals is worth a Service generation unless an
+            // explicit recovery renewal bypassed suppression for this generation.
             if projected.materially_equals(baseline)
-                || antigravity_refresh::antigravity_refresh_redundant(baseline, &projected, now_ms)
+                || (!bypassed
+                    && antigravity_refresh::antigravity_refresh_redundant(
+                        baseline, &projected, now_ms,
+                    ))
             {
                 continue;
             }

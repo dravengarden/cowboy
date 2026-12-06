@@ -811,10 +811,16 @@ impl ProviderAuthService {
             "credential refresh cannot change authentication method"
         );
         // A CLI that only rewrote metadata fields, or renewed a still-fresh
-        // access token, has not refreshed anything others need; promoting it
-        // would redistribute and reload every Machine.
+        // Ready access token, has not refreshed anything others need; promoting
+        // it would redistribute and reload every Machine. Explicitly Expired
+        // credentials must never be suppressed so recovery can restore Ready.
         if current_bundle.materially_equals(bundle)
-            || antigravity_refresh::antigravity_refresh_redundant(&current_bundle, bundle, now_ms())
+            || (current.authentication_state == ServiceAuthenticationState::Ready
+                && antigravity_refresh::antigravity_refresh_redundant(
+                    &current_bundle,
+                    bundle,
+                    now_ms(),
+                ))
         {
             let statuses = packages
                 .iter()

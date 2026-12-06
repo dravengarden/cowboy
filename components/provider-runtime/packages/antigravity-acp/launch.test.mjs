@@ -28,12 +28,14 @@ import {
   createRuntimeDirectory,
   directSettingsBytes,
   dropPreloadedAllocator,
+  loadFenceKey,
   NODE_FLAGS,
   openOwnerSocket,
   prepareRuntime,
   readDescriptor,
   resolveDirectAgentCwd,
   runProxy,
+  stableEmptyWorkspace,
   sweepOldLogs,
   sweepStaleRuntimeDirs,
   unixSocketPathFits,
@@ -1141,6 +1143,18 @@ test("split launches run agy in the account's stable empty workspace, or a priva
   mkdirSync(join(setup.base, "empty-elsewhere"), { mode: 0o700 });
   symlinkSync(join(setup.base, "empty-elsewhere"), stable);
   assert.ok(isFresh(await launch()));
+  // Nor is a symlinked parent state directory under HOME (neither workspace nor fence key).
+  const symlinkHome = join(setup.base, "symlink-state-home");
+  const redirected = join(setup.base, "redirected-state");
+  mkdirSync(join(symlinkHome, ".gemini"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(redirected, "empty-workspace"), { recursive: true, mode: 0o700 });
+  symlinkSync(redirected, join(symlinkHome, ".gemini", "antigravity-cli"));
+  assert.equal(await stableEmptyWorkspace(symlinkHome), undefined);
+  const k1 = await loadFenceKey(symlinkHome);
+  const k2 = await loadFenceKey(symlinkHome);
+  assert.equal(k1.length, 32);
+  assert.notDeepEqual(k1, k2, "symlinked state dir must fall back to ephemeral keys");
+  assert.equal(existsSync(join(redirected, ".cowboy-fence-key")), false);
   // Each fresh one is removed with its runtime directory.
   assert.deepEqual(readdirSync(setup.tmp), []);
 });

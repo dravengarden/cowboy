@@ -688,6 +688,7 @@ impl MachinePluginStore {
                 .collect_antigravity_portable(&usage, &admission, &guard, true)
                 .await
                 .map(|_| serde_json::json!({"renewal":"attempted"}));
+            scoped.record_antigravity_renewal_bypass(&request.plugin_id, request.auth_generation);
             (result, Some(guard))
         } else {
             scoped

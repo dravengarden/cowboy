@@ -93,11 +93,12 @@ impl ProviderAuthService {
             "Provider refresh authentication method changed"
         );
         if previous == *bundle
-            || crate::provider_service::antigravity_refresh::antigravity_refresh_redundant(
-                &previous,
-                bundle,
-                now_ms(),
-            )
+            || (current.authentication_state == ServiceAuthenticationState::Ready
+                && crate::provider_service::antigravity_refresh::antigravity_refresh_redundant(
+                    &previous,
+                    bundle,
+                    now_ms(),
+                ))
         {
             return Ok(ProviderAuthRefreshResult::Unchanged(vec![current.status()]));
         }

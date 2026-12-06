@@ -46,11 +46,78 @@ fn token(document: &Map<String, Value>) -> Option<&Map<String, Value>> {
     document.get("token")?.as_object()
 }
 
+fn valid_oauth_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 8192
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
 fn non_empty_string<'a>(token: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
     token
         .get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
+}
+
+fn parse_expiry_value(field: &str, value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|time| time.timestamp_millis()),
+        Value::Number(number) => {
+            let value = number.as_f64().filter(|value| value.is_finite())?;
+            // Match `auth-probe.mjs` `expiry`: only `expires_at` below `1e12`
+            // is interpreted as Unix seconds; `expiry` and `expiry_date` are
+            // milliseconds. Float-to-integer casts saturate.
+            #[allow(clippy::cast_possible_truncation)]
+            let millis = (if field == "expires_at" && value < 1e12 {
+                value * 1000.0
+            } else {
+                value
+            }) as i64;
+            Some(millis)
+        }
+        _ => None,
+    }
+}
+
+fn token_structurally_valid(token: &Map<String, Value>) -> bool {
+    let Some(refresh) = non_empty_string(token, "refresh_token") else {
+        return false;
+    };
+    if !valid_oauth_token(refresh) {
+        return false;
+    }
+    if let Some(access) = token.get("access_token") {
+        match access {
+            Value::Null => {}
+            Value::String(text) if text.is_empty() || valid_oauth_token(text) => {}
+            _ => return false,
+        }
+    }
+    for field in EXPIRY_FIELDS {
+        if let Some(value) = token.get(field)
+            && !value.is_null()
+            && parse_expiry_value(field, value).is_none()
+        {
+            return false;
+        }
+    }
+    if let Some(expires_in) = token.get("expires_in")
+        && !expires_in.is_null()
+        && !expires_in
+            .as_f64()
+            .is_some_and(|value| value.is_finite())
+    {
+        return false;
+    }
+    if let Some(token_type) = token.get("token_type")
+        && !token_type.is_null()
+        && !token_type.is_string()
+    {
+        return false;
+    }
+    true
 }
 
 fn stable_fields_equal(left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
@@ -65,8 +132,9 @@ fn stable_fields_equal(left: &Map<String, Value>, right: &Map<String, Value>) ->
 }
 
 /// Whether `incoming` only renews the access token of `current`: same
-/// Antigravity method and bundle keys, the same non-empty refresh token, and
-/// no other credential, identity or client field changed.
+/// Antigravity method and bundle keys, the same non-empty refresh token, valid
+/// OAuth token structure on both sides, and no other credential, identity or
+/// client field changed.
 pub(crate) fn is_same_refresh_token_access_renewal(
     current: &PortableCredentialBundle,
     incoming: &PortableCredentialBundle,
@@ -92,6 +160,8 @@ pub(crate) fn is_same_refresh_token_access_renewal(
     let refresh = non_empty_string(current_token, "refresh_token");
     refresh.is_some()
         && refresh == non_empty_string(incoming_token, "refresh_token")
+        && token_structurally_valid(current_token)
+        && token_structurally_valid(incoming_token)
         && current.len() == incoming.len()
         && current
             .iter()
@@ -100,24 +170,14 @@ pub(crate) fn is_same_refresh_token_access_renewal(
 }
 
 /// The access token's expiry in Unix milliseconds: an RFC 3339 string, or a
-/// number in milliseconds (Unix seconds below `1e12`).
+/// number in milliseconds (`expires_at` below `1e12` is Unix seconds).
 pub(crate) fn antigravity_token_expiry_ms(bundle: &PortableCredentialBundle) -> Option<i64> {
     let document = oauth_document(bundle)?;
     let token = token(&document)?;
-    let value = EXPIRY_FIELDS.iter().find_map(|field| token.get(*field))?;
-    match value {
-        Value::String(text) => chrono::DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|time| time.timestamp_millis()),
-        Value::Number(number) => {
-            let value = number.as_f64().filter(|value| value.is_finite())?;
-            // Float-to-integer casts saturate.
-            #[allow(clippy::cast_possible_truncation)]
-            let millis = (if value < 1e12 { value * 1000.0 } else { value }) as i64;
-            Some(millis)
-        }
-        _ => None,
-    }
+    let (field, value) = EXPIRY_FIELDS
+        .iter()
+        .find_map(|field| token.get(*field).map(|value| (*field, value)))?;
+    parse_expiry_value(field, value)
 }
 
 /// Whether promoting `proposed` over `current` would only churn generations:
@@ -282,12 +342,36 @@ pub(super) mod tests {
             )
         );
         assert_eq!(expiry("expiry_date", serde_json::json!(NOW)), Some(NOW));
+        // Only `expires_at` below 1e12 scales from Unix seconds; `expiry` and
+        // `expiry_date` stay milliseconds, matching `auth-probe.mjs`.
+        assert_eq!(
+            expiry("expiry_date", serde_json::json!(NOW / 1000)),
+            Some(NOW / 1000)
+        );
+        assert_eq!(
+            expiry("expiry", serde_json::json!(NOW / 1000)),
+            Some(NOW / 1000)
+        );
         assert_eq!(
             expiry("expires_at", serde_json::json!(NOW / 1000)),
             Some(NOW)
         );
         assert_eq!(expiry("expiry", Value::String("soon".into())), None);
         assert_eq!(expiry("expiry", Value::Null), None);
+        // Malformed OAuth fields never qualify as a harmless access renewal.
+        let valid = token_bundle("refresh-1", "access-1", NOW + 50 * MINUTE);
+        let bad_access = antigravity_bundle(&serde_json::json!({
+            "token": {"refresh_token": "refresh-1", "access_token": 42, "expiry": rfc3339(NOW + 60 * MINUTE)},
+            "auth_method": "google",
+        }));
+        assert!(!is_same_refresh_token_access_renewal(&valid, &bad_access));
+        assert!(!is_same_refresh_token_access_renewal(&bad_access, &valid));
+        let bad_expiry = antigravity_bundle(&serde_json::json!({
+            "token": {"refresh_token": "refresh-1", "access_token": "access-2", "expiry": "invalid"},
+            "auth_method": "google",
+        }));
+        assert!(!is_same_refresh_token_access_renewal(&valid, &bad_expiry));
+        assert!(!is_same_refresh_token_access_renewal(&bad_expiry, &valid));
         assert_eq!(
             antigravity_token_expiry_ms(&antigravity_bundle(&serde_json::json!({
                 "token": {"refresh_token": "r"},
@@ -422,6 +506,38 @@ pub(super) mod tests {
         assert!(
             matches!(renewed, ProviderAuthRefreshResult::Updated(ref statuses) if statuses[0].auth_generation == 3),
             "{renewed:?}"
+        );
+        // An explicitly Expired generation recovers even when nominal expiry is
+        // still >15 minutes away and the renewal extends it by <15 minutes.
+        let account_three: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let rejected = service.account(&account_three).unwrap();
+        rejected
+            .commit_account(
+                packages,
+                &token_bundle("refresh-1", "access-1", now + 50 * MINUTE),
+                "antigravity",
+                1,
+            )
+            .unwrap();
+        rejected.mark_expired("antigravity", 2).unwrap().unwrap();
+        let recovered = rejected
+            .compare_and_swap_refresh(
+                packages,
+                &token_bundle("refresh-1", "access-2", now + 55 * MINUTE),
+                "antigravity",
+                2,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                recovered,
+                ProviderAuthRefreshResult::Updated(ref statuses)
+                    if statuses[0].auth_generation == 3
+                        && statuses[0].authentication_state
+                            == crate::provider_service::ServiceAuthenticationState::Ready
+            ),
+            "{recovered:?}"
         );
     }
 }

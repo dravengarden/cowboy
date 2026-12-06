@@ -656,13 +656,49 @@ function antigravityStateDir(home) {
 }
 
 /**
- * Read an existing fence key without following a symlink: a 32-byte regular
- * `0600` file owned by this user. `undefined` when there is none.
+ * Verify that `home`, `<home>/.gemini`, and `<home>/.gemini/antigravity-cli`
+ * are real non-symlink directories owned by this user (creating missing
+ * components step-by-step without traversing symlinks). Returns `undefined`
+ * when any component is a symlink, wrong owner, or unusable.
+ */
+async function ensureVerifiedStateDir(home, { create = false } = {}) {
+  const target = antigravityStateDir(home);
+  if (!target) return undefined;
+  const uid = process.getuid?.();
+  const homeStat = await lstat(home).catch(() => undefined);
+  if (!homeStat?.isDirectory() || homeStat.isSymbolicLink()) return undefined;
+  if (uid !== undefined && homeStat.uid !== uid) return undefined;
+  let current = home;
+  for (const segment of [".gemini", "antigravity-cli"]) {
+    current = join(current, segment);
+    let stat = await lstat(current).catch((error) => {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    });
+    if (stat === null) {
+      if (!create) return undefined;
+      await mkdir(current, { mode: 0o700 }).catch((error) => {
+        if (error?.code !== "EEXIST") throw error;
+      });
+      stat = await lstat(current);
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return undefined;
+    if (uid !== undefined && stat.uid !== uid) return undefined;
+  }
+  return current;
+}
+
+/**
+ * Read an existing fence key without following a symlink or blocking on a FIFO:
+ * a 32-byte regular `0600` file owned by this user. `undefined` when absent.
  */
 async function readFenceKey(path) {
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
+    );
   } catch (error) {
     if (error?.code === "ENOENT") return undefined;
     throw error;
@@ -695,22 +731,43 @@ async function readFenceKey(path) {
  * the fence then changes with every launch, as it did before.
  */
 export async function loadFenceKey(home) {
-  const directory = antigravityStateDir(home);
-  if (!directory) return randomBytes(FENCE_KEY_BYTES);
-  const path = join(directory, FENCE_KEY_NAME);
   try {
+    const directory = await ensureVerifiedStateDir(home, { create: true });
+    if (!directory) return randomBytes(FENCE_KEY_BYTES);
+    const path = join(directory, FENCE_KEY_NAME);
     const existing = await readFenceKey(path);
     if (existing) return existing;
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const secret = randomBytes(FENCE_KEY_BYTES);
     const temporary = join(directory, `${FENCE_KEY_NAME}.${randomUUID()}.tmp`);
+    let linkFailedNonExist = false;
     try {
-      await writeFile(temporary, randomBytes(FENCE_KEY_BYTES), { mode: 0o600, flag: "wx" });
+      await writeFile(temporary, secret, { mode: 0o600, flag: "wx" });
       await chmod(temporary, 0o600);
       await link(temporary, path).catch((error) => {
-        if (error?.code !== "EEXIST") return rename(temporary, path);
+        if (error?.code !== "EEXIST") {
+          linkFailedNonExist = true;
+        }
       });
     } finally {
       await unlink(temporary).catch(() => {});
+    }
+    if (linkFailedNonExist) {
+      // Filesystem without hard links: never overwrite an existing key via rename.
+      // Create exclusively (O_CREAT|O_EXCL|O_NOFOLLOW) or read the winner's key.
+      let exclusive;
+      try {
+        exclusive = await open(
+          path,
+          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+          0o600,
+        );
+        await exclusive.writeFile(secret);
+        await exclusive.chmod(0o600);
+      } catch (error) {
+        if (error?.code !== "EEXIST") return randomBytes(FENCE_KEY_BYTES);
+      } finally {
+        await exclusive?.close().catch(() => {});
+      }
     }
     const key = await readFenceKey(path);
     if (!key) throw new Error(`fence key ${path} was not created`);
@@ -741,11 +798,10 @@ export function sessionFence(key, runtimeCwd, cwd) {
  * then uses a fresh one in its runtime directory.
  */
 export async function stableEmptyWorkspace(home) {
-  const parent = antigravityStateDir(home);
-  if (!parent) return undefined;
-  const directory = join(parent, EMPTY_WORKSPACE_NAME);
   try {
-    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const parent = await ensureVerifiedStateDir(home, { create: true });
+    if (!parent) return undefined;
+    const directory = join(parent, EMPTY_WORKSPACE_NAME);
     const created = await mkdir(directory, { mode: 0o700 }).then(
       () => true,
       (error) => {
