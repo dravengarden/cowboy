@@ -10,11 +10,9 @@ export const CONTROL_CENTER_TABS = [
   { value: "integration", label: "Cowboy Integration", shortcut: "9" },
 ] as const;
 
-export type ControlCenterTab = typeof CONTROL_CENTER_TABS[number]["value"];
+export type ControlCenterTab = (typeof CONTROL_CENTER_TABS)[number]["value"];
 
-export function controlCenterTabForShortcut(
-  key: string,
-): ControlCenterTab | null {
+export function controlCenterTabForShortcut(key: string): ControlCenterTab | null {
   return CONTROL_CENTER_TABS.find((tab) => tab.shortcut === key)?.value ?? null;
 }
 
@@ -23,7 +21,40 @@ export function adjacentControlCenterTab(
   direction: -1 | 1,
 ): ControlCenterTab {
   const index = CONTROL_CENTER_TABS.findIndex((tab) => tab.value === current);
-  const next = (index + direction + CONTROL_CENTER_TABS.length) %
-    CONTROL_CENTER_TABS.length;
+  const next = (index + direction + CONTROL_CENTER_TABS.length) % CONTROL_CENTER_TABS.length;
   return CONTROL_CENTER_TABS[next]?.value ?? "settings";
+}
+
+// Desktop v4 uses a separate IA; legacy entry points and touch routes retain
+// their stable public identifiers.
+export const SETTINGS_V4_SECTIONS = [
+  "Appearance & Reading",
+  "Editor & Keys",
+  "Notifications",
+  "Agents & Skills",
+  "Providers & Accounts",
+  "Machines & Placement",
+  "Usage & Quotas",
+  "Account, Security & Diagnostics",
+] as const;
+
+export function settingsV4Section(tab: ControlCenterTab, focus: "agent" | "code"): number {
+  switch (tab) {
+    case "settings":
+      return focus === "code" ? 1 : 0;
+    case "notifications":
+      return 2;
+    case "integration":
+      return 3;
+    case "providers":
+      return 4;
+    case "machines":
+      return 5;
+    case "info":
+    case "logs":
+      return 6;
+    case "account":
+    case "experiments":
+      return 7;
+  }
 }

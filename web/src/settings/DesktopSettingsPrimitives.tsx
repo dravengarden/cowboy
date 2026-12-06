@@ -114,12 +114,14 @@ export function DesktopSettingsChoice({
 export function DesktopSettingsRow({
     shortcut,
     shortcutAvailable = true,
+    onReset,
     label,
     description,
     children,
 }: {
     shortcut: string;
     shortcutAvailable?: boolean;
+    onReset?: () => void;
     label: string;
     description: string;
     children: React.ReactNode;
@@ -155,7 +157,7 @@ export function DesktopSettingsRow({
                     <Typography variant="caption" color="text.secondary">{description}</Typography>
                 </Box>
             </Stack>
-            {children}
+            {onReset ? <Box>{children}<Button size="small" data-settings-reset onClick={onReset}>Reset</Button></Box> : children}
         </Box>
     );
 }
