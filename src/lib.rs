@@ -61,15 +61,12 @@ pub mod composition;
 pub mod config;
 #[cfg(feature = "full")]
 pub use cowboy_store::context_rollover;
-// Controller/full-root catalog. Machine-only releases use a closed source
-// selection; native MCP skill discovery will add the same catalog to that
-// selection with the separately accepted Machine rollout.
-#[cfg(feature = "full")]
-pub use cowboy_store::store::preferences::skills::catalog as cowboy_skills_catalog;
 #[cfg(feature = "full")]
 pub mod controller_hooks;
 #[cfg(feature = "full")]
 pub mod core;
+#[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod cowboy_skills_catalog;
 #[cfg(feature = "full")]
 pub use cowboy_store::core_passkeys;
 #[cfg(feature = "full")]
