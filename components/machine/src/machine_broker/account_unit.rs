@@ -1207,6 +1207,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         view.attach(&broker);
 
@@ -1294,6 +1295,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
@@ -1410,6 +1412,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
@@ -1549,6 +1552,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         let account: crate::provider_account::ProviderAccountId =
@@ -1637,6 +1641,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         view.attach(&broker);
@@ -1757,6 +1762,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         view.attach(&broker);
@@ -1928,6 +1934,7 @@ mod account_fence_tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();

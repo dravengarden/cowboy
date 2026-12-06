@@ -853,6 +853,7 @@ mod account_admission_tests {
             worker_ready_timeout: Duration::from_secs(2),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         (dir, broker, launch)
     }
