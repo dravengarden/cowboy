@@ -1,3 +1,4 @@
+import { UI_WEIGHT } from "../../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -252,8 +253,6 @@ function RecentRow({
         textAlign: "left",
         bgcolor: (_theme) =>
           active ? cssTint(tokenVar("accent.solid"), 0.1) : "transparent",
-        outline: (_theme) =>
-          active ? `1px solid ${cssTint(tokenVar("accent.solid"), 0.35)}` : "none",
       }}
     >
       {index < 9
@@ -270,7 +269,7 @@ function RecentRow({
           : <ChatBubbleOutline fontSize="inherit" />}
       </Box>
       <Stack sx={{ minWidth: 0, flex: 1 }}>
-        <Typography variant="body2" fontWeight={active ? 700 : 560} noWrap>
+        <Typography variant="body2" fontWeight={active ? UI_WEIGHT.strong : UI_WEIGHT.medium} noWrap>
           {item.title}
         </Typography>
         {item.detail && (

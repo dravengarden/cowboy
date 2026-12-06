@@ -86,7 +86,8 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
           sx={[
             {
               position: "relative",
-              height: desktopSize(24),
+              height: desktopSize(28),
+              minWidth: desktopSize(28),
               px: desktopSize(4),
               gap: desktopSize(3),
               flexShrink: 0,
