@@ -1,5 +1,5 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { Close, CloudUpload, Refresh, Send, Undo } from "@mui/icons-material";
+import { Close, CloudUpload, ErrorOutline, Refresh, Send, Undo } from "@mui/icons-material";
 import {
   Box,
   CircularProgress,
@@ -62,7 +62,7 @@ export function OptimisticDraftRowView({
   return (
     <Paper
       elevation={0}
-      sx={(t) => ({
+      sx={{
         p: 0.75,
         display: "flex",
         alignItems: "flex-start",
@@ -75,9 +75,16 @@ export function OptimisticDraftRowView({
             : syncing
               ? cssTint(tokenVar("status.info.solid"), 0.06)
               : "background.paper",
-        ...(failed && { borderLeft: `3px solid ${t.palette.error.main}` }),
-      })}
+        border: "1px solid",
+        borderColor: failed ? tokenVar("status.error.border") : "transparent",
+      }}
     >
+      {failed && (
+        <ErrorOutline
+          aria-label="Failed"
+          sx={{ color: "error.main", fontSize: glyphSize(16), flexShrink: 0 }}
+        />
+      )}
       {(saving || sending) && (
         <CircularProgress
           size={desktopSize(13)}

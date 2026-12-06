@@ -44,8 +44,24 @@ import { useTranscriptHistoryPaging } from "./transcript/useTranscriptHistoryPag
 import { useTranscriptPresentation } from "./transcript/useTranscriptPresentation";
 import { useTranscriptSharedRefs } from "./transcript/useTranscriptSharedRefs";
 
+import { UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
+
 export { ToolCard } from "./TranscriptItems";
 export { ToolDetailsBrowser } from "./ToolDetailsBrowser";
+
+const DESKTOP_READER_SX = {
+  ...desktopScrollbarSx,
+  fontFamily: UI_FONT_FAMILY.ui,
+  fontSize: UI_TYPE.base,
+  "& [data-message-copy-id]": {
+    fontFamily: UI_FONT_FAMILY.reading,
+    fontSize: UI_TYPE.lg,
+    lineHeight: 1.6,
+  },
+  "& [data-message-copy-id] [data-md-root]": { fontSize: UI_TYPE.lg, lineHeight: 1.6 },
+  "& h1, & h2, & h3, & h4, & h5, & h6, & button": { fontFamily: UI_FONT_FAMILY.ui },
+  "& code, & pre": { fontFamily: UI_FONT_FAMILY.mono },
+} as const;
 
 export interface TranscriptProps {
   sessionId: string;
@@ -271,7 +287,7 @@ export function Transcript({
           outline: "none",
           overscrollBehavior: "contain",
           overflowAnchor: "none",
-          ...(desktopNavigation ? desktopScrollbarSx : {}),
+          ...(desktopNavigation ? DESKTOP_READER_SX : {}),
           "& > *": transcriptScrollerChildSx(desktopNavigation),
           "& > [data-transcript-loading-fill]": {
             flex: "1 1 0",

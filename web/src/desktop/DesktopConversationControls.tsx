@@ -11,17 +11,18 @@ import { desktopEmbeddedControlSx } from "./DesktopEmbeddedControl";
 import { desktopEmbeddedControlIconSx } from "./DesktopEmbeddedIcon";
 import { desktopSize } from "../surface/desktopSize";
 
-export function DesktopConversationControls(
-  { sessionId, projection = "history", shortcutActive = false }: {
-    sessionId: string;
-    projection?: TranscriptProjection;
-    shortcutActive?: boolean;
-  },
-): React.JSX.Element {
+export function DesktopConversationControls({
+  sessionId,
+  projection = "history",
+  shortcutActive = false,
+}: {
+  sessionId: string;
+  projection?: TranscriptProjection;
+  shortcutActive?: boolean;
+}): React.JSX.Element {
   const following = useSticky(sessionId);
   const exploreAtTail = useExploreAtTail(sessionId);
-  const followingCurrentView = following &&
-    (projection === "history" || exploreAtTail);
+  const followingCurrentView = following && (projection === "history" || exploreAtTail);
   const toggle = (): void => {
     if (projection === "explore" && !followingCurrentView) {
       followExploreTail(sessionId);
@@ -29,7 +30,7 @@ export function DesktopConversationControls(
       return;
     }
     const scroller = document.querySelector<HTMLElement>(
-      "[data-desktop-transcript-scroller]",
+      `[data-desktop-transcript-scroller][data-transcript-session="${CSS.escape(sessionId)}"]`,
     );
     if (scroller) {
       scroller.dispatchEvent(
@@ -43,9 +44,11 @@ export function DesktopConversationControls(
 
   return (
     <Tooltip
-      title={followingCurrentView
-        ? "Pause automatic transcript following (F)"
-        : "Jump to the latest output and follow (F)"}
+      title={
+        followingCurrentView
+          ? "Pause automatic transcript following (F)"
+          : "Jump to the latest output and follow (F)"
+      }
     >
       <Button
         data-desktop-conversation-follow

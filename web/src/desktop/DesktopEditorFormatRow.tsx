@@ -1,23 +1,7 @@
 import { type ReactNode, type RefObject } from "react";
-import {
-  Box,
-  Button,
-  Divider,
-  ListItemIcon,
-  ListItemText,
-  Menu,
-  MenuItem,
-} from "@mui/material";
-import {
-  AlternateEmail,
-  AttachFile,
-  MoreHoriz,
-  RawOn,
-} from "@mui/icons-material";
-import {
-  COMPOSER_COMMANDS,
-  COMPOSER_COMMANDS_BY_ID,
-} from "../composerCommands";
+import { Box, Button, Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
+import { AlternateEmail, AttachFile, MoreHoriz, RawOn } from "@mui/icons-material";
+import { COMPOSER_COMMANDS, COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { EditorPluginToolbar } from "../editorPlugins/EditorPluginToolbar";
 import { HintTooltip } from "../HintTooltip";
 import { DesktopShortcut, LeaderKeycap } from "./commands/DesktopKeycap";
@@ -28,17 +12,13 @@ import {
   desktopWorkspaceSequence,
 } from "./commands/workspaceShortcuts";
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
+import { PromptChip } from "./prompt/PromptChip";
+import { uiSize } from "../ui";
 
-export const DESKTOP_QUICK_FORMATS = [
-  "bold",
-  "italic",
-  "code",
-  "link",
-  "bulletList",
-] as const;
+export const DESKTOP_QUICK_FORMATS = ["bold", "italic", "code", "link", "bulletList"] as const;
 
-export const DESKTOP_FORMAT_COMMANDS = COMPOSER_COMMANDS.filter((command) =>
-  !["slash", "mention", "attach", "sourceMode"].includes(command.id)
+export const DESKTOP_FORMAT_COMMANDS = COMPOSER_COMMANDS.filter(
+  (command) => !["slash", "mention", "attach", "sourceMode"].includes(command.id),
 );
 
 export interface DesktopToolbarButtonSpec {
@@ -56,6 +36,8 @@ export interface DesktopToolbarButtonSpec {
   anywhere?: boolean;
   tone?: "error";
   held?: boolean;
+  /** Rich text tools retain their original icon-only appearance (L63). */
+  hideKeycap?: boolean;
 }
 
 export function DesktopToolbarActionButton({
@@ -86,6 +68,7 @@ export function DesktopToolbarActionButton({
     anywhere = false,
     tone,
     held = false,
+    hideKeycap = false,
   } = spec;
   return (
     <HintTooltip
@@ -113,13 +96,15 @@ export function DesktopToolbarActionButton({
             if (event.button === 0) event.preventDefault();
           }}
           onClick={onClick}
-          color={id === "force"
-            ? "warning"
-            : tone === "error"
-            ? "error"
-            : pressed
-            ? "primary"
-            : "inherit"}
+          color={
+            id === "force"
+              ? "warning"
+              : tone === "error"
+                ? "error"
+                : pressed
+                  ? "primary"
+                  : "inherit"
+          }
           size="small"
           sx={{
             ...desktopToolbarActionSx,
@@ -127,28 +112,31 @@ export function DesktopToolbarActionButton({
           }}
         >
           {icon}
-          <Box component="span" data-composer-action-label>{label}</Box>
-          {key
-            ? (
+          {!hideKeycap && (
+            <Box component="span" data-composer-action-label>
+              {label}
+            </Box>
+          )}
+          {!hideKeycap &&
+            (key ? (
               <LeaderKeycap
                 leaderKey={key}
-                scopeAvailable={(id === "source"
-                  ? sourceScope
-                  : anywhere
-                  ? prefixAvailable
-                  : scoped) && !disabled}
+                scopeAvailable={
+                  (id === "source" ? sourceScope : anywhere ? prefixAvailable : scoped) && !disabled
+                }
               />
-            )
-            : shortcut && (
-              <DesktopShortcut
-                shortcut={shortcut}
-                compact
-                quiet
-                availability={shortcutAvailability(
-                  (anywhere ? !overlayOwnsKeys : scoped) && !disabled,
-                )}
-              />
-            )}
+            ) : (
+              shortcut && (
+                <DesktopShortcut
+                  shortcut={shortcut}
+                  compact
+                  quiet
+                  availability={shortcutAvailability(
+                    (anywhere ? !overlayOwnsKeys : scoped) && !disabled,
+                  )}
+                />
+              )
+            ))}
         </Button>
       </Box>
     </HintTooltip>
@@ -176,37 +164,36 @@ function DesktopEditorInsertCluster({
 }): React.JSX.Element {
   return (
     <Box data-composer-insert sx={{ display: "flex", gap: 0.25 }}>
-      {onSlash && renderAction({
-        id: "slash",
-        icon: (
-          <Box
-            component="span"
-            sx={{ fontSize: "1.125rem", width: "1.125rem", fontWeight: 700 }}
-          >
-            /
-          </Box>
-        ),
-        label: "Commands",
-        title: "Slash command / skill",
-        key: DESKTOP_WORKSPACE_KEYS.composerSlash,
-        disabled: !canInsert || composing,
-        reason: composing
-          ? "Finish text composition first"
-          : "Resume this session to use completions",
-        onClick: onSlash,
-      })}
-      {onReference && renderAction({
-        id: "reference",
-        icon: <AlternateEmail />,
-        label: "Files",
-        title: "Reference a file",
-        key: DESKTOP_WORKSPACE_KEYS.composerReference,
-        disabled: !canInsert || composing,
-        reason: composing
-          ? "Finish text composition first"
-          : "Resume this session to use completions",
-        onClick: onReference,
-      })}
+      {onSlash &&
+        renderAction({
+          id: "slash",
+          icon: (
+            <Box component="span" sx={{ fontSize: "1.125rem", width: "1.125rem", fontWeight: 700 }}>
+              /
+            </Box>
+          ),
+          label: "Commands",
+          title: "Slash command / skill",
+          key: DESKTOP_WORKSPACE_KEYS.composerSlash,
+          disabled: !canInsert || composing,
+          reason: composing
+            ? "Finish text composition first"
+            : "Resume this session to use completions",
+          onClick: onSlash,
+        })}
+      {onReference &&
+        renderAction({
+          id: "reference",
+          icon: <AlternateEmail />,
+          label: "Files",
+          title: "Reference a file",
+          key: DESKTOP_WORKSPACE_KEYS.composerReference,
+          disabled: !canInsert || composing,
+          reason: composing
+            ? "Finish text composition first"
+            : "Resume this session to use completions",
+          onClick: onReference,
+        })}
       {renderAction({
         id: "attach",
         icon: <AttachFile />,
@@ -214,9 +201,7 @@ function DesktopEditorInsertCluster({
         title: "Attach image or file",
         key: DESKTOP_WORKSPACE_KEYS.composerAttach,
         disabled: !canAttach || !writable,
-        reason: !writable
-          ? "This draft cannot be edited"
-          : "Resume this session to attach files",
+        reason: !writable ? "This draft cannot be edited" : "Resume this session to attach files",
         onClick: onAttach,
       })}
     </Box>
@@ -302,32 +287,138 @@ export interface DesktopEditorFormatRowProps {
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
+  filePicker?: (() => void) | undefined;
   onFormat: (id: string) => void;
   onToggleSourceMode: () => void;
   extraMenuItems?: ReactNode;
   trailing?: ReactNode;
 }
 
+function editorActionRenderer({
+  kind,
+  scoped,
+  sourceScope,
+  prefixAvailable,
+  overlayOwnsKeys,
+}: DesktopEditorFormatRowProps) {
+  return (spec: DesktopToolbarButtonSpec): ReactNode =>
+    kind === "session" && !spec.formatTier ? (
+      <PromptChip
+        spec={{
+          id: spec.id,
+          label: spec.title ?? spec.label,
+          icon: spec.icon,
+          shortcut: spec.shortcut,
+          path: spec.key,
+          disabled: spec.disabled,
+          active: spec.pressed,
+          onClick: spec.onClick,
+        }}
+        inScope={scoped}
+      />
+    ) : (
+      <DesktopToolbarActionButton
+        key={spec.id}
+        spec={spec}
+        scoped={scoped}
+        sourceScope={sourceScope}
+        prefixAvailable={prefixAvailable}
+        overlayOwnsKeys={overlayOwnsKeys}
+      />
+    );
+}
+function FormattingCommands({
+  props,
+  renderAction,
+}: {
+  props: DesktopEditorFormatRowProps;
+  renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
+}) {
+  const { kind, composing, writable = true, formatIds = DESKTOP_QUICK_FORMATS, onFormat } = props;
+  return (
+    <>
+      {formatIds.map((id) => {
+        const command = COMPOSER_COMMANDS_BY_ID[id];
+        if (!command) return null;
+        const chord = DESKTOP_COMPOSER_FORMAT_CHORDS[id];
+        const tier = ["bold", "italic", "code"].includes(id)
+          ? "primary"
+          : ["undo", "redo", "link", "bulletList"].includes(id)
+            ? "secondary"
+            : "extra";
+        return renderAction({
+          id,
+          icon: command.icon,
+          label: command.label,
+          ...(chord ? { shortcut: chord } : {}),
+          disabled: composing || !writable,
+          reason: composing ? "Finish text composition first" : "This draft cannot be edited",
+          formatTier: tier,
+          hideKeycap: kind === "session",
+          onClick: () => onFormat(id),
+        });
+      })}
+    </>
+  );
+}
+function extraFormatItems({
+  kind,
+  canInsert,
+  composing,
+  sourceMode,
+  onSlash,
+  onMoreClose,
+  onToggleSourceMode,
+  extraMenuItems,
+}: DesktopEditorFormatRowProps) {
+  return kind === "session" ? (
+    <>
+      {onSlash && (
+        <MenuItem
+          disabled={!canInsert || composing}
+          onClick={() => {
+            onMoreClose();
+            onSlash();
+          }}
+        >
+          <ListItemText>Slash commands / skills</ListItemText>
+          <LeaderKeycap leaderKey="/" scopeAvailable={false} />
+        </MenuItem>
+      )}
+      <MenuItem
+        disabled={composing}
+        onClick={() => {
+          onMoreClose();
+          onToggleSourceMode();
+        }}
+      >
+        <ListItemIcon>
+          <RawOn />
+        </ListItemIcon>
+        <ListItemText>{sourceMode ? "Live preview" : "Source mode"}</ListItemText>
+        <LeaderKeycap leaderKey="UE" scopeAvailable={false} />
+      </MenuItem>
+      {extraMenuItems}
+    </>
+  ) : (
+    extraMenuItems
+  );
+}
+
 /** Shared Desktop editing row used by New Prompt, Session Drafts, Queue item
  *  editing, and independent Draft documents so every writing surface exposes
  *  the same formatting controls, plugins, attachments, and Source toggle. */
-export function DesktopEditorFormatRow(
-  props: DesktopEditorFormatRowProps,
-): React.JSX.Element {
+export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): React.JSX.Element {
   const {
     kind,
     ariaLabel,
     menuId,
-    formatIds = DESKTOP_QUICK_FORMATS,
     canInsert,
     canAttach,
     writable = true,
     composing,
     sourceMode,
     scoped,
-    sourceScope,
-    prefixAvailable,
-    overlayOwnsKeys,
     moreRef,
     moreAnchor,
     onMoreOpen,
@@ -335,21 +426,12 @@ export function DesktopEditorFormatRow(
     onSlash,
     onReference,
     onAttach,
+    filePicker,
     onFormat,
     onToggleSourceMode,
-    extraMenuItems,
     trailing,
   } = props;
-  const renderAction = (spec: DesktopToolbarButtonSpec): ReactNode => (
-    <DesktopToolbarActionButton
-      key={spec.id}
-      spec={spec}
-      scoped={scoped}
-      sourceScope={sourceScope}
-      prefixAvailable={prefixAvailable}
-      overlayOwnsKeys={overlayOwnsKeys}
-    />
-  );
+  const renderAction = editorActionRenderer(props);
 
   return (
     <>
@@ -359,7 +441,30 @@ export function DesktopEditorFormatRow(
         sx={{
           display: "flex",
           alignItems: "center",
-          flexWrap: "wrap",
+          flexWrap: kind === "session" ? "nowrap" : "wrap",
+          ...(kind === "session" && {
+            overflow: "hidden",
+            flexShrink: 0,
+            minWidth: 0,
+            "& [data-format-tier]": { display: "none" },
+            "@container prompt-format (min-width: 29rem)": {
+              "& [data-format-tier='primary']": { display: "inline-flex" },
+            },
+            "@container prompt-format (min-width: 37rem)": {
+              "& [data-format-tier='secondary']": { display: "inline-flex" },
+            },
+            "@container prompt-format (min-width: 45rem)": {
+              "& [data-format-tier='extra']": { display: "inline-flex" },
+            },
+            // At unusually narrow/font-heavy panes Source and slash remain in
+            // More formatting with their keys, not clipped by the editor.
+            "@container prompt-format (max-width: 16rem)": {
+              "& [data-composer-action='source']": { display: "none" },
+            },
+            "@container prompt-format (max-width: 12rem)": {
+              "& [data-composer-action='slash']": { display: "none" },
+            },
+          }),
           gap: 0.25,
           px: 1,
           pt: 0.5,
@@ -372,38 +477,15 @@ export function DesktopEditorFormatRow(
           writable={writable}
           composing={composing}
           onSlash={onSlash}
-          onReference={onReference}
-          onAttach={onAttach}
+          onReference={filePicker ? undefined : onReference}
+          onAttach={filePicker ?? onAttach}
           renderAction={renderAction}
         />
         <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
-        {formatIds.map((id) => {
-          const command = COMPOSER_COMMANDS_BY_ID[id];
-          if (!command) return null;
-          const chord = DESKTOP_COMPOSER_FORMAT_CHORDS[id];
-          const tier = ["bold", "italic", "code"].includes(id)
-            ? "primary"
-            : ["undo", "redo", "link", "bulletList"].includes(id)
-            ? "secondary"
-            : "extra";
-          return renderAction({
-            id,
-            icon: command.icon,
-            label: command.label,
-            ...(chord ? { shortcut: chord } : {}),
-            disabled: composing || !writable,
-            reason: composing
-              ? "Finish text composition first"
-              : "This draft cannot be edited",
-            formatTier: tier,
-            onClick: () => onFormat(id),
-          });
-        })}
+        <FormattingCommands props={props} renderAction={renderAction} />
         <HintTooltip
           title="More formatting"
-          shortcut={desktopWorkspaceSequence(
-            DESKTOP_WORKSPACE_KEYS.composerMore,
-          )}
+          shortcut={desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.composerMore)}
         >
           <Button
             ref={moreRef}
@@ -421,23 +503,37 @@ export function DesktopEditorFormatRow(
             sx={desktopToolbarActionSx}
           >
             <MoreHoriz />
-            <LeaderKeycap
-              leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
-              scopeAvailable={scoped}
-              {...(moreAnchor ? { availability: "active" as const } : {})}
-            />
+            {kind !== "session" && (
+              <LeaderKeycap
+                leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
+                scopeAvailable={scoped}
+                {...(moreAnchor ? { availability: "active" as const } : {})}
+              />
+            )}
           </Button>
         </HintTooltip>
-        <EditorPluginToolbar kind={kind} disabled={composing || !writable} />
+        {kind === "session" ? (
+          <Box
+            sx={{
+              display: "flex",
+              flex: "0 1 auto",
+              minWidth: 0,
+              maxWidth: uiSize(180),
+              overflowX: "auto",
+            }}
+          >
+            <EditorPluginToolbar kind={kind} disabled={composing || !writable} />
+          </Box>
+        ) : (
+          <EditorPluginToolbar kind={kind} disabled={composing || !writable} />
+        )}
         <Box sx={{ flex: 1 }} />
         {trailing}
         {renderAction({
           id: "source",
           icon: <RawOn />,
           label: "Source",
-          title: sourceMode
-            ? "Switch to live preview"
-            : "Switch to Source mode",
+          title: sourceMode ? "Switch to live preview" : "Switch to Source mode",
           key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
           pressed: sourceMode,
           disabled: composing,
@@ -453,7 +549,7 @@ export function DesktopEditorFormatRow(
         writable={writable}
         onClose={onMoreClose}
         onFormat={onFormat}
-        extraMenuItems={extraMenuItems}
+        extraMenuItems={extraFormatItems(props)}
       />
     </>
   );

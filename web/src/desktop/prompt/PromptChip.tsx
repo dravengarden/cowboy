@@ -1,0 +1,125 @@
+import { Box, ButtonBase, type ButtonBaseProps } from "@mui/material";
+import type { ReactNode } from "react";
+import {
+  Keycap,
+  type KeycapState,
+  UI_RADIUS,
+  UI_CHIP_LABEL,
+  uiHitSlop,
+  uiSize,
+  useUiTokens,
+} from "../../ui";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
+import { desktopLeaderLabel } from "../commands/workspaceShortcuts";
+
+export interface PromptChipSpec {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  shortcut?: string | undefined;
+  path?: string | undefined;
+  reading?: string | undefined;
+  tone?: "neutral" | "primary" | "danger" | "error" | undefined;
+  active?: boolean | undefined;
+  disabled?: boolean | undefined;
+  held?: boolean | undefined;
+  onClick: () => void;
+  foldRank?: number | undefined;
+}
+
+export function promptKey(spec: Pick<PromptChipSpec, "shortcut" | "path">): string | undefined {
+  return spec.path
+    ? desktopLeaderLabel(spec.path)
+    : spec.shortcut
+      ? desktopShortcutCaps(spec.shortcut).join(" ")
+      : undefined;
+}
+
+/** ChromeAction geometry, with the editor-specific focus-preserving pointer
+ * seam and DOM/ref attributes used by the central command dispatcher. */
+export function PromptChip({
+  spec,
+  inScope = true,
+  measure = false,
+  ...button
+}: {
+  spec: PromptChipSpec;
+  inScope?: boolean;
+  measure?: boolean;
+} & Omit<ButtonBaseProps, "onClick" | "disabled" | "children" | "ref"> & {
+    ref?: React.Ref<HTMLButtonElement> | undefined;
+  }) {
+  const { id, label, icon, reading, tone = "neutral", active, disabled, held, onClick } = spec;
+  const tokens = useUiTokens();
+  const keys = promptKey(spec);
+  const palette =
+    tone === "primary"
+      ? { bg: tokens.accent.main, fg: tokens.accent.contrastText, border: tokens.accent.main }
+      : tone === "danger" || tone === "error"
+        ? {
+            bg: tokens.tones.error.bg,
+            fg: tokens.tones.error.fg,
+            border: tokens.tones.error.border,
+          }
+        : active
+          ? { bg: tokens.accent.softBg, fg: tokens.accent.fg, border: tokens.accent.softBorder }
+          : { bg: tokens.surface.panel, fg: tokens.text.secondary, border: tokens.border.subtle };
+  const keyState: KeycapState =
+    disabled || !inScope || held ? "inactive" : active ? "active" : "available";
+  return (
+    <ButtonBase
+      {...button}
+      data-composer-action={measure ? undefined : id}
+      data-ui-chrome-action={tone === "error" ? "danger" : tone}
+      aria-label={label}
+      title={keys ? `${label} · ${keys}` : label}
+      aria-pressed={button["aria-pressed"] ?? (active || undefined)}
+      disabled={disabled || held}
+      tabIndex={measure || held ? -1 : button.tabIndex}
+      onPointerDown={(event) => {
+        if (event.button === 0) event.preventDefault();
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: uiSize(4),
+        height: uiSize(24),
+        ...uiHitSlop(24),
+        pl: uiSize(6),
+        pr: uiSize(3),
+        flexShrink: 0,
+        whiteSpace: "nowrap",
+        borderRadius: `${UI_RADIUS.control}px`,
+        border: `1px solid ${palette.border}`,
+        bgcolor: palette.bg,
+        color: palette.fg,
+        ...UI_CHIP_LABEL,
+        opacity: disabled ? 0.45 : 1,
+        ...(held && { visibility: "hidden" }),
+        "& svg": { fontSize: uiSize(13.5) },
+        "&:hover:not(:disabled)": {
+          bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
+        },
+        "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
+      }}
+    >
+      <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}>
+        {icon}
+        {reading && <span>{reading}</span>}
+      </Box>
+      {keys && (
+        <Keycap
+          keys={keys}
+          state={keyState}
+          size="xs"
+          surface={tone === "primary" ? "onSolid" : "default"}
+        />
+      )}
+    </ButtonBase>
+  );
+}
