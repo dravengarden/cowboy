@@ -716,7 +716,7 @@ test("out-of-turn execution (not config, usage or replays) pins and failed close
   assert.equal(f.pins().length, 1);
 });
 
-test("unknown native mode requires a vendor default transition for both switch methods", async (t) => {
+test("unknown native mode prefers a vendor auto transition for both switch methods", async (t) => {
   for (const method of ["session/set_mode", "session/set_config_option"]) {
     const f = await proxyFixture(t);
     await f.client("load", "session/load", { sessionId: f.sessionId, cwd: "/repo" });
@@ -730,7 +730,7 @@ test("unknown native mode requires a vendor default transition for both switch m
     });
     assert.equal(
       f.replies("switch")[0][1].params.modeId ?? f.replies("switch")[0][1].params.value,
-      "default",
+      "auto",
     );
     await f.result("switch", {});
     assert.equal(f.state().mode, "writable");
@@ -851,4 +851,91 @@ test("direct-native switches from native auto mode to bypassPermissions locally"
   assert.equal(f.replies("to-bypass").length, 0);
   assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
   assert.equal(f.state().mode, "writable");
+});
+
+test("late terminal updates release only the last tracked activity", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  for (const toolCallId of ["one", "two"]) {
+    await f.update("tool_call", { name: "run_command", toolCallId, status: "in_progress" });
+  }
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.update("tool_call_update", { toolCallId: "one", status: "completed" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.update("tool_call_update", { toolCallId: "two", status: "failed" });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.pins().at(-1)[1].params.state, "idle");
+});
+
+test("swarm cleanup releases only its own persistent reason", async (t) => {
+  for (const daemon of [false, true]) {
+    const f = await proxyFixture(t);
+    await f.open("default");
+    await f.prompt();
+    await f.update("tool_call", {
+      name: "swarm",
+      toolCallId: "add",
+      status: "completed",
+      rawInput: { action: "add" },
+    });
+    if (daemon)
+      await f.update("tool_call", {
+        name: "run_command",
+        toolCallId: "daemon",
+        status: "completed",
+        rawInput: { IsDaemon: true },
+      });
+    await f.update("tool_call", {
+      name: "swarm",
+      toolCallId: "kill",
+      status: "completed",
+      rawInput: { action: "kill" },
+    });
+    await f.result("prompt", { stopReason: "end_turn" });
+    assert.equal(f.proxy.directNativePinned, daemon);
+  }
+});
+
+test("advertised auto is preferred from a confirmed default mode", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  f.proxy.directNativeAvailableModes = [...NATIVE_MODES, { id: "auto", name: "Auto" }];
+  await f.client("bypass", "session/set_mode", {
+    sessionId: f.sessionId,
+    modeId: "bypassPermissions",
+  });
+  assert.equal(f.replies("bypass")[0][1].params.modeId, "auto");
+  await f.result("bypass", {});
+  assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+});
+
+test("subagent cleanup and later-turn completion defer idle until prompt settles", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    name: "invoke_subagent",
+    toolCallId: "child",
+    status: "in_progress",
+  });
+  await f.update("tool_call", { name: "run_command", toolCallId: "cmd", status: "in_progress" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.client("next", "session/prompt", {
+    sessionId: f.sessionId,
+    prompt: [{ type: "text", text: "continue" }],
+  });
+  await f.update("tool_call", {
+    name: "manage_subagents",
+    toolCallId: "cleanup",
+    status: "in_progress",
+    rawInput: { action: "kill_all" },
+  });
+  await f.update("tool_call_update", { toolCallId: "cleanup", status: "completed" });
+  await f.update("tool_call_update", { toolCallId: "cmd", status: "completed" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.result("next", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
 });

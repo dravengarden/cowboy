@@ -17,18 +17,18 @@ const BACKGROUND_CAPABLE = new Set([
 ]);
 const MAX_OPEN_TOOLS = 1024;
 
-function pinsImmediately(name, rawInput) {
-  if (name === "run_command") return rawInput?.IsDaemon === true;
-  if (name === "schedule") return true;
-  if (name === "swarm") return (rawInput?.action ?? rawInput?.Action) === "add";
-  if (name === "run_workflow") return !(Number(rawInput?.WaitMsBeforeAsync) > 0);
-  return false;
+function persistentReason(name, rawInput) {
+  if (name === "run_command") return rawInput?.IsDaemon === true ? "daemon" : undefined;
+  if (name === "schedule") return "schedule";
+  if (name === "swarm")
+    return (rawInput?.action ?? rawInput?.Action) === "add" ? "swarm" : undefined;
+  if (name === "run_workflow" && rawInput !== undefined)
+    return !(Number(rawInput?.WaitMsBeforeAsync) > 0) ? "workflow" : undefined;
+  return undefined;
 }
 
 export function pinDirectNativeActivity(proxy, sessionId) {
   if (typeof sessionId !== "string" || proxy.closing || proxy.directNativePinned) return;
-  // We cannot prove a native daemon or autonomous task stopped from an
-  // ordinary prompt result. Retain this pin until a clean session close.
   proxy.directNativePinned = true;
   proxy.client({
     jsonrpc: "2.0",
@@ -39,6 +39,8 @@ export function pinDirectNativeActivity(proxy, sessionId) {
 
 export function releaseDirectNativeActivity(proxy, sessionId) {
   proxy.directNativePinned = false;
+  proxy.directNativeOpenTools.clear();
+  proxy.directNativePinReasons.clear();
   proxy.client({
     jsonrpc: "2.0",
     method: "_cowboy/direct_native_activity",
@@ -46,41 +48,60 @@ export function releaseDirectNativeActivity(proxy, sessionId) {
   });
 }
 
+function markIndeterminate(proxy, owner, reason) {
+  proxy.directNativePinReasons.add(reason);
+  pinDirectNativeActivity(proxy, owner);
+}
+
 function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
-  if (!["tool_call", "tool_call_update"].includes(update.sessionUpdate)) return;
+  if (!["tool_call", "tool_call_update"].includes(update.sessionUpdate)) return false;
   const id = update.toolCallId;
-  const active = (turn.directNativeOpenTools ??= new Map());
-  // Native children have their own ACP session IDs; tool call IDs are
-  // session-scoped, even when the parent prompt is still in progress.
+  const active = proxy.directNativeOpenTools;
   const key = typeof id === "string" ? `${sessionId}\u0000${id}` : undefined;
+  const tracked = active.has(key);
   const { name, rawInput } = directNativeToolProvenance(
     update,
-    active.get(key) ?? (sessionId === owner ? turn.tools.get(id) : undefined),
+    active.get(key) ?? (sessionId === owner ? turn?.tools.get(id) : undefined),
   );
-  if (!BACKGROUND_CAPABLE.has(name)) {
-    active.delete(key);
-    return;
-  }
+  const action = rawInput?.action ?? rawInput?.Action;
+  const cleanup =
+    (name === "swarm" && action === "kill") ||
+    (name === "manage_subagents" && action === "kill_all");
+  const reason =
+    persistentReason(name, rawInput) ??
+    (name === "run_workflow" && rawInput === undefined && TERMINAL.has(update.status)
+      ? "workflow"
+      : undefined);
   if (
-    pinsImmediately(name, rawInput) &&
+    reason &&
     update.status !== "failed" &&
     update.status !== "cancelled" &&
     proxy.allows(name, owner, rawInput)
   ) {
-    pinDirectNativeActivity(proxy, owner);
+    markIndeterminate(proxy, owner, reason);
   }
-  if (key === undefined) return;
+  if (cleanup && update.status === "completed") {
+    if (name === "swarm") proxy.directNativePinReasons.delete("swarm");
+    const cleaned = name === "swarm" ? "swarm" : "invoke_subagent";
+    for (const [handle, tool] of active) {
+      if (tool.name === cleaned) active.delete(handle);
+    }
+  }
+  if (!BACKGROUND_CAPABLE.has(name) && !cleanup && !tracked && name !== "manage_subagents")
+    return false;
   if (TERMINAL.has(update.status)) active.delete(key);
-  else if (active.has(key) || active.size < MAX_OPEN_TOOLS) active.set(key, { name, rawInput });
-  else turn.directNativeOpenToolsOverflow = true;
+  else if (key === undefined || (!tracked && active.size >= MAX_OPEN_TOOLS)) {
+    markIndeterminate(proxy, owner, "overflow");
+  } else active.set(key, { name, rawInput });
+  return tracked || (cleanup && update.status === "completed");
 }
 
-export function settleDirectNativeActivity(proxy, sessionId, turn) {
-  if (
-    proxy.directNativeModeFile.owner === sessionId &&
-    (turn?.directNativeOpenTools?.size || turn?.directNativeOpenToolsOverflow)
-  ) {
+export function settleDirectNativeActivity(proxy, sessionId) {
+  if (proxy.directNativeModeFile.owner !== sessionId) return;
+  if (proxy.directNativeOpenTools.size || proxy.directNativePinReasons.size) {
     pinDirectNativeActivity(proxy, sessionId);
+  } else if (proxy.directNativePinned && !proxy.turns.size && !proxy.reservedTurns.size) {
+    releaseDirectNativeActivity(proxy, sessionId);
   }
 }
 
@@ -99,10 +120,15 @@ export function observeDirectNativeActivity(proxy, { sessionId, update } = {}) {
   )
     return;
   const turn = proxy.turns.get(owner) ?? proxy.turns.get(sessionId);
-  if (turn) {
-    observeBackgroundTool(proxy, sessionId, owner, turn, update);
+  const reserved = proxy.reservedTurns.has(owner) || proxy.reservedTurns.has(sessionId);
+  if (
+    reserved &&
+    !turn &&
+    !proxy.directNativeOpenTools.has(`${sessionId}\u0000${update.toolCallId}`)
+  )
     return;
-  }
-  if (proxy.reservedTurns.has(owner) || proxy.reservedTurns.has(sessionId)) return;
-  pinDirectNativeActivity(proxy, owner);
+  const accounted = observeBackgroundTool(proxy, sessionId, owner, turn, update);
+  if (turn) return;
+  if (!accounted) markIndeterminate(proxy, owner, "unsolicited");
+  settleDirectNativeActivity(proxy, owner);
 }
