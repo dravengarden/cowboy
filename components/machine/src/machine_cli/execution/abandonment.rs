@@ -106,7 +106,7 @@ mod tests {
                 "cwd":runtime.cwd, "execution_binding":binding,
             }))
             .unwrap();
-        assert!(manager.owns_runtime_entry(&session));
+        assert!(manager.owns_runtime_entry(&session, &[]));
         let other_service = Manager::new(
             Some(format!("svc-{}", "2".repeat(32))),
             "runtime".into(),
@@ -115,28 +115,113 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(!other_service.owns_runtime_entry(&session));
+        assert!(!other_service.owns_runtime_entry(&session, &[]));
         let mut other_session = session.clone();
         other_session.session_id = "other".into();
-        assert!(!manager.owns_runtime_entry(&other_session));
+        assert!(!manager.owns_runtime_entry(&other_session, &[]));
         other_session = session.clone();
         other_session.cwd = root.path().display().to_string();
-        assert!(!manager.owns_runtime_entry(&other_session));
+        assert!(!manager.owns_runtime_entry(&other_session, &[]));
         let directory = Path::new(&session.cwd);
         let moved = directory.with_extension("moved");
         std::fs::rename(directory, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, directory).unwrap();
         assert!(
-            !manager.owns_runtime_entry(&session),
+            !manager.owns_runtime_entry(&session, &[]),
             "a linked session is not an owned entry"
         );
         std::fs::remove_file(directory).unwrap();
         std::fs::rename(&moved, directory).unwrap();
-        assert!(manager.owns_runtime_entry(&session));
+        assert!(manager.owns_runtime_entry(&session, &[]));
         let marker = Path::new(&session.cwd).join("entry.json");
         std::fs::remove_file(&marker).unwrap();
-        assert!(!manager.owns_runtime_entry(&session));
+        assert!(!manager.owns_runtime_entry(&session, &[]));
         assert!(!marker.exists(), "validation must never repair the entry");
+    }
+
+    #[tokio::test]
+    async fn colocated_in_place_runtime_entry_requires_private_marker_and_configured_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let worktrees = root.path().join("worktrees");
+        let non_git = root.path().join("non-git-project");
+        std::fs::create_dir_all(&non_git).unwrap();
+        let canonical_non_git = non_git.canonicalize().unwrap();
+        let workspaces = vec![MachineWorkspace {
+            id: "od-test".into(),
+            display_name: "od-test".into(),
+            canonical_path: canonical_non_git.display().to_string(),
+        }];
+        let mut manager = Manager::new(
+            Some(format!("svc-{}", "1".repeat(32))),
+            "hawk".into(),
+            &state,
+            None,
+            false,
+        )
+        .unwrap();
+        manager.worktrees = crate::session_workspace::WorktreeRoots::single(worktrees.clone());
+        let account_id: crate::provider_account::ProviderAccountId =
+            "86d71674-0063-4bb1-ada9-396e0c55bc7e".parse().unwrap();
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "phase": "colocated_pending_v1",
+                "preparation_id": "prep-in-place",
+                "session_id": "sess-in-place",
+                "machine_id": "hawk",
+                "workspace_id": "od-test",
+                "source_path": canonical_non_git.display().to_string(),
+                "account_id": account_id,
+            }))
+            .unwrap();
+        let outcome = crate::session_workspace::colocated::prepare_colocated_with_in_place(
+            &pending,
+            &manager.worktrees,
+            &workspaces,
+            true,
+        )
+        .await;
+        let crate::machine_protocol::colocated::Outcome::Prepared {
+            workspace,
+            worktree_incarnation,
+            mode,
+        } = outcome
+        else {
+            panic!("expected ready in-place outcome, got {outcome:?}");
+        };
+        assert_eq!(
+            mode,
+            crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit
+        );
+        let finalized = pending
+            .finalize_with_mode(workspace, worktree_incarnation, mode)
+            .unwrap();
+        let session: crate::runtime_wire::StartSession =
+            serde_json::from_value(serde_json::json!({
+                "session_id": "sess-in-place",
+                "provider": "antigravity",
+                "provider_account_id": account_id,
+                "generation": "fixture",
+                "cwd": canonical_non_git.display().to_string(),
+                "execution_binding": finalized,
+            }))
+            .unwrap();
+        assert!(manager.owns_runtime_entry(&session, &workspaces));
+        // Unconfigured workspace is refused.
+        assert!(!manager.owns_runtime_entry(&session, &[]));
+        // Appearance of `.git` inside the directory is refused.
+        let dot_git = canonical_non_git.join(".git");
+        std::fs::create_dir(&dot_git).unwrap();
+        assert!(!manager.owns_runtime_entry(&session, &workspaces));
+        std::fs::remove_dir(&dot_git).unwrap();
+        assert!(manager.owns_runtime_entry(&session, &workspaces));
+        // Removing the private marker revokes admission.
+        crate::session_workspace::colocated::remove_in_place_marker(
+            &manager.worktrees,
+            "sess-in-place",
+        );
+        assert!(!manager.owns_runtime_entry(&session, &workspaces));
     }
 
     #[tokio::test]
