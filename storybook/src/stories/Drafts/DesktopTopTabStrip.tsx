@@ -1,3 +1,4 @@
+import { DND_WORKSPACE_ITEM } from "./DesktopWorkspaceSidebar";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, ButtonBase, Popover, Tooltip } from "@mui/material";
 import {
@@ -19,10 +20,13 @@ import {
   UI_TYPE,
   uiSize,
   useUiTokens,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import type { WorkspaceItemKind } from "./cockpitFixtures";
 import type { KeyHandlerRef } from "./desktopFormRows";
 import { PickLabel } from "./DesktopMovePick";
+
+const SIDEBAR_ITEM_DROP = "__sidebar-item__";
 
 export interface TopTabView {
   readonly id: string;
@@ -114,6 +118,8 @@ export interface DesktopTopTabStripProps {
   onKeep: (id: string) => void;
   onMenuAction: (id: string, action: TabMenuAction) => void;
   onReorder: (id: string, gap: number) => void;
+  /** A sidebar item dropped on the strip opens as a tab at that gap. */
+  onDropItem?: ((itemId: string, gap: number) => void) | undefined;
   onOpenGroup: () => void;
   onVisibleChange: (visibleIds: readonly string[]) => void;
   /** Move pick: letters for gaps, keyed by full-list gap index. */
@@ -142,6 +148,7 @@ export function DesktopTopTabStrip({
   onKeep,
   onMenuAction,
   onReorder,
+  onDropItem,
   onOpenGroup,
   onVisibleChange,
   pick,
@@ -348,16 +355,35 @@ export function DesktopTopTabStrip({
                   setDrop(null);
                 }}
                 onDragOver={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const gap = e.clientX > r.left + r.width / 2 ? idx + 1 : idx;
+                  // A sidebar row dragged onto the strip (sidebar ⇄ tabs, keyboard: M).
+                  if (!dragId.current && onDropItem && e.dataTransfer.types.includes(DND_WORKSPACE_ITEM)) {
+                    if (tab.pinned) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    setDrop({ id: SIDEBAR_ITEM_DROP, gap });
+                    return;
+                  }
                   const src = tabs.find((t) => t.id === dragId.current);
                   if (!src || src.pinned !== tab.pinned) return;
                   e.preventDefault();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setDrop({ id: src.id, gap: e.clientX > r.left + r.width / 2 ? idx + 1 : idx });
+                  setDrop({ id: src.id, gap });
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (drop) onReorder(drop.id, drop.gap);
+                  if (drop?.id === SIDEBAR_ITEM_DROP) {
+                    try {
+                      const { itemId } = JSON.parse(e.dataTransfer.getData(DND_WORKSPACE_ITEM)) as { itemId: string };
+                      onDropItem?.(itemId, drop.gap);
+                    } catch {
+                      /* foreign payload */
+                    }
+                  } else if (drop) onReorder(drop.id, drop.gap);
                   setDrop(null);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
                 }}
                 onClick={() => onSelect(tab.id)}
                 onDoubleClick={() => onKeep(tab.id)}
@@ -398,7 +424,7 @@ export function DesktopTopTabStrip({
                 <Text
                   role="caption"
                   truncate
-                  weight={selected ? 650 : 520}
+                  weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}
                   sx={{
                     flex: 1,
                     minWidth: tab.pinned ? uiSize(56) : 0,
@@ -475,7 +501,7 @@ export function DesktopTopTabStrip({
               bgcolor: overflowOpen ? tokens.accent.softBg : tokens.surface.subtle,
               color: tokens.text.secondary,
               fontSize: UI_TYPE.sm,
-              fontWeight: 650,
+              fontWeight: UI_WEIGHT.strong,
               "&:hover": { bgcolor: tokens.surface.hover },
             }}
           >
@@ -653,7 +679,7 @@ export function DesktopTopTabStrip({
                   bgcolor: menu?.index === i ? tokens.surface.selected : "transparent",
                 }}
               >
-                <Text role="micro" weight={700} tone="muted" sx={{ fontFamily: "inherit" }}>
+                <Text role="micro" weight={UI_WEIGHT.heading} tone="muted" sx={{ fontFamily: "inherit" }}>
                   {m.key}
                 </Text>
                 <Text role="caption">{menuTab ? m.label(menuTab) : ""}</Text>

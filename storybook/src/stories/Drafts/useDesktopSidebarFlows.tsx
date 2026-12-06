@@ -676,6 +676,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       return true;
     }
     if (k === "'") return startMark(), true;
+    // ⇧J / ⇧K reorder within the folder — the keyboard twin of dragging a row.
+    if ((k === "J" || k === "K") && row.kind === "item") return reorderItem(row.id, k === "J" ? 1 : -1), true;
     const lk = k.toLowerCase();
     if (lk === "m") return startMovePick(row.id), true;
     if (lk === "i") return startRename(row.id), true;
@@ -826,6 +828,20 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     else if (action === "rename") startRename(id);
   };
 
+  const reorderItem = (itemId: string, delta: 1 | -1): void => {
+    input.setWorkspaces((prev) =>
+      prev.map((w) => {
+        const i = w.items.findIndex((it) => it.id === itemId);
+        const j = i + delta;
+        if (i < 0 || j < 0 || j >= w.items.length) return w;
+        const items = [...w.items];
+        const [it] = items.splice(i, 1);
+        items.splice(j, 0, it!);
+        return { ...w, items };
+      }),
+    );
+  };
+
   const tabStrip = (
     <DesktopTopTabStrip
       tabs={tabViews}
@@ -837,6 +853,10 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       onKeep={keep}
       onMenuAction={onMenuAction}
       onReorder={(id, gap) => setTabs((prev) => placeTabAtGap(prev, id, gap))}
+      onDropItem={(itemId, gap) => {
+        open(itemId);
+        setTabs((prev) => placeTabAtGap(prev, itemId, gap));
+      }}
       onOpenGroup={() => setTabsGroupOpen((v) => !v)}
       onVisibleChange={setVisibleTabIds}
       pick={pick?.mode === "move" ? { gapLabels, typed: pick.typed, movingId: pick.subject?.id } : undefined}

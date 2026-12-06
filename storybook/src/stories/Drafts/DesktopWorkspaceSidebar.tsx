@@ -11,6 +11,7 @@ import {
   DeleteForeverOutlined,
   DeleteOutlineOutlined,
   DescriptionOutlined,
+  DragIndicatorRounded,
   DriveFileMoveOutlined,
   EditNoteOutlined,
   ExpandLessOutlined,
@@ -798,9 +799,22 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                   width: uiSize(15),
                   flexShrink: 0,
                   color: isSelected ? tokens.accent.main : tokens.text.muted,
+                  // Drag affordance (no extra column): on hover the type glyph
+                  // becomes a grip; the whole row stays draggable. Keyboard: ⇧J/⇧K, M.
+                  cursor: pick ? undefined : "grab",
+                  "& [data-row-grip]": { display: "none" },
+                  "[data-ui-workspace-item]:hover > * &": pick || isRenaming
+                    ? {}
+                    : { "& [data-row-glyph]": { display: "none" }, "& [data-row-grip]": { display: "inline-flex" } },
                 }}
+                title={pick ? undefined : "Drag to reorder, into a folder or onto the tab bar · ⇧J/⇧K reorder · M move"}
               >
-                {leadingGlyph(item, tokens)}
+                <Box component="span" data-row-glyph="" sx={{ display: "inline-flex" }}>
+                  {leadingGlyph(item, tokens)}
+                </Box>
+                <Box component="span" data-row-grip="" sx={{ color: tokens.text.muted, lineHeight: 0 }}>
+                  <DragIndicatorRounded sx={{ fontSize: uiSize(13) }} />
+                </Box>
               </Box>
             )}
             {isRenaming ? (
@@ -834,7 +848,7 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                     <EditNoteOutlined />
                   </GhostAction>
                   <GhostAction
-                    label="Move to folder or tab"
+                    label="Move to folder or tab (drag works too · ⇧J/⇧K reorder)"
                     keyHint="M"
                     showKey
                     visible
