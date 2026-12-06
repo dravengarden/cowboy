@@ -8,6 +8,9 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  lstatSync,
+  symlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -18,7 +21,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyEnvironment, runProxy } from "./launch.mjs";
 import { runMemoryMcp } from "./direct-native-memory-mcp.mjs";
-import { nativeLocalMcpServers, prepareNativeExtensions } from "./direct-native-runtime.mjs";
+import {
+  nativeLocalMcpServers,
+  prepareNativeExtensions,
+  stageNativeGeminiConfig,
+} from "./direct-native-runtime.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { runtime } = JSON.parse(
@@ -342,6 +349,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
         }),
         { mode: 0o600 },
       );
+      mkdirSync(join(realHome, ".gemini/config/agents"), { recursive: true });
       writeFileSync(join(realHome, "AGENTS.md"), "Fixture owner host guidance.");
       skill(realHome, ".agents/skills", "shared", "Owner duplicate.");
       skill(realHome, ".codex/skills", "user-codex", "Codex skill.");
@@ -387,6 +395,10 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   });
   const initialized = await f.call("initialize", { protocolVersion: 1 });
   assert.equal(initialized.result.extensions, null);
+  assert.equal(
+    readlinkSync(join(f.home, ".gemini/config/agents")),
+    join(f.realHome, ".gemini/config/agents"),
+  );
   assert.equal(initialized.result.localHook, "force_ask");
   assert.deepEqual(
     new Set(initialized.result.servers.split(",")),
@@ -490,7 +502,13 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   );
   assert.match(expanded.params.update._meta.receivedPrompt[0].text, /Request: do it/);
 
-  const replies = await runBridge(servers.matrix, [
+  const active = join(f.root, "active-plugin");
+  symlinkSync(here, active, "dir");
+  const bridge = {
+    ...servers.matrix,
+    args: [...servers.matrix.args.slice(0, -1), join(active, "direct-native-memory-mcp.mjs")],
+  };
+  const replies = await runBridge(bridge, [
     { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
     { method: "notifications/initialized" },
     { id: 2, method: "tools/list" },
@@ -527,13 +545,23 @@ test("direct-native dev environment admits only named variables and uses existin
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "account");
   const realHome = join(root, "owner's-home");
-  for (const rel of [".cargo", ".rustup", ".config/gh", ".ssh"])
+  for (const rel of [
+    ".cargo",
+    ".rustup",
+    ".config/gh",
+    ".ssh",
+    "go/pkg/mod",
+    ".npm",
+    ".local/state/cowboy-auth",
+    ".docker",
+    ".config/gcloud",
+  ])
     mkdirSync(join(realHome, rel), { recursive: true });
   mkdirSync(home);
   writeFileSync(join(realHome, ".gitconfig"), "[user]\n");
   writeFileSync(join(realHome, ".ssh/config"), "Host fixture\n");
   const names =
-    "TERM COLORTERM EDITOR VISUAL PAGER SSH_AUTH_SOCK SSL_CERT_FILE NIX_SSL_CERT_FILE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOPATH GOMODCACHE NPM_CONFIG_CACHE PNPM_HOME UV_CACHE_DIR PIP_CACHE_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NIX_CONF_DIR LOCALE_ARCHIVE TZDIR INFOPATH MANPATH TERMINFO_DIRS".split(
+    "TERM COLORTERM EDITOR VISUAL PAGER SSH_AUTH_SOCK SSL_CERT_FILE NIX_SSL_CERT_FILE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOPATH GOMODCACHE NPM_CONFIG_CACHE PNPM_HOME UV_CACHE_DIR PIP_CACHE_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NIX_CONF_DIR LOCALE_ARCHIVE TZDIR INFOPATH MANPATH TERMINFO_DIRS GOPROXY GOPRIVATE NPM_CONFIG_REGISTRY COLUMBUS_WORKTREE_ROOT LASSO_WORKTREE_ROOT LASSO_SESSION_WORKTREE_ROOT SCCACHE_DIR SCCACHE_CACHE_SIZE VITEST_MAX_WORKERS VITEST_MAX_FORKS VITEST_MAX_THREADS COWBOY_AUTH_STATE_DIR DOCKER_CONFIG CLOUDSDK_CONFIG WRANGLER_HOME".split(
       " ",
     );
   const environment = {
@@ -546,7 +574,50 @@ test("direct-native dev environment admits only named variables and uses existin
     GEMINI_API_KEY: "not-forwarded",
     COWBOY_SESSION_EXTENSIONS: "/not-forwarded",
   };
+  const reserved = [
+    "HOME",
+    "PATH",
+    "COWBOY_CALL_CONTEXT",
+    "COWBOY_SESSION_EXTENSIONS",
+    "COWBOY_HOOK_PROFILE",
+    "COWBOY_DIRECT_NATIVE_MODE_FILE",
+    "COWBOY_DIRECT_NATIVE_MCP_SERVERS",
+    "COWBOY_EXECUTION_DESCRIPTOR",
+    "COWBOY_LAUNCH_GATE",
+    "COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "DBUS_SESSION_BUS_ADDRESS",
+  ];
+  environment.COWBOY_MACHINE_EXECUTION_ENV = JSON.stringify({
+    ...Object.fromEntries(reserved.map((name) => [name, "blocked"])),
+    TERM: "blocked",
+    CUSTOM_BUILD_VARIABLE: "configured",
+    "BAD-NAME": "blocked",
+  });
   const env = agyEnvironment(environment, root, { native: true, direct: true, realHome });
+  assert.equal(env.CUSTOM_BUILD_VARIABLE, "configured");
+  assert.equal(env["BAD-NAME"], undefined);
+  for (const name of reserved) assert.notEqual(env[name], "blocked");
+  for (const raw of ["{bad", "[]", "null", '{"CUSTOM_BUILD_VARIABLE":"configured","BAD":1}']) {
+    assert.equal(
+      agyEnvironment({ ...environment, COWBOY_MACHINE_EXECUTION_ENV: raw }, root, {
+        native: true,
+        direct: true,
+        realHome,
+      }).CUSTOM_BUILD_VARIABLE,
+      undefined,
+    );
+  }
+  const fallback = agyEnvironment({ HOME: home }, root, { native: true, direct: true, realHome });
+  for (const [name, path] of Object.entries({
+    GOPATH: "go",
+    GOMODCACHE: "go/pkg/mod",
+    NPM_CONFIG_CACHE: ".npm",
+    COWBOY_AUTH_STATE_DIR: ".local/state/cowboy-auth",
+    DOCKER_CONFIG: ".docker",
+    CLOUDSDK_CONFIG: ".config/gcloud",
+  }))
+    assert.equal(fallback[name], join(realHome, path), name);
   for (const name of names) assert.equal(env[name], environment[name], name);
   for (const [name, relative] of Object.entries({
     GIT_CONFIG_GLOBAL: ".gitconfig",
@@ -592,6 +663,35 @@ test("direct-native dev environment admits only named variables and uses existin
     "GIT_SSH_COMMAND",
   ])
     assert.equal(split[name], undefined);
+});
+
+test("native config stages customization links while preserving session files", (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/agy-config-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const realHome = join(root, "owner");
+  const source = join(realHome, ".gemini/config");
+  const target = join(home, ".gemini/config");
+  mkdirSync(join(source, "agents"), { recursive: true });
+  mkdirSync(join(source, "rules"));
+  symlinkSync(join(source, "agents"), join(source, "plugins"), "dir");
+  stageNativeGeminiConfig(home, realHome);
+  for (const name of ["agents", "rules", "plugins"])
+    assert.equal(readlinkSync(join(target, name)), join(source, name));
+  for (const name of ["settings.json", "hooks.json", "mcp_config.json"])
+    writeFileSync(join(target, name), name);
+  rmSync(join(target, "agents"));
+  symlinkSync(join(root, "old"), join(target, "agents"), "dir");
+  rmSync(join(target, "rules"));
+  mkdirSync(join(target, "rules"));
+  writeFileSync(join(target, "rules/local.md"), "local");
+  rmSync(join(source, "plugins"));
+  stageNativeGeminiConfig(home, realHome);
+  assert.equal(readlinkSync(join(target, "agents")), join(source, "agents"));
+  assert.equal(lstatSync(join(target, "plugins"), { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(join(target, "rules/local.md"), "utf8"), "local");
+  for (const name of ["settings.json", "hooks.json", "mcp_config.json"])
+    assert.equal(readFileSync(join(target, name), "utf8"), name);
 });
 
 test("missing or malformed owner MCP config is best-effort and discovers gemini and repo MCP configs", async (t) => {

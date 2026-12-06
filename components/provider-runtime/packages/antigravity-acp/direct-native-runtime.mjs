@@ -2,7 +2,16 @@
 // There is no keeper, execution connection, facade socket or remote projection.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
+import {
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
@@ -61,6 +70,42 @@ export function nativeSettingsBytes(rawSettings) {
   );
 }
 
+const RESERVED_EXECUTION_ENV = new Set([
+  "HOME",
+  "PATH",
+  "COWBOY_CALL_CONTEXT",
+  "COWBOY_SESSION_EXTENSIONS",
+  "COWBOY_HOOK_PROFILE",
+  "COWBOY_DIRECT_NATIVE_MODE_FILE",
+  "COWBOY_DIRECT_NATIVE_MCP_SERVERS",
+  "COWBOY_EXECUTION_DESCRIPTOR",
+  "COWBOY_LAUNCH_GATE",
+  "COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "COWBOY_URL_FETCH_CONFINED",
+  "COWBOY_MACHINE_EXECUTION_ENV",
+]);
+
+function mergeExecutionEnvironment(closed, raw) {
+  let entries;
+  try {
+    entries = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!object(entries) || !Object.values(entries).every((value) => typeof value === "string"))
+    return;
+  for (const [name, value] of Object.entries(entries)) {
+    if (
+      !(name in closed) &&
+      /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) &&
+      !RESERVED_EXECUTION_ENV.has(name)
+    )
+      closed[name] = value;
+  }
+}
+
 export function nativeDevelopmentEnvironment(closed, environment, realHome) {
   for (const name of [
     "SHELL",
@@ -113,15 +158,37 @@ export function nativeDevelopmentEnvironment(closed, environment, realHome) {
     "INFOPATH",
     "MANPATH",
     "TERMINFO_DIRS",
+    "GOPROXY",
+    "GOPRIVATE",
+    "NPM_CONFIG_REGISTRY",
+    "COLUMBUS_WORKTREE_ROOT",
+    "LASSO_WORKTREE_ROOT",
+    "LASSO_SESSION_WORKTREE_ROOT",
+    "SCCACHE_DIR",
+    "SCCACHE_CACHE_SIZE",
+    "VITEST_MAX_WORKERS",
+    "VITEST_MAX_FORKS",
+    "VITEST_MAX_THREADS",
+    "COWBOY_AUTH_STATE_DIR",
+    "DOCKER_CONFIG",
+    "CLOUDSDK_CONFIG",
+    "WRANGLER_HOME",
   ]) {
     if (typeof environment[name] === "string") closed[name] = environment[name];
   }
+  mergeExecutionEnvironment(closed, environment.COWBOY_MACHINE_EXECUTION_ENV);
   if (!realHome || realHome === closed.HOME || !existsSync(realHome)) return;
   for (const [name, relative] of Object.entries({
     GIT_CONFIG_GLOBAL: ".gitconfig",
     CARGO_HOME: ".cargo",
     RUSTUP_HOME: ".rustup",
     GH_CONFIG_DIR: ".config/gh",
+    GOPATH: "go",
+    GOMODCACHE: "go/pkg/mod",
+    NPM_CONFIG_CACHE: ".npm",
+    COWBOY_AUTH_STATE_DIR: ".local/state/cowboy-auth",
+    DOCKER_CONFIG: ".docker",
+    CLOUDSDK_CONFIG: ".config/gcloud",
   })) {
     const path = join(realHome, relative);
     if (closed[name] === undefined && existsSync(path)) closed[name] = path;
@@ -129,6 +196,24 @@ export function nativeDevelopmentEnvironment(closed, environment, realHome) {
   const sshConfig = join(realHome, ".ssh/config");
   if (closed.GIT_SSH_COMMAND === undefined && existsSync(sshConfig)) {
     closed.GIT_SSH_COMMAND = `ssh -F '${sshConfig.replaceAll("'", "'\\''")}'`;
+  }
+}
+
+// Stage only customization directories; never replace session-owned files.
+export function stageNativeGeminiConfig(home, realHome) {
+  if (!realHome || realHome === home) return;
+  const config = join(home, ".gemini", "config");
+  for (const name of ["agents", "rules", "plugins"]) {
+    const source = join(realHome, ".gemini", "config", name);
+    const target = join(config, name);
+    const sourceDirectory = statSync(source, { throwIfNoEntry: false })?.isDirectory();
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink()) unlinkSync(target);
+    else if (existing) continue;
+    if (sourceDirectory) {
+      mkdirSync(config, { recursive: true });
+      symlinkSync(source, target, "dir");
+    }
   }
 }
 
