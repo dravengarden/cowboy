@@ -13,9 +13,11 @@ import {
   desktopSurfaceCommandOwnsKey,
   useDesktopCommands,
 } from "./DesktopCommandProvider";
+import { executeLeaderAction } from "./desktopLeaderKeydown";
 import { useDesktopHints, useDesktopLeaderOptional } from "./leaderContext";
 import { activateHint, isHintActionable, topmostModal } from "./hintTargets";
 import {
+  currentSessionJumpTargets,
   DESKTOP_SESSION_JUMP_EVENT,
   useSessionJumpTargets,
 } from "./sessionJump";
@@ -58,10 +60,7 @@ export function DesktopLeaderMenu(): React.JSX.Element | null {
       setVisible(false);
       return undefined;
     }
-    const timer = globalThis.setTimeout(
-      () => setVisible(true),
-      DESKTOP_LEADER_MENU_DELAY_MS,
-    );
+    const timer = globalThis.setTimeout(() => setVisible(true), DESKTOP_LEADER_MENU_DELAY_MS);
     return () => globalThis.clearTimeout(timer);
   }, [armed]);
   if (!leader || !armed || !visible) return null;
@@ -82,27 +81,53 @@ function computeLeaderGroups(
   const groupKey = layer.startsWith("group:") ? layer.slice("group:".length) : null;
   const entries: LeaderEntry[] = [];
   if (groupKey !== null) {
-    for (
-      const command of desktopLeaderGroupCommands(commands, groupKey, focusedPane, focusedRegion)
-    ) {
+    for (const [key, name] of Object.entries(DESKTOP_LEADER_GROUPS)) {
+      if (
+        key.length !== groupKey.length + 1 ||
+        !key.startsWith(groupKey) ||
+        !desktopLeaderGroupAvailable(commands, key, focusedPane, focusedRegion)
+      )
+        continue;
+      entries.push({
+        key: key.slice(-1),
+        command: {
+          id: `group.${key}`,
+          title: `${name} …`,
+          group: DESKTOP_LEADER_GROUPS[groupKey] ?? "Groups",
+          run: () => openGroup(`group:${key}`),
+        },
+        enabled: true,
+      });
+    }
+    for (const command of desktopLeaderGroupCommands(
+      commands,
+      groupKey,
+      focusedPane,
+      focusedRegion,
+    )) {
       const path = desktopLeaderGroupKey(command)!;
       if (entries.some((entry) => entry.key === path.key)) continue;
       const enabled = command.when?.() !== false;
       if (!enabled && !command.disabledReason) continue;
-      const { regions: _regions, contextual: _contextual, ...unscoped } = command;
       entries.push({
         key: path.key,
-        command: { ...unscoped, group: DESKTOP_LEADER_GROUPS[groupKey] ?? command.group },
+        command,
         enabled,
       });
     }
   } else if (!sessionsLayer && !modalLayer) {
     for (const [key, name] of Object.entries(DESKTOP_LEADER_GROUPS)) {
+      if (key.length !== 1) continue;
       if (desktopSurfaceCommandOwnsKey(commands, key)) continue;
       if (!desktopLeaderGroupAvailable(commands, key, focusedPane, focusedRegion)) continue;
       entries.push({
         key,
-        command: { id: `group.${key}`, title: `${name} …`, group: "Groups", run: () => openGroup(`group:${key}`) },
+        command: {
+          id: `group.${key}`,
+          title: `${name} …`,
+          group: "Groups",
+          run: () => openGroup(`group:${key}`),
+        },
         enabled: true,
       });
     }
@@ -121,15 +146,20 @@ function computeLeaderGroups(
       entries.push({ key, command, enabled: runnable !== undefined });
     }
   }
-  const here = (entry: LeaderEntry): boolean => !!entry.command.regions || entry.command.contextual === true;
+  const here = (entry: LeaderEntry): boolean =>
+    groupKey === null && (!!entry.command.regions || entry.command.contextual === true);
   const scoped = entries.filter(here);
   const groups = new Map<string, LeaderEntry[]>();
   if (scoped.length > 0) groups.set("Here", scoped);
   for (const entry of entries) {
     if (here(entry)) continue;
-    const group = groups.get(entry.command.group) ?? [];
+    const name =
+      groupKey === null
+        ? entry.command.group
+        : (DESKTOP_LEADER_GROUPS[groupKey] ?? entry.command.group);
+    const group = groups.get(name) ?? [];
     group.push(entry);
-    groups.set(entry.command.group, group);
+    groups.set(name, group);
   }
   for (const group of groups.values()) {
     group.sort((left, right) => leaderSortKey(left.key).localeCompare(leaderSortKey(right.key)));
@@ -212,14 +242,14 @@ function LeaderSessionsList({
           data-session-jump-entry={target.label}
           onClick={() => {
             onClose();
-            document.querySelector<HTMLElement>(
-              "[data-desktop-region='sessions.list'] ul",
-            )?.dispatchEvent(
-              new CustomEvent(DESKTOP_SESSION_JUMP_EVENT, {
-                cancelable: true,
-                detail: { label: target.label },
-              }),
-            );
+            document
+              .querySelector<HTMLElement>("[data-desktop-region='sessions.list'] ul")
+              ?.dispatchEvent(
+                new CustomEvent(DESKTOP_SESSION_JUMP_EVENT, {
+                  cancelable: true,
+                  detail: { label: target.label },
+                }),
+              );
           }}
           sx={entrySx(target.current)}
         >
@@ -235,7 +265,9 @@ function LeaderSessionsList({
             )}
           </Box>
           {target.current && (
-            <Typography variant="caption" color="primary.main">open</Typography>
+            <Typography variant="caption" color="primary.main">
+              open
+            </Typography>
           )}
         </ButtonBase>
       ))}
@@ -250,18 +282,31 @@ function DesktopLeaderMenuContent({
 }): React.JSX.Element {
   const registry = useDesktopCommands();
   const workspace = useDesktopWorkspace();
-  const sessions = useSessionJumpTargets();
+  // Subscribe to target changes; only visible, unclipped labels are offered.
+  useSessionJumpTargets();
+  const sessions = currentSessionJumpTargets();
   const hints = useDesktopHints();
 
   const run = (command: DesktopCommand): void => {
+    if (command.id.startsWith("group.")) {
+      command.run();
+      return;
+    }
+    if (
+      registry.list().find((candidate) => candidate.id === command.id) !== command ||
+      command.when?.() === false
+    )
+      return;
     leader.close();
-    command.run();
+    const path = command.sequence?.slice(1).join("");
+    if (path) {
+      leader.hit?.(path);
+      executeLeaderAction(command, path);
+    } else command.run();
   };
   const sessionsLayer = leader.layer === "sessions";
   const modalLayer = leader.layer === "modal";
-  const groupKey = leader.layer.startsWith("group:")
-    ? leader.layer.slice("group:".length)
-    : null;
+  const groupKey = leader.layer.startsWith("group:") ? leader.layer.slice("group:".length) : null;
   const groups = computeLeaderGroups(
     registry.commands,
     leader.layer,
@@ -270,45 +315,49 @@ function DesktopLeaderMenuContent({
     (next) => leader.open(next),
   );
 
-  const viewGroups: DesktopLeaderMenuGroup[] = [...groups.entries()].map(
-    ([group, list]) => ({
-      label: group,
-      highlight: group === "Here",
-      entries: list.map((entry) => ({
-        key: entry.key,
-        keyLabel: desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length),
-        title: entry.command.title,
-        description: entry.command.description,
-        enabled: entry.enabled,
-        onRun: () => run(entry.command),
-      })),
-    }),
-  );
+  const viewGroups: DesktopLeaderMenuGroup[] = [...groups.entries()].map(([group, list]) => ({
+    label: group,
+    highlight: group === "Here",
+    entries: list.map((entry) => ({
+      key: entry.key,
+      keyLabel: desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length),
+      title: entry.command.title,
+      description: entry.command.description,
+      enabled: entry.enabled,
+      onRun: () => run(entry.command),
+    })),
+  }));
 
   return (
     <DesktopLeaderMenuView
       layer={leader.layer}
       ariaLabel={sessionsLayer ? "Switch session" : modalLayer ? "Dialog keys" : "Leader keys"}
       compact={sessionsLayer || modalLayer || groupKey !== null}
-      badgeLabel={sessionsLayer
-        ? desktopLeaderLabel(" ")
-        : groupKey !== null
-        ? desktopLeaderLabel(groupKey)
-        : DESKTOP_LEADER_GLYPH}
-      title={sessionsLayer
-        ? "Switch session"
-        : modalLayer
-        ? "This dialog"
-        : groupKey !== null
-        ? DESKTOP_LEADER_GROUPS[groupKey] ?? "Group"
-        : "Leader"}
+      badgeLabel={
+        sessionsLayer
+          ? desktopLeaderLabel(" ")
+          : groupKey !== null
+            ? desktopLeaderLabel(groupKey)
+            : DESKTOP_LEADER_GLYPH
+      }
+      title={
+        sessionsLayer
+          ? "Switch session"
+          : modalLayer
+            ? "This dialog"
+            : groupKey !== null
+              ? (DESKTOP_LEADER_GROUPS[groupKey] ?? "Group")
+              : "Leader"
+      }
       hintText={sessionsLayer || groupKey !== null ? "⌫ back · Esc close" : "Esc close"}
       groups={modalLayer || sessionsLayer ? undefined : viewGroups}
-      body={modalLayer
-        ? <LeaderModalHints hints={hints} onClose={leader.close} />
-        : sessionsLayer
-        ? <LeaderSessionsList sessions={sessions} onClose={leader.close} />
-        : undefined}
+      body={
+        modalLayer ? (
+          <LeaderModalHints hints={hints} onClose={leader.close} />
+        ) : sessionsLayer ? (
+          <LeaderSessionsList sessions={sessions} onClose={leader.close} />
+        ) : undefined
+      }
     />
   );
 }
@@ -357,9 +406,7 @@ export function DesktopLeaderMenuView({
         right: 16,
         bottom: 44,
         zIndex: (theme) => theme.zIndex.modal + 2,
-        width: compact
-          ? "min(26rem, calc(100vw - 32px))"
-          : "min(72rem, calc(100vw - 32px))",
+        width: compact ? "min(26rem, calc(100vw - 32px))" : "min(72rem, calc(100vw - 32px))",
         maxHeight: "min(50vh, 30rem)",
         overflow: "auto",
         p: 1.25,
@@ -408,7 +455,7 @@ export function DesktopLeaderMenuView({
               {group.entries.map((entry) => (
                 <HintTooltip
                   key={entry.key}
-                  title={entry.enabled ? entry.description ?? "" : ""}
+                  title={entry.enabled ? (entry.description ?? "") : ""}
                   placement="left"
                 >
                   <ButtonBase

@@ -32,46 +32,25 @@ function keyEvent(overrides: Partial<KeyboardEvent>): KeyboardEvent {
 }
 
 test("workspace prefix matches Command-K on macOS and Alt-K elsewhere", () => {
-  assertEquals(
-    matchesDesktopWorkspacePrefix(keyEvent({ metaKey: true }), true),
-    true,
-  );
-  assertEquals(
-    matchesDesktopWorkspacePrefix(keyEvent({ ctrlKey: true }), true),
-    false,
-  );
-  assertEquals(
-    matchesDesktopWorkspacePrefix(keyEvent({ altKey: true }), false),
-    true,
-  );
-  assertEquals(
-    matchesDesktopWorkspacePrefix(keyEvent({ ctrlKey: true }), false),
-    false,
-  );
+  assertEquals(matchesDesktopWorkspacePrefix(keyEvent({ metaKey: true }), true), true);
+  assertEquals(matchesDesktopWorkspacePrefix(keyEvent({ ctrlKey: true }), true), false);
+  assertEquals(matchesDesktopWorkspacePrefix(keyEvent({ altKey: true }), false), true);
+  assertEquals(matchesDesktopWorkspacePrefix(keyEvent({ ctrlKey: true }), false), false);
 });
 
 test("continuations use physical keys with or without the held prefix modifier", () => {
   const physicalS = { key: "ß", code: "KeyS" };
   assertEquals(desktopWorkspaceContinuationKey(keyEvent(physicalS), true), "s");
   assertEquals(
-    desktopWorkspaceContinuationKey(
-      keyEvent({ ...physicalS, metaKey: true }),
-      true,
-    ),
+    desktopWorkspaceContinuationKey(keyEvent({ ...physicalS, metaKey: true }), true),
     "s",
   );
   assertEquals(
-    desktopWorkspaceContinuationKey(
-      keyEvent({ ...physicalS, altKey: true }),
-      false,
-    ),
+    desktopWorkspaceContinuationKey(keyEvent({ ...physicalS, altKey: true }), false),
     "s",
   );
   assertEquals(
-    desktopWorkspaceContinuationKey(
-      keyEvent({ ...physicalS, ctrlKey: true }),
-      false,
-    ),
+    desktopWorkspaceContinuationKey(keyEvent({ ...physicalS, ctrlKey: true }), false),
     null,
   );
 });
@@ -83,10 +62,7 @@ test("workspace sequence preempts idle IME markers but not real composition", ()
     keyCode: 229,
     metaKey: true,
   });
-  assertEquals(
-    desktopWorkspaceSequenceOwnsKey(idleImePrefix, false, false, true),
-    true,
-  );
+  assertEquals(desktopWorkspaceSequenceOwnsKey(idleImePrefix, false, false, true), true);
   assertEquals(
     desktopWorkspaceSequenceOwnsKey(
       keyEvent({ metaKey: true, isComposing: true }),
@@ -96,24 +72,15 @@ test("workspace sequence preempts idle IME markers but not real composition", ()
     ),
     false,
   );
-  assertEquals(
-    desktopWorkspaceSequenceOwnsKey(idleImePrefix, false, true, true),
-    false,
-  );
+  assertEquals(desktopWorkspaceSequenceOwnsKey(idleImePrefix, false, true, true), false);
 
   const idleImeContinuation = keyEvent({
     key: "Process",
     code: "KeyP",
     keyCode: 229,
   });
-  assertEquals(
-    desktopWorkspaceSequenceOwnsKey(idleImeContinuation, true, false, true),
-    true,
-  );
-  assertEquals(
-    desktopWorkspaceSequenceOwnsKey(idleImeContinuation, true, true, true),
-    false,
-  );
+  assertEquals(desktopWorkspaceSequenceOwnsKey(idleImeContinuation, true, false, true), true);
+  assertEquals(desktopWorkspaceSequenceOwnsKey(idleImeContinuation, true, true, true), false);
 });
 
 test("every prefix continuation has one stable command meaning", () => {
@@ -137,8 +104,8 @@ test("every prefix continuation has one stable command meaning", () => {
     "[": "tabs.previous",
     "]": "tabs.next",
     "/": "composer.slash",
-    f: "composer.reference",
-    a: "composer.attach",
+    f: "composer.attach",
+    a: "group:a",
     h: "composer.schedule",
     j: "composer.jumpFront",
     ",": "settings.open",
@@ -157,12 +124,12 @@ test("Fold group uses mnemonic pane letters, Zoom and Expand All", () => {
   assertEquals(DESKTOP_WORKSPACE_KEYS.toggleSessions, "ZS");
   assertEquals(DESKTOP_WORKSPACE_KEYS.togglePrompt, "ZP");
   assertEquals(DESKTOP_WORKSPACE_KEYS.toggleConversation, "ZC");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleZoom, "ZZ");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleZoom, "WZ");
   assertEquals(DESKTOP_WORKSPACE_KEYS.expandAllPanes, "ZA");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleSessions), "␣ZS");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.togglePrompt), "␣ZP");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleConversation), "␣ZC");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleZoom), "␣ZZ");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleZoom), "␣WZ");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.expandAllPanes), "␣ZA");
   // Physical bracket keys remain positional for tab stepping (`␣[` / `␣]`).
   assertEquals(
@@ -173,10 +140,7 @@ test("Fold group uses mnemonic pane letters, Zoom and Expand All", () => {
     "[",
   );
   assertEquals(
-    desktopWorkspaceContinuationKey(
-      keyEvent({ key: "+", code: "BracketRight" }),
-      true,
-    ),
+    desktopWorkspaceContinuationKey(keyEvent({ key: "+", code: "BracketRight" }), true),
     "]",
   );
 });
@@ -203,10 +167,7 @@ test("leader keycaps draw the glyph and key in one label", () => {
   assertEquals(desktopLeaderLabel("n"), "␣N");
   assertEquals(desktopLeaderLabel(" "), "␣␣");
   assertEquals(desktopLeaderLabel("["), "␣[");
-  assertEquals(
-    desktopLeaderKey({ sequence: [DESKTOP_WORKSPACE_PREFIX, "N"] }),
-    "n",
-  );
+  assertEquals(desktopLeaderKey({ sequence: [DESKTOP_WORKSPACE_PREFIX, "N"] }), "n");
   assertEquals(desktopLeaderKey({ sequence: ["G", "1"] }), null);
 });
 
@@ -230,13 +191,11 @@ test("surface groups double their key to focus and hold its buttons", () => {
   // The fold button beside Create (`␣SZ`, Vim's fold prefix).
   assertEquals(DESKTOP_WORKSPACE_KEYS.sessionsFold, "SZ");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsFold), "␣SZ");
-  for (
-    const path of [
-      DESKTOP_WORKSPACE_KEYS.sessionsNewFolder,
-      DESKTOP_WORKSPACE_KEYS.sessionsMove,
-      DESKTOP_WORKSPACE_KEYS.sessionsOrganize,
-    ]
-  ) {
+  for (const path of [
+    DESKTOP_WORKSPACE_KEYS.sessionsNewFolder,
+    DESKTOP_WORKSPACE_KEYS.sessionsMove,
+    DESKTOP_WORKSPACE_KEYS.sessionsOrganize,
+  ]) {
     assertEquals(path.startsWith("S") && path.length === 2, true);
   }
 });
@@ -263,8 +222,7 @@ test("an open Draft's actions are root keys, not a group", () => {
     // which maps to the Draft's title on a Draft page.
     const session = DESKTOP_WORKSPACE_COMMANDS[key];
     assertEquals(
-      session === undefined || session === "composer.schedule" ||
-        session === "item.rename",
+      session === undefined || session === "composer.schedule" || session === "item.rename",
       true,
     );
   }

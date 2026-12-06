@@ -1,5 +1,7 @@
 import {
   DESKTOP_APPROVAL_SHORTCUT,
+  DESKTOP_APPROVAL_KEYS,
+  DESKTOP_LAYOUT_KEYS,
   DESKTOP_DOCUMENT_KEYS,
   DESKTOP_FOCUS_CALLS_SHORTCUT,
   DESKTOP_FOCUS_PLAN_SHORTCUT,
@@ -17,8 +19,18 @@ export interface ShortcutRow {
   description?: string;
 }
 
+import { JUMPLIST_SHORTCUTS } from "../stage/jumplistStore";
+
 export const NAVIGATION: ShortcutRow[] = [
   { keys: [DESKTOP_SHORTCUTS.focusSessions], title: "Focus Sessions / Sidebar" },
+  {
+    keys: [
+      DESKTOP_WORKSPACE_KEYS.sessionsWorkspace,
+      DESKTOP_WORKSPACE_KEYS.sessionsAutomations,
+      DESKTOP_WORKSPACE_KEYS.sessionsTrash,
+    ].map(desktopWorkspaceSequence),
+    title: "Sessions group: Workspace / Automations / Trash",
+  },
   {
     keys: [DESKTOP_SHORTCUTS.sessionsFold],
     title: "Fold Sessions",
@@ -32,7 +44,8 @@ export const NAVIGATION: ShortcutRow[] = [
       desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsOrganize),
     ],
     title: "New folder / Move pick / Organize by project",
-    description: "Move pick darkens the page and letters every folder; press one to file the focused row (else the current item) there, Esc to leave. M on a row starts it too",
+    description:
+      "Move pick darkens the page and letters every folder; press one to file the focused row (else the current item) there, Esc to leave. M on a row starts it too",
   },
   {
     keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
@@ -46,8 +59,7 @@ export const NAVIGATION: ShortcutRow[] = [
   {
     keys: [DESKTOP_SHORTCUTS.compact, DESKTOP_SHORTCUTS.clear],
     title: "Compact / Clear the conversation",
-    description:
-      "While the Prompt owns focus, its editor included; both confirm first",
+    description: "While the Prompt owns focus, its editor included; both confirm first",
   },
   { keys: [DESKTOP_FOCUS_PLAN_SHORTCUT], title: "Focus Plan" },
   { keys: [DESKTOP_FOCUS_CALLS_SHORTCUT], title: "Open the running call, or open or close Calls" },
@@ -56,7 +68,8 @@ export const NAVIGATION: ShortcutRow[] = [
   {
     keys: [DESKTOP_SHORTCUTS.newSession],
     title: "Create a new Session in the current directory",
-    description: "The Sessions cursor row's directory, otherwise the open session's. The form shows it and can change it",
+    description:
+      "The Sessions cursor row's directory, otherwise the open session's. The form shows it and can change it",
   },
   { keys: [DESKTOP_SHORTCUTS.settings], title: "Open Settings" },
   { keys: [DESKTOP_SHORTCUTS.extensions], title: "Extensions" },
@@ -68,32 +81,36 @@ export const NAVIGATION: ShortcutRow[] = [
   },
   // The Top bar group (FOCUS.md "Leader"): `␣T` then the key runs the
   // control from any focus; the bare letter works while the bar owns focus.
-  ...([
-    ["R", "Open Run Configuration"],
-    ["U", "Open Usage Limits"],
-    ["A", "Verify Product Session (while it is requested)"],
-    ["N", "Update Provider (while a newer release waits)"],
-    ["L", "Reload Session Runtime"],
-  ] as const).map(([key, title], index): ShortcutRow => ({
-    keys: [desktopLeaderGroupSequence(DESKTOP_WORKSPACE_KEYS.focusTopbar, key), key],
-    title: `${title} in Top Bar`,
-    ...(index === 0
-      ? {
-        description:
-          "The Top bar group runs from any focus; the bare letter works while the Top Bar owns focus",
-      }
-      : {}),
-  })),
+  ...(
+    [
+      ["R", "Open Run Configuration"],
+      ["U", "Open Usage Limits"],
+      ["A", "Verify Product Session (while it is requested)"],
+      ["N", "Update Provider (while a newer release waits)"],
+      ["L", "Reload Session Runtime"],
+    ] as const
+  ).map(
+    ([key, title], index): ShortcutRow => ({
+      keys: [desktopLeaderGroupSequence(DESKTOP_WORKSPACE_KEYS.focusTopbar, key), key],
+      title: `${title} in Top Bar`,
+      ...(index === 0
+        ? {
+            description:
+              "The Top bar group runs from any focus; the bare letter works while the Top Bar owns focus",
+          }
+        : {}),
+    }),
+  ),
   {
     keys: [DESKTOP_SHORTCUTS.focusQueue, DESKTOP_SHORTCUTS.focusDrafts],
     title: "Queue / Drafts inside Prompt",
-    description:
-      `␣Q lands on your just-queued prompt (press I to edit in the Prompt canvas). ␣D opens Drafts even when empty (press N for a new draft). ${DESKTOP_FOCUS_PROMPT_SHORTCUT} returns to the active buffer; ${DESKTOP_SHORTCUTS.insertPrompt} returns to New Prompt in Insert`,
+    description: `␣Q lands on your just-queued prompt (press I to edit in the Prompt canvas). ␣D opens Drafts even when empty (press N for a new draft). ${DESKTOP_FOCUS_PROMPT_SHORTCUT} returns to the active buffer; ${DESKTOP_SHORTCUTS.insertPrompt} returns to New Prompt in Insert`,
   },
   {
     keys: ["Ctrl+H/J/K/L"],
     title: "Move to the region left / below / above / right",
-    description: "By on-screen position, as LazyVim's window keys. Works from Vim Normal, Insert, and every list, reader, bar, and dialog; only a pending Vim command keeps its next key",
+    description:
+      "By on-screen position, as LazyVim's window keys. Works from Vim Normal, Insert, and every list, reader, bar, and dialog; only a pending Vim command keeps its next key",
   },
   { keys: [DESKTOP_SHORTCUTS.cycleRegion], title: "Cycle visible workspace regions" },
   {
@@ -110,13 +127,40 @@ export const NAVIGATION: ShortcutRow[] = [
     keys: [DESKTOP_SHORTCUTS.toggleZoom, DESKTOP_SHORTCUTS.expandAllPanes],
     title: "Zoom focused pane / Expand all panes",
     description:
-      "␣ZZ fills the window with the focused work pane and restores the previous layout on the next press; ␣ZA expands every pane",
+      "␣WZ zooms the focused work pane or restores its earlier layout; ␣ZA expands every pane",
   },
   {
     keys: [DESKTOP_RESIZE_SELECT_SHORTCUT],
     title: "Select the nearest layout resize bar",
     description:
       "Enter Resize mode without moving the bar. H/L then resizes, Shift+H/L uses a larger step, Tab selects the next visible bar, and Esc or Enter finishes",
+  },
+  {
+    keys: Object.values(DESKTOP_LAYOUT_KEYS).map(desktopWorkspaceSequence),
+    title: "Layout: single / horizontal / vertical / master + 2 / quad",
+  },
+  {
+    keys: [
+      DESKTOP_WORKSPACE_KEYS.promptTarget,
+      DESKTOP_WORKSPACE_KEYS.paneSwap,
+      DESKTOP_WORKSPACE_KEYS.paneDetach,
+      DESKTOP_WORKSPACE_KEYS.paneClose,
+      DESKTOP_WORKSPACE_KEYS.paneNew,
+      DESKTOP_WORKSPACE_KEYS.panePlan,
+    ].map(desktopWorkspaceSequence),
+    title: "Window: Prompt target / swap / detach / close / new tab / Plan",
+    description:
+      "Prompt target: 1–9 choose, P pin/unpin. Stage actions are available when their surface is mounted.",
+  },
+  {
+    keys: [DESKTOP_WORKSPACE_KEYS.stageZen, DESKTOP_WORKSPACE_KEYS.themePicker].map(
+      desktopWorkspaceSequence,
+    ),
+    title: "Interface: Stage Zen / Theme picker",
+  },
+  {
+    keys: [JUMPLIST_SHORTCUTS().back, JUMPLIST_SHORTCUTS().forward],
+    title: "Jumplist: back / forward",
   },
   { keys: ["J/K"], title: "Move through items in list regions" },
   { keys: ["Shift+J/K"], title: "Reorder the focused item when supported" },
@@ -126,25 +170,34 @@ export const NAVIGATION: ShortcutRow[] = [
     title: "First item",
     description: "A pending g takes the next key: any other key cancels it and does nothing else",
   },
-  { keys: ["Ctrl+D/U", "Ctrl+F/B"], title: "Half page / page down and up in a list, cursor and view together" },
+  {
+    keys: ["Ctrl+D/U", "Ctrl+F/B"],
+    title: "Half page / page down and up in a list, cursor and view together",
+  },
   { keys: ["zz", "zt", "zb"], title: "Scroll the cursor row to the centre / top / bottom" },
-  { keys: ["za", "zM", "zR"], title: "Sessions: fold button, close every folder, open every folder" },
+  {
+    keys: ["za", "zM", "zR"],
+    title: "Sessions: fold button, close every folder, open every folder",
+  },
   { keys: ["A"], title: "Sessions: new session in the cursor row's directory" },
   {
     keys: ["R", "M", "X", ","],
     title: "Sessions: rename, move, move to Trash, open settings of the cursor row",
-    description: "The same letters as the row's actions modal (S). An idle session goes to Trash with Undo; a working one or a folder asks first. On a folder `,` opens its directory defaults",
+    description:
+      "The same letters as the row's actions modal (S). Deletion asks first; Undo is extra. On a folder `,` opens its directory defaults",
   },
   { keys: ["Shift+G"], title: "Last item" },
   {
     keys: ["'"],
     title: "Label every visible row of the focused list, then press a label to jump",
-    description: "Works in Sessions, the collapsed Sessions rail, Queue and Drafts. Labels start on the home row and disappear after the jump",
+    description:
+      "Works in Sessions, the collapsed Sessions rail, Queue and Drafts. Labels start on the home row and disappear after the jump",
   },
   {
     keys: ["Space"],
     title: "Leader: which-key for every command in the current focus",
-    description: "Cmd/Alt+K opens the same leader from a text field. Inside a dialog it labels every control of that dialog",
+    description:
+      "Cmd/Alt+K opens the same leader from a text field. Inside a legacy dialog it labels controls of that dialog; exclusive layers own their local grammar",
   },
   { keys: ["Enter"], title: "Open or activate the focused item" },
   { keys: ["I"], title: "Edit the focused item" },
@@ -153,7 +206,13 @@ export const NAVIGATION: ShortcutRow[] = [
 
 export const DISCOVERY: ShortcutRow[] = [
   { keys: [DESKTOP_SHORTCUTS.shortcuts], title: "Open this shortcut guide" },
-  { keys: [DESKTOP_SHORTCUTS.commands], title: "Open Command Palette" },
+  {
+    keys: [
+      DESKTOP_SHORTCUTS.commands,
+      desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.commandPalette),
+    ],
+    title: "Global fuzzy search (sessions, docs, commands, :theme)",
+  },
 ];
 
 export const DIRECT_ACTIONS: ShortcutRow[] = [
@@ -185,11 +244,12 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
   {
     keys: ["Mod+R"],
     title: "Reload into a ready new version",
-    description: "While the update bar shows Reload (or Retry, Cancel). Otherwise the browser reloads as usual",
+    description:
+      "While the update bar shows Reload (or Retry, Cancel). Otherwise the browser reloads as usual",
   },
   {
     keys: [DESKTOP_SHORTCUTS.switchSession],
-    title: "Switch session: every session gets a letter label, press it to open",
+    title: "Switch session: visible letter labels, otherwise fuzzy search",
   },
   {
     keys: [DESKTOP_SHORTCUTS.alternateSession],
@@ -198,7 +258,8 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
   {
     keys: [DESKTOP_SHORTCUTS.recentSessions],
     title: "Recent: the Sessions and Drafts you opened, newest first",
-    description: "1–9 open a row at once; J/K move, L or Enter open, H or Esc close. It opens on the previous item",
+    description:
+      "1–9 open a row at once; J/K move, L or Enter open, H or Esc close. It opens on the previous item",
   },
   {
     keys: [DESKTOP_SHORTCUTS.undoHistory],
@@ -209,31 +270,27 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
     title: "Rename the current Session",
   },
   {
-    keys: [
-      DESKTOP_SHORTCUTS.previousTab,
-      DESKTOP_SHORTCUTS.nextTab,
-      desktopWorkspaceSequence("1"),
-    ],
+    keys: [DESKTOP_SHORTCUTS.previousTab, DESKTOP_SHORTCUTS.nextTab, desktopWorkspaceSequence("1")],
     title: "Previous / next tab; a digit opens that tab",
-    description: "While an approval waits, the digits answer it instead",
+    description: "Digits 1–9, 0 for tenth; approval answers are always under ␣A.",
   },
   {
     keys: [desktopWorkspaceSequence("B")],
     title: "Tabs: D close, O others, R right, L left, A all",
     description: "P pin, K keep the preview tab, U reopen the last closed, < > move",
   },
-    {
-      keys: [
-        desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.title),
-        desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.copy),
-        desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.history),
-        desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.export),
-        desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.readableWidth),
-      ],
-      title: "On a Draft: rename title, copy to a Session, history, export, readable width",
-      description:
-        "␣R focuses the title (matching Session Rename); Mod+Enter copies to a Session and opens it in its Prompt canvas; H is Schedule in a Session and History in a Draft",
-    },
+  {
+    keys: [
+      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.title),
+      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.copy),
+      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.history),
+      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.export),
+      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.readableWidth),
+    ],
+    title: "On a Draft: rename title, copy to a Session, history, export, readable width",
+    description:
+      "␣R focuses the title (matching Session Rename); Mod+Enter copies to a Session and opens it in its Prompt canvas; H is Schedule in a Session and History in a Draft",
+  },
 ];
 
 export const CONVERSATION: ShortcutRow[] = [
@@ -257,8 +314,10 @@ export const CONVERSATION: ShortcutRow[] = [
   { keys: ["N"], title: "Explore: new page, focusing the Prompt editor" },
   {
     keys: [DESKTOP_APPROVAL_SHORTCUT],
-    title: "Answer a pending approval with its first choice (1–9 pick the others)",
-    description: "Choices are numbered in the Provider's order; works from any focus",
+    title: "Answer group (only while an approval is waiting)",
+    description: Object.entries(DESKTOP_APPROVAL_KEYS)
+      .map(([kind, letter]) => `${letter} ${kind.replaceAll("_", " ")}`)
+      .join(" · "),
   },
 ];
 
@@ -305,11 +364,7 @@ export const CODE_REVIEW: ShortcutRow[] = [
     title: "Fold Navigator / Fold Inspector / Outline / Run project check",
   },
   {
-    keys: [
-      desktopLeaderGroupSequence("V", "Q"),
-      desktopLeaderGroupSequence("V", "P"),
-      "gt / gT",
-    ],
+    keys: [desktopLeaderGroupSequence("V", "Q"), desktopLeaderGroupSequence("V", "P"), "gt / gT"],
     title: "Close file tab / Keep preview tab / Next or previous file tab",
   },
   {
@@ -340,9 +395,8 @@ export function filterShortcutRows(
   const section = sectionTitle.toLowerCase();
   if (tokens.every((token) => section.includes(token))) return [...rows];
   return rows.filter((row) => {
-    const haystack = `${section} ${row.keys.join(" ")} ${row.title} ${row.description ?? ""}`.toLowerCase();
+    const haystack =
+      `${section} ${row.keys.join(" ")} ${row.title} ${row.description ?? ""}`.toLowerCase();
     return tokens.every((token) => haystack.includes(token));
   });
 }
-
-
