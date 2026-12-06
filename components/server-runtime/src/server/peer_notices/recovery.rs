@@ -20,6 +20,12 @@ pub(super) enum Terminal {
         outcome: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch_cmid: Option<String>,
+        /// Membership is recorded before enqueueing so a crash partway
+        /// through tagging cannot split a batch into individual notices.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        batch_members: Vec<wave::Member>,
     },
 }
 
@@ -30,6 +36,8 @@ impl Terminal {
             text,
             outcome: None,
             detail: None,
+            batch_cmid: None,
+            batch_members: Vec::new(),
         }
     }
 
@@ -39,6 +47,20 @@ impl Terminal {
             text,
             outcome: Some("refused".into()),
             detail: Some(detail.to_owned()),
+            batch_cmid: None,
+            batch_members: Vec::new(),
+        }
+    }
+
+    pub(super) fn set_batch(&mut self, cmid: &str, members: &[wave::Member]) {
+        if let Self::Notice {
+            batch_cmid,
+            batch_members,
+            ..
+        } = self
+        {
+            *batch_cmid = Some(cmid.to_owned());
+            *batch_members = members.to_vec();
         }
     }
 }
@@ -106,7 +128,10 @@ pub(super) async fn persist(store: &Store, record: &PeerWatch) {
     }
 }
 
-async fn backoff(shutdown: &tokio::sync::watch::Receiver<bool>, delay: &mut Duration) -> bool {
+pub(super) async fn backoff(
+    shutdown: &tokio::sync::watch::Receiver<bool>,
+    delay: &mut Duration,
+) -> bool {
     let mut shutdown = shutdown.clone();
     if *shutdown.borrow() {
         return false;
@@ -152,7 +177,7 @@ fn matches_session_births(
         }
 }
 
-async fn enqueue_confirmed(
+pub(super) async fn enqueue_confirmed(
     state: &AppState,
     store: &Store,
     record: &PeerWatch,
@@ -175,19 +200,120 @@ async fn enqueue_confirmed(
     {
         return Ok(());
     }
+    queue_confirmed(state, record, &cmid, text, commit).await
+}
+
+/// Validate every member, not just the first notice in the batch, against
+/// the sender/target owners and (for recovered watches) session incarnations.
+pub(super) async fn enqueue_confirmed_batch(
+    state: &AppState,
+    store: &Store,
+    notices: &[wave::Notice],
+    cmid: &str,
+) -> anyhow::Result<()> {
+    let sender = &notices[0].record.sender;
+    let commit = state.hub.pending_commit_lock(sender).await;
+    if store.has_peer_notice_echo(sender, cmid).await? {
+        return Ok(());
+    }
+    if state.hub.session_runtime_reconciliation_pending(sender) {
+        anyhow::bail!("peer notice sender is still reconciling");
+    }
+    let mut valid = Vec::new();
+    for notice in notices {
+        if same_recovered_sessions(store, &state.hub, &notice.record).await? {
+            valid.push(notice);
+        }
+    }
+    valid.retain(|notice| deliverable_title(&state.hub, &notice.record).is_some());
+    let Some(first) = valid.first() else {
+        return Ok(());
+    };
+    let text = wave::combined_text(&valid);
+    queue_confirmed(state, &first.record, cmid, &text, commit).await
+}
+
+async fn queue_confirmed(
+    state: &AppState,
+    record: &PeerWatch,
+    cmid: &str,
+    text: &str,
+    commit: tokio::sync::OwnedMutexGuard<()>,
+) -> anyhow::Result<()> {
     let write = state
         .hub
-        .queue_durable_peer_notice(&record.sender, record.owner.as_deref(), &cmid, text)
+        .queue_durable_peer_notice(&record.sender, record.owner.as_deref(), cmid, text)
         .ok_or_else(|| anyhow::anyhow!("peer notice queue write not yet admitted"))?;
     match tokio::time::timeout(NOTICE_ACK_TIMEOUT, write.ack).await {
         Ok(Ok(Ok(true))) => {
             drop(commit);
-            cache_metrics_api::heartbeat::completed(state, record, &cmid);
+            cache_metrics_api::heartbeat::completed(state, record, cmid);
             state.hub.drain_peer_notice(&record.sender, &write.row_id);
             Ok(())
         }
         _ => anyhow::bail!("peer notice queue row was not acknowledged"),
     }
+}
+
+pub(super) async fn save_terminal(
+    store: &Store,
+    record: &PeerWatch,
+    terminal: &Terminal,
+) -> anyhow::Result<()> {
+    let encoded = serde_json::to_string(terminal).expect("terminal notice serializes");
+    store.save_peer_watch_terminal(record, &encoded).await
+}
+
+/// Hold the open registration until the individual outcome is durable; a
+/// crash while the completion is being held can then recover that outcome.
+/// A watch whose initial best-effort INSERT failed must not wait in a wave
+/// without a restart record. Restore that record when the endpoints still
+/// exist, or return an immediate (best-effort) settlement for a gone peer.
+/// `None` means shutdown; `Some(true)` permits holding (in-memory mode
+/// has no restart guarantee), while `Some(false)` requires immediate delivery.
+pub(super) async fn capture_live(
+    state: &AppState,
+    record: &PeerWatch,
+    terminal: &Terminal,
+) -> Option<bool> {
+    let Some(store) = &state.store else {
+        return Some(true);
+    };
+    let mut delay = POLL;
+    while !*state.shutdown.borrow() {
+        let capture = async {
+            let exists = store
+                .peer_watch_exists(
+                    &record.sender,
+                    &record.target,
+                    &record.prompt,
+                    &record.generation,
+                )
+                .await?;
+            if !exists {
+                if record.generation != GENERATION.as_str()
+                    || !matches!(terminal, Terminal::Notice { .. })
+                    || state.hub.status(&record.target).is_none()
+                    || deliverable_title(&state.hub, record).is_none()
+                {
+                    return Ok::<_, anyhow::Error>(false);
+                }
+                store.insert_peer_watch(record).await?;
+            }
+            save_terminal(store, record, terminal).await?;
+            Ok(true)
+        };
+        match capture.await {
+            Ok(durable) => return Some(durable),
+            Err(error) => {
+                tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer terminal capture will retry");
+            }
+        }
+        if !backoff(&state.shutdown, &mut delay).await {
+            return None;
+        }
+    }
+    None
 }
 
 struct RecoveryJob {
@@ -219,8 +345,18 @@ impl RecoveryJob {
             store
                 .save_peer_watch_terminal(&self.record, encoded)
                 .await?;
-            if let Terminal::Notice { key, text, .. } = terminal {
-                enqueue_confirmed(state, store, &self.record, &key, &text).await?;
+            if let Terminal::Notice {
+                key,
+                text,
+                batch_cmid,
+                ..
+            } = terminal
+            {
+                let key = batch_cmid
+                    .as_deref()
+                    .and_then(|cmid| cmid.strip_prefix(crate::agent_model::PEER_NOTICE_PREFIX))
+                    .unwrap_or(&key);
+                enqueue_confirmed(state, store, &self.record, key, &text).await?;
             }
             self.confirmed = true;
         }
@@ -228,22 +364,37 @@ impl RecoveryJob {
     }
 }
 
-pub(super) async fn finish_live(state: &AppState, record: &PeerWatch, terminal: &Terminal) {
-    let Some(store) = &state.store else {
-        if let Terminal::Notice { key, text, .. } = terminal
-            && deliverable_title(&state.hub, record).is_some()
-        {
-            state
-                .hub
-                .submit_peer_notice(&record.sender, key, text.clone());
-        }
+pub(super) async fn finish_live(
+    state: &AppState,
+    registration: &registry::Registration,
+    record: &PeerWatch,
+    settled: Settlement,
+) {
+    let Settlement {
+        terminal,
+        deferrable,
+    } = settled;
+    let Some(can_hold) = capture_live(state, record, &terminal).await else {
         return;
     };
-    let mut job = RecoveryJob::new(record.clone());
-    job.prepare_terminal(terminal);
+    if matches!(terminal, Terminal::Notice { .. }) {
+        let notice = wave::Notice {
+            record: record.clone(),
+            terminal,
+        };
+        registration
+            .settle(notice, deferrable && can_hold)
+            .deliver(state)
+            .await;
+        return;
+    }
+    registration.hide();
+    let Some(store) = &state.store else {
+        return;
+    };
     let mut delay = POLL;
     while !*state.shutdown.borrow() {
-        match job.settle(state, store).await {
+        match store.delete_peer_watch(record).await {
             Ok(()) => return,
             Err(error) => {
                 tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch settlement will retry")
@@ -306,9 +457,21 @@ pub async fn recover(state: Arc<AppState>) {
             return;
         }
     };
+    let (mut batches, rows) = wave::recover_batches(rows);
     let mut pending: Vec<_> = rows.into_iter().map(RecoveryJob::new).collect();
     delay = POLL;
-    while !pending.is_empty() && !*state.shutdown.borrow() {
+    while (!pending.is_empty() || !batches.is_empty()) && !*state.shutdown.borrow() {
+        let mut retry_batches = Vec::new();
+        for mut batch in batches {
+            if *state.shutdown.borrow() {
+                return;
+            }
+            if let Err(error) = batch.settle(&state).await {
+                tracing::warn!(%error, "recovered peer wave settlement will retry");
+                retry_batches.push(batch);
+            }
+        }
+        batches = retry_batches;
         let mut deferred = Vec::new();
         for job in pending {
             if *state.shutdown.borrow() {
@@ -319,7 +482,9 @@ pub async fn recover(state: Arc<AppState>) {
             }
         }
         pending = deferred;
-        if !pending.is_empty() && !backoff(&state.shutdown, &mut delay).await {
+        if (!pending.is_empty() || !batches.is_empty())
+            && !backoff(&state.shutdown, &mut delay).await
+        {
             return;
         }
     }
@@ -803,7 +968,7 @@ mod tests {
         );
     }
 
-    fn assert_durable_notice(terminal: Terminal) {
+    fn assert_durable_notice(terminal: &Terminal) {
         let Terminal::Notice { key, text, .. } = terminal else {
             panic!("completion notice missing")
         };
@@ -867,8 +1032,12 @@ mod tests {
             .execute_for_test("ALTER TABLE unavailable_events RENAME TO events")
             .await
             .unwrap();
-        let terminal = tokio::time::timeout(POLL * 3, live).await.unwrap();
-        assert_durable_notice(terminal);
+        let settled = tokio::time::timeout(POLL * 3, live).await.unwrap();
+        assert_durable_notice(&settled.terminal);
+        // The open registration now transfers to settlement only after
+        // the terminal outcome has been captured durably.
+        assert!(state.peer_watches.has_open_watch_for_target("executor"));
+        drop(registration);
         assert!(!state.peer_watches.has_open_watch_for_target("executor"));
         let ActiveRecovery::Terminal(terminal) = recover_active(
             state,
@@ -879,7 +1048,7 @@ mod tests {
         else {
             panic!("finished watch did not recover its completion")
         };
-        assert_durable_notice(terminal);
+        assert_durable_notice(&terminal);
     }
 
     #[test]

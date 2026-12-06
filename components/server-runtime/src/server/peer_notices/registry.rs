@@ -67,6 +67,7 @@ struct Row {
 pub(in crate::server) struct Registry {
     entries: parking_lot::Mutex<HashMap<Key, Row>>,
     sequence: AtomicU64,
+    waves: wave::Waves,
     pub(super) inline_handoffs: parking_lot::Mutex<HashMap<Key, tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -83,6 +84,16 @@ fn now_ms() -> u64 {
 impl Registry {
     pub fn has_open_watch_for_target(&self, target: &str) -> bool {
         self.entries.lock().keys().any(|(t, _)| t == target)
+    }
+
+    fn open_count_for_sender(entries: &HashMap<Key, Row>, sender: &str) -> usize {
+        entries.values().filter(|row| row.sender == sender).count()
+    }
+
+    /// A fresh owner prompt or a sibling needing attention ends the current
+    /// delivery barrier without waiting for the remaining children.
+    pub(in crate::server) fn flush_for_sender(&self, sender: &str) {
+        self.waves.flush(sender);
     }
 
     pub(in crate::server) fn delegated_codex_targets(
@@ -163,7 +174,8 @@ impl Registry {
     ) -> (Key, u64, Option<String>) {
         let token = self.sequence.fetch_add(1, Ordering::Relaxed);
         let key = (watch.record.target.clone(), watch.record.prompt.clone());
-        let prior = self.entries.lock().insert(
+        let mut entries = self.entries.lock();
+        let prior = entries.insert(
             key.clone(),
             Row {
                 token,
@@ -182,6 +194,12 @@ impl Registry {
                 last_reminder: None,
             },
         );
+        if let Some(row) = &prior
+            && row.sender != watch.record.sender
+            && Self::open_count_for_sender(&entries, &row.sender) == 0
+        {
+            self.waves.flush(&row.sender);
+        }
         (key, token, prior.map(|row| row.sender))
     }
 
@@ -212,10 +230,31 @@ impl Registry {
     fn remove(&self, key: &Key, token: u64) -> bool {
         let mut entries = self.entries.lock();
         if entries.get(key).is_some_and(|row| row.token == token) {
-            entries.remove(key);
+            let row = entries.remove(key).unwrap();
+            if Self::open_count_for_sender(&entries, &row.sender) == 0 {
+                self.waves.flush(&row.sender);
+            }
             return true;
         }
         false
+    }
+
+    fn settle(
+        &self,
+        hub: &Hub,
+        key: &Key,
+        token: u64,
+        notice: wave::Notice,
+        deferrable: bool,
+    ) -> wave::Ticket {
+        let mut entries = self.entries.lock();
+        if entries.get(key).is_some_and(|row| row.token == token) {
+            entries.remove(key);
+        }
+        let open = Self::open_count_for_sender(&entries, &notice.record.sender);
+        // Do not publish an intermediate zero-open state before joining the
+        // last notice to its siblings.
+        self.waves.push(hub, notice, deferrable, open)
     }
 
     fn publish(&self, hub: &Hub, sender: &str) {
@@ -350,6 +389,20 @@ impl Registration {
                 .peer_watches
                 .publish(&self.state.hub, &self.sender);
         }
+    }
+
+    pub(super) fn settle(&self, notice: wave::Notice, deferrable: bool) -> wave::Ticket {
+        let ticket = self.state.peer_watches.settle(
+            &self.state.hub,
+            &self.key,
+            self.token,
+            notice,
+            deferrable,
+        );
+        self.state
+            .peer_watches
+            .publish(&self.state.hub, &self.sender);
+        ticket
     }
 }
 

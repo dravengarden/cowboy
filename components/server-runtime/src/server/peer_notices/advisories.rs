@@ -79,6 +79,23 @@ pub(super) async fn request(state: &AppState, record: &PeerWatch, id: &str) -> b
     owner_occurrence(state, record, occurrence).await
 }
 
+/// A stalled executor still needs attention, but there is no reason to
+/// start a cold planner turn simply to tell the owner about it.
+pub(super) async fn idle(state: &AppState, record: &PeerWatch) -> bool {
+    owner_occurrence(
+        state,
+        record,
+        Occurrence {
+            session_id: record.target.clone(),
+            dedupe_key: format!("peer-idle:{}:{}", record.target, record.prompt),
+            category: Category::Input,
+            destination: String::new(),
+            marker: String::new(),
+        },
+    )
+    .await
+}
+
 async fn owner_occurrence(state: &AppState, record: &PeerWatch, occurrence: Occurrence) -> bool {
     if record.owner.is_none() || deliverable_title(&state.hub, record).is_none() {
         return false;
@@ -99,6 +116,83 @@ async fn owner_occurrence(state: &AppState, record: &PeerWatch, occurrence: Occu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+
+    #[tokio::test]
+    async fn peer_idle_reminders_alert_owner_without_cold_waking_the_parent() {
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for (sender, status, idle, owner_only) in [
+            ("dormant", Status::Exited, 1, true),
+            ("idle", Status::Running, 6, true),
+            ("warm", Status::Running, 1, false),
+            ("busy", Status::Busy, 6, false),
+        ] {
+            let target = format!("{sender}-child");
+            fixture.add(sender, "claude-code", false).await;
+            fixture.add(&target, "codex", false).await;
+            let mut loaded = store
+                .load_all()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.meta.id == sender)
+                .unwrap();
+            loaded.last_event_at_ms = Some(chrono::Utc::now().timestamp_millis() - idle * 60_000);
+            super::super::tests::restore_loaded(&state.hub, loaded);
+            state.hub.set_status(sender, status, None);
+            let watch = Watch::new(
+                sender.into(),
+                Some(OWNER_ID.into()),
+                target.clone(),
+                "brief".into(),
+                false,
+            );
+            store.insert_peer_watch(&watch.record).await.unwrap();
+            let mut reminders = Reminders {
+                sent: 1,
+                idle_sent: true,
+                ..Reminders::default()
+            };
+            let mut saved = Vec::new();
+            let before = state.hub.session_last_activity(sender).unwrap();
+            assert_eq!(
+                send_idle_advisory(state, &watch, &mut reminders, &mut saved, Vec::new())
+                    .await
+                    .unwrap(),
+                Some(Reminder::Idle)
+            );
+            assert_eq!(saved.len(), 1);
+            let queue = state.hub.queue_and_drafts(sender, |_| true).unwrap().0;
+            let alerts = || async {
+                store
+                    .due_intents(chrono::Utc::now().timestamp_millis() + 60_000, 10)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|intent| intent.session_id == target)
+                    .collect::<Vec<_>>()
+            };
+            if owner_only {
+                assert!(queue.is_empty(), "{sender} must stay asleep");
+                assert!(reminders.outstanding.is_empty());
+                assert_eq!(state.hub.session_last_activity(sender), Some(before));
+                // Restart/retry may see the same condition, but the alert id
+                // names the watched prompt rather than a particular poll.
+                assert!(super::idle(state, &watch.record).await);
+                let intents = alerts().await;
+                assert_eq!(intents.len(), 1);
+                assert_eq!(intents[0].dedupe_key, format!("peer-idle:{target}:brief"));
+                assert_eq!(intents[0].category, Category::Input);
+            } else {
+                assert_eq!(queue.len(), 1);
+                assert_eq!(queue[0].cmid.as_deref(), Some(saved[0].cmid.as_str()));
+                assert!(queue[0].text.contains("no activity for 30 minutes"));
+                assert!(alerts().await.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn peer_watch_machine_offline_alert_requires_fifteen_continuous_minutes_and_fires_once() {

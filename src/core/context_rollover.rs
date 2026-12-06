@@ -533,6 +533,56 @@ impl Hub {
         }
         Ok(())
     }
+
+    /// The dispatcher already owns the next prompt. Unlike the sweep, its
+    /// in-flight guard (and any later queued work) must survive hibernation.
+    /// Only admit while the prompt is still in preflight, not after handoff
+    /// to the worker.
+    pub fn admit_dispatch_rollover_hibernation(
+        &self,
+        session_id: &str,
+        min_idle: std::time::Duration,
+        min_context_tokens: u64,
+        expected_policy_epoch: u64,
+        keepalive_proof: Option<&KeepaliveInactiveProof>,
+    ) -> Result<(), String> {
+        let sessions = self.inner.sessions.lock();
+        if self.rollover_policy_epoch() != expected_policy_epoch {
+            return Err("context renewal policy changed before hibernation".to_owned());
+        }
+        let Some(s) = sessions.get(session_id) else {
+            return Err(format!("unknown session {session_id:?}"));
+        };
+        if s.meta.status != Status::Running
+            || !s.in_flight
+            || s.dispatch_pending.is_none()
+            || s.worker_background.worker_pins() != Some(0)
+            || s.meta.background_tasks > 0
+            || s.meta.closing
+            || s.meta.system
+        {
+            return Err("session is not idle with a prompt in preflight".to_owned());
+        }
+        if s.meta.context_usage_stale() || s.meta.context_used < min_context_tokens {
+            return Err("session context does not qualify for renewal".to_owned());
+        }
+        if s.last_activity.elapsed() < min_idle {
+            return Err("session became active before hibernation".to_owned());
+        }
+        let configuration =
+            configuration_behavior(&s.meta.provider, s.meta.provider_behavior.as_ref());
+        if crate::managed_config::cache_protection(&configuration, &s.config_preferences)
+            == Some(true)
+            && !keepalive_proof.is_some_and(|proof| {
+                s.meta.machine_id == proof.machine_id
+                    && configuration == proof.configuration
+                    && s.last_activity == proof.last_activity
+            })
+        {
+            return Err("session has explicit paid cache keepalive enabled".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// Whether a restored exited session was durably marked hibernated (surviving Clear)
@@ -600,6 +650,72 @@ mod tests {
             s.last_activity = std::time::Instant::now() - std::time::Duration::from_mins(29);
         }
         assert!(admit(None).is_err());
+    }
+
+    #[test]
+    fn dispatch_rollover_hibernation_requires_owned_idle_preflight_not_an_active_turn() {
+        let hub = Hub::new();
+        let id = "parent";
+        hub.restore_reconciling_runtime(vec![restored_busy(id)]);
+        let idle = std::time::Duration::from_mins(60);
+        let epoch = hub.rollover_policy_epoch();
+        let admit = || hub.admit_dispatch_rollover_hibernation(id, idle, 80_000, epoch, None);
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.meta.status = Status::Running;
+            s.in_flight = true;
+            s.dispatch_pending = Some(s.in_flight_epoch);
+            s.last_activity = std::time::Instant::now() - idle - std::time::Duration::from_secs(1);
+            s.reset_worker_background(true);
+            s.meta.context_used = 100_000;
+            s.meta.usage = None;
+        }
+        hub.submit(
+            id,
+            "next queued prompt".into(),
+            vec![],
+            Some("next".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert!(
+            admit().is_ok(),
+            "a later queued prompt does not own this worker"
+        );
+        assert!(
+            hub.admit_idle_hibernation(id, idle, 80_000, epoch, None)
+                .is_err()
+        );
+        hub.set_background_tasks(id, 1);
+        assert!(admit().is_err());
+        hub.set_background_tasks(id, 0);
+        hub.set_status(id, Status::Busy, None);
+        assert!(admit().is_err());
+        hub.set_status(id, Status::Running, None);
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.meta.closing = true;
+        }
+        assert!(admit().is_err());
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.meta.closing = false;
+            s.dispatch_pending = None;
+        }
+        assert!(
+            admit().is_err(),
+            "the in-flight prompt already reached its worker"
+        );
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(id).unwrap();
+            s.dispatch_pending = Some(s.in_flight_epoch);
+            s.in_flight = true;
+        }
+        hub.bump_rollover_policy_epoch();
+        assert!(admit().is_err(), "the policy snapshot is stale");
     }
 
     #[test]

@@ -324,8 +324,10 @@ Completion notices include an informational snapshot when the executor has
 pending calls, commands, subagents, workflows, scheduled wakeups or drafts.
 Use a new `notify:true` message if you need a later turn's result. Approval and
 question reminders go through the owner's existing Tasks and notification
-surfaces. A watched Machine offline for 15 minutes alerts the owner. The
-planner still receives the no-activity reminder. Open watches show the planner
+surfaces. A watched Machine offline for 15 minutes alerts the owner. A
+no-activity reminder goes to the owner rather than waking a dormant planner
+or one idle for at least 5 minutes (unless it is busy). Warm planners and
+inline wait windows still receive their reminders. Open watches show the planner
 as awaiting delegates in the Sessions list and transcript while its composer
 remains available.
 
@@ -359,12 +361,26 @@ handoff is unconfirmed by turn end, cancellation, disconnect or Controller
 restart, the notice can still arrive. It names the original operation so the
 caller can ignore a result it already saw.
 
-While a watched turn runs, the watch can queue a `[Cowboy] Reminder` into the
-sender after 30 minutes of unheld inactivity. A pause, resource wait, or
+While a watched turn runs, after 30 minutes of unheld inactivity the watch
+can queue a `[Cowboy] Reminder` into a warm sender, or record a deduplicated
+owner alert for a dormant/idle sender as above. A pause, resource wait, or
 pending human request stops that clock. A queued reminder is withdrawn if
 activity resumes or the watch ends. Approval and question reminders go to
 the owner after 2 minutes, with one reminder per request. These advisories
 leave the completion watch open.
+
+When a parent has parallel open watches, clean asynchronous `EndTurn`
+completions can wait for their siblings. The last completion, an urgent
+outcome (including refusal, interruption, `STATUS: blocked` or
+`STATUS: needs_context`), an approval/question reminder, a fresh owner prompt
+on the parent, or 15 minutes since the first held completion flushes the
+wave. A single result keeps its original notice id; multiple held results
+are sorted and combined in one bounded `session-notice:wave:…` prompt.
+An urgent completion joins the held results rather than waiting for other
+children. Inline handoffs keep their own delivery/fallback contract. Settled
+watches no longer count as open while their notices wait. This reduces
+independent cold planner turns without changing the watched prompt's own
+progress.
 
 The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
 record when the watch starts. After a Controller restart it rechecks ownership
@@ -378,7 +394,13 @@ Controller process. On replay or receipt read (`cowboy_receipt`,
 restart record exists and `notify:"lost"` once it is absent. Both receipt states
 offer a wait command. Cowboy waits for runtime reconciliation when prompt
 evidence is missing and retries terminal delivery until the sender's queue
-write is acknowledged or a worker echo is durable. On restart, restored
+write is acknowledged or a worker echo is durable. Held outcomes are saved
+before being retired from the open set; assigned waves save the batch id and
+membership in each terminal restart record before queueing. Recovery
+reconstructs even a partially tagged wave, checks for its durable echo, and
+retires its members without delivering the original individual notices.
+Held outcomes not yet assigned to a wave recover as ordinary completions.
+On restart, restored
 advisory reminders are withdrawn before their queues can drain, and their saved
 history still counts against the watch's reminder limit.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
