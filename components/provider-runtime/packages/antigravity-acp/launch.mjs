@@ -26,9 +26,20 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Connection } from "../../execution-connection.mjs";
-import { DIRECT_NATIVE, DIRECT_NATIVE_PROFILE_ENV } from "./direct-native-policy.mjs";
+import {
+  DIRECT_NATIVE,
+  DIRECT_NATIVE_MCP_SERVERS_ENV,
+  DIRECT_NATIVE_PROFILE_ENV,
+} from "./direct-native-policy.mjs";
 import { DirectNativeModeFile, DIRECT_NATIVE_MODE_FILE_ENV } from "./direct-native-mode-file.mjs";
-import { nativeRuntime, nativeWorktree, nativeSettingsBytes } from "./direct-native-runtime.mjs";
+import {
+  nativeDevelopmentEnvironment,
+  nativeRealHome,
+  nativeRuntime,
+  nativeWorktree,
+  nativeSettingsBytes,
+  prepareNativeExtensions,
+} from "./direct-native-runtime.mjs";
 import { AgyLog } from "./evidence.mjs";
 import { DiagnosticsClient } from "../../diagnostics-client.mjs";
 import { Extensions } from "./extensions.mjs";
@@ -1016,7 +1027,13 @@ function frames(stream, onMessage, onEnd) {
 export function agyEnvironment(
   environment,
   archive,
-  { managed = false, pathPrefix, direct = false, native = false } = {},
+  {
+    managed = false,
+    pathPrefix,
+    direct = false,
+    native = false,
+    realHome = native ? nativeRealHome() : undefined,
+  } = {},
 ) {
   const closed = {
     HOME: environment.HOME,
@@ -1031,19 +1048,7 @@ export function agyEnvironment(
   if (native) {
     // Native tools use the development Machine's normal command environment.
     // Do not forward the worker's execution descriptor or authentication env.
-    for (const name of [
-      "SHELL",
-      "USER",
-      "LOGNAME",
-      "NIX_PATH",
-      "NIX_PROFILES",
-      "CARGO_BUILD_BUILD_DIR",
-      "GOCACHE",
-      "BUN_INSTALL_CACHE_DIR",
-      "COWBOY_CALL_CONTEXT",
-    ]) {
-      if (typeof environment[name] === "string") closed[name] = environment[name];
-    }
+    nativeDevelopmentEnvironment(closed, environment, realHome);
   }
   Object.assign(closed, hookEnvironment(managed));
   if (!direct && !managed) {
@@ -1096,6 +1101,7 @@ export async function runProxy({
   connect = (descriptor) => Connection.open(descriptor, { clientName: "cowboy-antigravity" }),
   args = [],
   cwd = process.cwd(),
+  realHome,
 } = {}) {
   // `agy` starts before the runtime is ready, so its hook policy comes from
   // the validated binding; `prepareRuntime` refuses if the binding and its
@@ -1181,15 +1187,28 @@ export async function runProxy({
         );
       }
     }
+    if (mode === DIRECT_NATIVE) realHome ??= nativeRealHome();
     const env = agyEnvironment(environment, paths.archive, {
       managed: hookManaged,
       pathPrefix: hookBin,
       direct: paths.direct,
       native: mode === DIRECT_NATIVE,
+      realHome,
     });
     let directNativeModeFile;
+    let directNativeExtensions;
     if (mode === DIRECT_NATIVE) {
       try {
+        directNativeExtensions = await prepareNativeExtensions({
+          cwd: worktree,
+          home: env.HOME,
+          realHome,
+          environment,
+          nodeFlags: NODE_FLAGS,
+        });
+        env[DIRECT_NATIVE_MCP_SERVERS_ENV] = directNativeExtensions.servers
+          .map(({ name }) => name)
+          .join(",");
         directNativeModeFile = new DirectNativeModeFile(temporary);
         env[DIRECT_NATIVE_PROFILE_ENV] = DIRECT_NATIVE;
         env[DIRECT_NATIVE_MODE_FILE_ENV] = directNativeModeFile.path;
@@ -1199,6 +1218,7 @@ export async function runProxy({
           env,
         );
       } catch (error) {
+        await directNativeExtensions?.memory?.close();
         return await refuseAll({ input, output, error, status: 64 });
       }
     }
@@ -1241,7 +1261,15 @@ export async function runProxy({
     }
     const canaryNonce = canaryTraceFile ? rawCanaryNonce : undefined;
     const runtime = worktree
-      ? Promise.resolve(nativeRuntime({ cwd: worktree, home: env.HOME, agyPid: agy.pid }))
+      ? Promise.resolve(
+          nativeRuntime({
+            cwd: worktree,
+            home: env.HOME,
+            realHome,
+            agyPid: agy.pid,
+            extensions: directNativeExtensions,
+          }),
+        )
       : prepareRuntime({
           paths,
           home: env.HOME,
@@ -1409,6 +1437,7 @@ export async function runProxy({
       });
     }
     ready?.connection?.close();
+    if (mode === DIRECT_NATIVE) await ready?.memory?.close();
     if (proxy.recycleRequested && !proxy.hasOpenPrompts()) return 0;
     return signal ? 1 : (code ?? 1);
   } finally {

@@ -138,15 +138,17 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
  * an `http:` or `https:` URL. A `file:` or any other scheme is refused here;
  * which hosts are reachable is the unit's network policy.
  */
-export function webUrlArguments(args) {
+export function webUrlArguments(args, publicHost = undefined) {
   if (!isObject(args)) return false;
   const urls = Object.entries(args).filter(([key]) => /url/i.test(key));
   if (urls.length === 0) return false;
   return urls.every(([, value]) => {
     if (typeof value !== "string" || value.length > 8192) return false;
     try {
-      const { protocol } = new URL(value);
-      return protocol === "http:" || protocol === "https:";
+      const { protocol, hostname } = new URL(value);
+      return (
+        (protocol === "http:" || protocol === "https:") && (!publicHost || publicHost(hostname))
+      );
     } catch {
       return false;
     }
@@ -158,7 +160,10 @@ export function webUrlArguments(args) {
  * applies a managed child's read-only allow-list instead, and `urlFetchConfined`
  * defaults false (fail-closed) unless kernel-level `IPAddressDeny=` is active.
  */
-export function decide(input, { managed = false, urlFetchConfined = false, mode, modeFile } = {}) {
+export function decide(
+  input,
+  { managed = false, urlFetchConfined = false, mode, modeFile, mcpServers } = {},
+) {
   let name;
   let args;
   try {
@@ -175,14 +180,15 @@ export function decide(input, { managed = false, urlFetchConfined = false, mode,
   }
   if (mode === "direct-native") {
     // Keep the standalone remote hook loadable without the direct-native runtime.
-    const { directNativeDecision } = require("./direct-native-policy.mjs");
+    const { directNativeDecision, directNativePublicHost } = require("./direct-native-policy.mjs");
     const { readDirectNativeMode } = require("./direct-native-mode-file.mjs");
     return directNativeDecision(name, {
       writable: readDirectNativeMode(modeFile),
-      urlFetchConfined,
-      urlArgumentsValid: name !== "read_url_content" || webUrlArguments(args),
+      args,
+      mcpServers,
+      urlArgumentsValid:
+        name !== "read_url_content" || webUrlArguments(args, directNativePublicHost),
       urlDenial: URL_DENIAL_REASON,
-      confinementDenial: DIRECT_URL_DENIAL_REASON,
     });
   }
   if (managed) {
@@ -232,6 +238,7 @@ async function main() {
     decision = decide(await readInput(process.stdin, mode === "direct-native"), {
       mode,
       modeFile: process.env.COWBOY_DIRECT_NATIVE_MODE_FILE,
+      mcpServers: process.env.COWBOY_DIRECT_NATIVE_MCP_SERVERS,
       managed: hookManaged(process.env),
       urlFetchConfined: process.env[URL_FETCH_CONFINED_ENV] === "1",
     });

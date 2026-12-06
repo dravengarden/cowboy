@@ -1,4 +1,4 @@
-//! Latch direct-native activity for the lifetime of the worker.
+//! Latch observed direct-native background work until the session closes.
 
 use agent_client_protocol::JsonRpcNotification;
 
@@ -48,14 +48,18 @@ fn observe(
         });
         return;
     }
-    if notification.state == "active" {
-        // The connection is dedicated to this worker. Use one pin for the
-        // entire worker, even if the notice refers to an earlier native turn.
-        activity
-            .pins
-            .observe(session_id, Source::DirectNativeObserved, None);
-        publish_background_tasks(sink, session_id, activity);
-    }
+    let pins = match notification.state.as_str() {
+        "active" => None,
+        "idle" => Some(0),
+        _ => return,
+    };
+    // The connection is dedicated to this worker. Only the proxy's clean
+    // session close can clear its pin; a prompt or another source reporting
+    // zero background work says nothing about a native daemon.
+    activity
+        .pins
+        .observe(session_id, Source::DirectNativeObserved, pins);
+    publish_background_tasks(sink, session_id, activity);
 }
 
 #[cfg(test)]
@@ -152,6 +156,24 @@ mod tests {
         assert_eq!(activity.pins.total(), None);
         assert_eq!(sink.0.worker_pins(SESSION), None);
         assert_eq!(sink.0.worker_background_level(SESSION), 0);
+
+        observe(&sink, SESSION, &mut activity, &notification("unknown"));
+        assert_eq!(activity.pins.total(), None);
+        observe(&sink, SESSION, &mut activity, &notification("idle"));
+        assert_eq!(activity.pins.total(), Some(0));
+        assert_eq!(sink.0.worker_pins(SESSION), Some(0));
+    }
+
+    #[test]
+    fn direct_native_idle_does_not_clear_another_background_source() {
+        let sink = local_sink();
+        let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
+        activity.pins.observe(SESSION, Source::NativeAcp, Some(2));
+        observe(&sink, SESSION, &mut activity, &notification("active"));
+        assert_eq!(activity.pins.total(), None);
+        observe(&sink, SESSION, &mut activity, &notification("idle"));
+        assert_eq!(activity.pins.total(), Some(2));
+        assert_eq!(sink.0.worker_pins(SESSION), Some(2));
     }
 
     #[test]
@@ -192,7 +214,6 @@ mod tests {
         sink.begin_turn(SESSION, "next-turn", "next-command", None)
             .unwrap();
         observe(&sink, SESSION, &mut activity, &notification("active"));
-        observe(&sink, SESSION, &mut activity, &notification("idle"));
         activity.pins.observe(SESSION, Source::NativeAcp, Some(0));
         publish_background_tasks(&sink, SESSION, &mut activity);
 
@@ -229,5 +250,12 @@ mod tests {
             panic!("expected the delayed pin update after the new turn started");
         };
         assert_eq!(worker_pins_count(&update), Some(None));
+
+        observe(&sink, SESSION, &mut activity, &notification("idle"));
+        assert_eq!(activity.pins.total(), Some(0));
+        let snapshot = worker.snapshot();
+        assert!(!snapshot.has_worker_pins());
+        assert!(runtime.snapshot_native_test(snapshot).await);
+        assert_eq!(hub.worker_pins(SESSION), Some(0));
     }
 }

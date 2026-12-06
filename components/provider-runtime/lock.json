@@ -203,7 +203,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.55",
+      "version": "1.0.56",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -211,7 +211,9 @@
         "auth-probe.mjs",
         "background-command-invocations.mjs",
         "compaction.mjs",
+        "direct-native-memory-mcp.mjs",
         "direct-native-mode-file.mjs",
+        "direct-native-modes.mjs",
         "direct-native-pins.mjs",
         "direct-native-policy.mjs",
         "direct-native-runtime.mjs",
@@ -249,7 +251,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:fdc64c0963857d7698259d27d4147f76d5598cc1f67a947b764bc681ced13d14",
+      "integrity": "sha256:5ce1ec776539e2a93bb5eb41ac97880a291f75808e4131b7e3d7edb8fee2cefe",
       "bundle_node": false
     }
   }

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import {
   existsSync,
+  statSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -12,7 +16,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { runProxy } from "./launch.mjs";
+import { agyEnvironment, runProxy } from "./launch.mjs";
+import { nativeLocalMcpServers } from "./direct-native-runtime.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { runtime } = JSON.parse(
@@ -24,16 +29,18 @@ const nativeArgs = runtime.arguments.map((arg) =>
     : arg,
 );
 
-function fixture(t, { args = nativeArgs, descriptor, badHooks = false } = {}) {
+function fixture(t, { args = nativeArgs, descriptor, badHooks = false, setup = () => ({}) } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/agy-native-"));
   const home = join(root, "home");
   const cwd = join(root, "worktree");
-  for (const path of [home, cwd]) mkdirSync(path);
+  const realHome = join(root, "owner's-home");
+  for (const path of [home, cwd, realHome]) mkdirSync(path);
+  const extraEnv = setup({ root, home, cwd, realHome });
   const agy = join(root, "agy");
   const marker = join(root, "started");
   writeFileSync(
     agy,
-    `#!/bin/sh\ntouch "${marker}"\nexec "${process.execPath}" "${join(here, "testdata/fake-native-agy.mjs")}" "$@"\n`,
+    `#!/bin/sh\n: > "${marker}"\nexec "${process.execPath}" "${join(here, "testdata/fake-native-agy.mjs")}" "$@"\n`,
     { mode: 0o700 },
   );
   const hooks = badHooks ? join(root, "bad-hooks.json") : join(here, "hooks.json");
@@ -55,8 +62,10 @@ function fixture(t, { args = nativeArgs, descriptor, badHooks = false } = {}) {
       PATH: "/machine/native/bin:/usr/bin:/bin",
       TMPDIR: root,
       COWBOY_EXECUTION_DESCRIPTOR: descriptor,
+      ...extraEnv,
     },
     cwd,
+    realHome,
     args,
     input,
     output,
@@ -109,26 +118,41 @@ function fixture(t, { args = nativeArgs, descriptor, badHooks = false } = {}) {
     send({ id, method, params });
     return waitFor((message) => message.id === id && !message.method);
   };
-  return { home, cwd, marker, close, call, waitFor, send, frames, connected: () => connected };
+  return {
+    root,
+    realHome,
+    home,
+    cwd,
+    marker,
+    close,
+    call,
+    waitFor,
+    send,
+    frames,
+    connected: () => connected,
+  };
 }
 
-test("direct-native launch validates hooks, opens the worktree, and forwards native permission without a facade", async (t) => {
+test("direct-native launch defaults to bypass and permits live mode changes without a facade", async (t) => {
   const f = fixture(t);
   const initialized = await f.call("initialize", { protocolVersion: 1 });
+  assert.equal(existsSync(f.marker), true);
   assert.equal(initialized.result.cwd, f.cwd);
   assert.equal(initialized.result.home, f.home);
   assert.match(initialized.result.path, /:\/machine\/native\/bin:/);
   assert.equal(initialized.result.profile, "direct-native");
   assert.equal(initialized.result.descriptor, null);
   assert.equal(initialized.result.mode, "plan");
+  assert.ok(!initialized.result.args.includes("--dangerously-skip-permissions"));
   const settings = JSON.parse(
     readFileSync(join(f.home, ".gemini/antigravity-cli/settings.json"), "utf8"),
   );
   assert.equal(settings.allowNonWorkspaceAccess, true);
   assert.ok(!settings.permissions.deny.includes("command(*)"));
   assert.ok(!settings.permissions.deny.includes("write_file(*)"));
-  assert.ok(settings.permissions.deny.includes("read_url(*)"));
-  assert.ok(settings.permissions.deny.includes("download_url(*)"));
+  assert.ok(!settings.permissions.deny.includes("read_url(*)"));
+  assert.ok(!settings.permissions.deny.includes("download_url(*)"));
+  assert.ok(settings.permissions.deny.includes("execute_url(*)"));
 
   const wrong = await f.call("session/new", { cwd: f.home, mcpServers: [] });
   assert.match(wrong.error.message, /cwd differs from the bound worktree/);
@@ -137,43 +161,444 @@ test("direct-native launch validates hooks, opens the worktree, and forwards nat
   assert.deepEqual(opened.result.seen.mcpServers, []);
   assert.equal(opened.result.seen._meta?.antigravity?.systemPrompt, undefined);
   assert.equal(opened.result.initialPolicy, "plan_mode_refused");
+  assert.equal(opened.result.modes.currentModeId, "bypassPermissions");
   const sessionId = opened.result.sessionId;
   const loaded = await f.call("session/load", { sessionId, cwd: f.cwd, mcpServers: [] });
   assert.equal(loaded.result.sessionId, sessionId);
   assert.equal(loaded.result.initialPolicy, "plan_mode_refused");
+  assert.equal(loaded.result.modes.currentModeId, "bypassPermissions");
 
-  const plan = await f.call("session/set_mode", { sessionId, modeId: "plan" });
-  assert.equal(plan.error.message, "mode_switch_requires_confinement");
-
-  const prompt = f.call("session/prompt", {
-    sessionId,
-    prompt: [{ type: "text", text: "fixture" }],
-  });
-  const permission = await f.waitFor((frame) => frame.method === "session/request_permission");
+  const prompt = () =>
+    f.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "fixture" }] });
   const nativeFile = join(f.cwd, "native.txt");
+  assert.equal((await prompt()).result.stopReason, "end_turn");
+  assert.equal(readFileSync(nativeFile, "utf8"), "native fixture\n");
+  assert.equal(
+    f.frames.some((frame) => frame.method === "session/request_permission"),
+    false,
+  );
+  assert.equal(
+    f.frames.some((frame) => frame.method === "_cowboy/direct_native_activity"),
+    false,
+  );
+
+  const selected = await f.call("session/set_mode", { sessionId, modeId: "accept-edits" });
+  assert.deepEqual(selected.result, {});
+  rmSync(nativeFile);
+  const explicit = prompt();
+  const permission = await f.waitFor((frame) => frame.method === "session/request_permission");
   assert.equal(existsSync(nativeFile), false);
   assert.equal(permission.params.toolCall.name, "write_file");
   assert.deepEqual(
     permission.params.options.map((option) => option.optionId),
-    ["once", "reject"],
+    ["once", "always", "reject"],
   );
   assert.deepEqual(permission.params.toolCall.rawInput, {
     path: "native.txt",
     content: "native fixture\n",
   });
-  const activity = f.frames.find((frame) => frame.method === "_cowboy/direct_native_activity");
-  assert.deepEqual(activity.params, { sessionId, state: "active" });
-  assert.ok(f.frames.indexOf(activity) < f.frames.indexOf(permission));
-  f.send({ id: permission.id, result: { outcome: { outcome: "selected", optionId: "once" } } });
-  assert.equal((await prompt).result.stopReason, "end_turn");
+  f.send({ id: permission.id, result: { outcome: { outcome: "selected", optionId: "always" } } });
+  assert.equal((await explicit).result.stopReason, "end_turn");
   assert.equal(readFileSync(nativeFile, "utf8"), "native fixture\n");
+
+  const plan = await f.call("session/set_config_option", {
+    sessionId,
+    configId: "mode",
+    value: "plan",
+  });
+  assert.equal(plan.result.configOptions.find(({ id }) => id === "mode").currentValue, "plan");
+  const resumed = await f.call("session/resume", { sessionId, cwd: f.cwd, mcpServers: [] });
+  assert.equal(resumed.result.modes.currentModeId, "plan");
+  const bypass = await f.call("session/set_config_option", {
+    sessionId,
+    configId: "mode",
+    value: "bypassPermissions",
+  });
+  assert.equal(
+    bypass.result.configOptions.find(({ id }) => id === "mode").currentValue,
+    "bypassPermissions",
+  );
+  assert.equal((await prompt()).result.stopReason, "end_turn");
+  assert.equal(f.frames.filter((frame) => frame.method === "session/request_permission").length, 1);
   assert.equal(f.connected(), false);
-  assert.ok(
+  assert.deepEqual((await f.call("session/close", { sessionId })).result, {});
+  assert.deepEqual(
     f.frames
       .filter((frame) => frame.method === "_cowboy/direct_native_activity")
-      .every((frame) => frame.params.state === "active"),
+      .map((frame) => frame.params),
+    [{ sessionId, state: "idle" }],
   );
   assert.equal(await f.close(), 0);
+});
+
+function skill(root, relative, name, description) {
+  const dir = join(root, relative, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "SKILL.md"),
+    `---\nname: ${name}\ndescription: ${description}\n---\nFixture.\n`,
+  );
+}
+
+async function memoryFixture(t) {
+  const requests = [];
+  const token = "native-fixture-token-not-a-real-credential";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const message = JSON.parse(body);
+    requests.push({ path: req.url, auth: req.headers.authorization, message });
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/v1/context") {
+      res.end(JSON.stringify({ text: "Fixture memory recalled." }));
+    } else if (req.url === "/v1/observe") {
+      res.end(JSON.stringify({ events: ["fixture"] }));
+    } else if (req.url === "/mcp/direct") {
+      if (message.method === "notifications/initialized") {
+        res.writeHead(202).end();
+        return;
+      }
+      const result =
+        message.method === "initialize"
+          ? {
+              protocolVersion: "2025-11-25",
+              capabilities: { tools: {} },
+              serverInfo: { name: "matrix", version: "fixture" },
+            }
+          : message.method === "tools/list"
+            ? {
+                tools: ["memory_search", "memory_forget"].map((name) => ({
+                  name,
+                  inputSchema: { type: "object" },
+                })),
+              }
+            : { content: [{ type: "text", text: "Fixture MCP result" }] };
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { token, endpoint: `http://127.0.0.1:${server.address().port}`, requests };
+}
+
+async function runBridge(server, messages) {
+  const register = fileURLToPath(
+    new URL("../../../../tools/register-memory-client.mjs", import.meta.url),
+  );
+  const child = spawn(server.command, ["--import", register, ...server.args], {
+    env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (data) => {
+    stdout += data;
+  });
+  child.stderr.on("data", (data) => {
+    stderr += data;
+  });
+  child.stdin.end(
+    messages.map((message) => JSON.stringify({ jsonrpc: "2.0", ...message })).join("\n") + "\n",
+  );
+  const [code] = await once(child, "close");
+  assert.equal(code, 0, stderr);
+  return stdout.trim().split("\n").map(JSON.parse);
+}
+
+test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP, and the owner's context and skills", async (t) => {
+  const memory = await memoryFixture(t);
+  let extensionsPath;
+  const f = fixture(t, {
+    setup({ root, cwd, realHome }) {
+      extensionsPath = join(root, "sess-memory.json");
+      writeFileSync(
+        extensionsPath,
+        JSON.stringify({
+          schema: 1,
+          calls: {
+            profiles: [{ guidance: "Call {{peer}} with {{peer_command}}. Fixture call guidance." }],
+          },
+          memory: {
+            plugin: { id: "matrix" },
+            protocol: "matrix_http_v1",
+            enable_recall: true,
+            observe: true,
+            enable_tools: true,
+            tools: ["memory_search"],
+            mcp_path: "/mcp/direct",
+            relay: { endpoint: memory.endpoint, token: memory.token },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(join(realHome, "AGENTS.md"), "Fixture owner host guidance.");
+      skill(realHome, ".agents/skills", "shared", "Owner duplicate.");
+      skill(realHome, ".codex/skills", "user-codex", "Codex skill.");
+      skill(realHome, ".claude/skills", "user-claude", "Claude skill.");
+      skill(cwd, ".agents/skills", "shared", "Worktree skill wins.");
+      skill(cwd, ".codex/skills", "repo-codex", "Worktree Codex skill.");
+      skill(cwd, ".claude/skills", "repo-claude", "Worktree Claude skill.");
+      writeFileSync(
+        join(realHome, ".claude.json"),
+        JSON.stringify({
+          mcpServers: {
+            docs: { command: "top-level-docs" },
+            global: { command: "global-server", args: ["serve"] },
+            disabled: { command: "ignored", disabled: true },
+            remote: { type: "http", url: "https://example.org" },
+            bad: { type: "sse", command: "ignored" },
+            "invalid,name": { command: "ignored" },
+            cowboy: { command: "not-cowboy" },
+            matrix: { command: "not-matrix" },
+          },
+          projects: {
+            [cwd]: {
+              mcpServers: {
+                docs: {
+                  type: "stdio",
+                  command: "project-docs",
+                  args: ["serve"],
+                  env: { FIXTURE: "docs" },
+                },
+                extra: { command: "extra-server" },
+              },
+            },
+          },
+        }),
+      );
+      return {
+        COWBOY_CALL_CONTEXT: join(root, "call-context.json"),
+        COWBOY_MCP_COMMAND: "/fixture/bin/cowboy",
+        COWBOY_SESSION_EXTENSIONS: extensionsPath,
+        ANTHROPIC_API_KEY: "not-forwarded",
+      };
+    },
+  });
+  const initialized = await f.call("initialize", { protocolVersion: 1 });
+  assert.equal(initialized.result.extensions, null);
+  assert.equal(initialized.result.localHook, "force_ask");
+  assert.deepEqual(
+    new Set(initialized.result.servers.split(",")),
+    new Set(["cowboy", "matrix", "docs", "global", "extra"]),
+  );
+  const opened = await f.call("session/new", {
+    cwd: f.cwd,
+    mcpServers: [
+      { name: "cowboy", command: "not-cowboy", args: [], env: [] },
+      { name: "docs", command: "caller-docs", args: [], env: [] },
+      { name: "caller", command: "caller-server", args: [], env: [] },
+    ],
+    _meta: { fixture: true, antigravity: { systemPrompt: { append: "Caller context." } } },
+  });
+  const sessionId = opened.result.sessionId;
+  const seen = opened.result.seen;
+  const servers = Object.fromEntries(seen.mcpServers.map((server) => [server.name, server]));
+  assert.equal(seen.mcpServers.length, 6);
+  assert.equal(servers.cowboy.command, "/fixture/bin/cowboy");
+  assert.deepEqual(servers.cowboy.args, ["mcp"]);
+  assert.deepEqual(servers.cowboy.env, [
+    { name: "COWBOY_CALL_CONTEXT", value: join(f.root, "call-context.json") },
+    { name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath },
+  ]);
+  assert.deepEqual(servers.docs, {
+    name: "docs",
+    command: "project-docs",
+    args: ["serve"],
+    env: [{ name: "FIXTURE", value: "docs" }],
+  });
+  assert.equal(servers.global.command, "global-server");
+  assert.equal(servers.extra.command, "extra-server");
+  assert.equal(servers.caller.command, "caller-server");
+  assert.equal(servers.matrix.command, process.execPath);
+  assert.ok(servers.matrix.args.at(-1).endsWith("/direct-native-memory-mcp.mjs"));
+  assert.deepEqual(servers.matrix.env, [
+    { name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath },
+  ]);
+  assert.ok(!JSON.stringify(seen).includes(memory.token));
+  const projection = seen._meta.antigravity.systemPrompt.append;
+  assert.equal(seen._meta.fixture, true);
+  for (const text of [
+    "Caller context.",
+    "Fixture owner host guidance.",
+    "<skills>",
+    "Worktree skill wins.",
+    "repo-codex",
+    "repo-claude",
+    "user-codex",
+    "user-claude",
+    "<cowboy_extensions>",
+    "Call Codex with codex.",
+    "with read_file",
+  ])
+    assert.ok(projection.includes(text), text);
+  assert.doesNotMatch(projection, /Owner duplicate|mcp_cowboy_ReadFile|built-in file, command/);
+  const commands = await f.waitFor(
+    (frame) => frame.params?.update?.sessionUpdate === "available_commands_update",
+  );
+  assert.deepEqual(
+    new Set(commands.params.update.availableCommands.map(({ name }) => name)),
+    new Set(["shared", "repo-codex", "repo-claude", "user-codex", "user-claude"]),
+  );
+
+  const prompt = await f.call("session/prompt", {
+    sessionId,
+    prompt: [{ type: "text", text: "Recall fixture" }],
+  });
+  assert.equal(prompt.result.stopReason, "end_turn");
+  const received = await f.waitFor((frame) => frame.params?.update?._meta?.receivedPrompt);
+  assert.match(
+    received.params.update._meta.receivedPrompt[0].text,
+    /<cowboy_memory_context>\s*Fixture memory recalled\./,
+  );
+  assert.equal(statSync(join(f.home, ".cache/cowboy-memory/sess-memory")).mode & 0o777, 0o700);
+  for (
+    let attempt = 0;
+    attempt < 100 && !memory.requests.some(({ path }) => path === "/v1/observe");
+    attempt++
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const observed = memory.requests.find(({ path }) => path === "/v1/observe");
+  assert.ok(observed, "memory observation reached the relay");
+  assert.ok(
+    observed.message.payload.events.some(
+      ({ role, text }) => role === "user" && text.includes("Recall fixture"),
+    ),
+  );
+  assert.ok(
+    observed.message.payload.events.some(
+      ({ role, text }) => role === "assistant" && text.includes("Fixture response."),
+    ),
+  );
+
+  await f.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "/shared do it" }] });
+  const expanded = f.frames.filter((frame) => frame.params?.update?._meta?.receivedPrompt).at(-1);
+  assert.match(
+    expanded.params.update._meta.receivedPrompt[0].text,
+    /first read .*SKILL\.md with read_file/,
+  );
+  assert.match(expanded.params.update._meta.receivedPrompt[0].text, /Request: do it/);
+
+  const replies = await runBridge(servers.matrix, [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    {
+      id: 3,
+      method: "tools/call",
+      params: { name: "memory_search", arguments: { query: "fixture" } },
+    },
+    { id: 4, method: "tools/call", params: { name: "memory_forget", arguments: {} } },
+  ]);
+  assert.deepEqual(
+    replies.map(({ id }) => id),
+    [1, 2, 3, 4],
+  );
+  assert.equal(replies[0].result.serverInfo.name, "matrix");
+  assert.deepEqual(
+    replies[1].result.tools.map(({ name }) => name),
+    ["memory_search"],
+  );
+  assert.equal(replies[2].result.content[0].text, "Fixture MCP result");
+  assert.equal(replies[3].error.code, -32601);
+  assert.deepEqual(
+    memory.requests
+      .filter(({ path }) => path === "/mcp/direct")
+      .map(({ message }) => message.method),
+    ["initialize", "notifications/initialized", "tools/list", "tools/call"],
+  );
+  assert.ok(memory.requests.every(({ auth }) => auth === `Bearer ${memory.token}`));
+  assert.equal(await f.close(), 0);
+});
+
+test("direct-native dev environment admits only named variables and uses existing real-home fallbacks", (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/agy-dev-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "account");
+  const realHome = join(root, "owner's-home");
+  for (const rel of [".cargo", ".rustup", ".config/gh", ".ssh"])
+    mkdirSync(join(realHome, rel), { recursive: true });
+  mkdirSync(home);
+  writeFileSync(join(realHome, ".gitconfig"), "[user]\n");
+  writeFileSync(join(realHome, ".ssh/config"), "Host fixture\n");
+  const names =
+    "TERM COLORTERM EDITOR VISUAL PAGER SSH_AUTH_SOCK SSL_CERT_FILE NIX_SSL_CERT_FILE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOPATH GOMODCACHE NPM_CONFIG_CACHE PNPM_HOME UV_CACHE_DIR PIP_CACHE_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NIX_CONF_DIR LOCALE_ARCHIVE TZDIR INFOPATH MANPATH TERMINFO_DIRS".split(
+      " ",
+    );
+  const environment = {
+    HOME: home,
+    PATH: "/fixture/bin",
+    ...Object.fromEntries(names.map((name) => [name, `fixture-${name}`])),
+    COWBOY_EXECUTION_DESCRIPTOR: "/not-forwarded",
+    ANTHROPIC_API_KEY: "not-forwarded",
+    OPENAI_API_KEY: "not-forwarded",
+    GEMINI_API_KEY: "not-forwarded",
+    COWBOY_SESSION_EXTENSIONS: "/not-forwarded",
+  };
+  const env = agyEnvironment(environment, root, { native: true, direct: true, realHome });
+  for (const name of names) assert.equal(env[name], environment[name], name);
+  for (const [name, relative] of Object.entries({
+    GIT_CONFIG_GLOBAL: ".gitconfig",
+    CARGO_HOME: ".cargo",
+    RUSTUP_HOME: ".rustup",
+    GH_CONFIG_DIR: ".config/gh",
+  })) {
+    assert.equal(env[name], join(realHome, relative), name);
+    environment[name] = `explicit-${name}`;
+  }
+  assert.equal(
+    env.GIT_SSH_COMMAND,
+    `ssh -F '${join(realHome, ".ssh/config").replaceAll("'", "'\\''")}'`,
+  );
+  environment.GIT_SSH_COMMAND = "explicit-ssh";
+  const explicit = agyEnvironment(environment, root, { native: true, direct: true, realHome });
+  for (const name of [
+    "GIT_CONFIG_GLOBAL",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GH_CONFIG_DIR",
+    "GIT_SSH_COMMAND",
+  ])
+    assert.equal(explicit[name], environment[name]);
+  assert.equal(env.HOME, home);
+  assert.equal(env.DBUS_SESSION_BUS_ADDRESS, "unix:path=/nonexistent");
+  assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  for (const name of [
+    "COWBOY_EXECUTION_DESCRIPTOR",
+    "COWBOY_SESSION_EXTENSIONS",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+  ])
+    assert.equal(env[name], undefined);
+  const split = agyEnvironment(environment, root, { direct: true, realHome });
+  for (const name of [
+    ...names,
+    "GIT_CONFIG_GLOBAL",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GH_CONFIG_DIR",
+    "GIT_SSH_COMMAND",
+  ])
+    assert.equal(split[name], undefined);
+});
+
+test("missing or malformed owner MCP config is best-effort", async (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/agy-mcp-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(await nativeLocalMcpServers(root, root), []);
+  writeFileSync(join(root, ".claude.json"), "{invalid");
+  assert.deepEqual(await nativeLocalMcpServers(root, root), []);
 });
 
 test("direct-native rejects a managed or remote binding and an invalid hook before spawning agy", async (t) => {

@@ -11,13 +11,32 @@ bundled `agy` in the real, canonical session cwd with the Machine's command
 PATH. New, load and resume must name that cwd. There is no facade, empty
 mirror, remote projection, keeper or target-effect ledger in this mode.
 
-The account HOME remains the Machine's authenticated projection. The
-direct-native mode file starts in plan and the real hook is probed before
-agy starts. Its native write/edit/run permission requests go to the owner
-without argument overwrite or standing approval, and writable-to-plan is
-refused. Built-in orchestration and native task mutation remain denied; native
-background activity pins the worker until stop/reap rather than treating a
-turn end as task exit. The normal account admission remains concurrent.
+The account HOME remains the Machine's authenticated projection. The live
+mode file starts in plan, and the real hook is probed in both plan and
+writable states before agy starts. Ordinary direct-native sessions default to
+the proxy's virtual `bypassPermissions` mode: allowed native tool permission
+requests get single-use approval, except owner questions. The normal native
+default, accept-edits and plan modes can be selected without restarting agy;
+mode changes fence outstanding approvals. The hook allows native file,
+command, task and subagent tools in writable mode, and only the listed
+read-only actions (or single-use owner-approved MCP actions) in plan mode.
+Swarms, schedules, workflows and browser orchestration remain disabled.
+URL reads admit public HTTP(S) arguments, not private literal destinations;
+this is an argument check, not kernel network confinement.
+
+The colocated proxy attaches the session's native Cowboy stdio MCP server
+and optional Matrix memory client/stdio transport, along with the owner's
+configured local stdio MCP servers. It projects the real host's AGENTS.md
+and host/worktree skill descriptions; it never installs the split facade.
+The closed launch environment includes development toolchain configuration
+and existing real-home Git, Rust, SSH and GitHub configuration pointers,
+while still using the isolated account HOME.
+
+Ordinary synchronous turns do not pin the worker. Autonomous updates,
+daemon commands and unfinished native command/subagent calls at turn
+settlement latch the background pin. Only a clean session close clears that
+observation; a prompt end is not proof that background processes exited.
+Native `update_steps` calls also project ACP checklist updates.
 
 This is the owner's 2026-12-05 same-user development Machine trust decision,
 not a new OS isolation boundary. OVH's existing split and managed profiles

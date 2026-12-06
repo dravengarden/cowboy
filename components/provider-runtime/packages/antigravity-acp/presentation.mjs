@@ -324,19 +324,31 @@ export function resultContent(tool, input, result, root) {
 const PLAN_STATUSES = new Set(["pending", "in_progress", "completed", "skipped", "failed"]);
 
 /** The ACP `plan` update for one `UpdatePlan` input, or `undefined`. */
-export function planUpdate(input) {
-  const plan = isObject(input) && Array.isArray(input.plan) ? input.plan : undefined;
-  if (!plan || plan.length === 0 || plan.length > 50) return undefined;
+export function planUpdate(input, { native = false } = {}) {
+  const source = native ? input?.steps : input?.plan;
+  const plan = isObject(input) && Array.isArray(source) ? source : undefined;
+  if (!plan || (!native && plan.length === 0) || plan.length > 50) return undefined;
   const entries = [];
   for (const item of plan) {
-    const step = isObject(item) ? text(item.step)?.trim() : undefined;
-    if (!step || step.length > 1000 || !PLAN_STATUSES.has(item.status)) return undefined;
-    const terminalWithoutSuccess = item.status === "failed" || item.status === "skipped";
+    const step = isObject(item)
+      ? text(
+          native
+            ? (item.step ?? item.description ?? item.content ?? item.text ?? item.title)
+            : item.step,
+        )?.trim()
+      : undefined;
+    const status = native
+      ? ({ done: "completed", todo: "pending", not_started: "pending", doing: "in_progress" }[
+          item?.status
+        ] ?? item?.status)
+      : item?.status;
+    if (!step || step.length > 1000 || !PLAN_STATUSES.has(status)) return undefined;
+    const terminalWithoutSuccess = status === "failed" || status === "skipped";
     entries.push({
-      content: terminalWithoutSuccess ? `[${item.status.toUpperCase()}] ${step}` : step,
+      content: terminalWithoutSuccess ? `[${status.toUpperCase()}] ${step}` : step,
       priority: "medium",
-      status: terminalWithoutSuccess ? "completed" : item.status,
-      _meta: { cowboy: { step_status: item.status } },
+      status: terminalWithoutSuccess ? "completed" : status,
+      _meta: { cowboy: { step_status: status } },
     });
   }
   return { sessionUpdate: "plan", entries };

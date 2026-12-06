@@ -1,17 +1,27 @@
-import { isUnrestrictedMode } from "./plan-gate.mjs";
 import { readDirectNativeMode } from "./direct-native-mode-file.mjs";
 
 export const DIRECT_NATIVE = "direct-native";
 export const DIRECT_NATIVE_PROFILE_ENV = "COWBOY_HOOK_PROFILE";
+export const DIRECT_NATIVE_MCP_SERVERS_ENV = "COWBOY_DIRECT_NATIVE_MCP_SERVERS";
+export const BYPASS_PERMISSIONS = "bypassPermissions";
 
-export const DIRECT_NATIVE_MUTATING = new Set(["write_file", "edit_file", "run_command"]);
-const READ_ONLY = new Set(["read_file", "update_steps", "ask_question", "search_web"]);
-const URL_FETCH = new Set(["read_url_content", "view_content_chunk"]);
-const ORCHESTRATION = new Set([
-  "invoke_subagent",
+const READ_ONLY = new Set([
+  "read_file",
+  "update_steps",
+  "ask_question",
+  "search_web",
+  "list_resources",
+  "read_resource",
+  "view_content_chunk",
+]);
+const MUTATING = new Set([
+  "write_file",
+  "edit_file",
+  "run_command",
   "define_subagent",
-  "manage_subagents",
   "send_message",
+]);
+const ORCHESTRATION = new Set([
   "swarm",
   "post_message",
   "read_board",
@@ -24,28 +34,97 @@ const ORCHESTRATION = new Set([
   "open_browser_url",
   "capture_browser_screenshot",
 ]);
-const COWBOY_TOOL = /^mcp_cowboy_[A-Za-z0-9_-]{1,64}(?![\s\S])/u;
+const READ_ONLY_MCP = new Set([
+  "mcp_cowboy_cowboy_status",
+  "mcp_cowboy_cowboy_read",
+  "mcp_cowboy_cowboy_receipt",
+  "mcp_matrix_memory_search",
+  "mcp_matrix_memory_get",
+  "mcp_matrix_memory_read",
+  "mcp_matrix_memory_receipt",
+]);
+
+export function validDirectNativeMcpServer(name) {
+  return typeof name === "string" && /^[A-Za-z0-9_.-]{1,64}(?![\s\S])/u.test(name);
+}
+
+function admittedMcpTool(name, servers) {
+  if (typeof name !== "string") return false;
+  return ["cowboy", "matrix", ...servers.split(",").filter(validDirectNativeMcpServer)].some(
+    (server) => {
+      const prefix = `mcp_${server}_`;
+      return (
+        name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,64}(?![\s\S])/u.test(name.slice(prefix.length))
+      );
+    },
+  );
+}
+
+function readAction(args, keys, allowed) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const supplied = keys.filter((key) => Object.hasOwn(args, key));
+  return supplied.length > 0 && supplied.every((key) => allowed.includes(args[key]));
+}
+
+// This is a same-user development host, not a network sandbox. Reject
+// non-public literal destinations as well as non-HTTP(S) schemes; this check
+// does not attest DNS answers, redirects or a kernel network boundary.
+export function directNativePublicHost(hostname) {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host.startsWith("[")) {
+    // Only global-unicast IPv6 literals (2000::/3), excluding documentation.
+    return /^\[[23][0-9a-f]{3}:/u.test(host) && !host.startsWith("[2001:db8:");
+  }
+  const ipv4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/u.exec(host);
+  if (ipv4) {
+    const [, a, b, c] = ipv4.map(Number);
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)
+    );
+  }
+  return (
+    host.includes(".") &&
+    !["localhost", "local", "internal", "home.arpa"].some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+    )
+  );
+}
 
 export function directNativeDecision(
   name,
-  { writable, urlFetchConfined, urlArgumentsValid = true, urlDenial, confinementDenial },
+  { writable, args, mcpServers = "", urlArgumentsValid = false, urlDenial },
 ) {
   const deny = (reason) => ({ decision: "deny", reason });
-  if (DIRECT_NATIVE_MUTATING.has(name)) {
-    return writable ? { decision: "force_ask" } : deny("plan_mode_refused");
-  }
-  // The checked-in preflight does not establish the complete read-action schema.
-  if (name === "manage_task") {
-    return deny(writable ? "manage_task_mutation_denied" : "plan_mode_refused");
-  }
+  const allow = { decision: "allow" };
+  const planRefused = () => deny("plan_mode_refused");
   if (ORCHESTRATION.has(name)) return deny("builtin_orchestration_disabled");
-  if (URL_FETCH.has(name)) {
-    if (!urlFetchConfined) return deny(confinementDenial);
-    if (name === "read_url_content" && !urlArgumentsValid) return deny(urlDenial);
-    return { decision: "allow" };
+  if (MUTATING.has(name)) return writable ? allow : planRefused();
+  if (name === "manage_task") {
+    return writable || readAction(args, ["Action", "action"], ["list", "status"])
+      ? allow
+      : planRefused();
   }
-  if (READ_ONLY.has(name) || (typeof name === "string" && COWBOY_TOOL.test(name))) {
-    return { decision: "allow" };
+  if (name === "manage_subagents") {
+    return writable || readAction(args, ["Action", "action"], ["list"]) ? allow : planRefused();
+  }
+  if (name === "invoke_subagent") {
+    return writable || readAction(args, ["TypeName", "type_name"], ["research"])
+      ? allow
+      : planRefused();
+  }
+  if (name === "read_url_content") return urlArgumentsValid ? allow : deny(urlDenial);
+  if (READ_ONLY.has(name)) return allow;
+  if (admittedMcpTool(name, mcpServers)) {
+    return writable || READ_ONLY_MCP.has(name) ? allow : { decision: "force_ask" };
   }
   return deny("unknown_tool_denied");
 }
@@ -53,22 +132,36 @@ export function directNativeDecision(
 export function directNativePermission(proxy, id, request, sessionId, ownerId) {
   const { name, rawInput } = request.params?.toolCall ?? {};
   if (
+    proxy.closing ||
     proxy.directNativeModeFile.owner !== ownerId ||
     !proxy.isKnownLiveSession(sessionId) ||
     !proxy.allows(name, sessionId, rawInput)
   ) {
     return proxy.rejectPermission(id, request, "direct_native_permission_refused");
   }
-  return proxy.forwardAgentPermission(id, request, { sessionId, ownerId, stripStanding: true });
-}
-
-export function directNativeSwitchRefused(proxy, requested) {
-  const owner = proxy.subagents.parentOf(requested.sessionId) ?? requested.sessionId;
-  return (
-    !isUnrestrictedMode(requested.mode) &&
-    (isUnrestrictedMode(proxy.effectiveMode(owner)) ||
-      proxy.directNativeModeFile.lastWritableOwner === owner)
-  );
+  const writable =
+    !proxy.isPlanMode(sessionId) && readDirectNativeMode(proxy.directNativeModeFile.path);
+  if (
+    name !== "ask_question" &&
+    writable &&
+    proxy.directNativePermissionMode === BYPASS_PERMISSIONS
+  ) {
+    const options = Array.isArray(request.params?.options) ? request.params.options : [];
+    const find = (kind) =>
+      options.find((option) => option?.kind === kind && typeof option.optionId === "string");
+    const selected = find("allow_once") ?? find("allow_always");
+    if (!selected) return proxy.rejectPermission(id, request, "direct_native_permission_refused");
+    return proxy.agent({
+      jsonrpc: "2.0",
+      id,
+      result: { outcome: { outcome: "selected", optionId: selected.optionId } },
+    });
+  }
+  return proxy.forwardAgentPermission(id, request, {
+    sessionId,
+    ownerId,
+    stripStanding: !writable,
+  });
 }
 
 export function childConfinement({ write, mcp }) {
@@ -99,7 +192,10 @@ export function answerDirectNativePermission(
     (turnValid || (entry.turn === undefined && currentTurn === undefined)) &&
     selectedValid &&
     proxy.directNativeModeFile.owner === entry.ownerId &&
-    (!entry.nativeMutation || readDirectNativeMode(proxy.directNativeModeFile.path));
+    proxy.allows(entry.nativeTool?.name, entry.sessionId, entry.nativeTool?.rawInput) &&
+    (!entry.nativeStanding?.has(ownerAnswer.optionId) ||
+      (!proxy.isPlanMode(entry.sessionId) &&
+        readDirectNativeMode(proxy.directNativeModeFile.path)));
   const outcome = valid
     ? { outcome: "selected", optionId: ownerAnswer.optionId }
     : { outcome: "cancelled" };

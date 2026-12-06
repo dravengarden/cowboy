@@ -4,16 +4,25 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
+use url::Url;
 
-use super::{
-    BROWSER_TOOLS, DELEGATION_TOOLS, DIRECT_URL_DENIAL_REASON, URL_DENIAL_REASON, URL_FETCH_TOOLS,
-    is_cowboy_tool, web_url_arguments,
-};
+use super::{BROWSER_TOOLS, URL_DENIAL_REASON, contains_ascii_url, web_url_arguments};
 
-pub(super) fn decide(name: Option<&str>, args: Option<&Value>, url_fetch_confined: bool) -> Value {
+const READ_ONLY_MCP: &[&str] = &[
+    "mcp_cowboy_cowboy_status",
+    "mcp_cowboy_cowboy_read",
+    "mcp_cowboy_cowboy_receipt",
+    "mcp_matrix_memory_search",
+    "mcp_matrix_memory_get",
+    "mcp_matrix_memory_read",
+    "mcp_matrix_memory_receipt",
+];
+
+pub(super) fn decide(name: Option<&str>, args: Option<&Value>) -> Value {
     let path = std::env::var_os("COWBOY_DIRECT_NATIVE_MODE_FILE");
     let writable = path.as_deref().map(Path::new).is_some_and(read_writable);
-    decision(name, args, url_fetch_confined, writable)
+    let servers = std::env::var("COWBOY_DIRECT_NATIVE_MCP_SERVERS").unwrap_or_default();
+    decision(name, args, writable, &servers)
 }
 
 fn read_writable(path: &Path) -> bool {
@@ -21,52 +30,135 @@ fn read_writable(path: &Path) -> bool {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|state| {
-            state["schema"].as_u64() == Some(1)
+            state["schema"].as_f64() == Some(1.0)
                 && state["mode"].as_str() == Some("writable")
-                && state["generation"]
-                    .as_u64()
-                    .is_some_and(|generation| generation <= 9_007_199_254_740_991)
+                && state["generation"].as_f64().is_some_and(|generation| {
+                    (0.0..=9_007_199_254_740_991.0).contains(&generation)
+                        && generation.fract() == 0.0
+                })
         })
 }
 
-fn decision(
-    name: Option<&str>,
-    args: Option<&Value>,
-    url_fetch_confined: bool,
-    writable: bool,
-) -> Value {
+fn valid_server(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+fn admitted_mcp_tool(name: &str, servers: &str) -> bool {
+    ["cowboy", "matrix"]
+        .into_iter()
+        .chain(servers.split(',').filter(|name| valid_server(name)))
+        .any(|server| {
+            name.strip_prefix("mcp_")
+                .and_then(|suffix| suffix.strip_prefix(server))
+                .and_then(|suffix| suffix.strip_prefix('_'))
+                .is_some_and(|tool| {
+                    !tool.is_empty()
+                        && tool.len() <= 64
+                        && tool
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                })
+        })
+}
+
+fn read_action(args: Option<&Value>, keys: &[&str], allowed: &[&str]) -> bool {
+    let Some(args) = args.and_then(Value::as_object) else {
+        return false;
+    };
+    let supplied = keys.iter().filter_map(|key| args.get(*key));
+    let mut found = false;
+    for value in supplied {
+        found = true;
+        if !value.as_str().is_some_and(|value| allowed.contains(&value)) {
+            return false;
+        }
+    }
+    found
+}
+
+// Same-user development host, not a DNS/redirect or kernel network boundary.
+fn public_host(hostname: &str) -> bool {
+    let host = hostname.strip_suffix('.').unwrap_or(hostname);
+    if host.starts_with('[') {
+        let first = host.split(':').next().unwrap_or_default();
+        return first.len() == 5
+            && (first.starts_with("[2") || first.starts_with("[3"))
+            && first[1..].bytes().all(|c| c.is_ascii_hexdigit())
+            && !host.starts_with("[2001:db8:");
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        let [a, b, c, _] = ip.octets();
+        return !(matches!(a, 0 | 10 | 127 | 224..=255)
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 169 && b == 254)
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 192 && (b == 168 || (b == 0 && matches!(c, 0 | 2))))
+            || (a == 198 && (matches!(b, 18 | 19) || (b == 51 && c == 100)))
+            || (a == 203 && b == 0 && c == 113));
+    }
+    host.contains('.')
+        && !["localhost", "local", "internal", "home.arpa"]
+            .iter()
+            .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+fn public_url_arguments(args: Option<&Value>) -> bool {
+    web_url_arguments(args)
+        && args.and_then(Value::as_object).is_some_and(|map| {
+            map.iter()
+                .filter(|(key, _)| contains_ascii_url(key))
+                .all(|(_, value)| {
+                    value
+                        .as_str()
+                        .and_then(|raw| Url::parse(raw).ok())
+                        .is_some_and(|url| url.host_str().is_some_and(public_host))
+                })
+        })
+}
+
+fn decision(name: Option<&str>, args: Option<&Value>, writable: bool, servers: &str) -> Value {
     let deny = |reason| json!({ "decision": "deny", "reason": reason });
+    let allow = || json!({ "decision": "allow" });
+    let if_writable = |read_only| {
+        if writable || read_only {
+            allow()
+        } else {
+            deny("plan_mode_refused")
+        }
+    };
     let Some(name) = name else {
         return deny("unknown_tool_denied");
     };
     match name {
-        "write_file" | "edit_file" | "run_command" => {
-            if writable {
-                json!({ "decision": "force_ask" })
+        "write_file" | "edit_file" | "run_command" | "define_subagent" | "send_message" => {
+            if_writable(false)
+        }
+        "manage_task" => if_writable(read_action(
+            args,
+            &["Action", "action"],
+            &["list", "status"],
+        )),
+        "manage_subagents" => if_writable(read_action(args, &["Action", "action"], &["list"])),
+        "invoke_subagent" => {
+            if_writable(read_action(args, &["TypeName", "type_name"], &["research"]))
+        }
+        "schedule" | "swarm" | "post_message" | "read_board" | "swarm_wait" | "claim_next"
+        | "run_workflow" => deny("builtin_orchestration_disabled"),
+        name if BROWSER_TOOLS.contains(&name) => deny("builtin_orchestration_disabled"),
+        "read_url_content" if !public_url_arguments(args) => deny(URL_DENIAL_REASON),
+        "read_file" | "update_steps" | "ask_question" | "search_web" | "list_resources"
+        | "read_resource" | "view_content_chunk" | "read_url_content" => allow(),
+        name if admitted_mcp_tool(name, servers) => {
+            if writable || READ_ONLY_MCP.contains(&name) {
+                allow()
             } else {
-                deny("plan_mode_refused")
+                json!({ "decision": "force_ask" })
             }
         }
-        // The checked-in preflight does not establish the complete read-action schema.
-        "manage_task" if writable => deny("manage_task_mutation_denied"),
-        "manage_task" => deny("plan_mode_refused"),
-        "schedule" => deny("builtin_orchestration_disabled"),
-        name if DELEGATION_TOOLS.contains(&name) || BROWSER_TOOLS.contains(&name) => {
-            deny("builtin_orchestration_disabled")
-        }
-        name if URL_FETCH_TOOLS.contains(&name) => {
-            if !url_fetch_confined {
-                return deny(DIRECT_URL_DENIAL_REASON);
-            }
-            if name == "read_url_content" && !web_url_arguments(args) {
-                return deny(URL_DENIAL_REASON);
-            }
-            json!({ "decision": "allow" })
-        }
-        "read_file" | "update_steps" | "ask_question" | "search_web" => {
-            json!({ "decision": "allow" })
-        }
-        name if is_cowboy_tool(name) => json!({ "decision": "allow" }),
         _ => deny("unknown_tool_denied"),
     }
 }
@@ -76,39 +168,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn direct_native_allowlist_fails_closed() {
-        for name in ["write_file", "edit_file", "run_command"] {
-            assert_eq!(
-                decision(Some(name), None, false, true),
-                json!({ "decision": "force_ask" }),
-            );
-            assert_eq!(
-                decision(Some(name), None, false, false)["reason"],
-                "plan_mode_refused",
-            );
+    fn direct_native_policy_matches_shared_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../testdata/direct-native-policy.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            for (writable, field) in [(true, "writable"), (false, "plan")] {
+                for (name, args) in attempts(case) {
+                    let result =
+                        decision(name, args, writable, fixture["servers"].as_str().unwrap());
+                    assert_eq!(result, case[field], "{name:?} {args:?} {field}");
+                }
+            }
         }
-        for name in DELEGATION_TOOLS.iter().chain(BROWSER_TOOLS) {
-            assert_eq!(
-                decision(Some(name), None, false, true)["reason"],
-                "builtin_orchestration_disabled",
-            );
-        }
-        assert_eq!(
-            decision(Some("manage_task"), None, false, true)["reason"],
-            "manage_task_mutation_denied",
-        );
-        assert_eq!(
-            decision(Some("read_url_content"), None, true, false)["reason"],
-            URL_DENIAL_REASON,
-        );
-        assert_eq!(
-            decision(Some("read_file"), None, false, false)["decision"],
-            "allow",
-        );
-        assert_eq!(
-            decision(None, None, true, true)["reason"],
-            "unknown_tool_denied",
-        );
         assert!(!read_writable(Path::new("")));
+    }
+
+    fn attempts(case: &Value) -> Vec<(Option<&str>, Option<&Value>)> {
+        case["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| (name.as_str(), case.get("args")))
+            .collect()
     }
 }

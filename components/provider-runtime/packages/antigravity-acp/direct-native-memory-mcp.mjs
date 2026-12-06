@@ -1,0 +1,137 @@
+// Agy's stdio MCP transport for the session's Machine-local memory relay.
+// No credential in argv, or in the agy environment; the bridge reopens the
+// private session-extension descriptor just as the native memory client does.
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { sessionExtensions } from "@cowboy/memory-client";
+
+const MAX_BODY = 1024 * 1024;
+const METHODS = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+const PATHS = new Set(["/mcp", "/mcp/direct", "/mcp/blitz"]);
+
+export function memoryRelay(memory) {
+  if (memory?.protocol !== "matrix_http_v1") return undefined;
+  const server = memory.plugin?.id;
+  const token = memory.relay?.token;
+  const mcpPath = memory.mcp_path ?? "/mcp";
+  const tools = Array.isArray(memory.tools) ? memory.tools : [];
+  try {
+    const url = new URL(memory.relay.endpoint);
+    if (
+      url.protocol !== "http:" ||
+      !["127.0.0.1", "[::1]"].includes(url.hostname) ||
+      url.pathname !== "/" ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      url.search ||
+      typeof token !== "string" ||
+      !token ||
+      /[\s\x00-\x1f\x7f]/u.test(token) ||
+      typeof server !== "string" ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/u.test(server) ||
+      server.length > 64 ||
+      server === "cowboy" ||
+      !PATHS.has(mcpPath) ||
+      !tools.every(
+        (tool) => typeof tool === "string" && /^[a-z][a-z0-9_]{0,63}(?![\s\S])/u.test(tool),
+      )
+    )
+      return undefined;
+    return { server, endpoint: url.origin, token, mcpPath, tools };
+  } catch {
+    return undefined;
+  }
+}
+
+async function readJson(response) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body ?? []) {
+    length += chunk.length;
+    if (length > MAX_BODY) throw new Error("Memory MCP response exceeds limit");
+    chunks.push(Buffer.from(chunk));
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function errorReply(id, code, message) {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+export async function runMemoryMcp({
+  input = process.stdin,
+  output = process.stdout,
+  extensionsPath = process.env.COWBOY_SESSION_EXTENSIONS,
+  transport = fetch,
+} = {}) {
+  const extensions = await sessionExtensions({ path: extensionsPath ?? "" });
+  const relay = memoryRelay(extensions?.memory);
+  if (!relay || extensions.memory.enable_tools !== true || !relay.tools.length) return 1;
+  const admitted = new Set(relay.tools);
+  let version;
+  const send = (message) => output.write(`${JSON.stringify(message)}\n`);
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    let request;
+    try {
+      if (Buffer.byteLength(line) > MAX_BODY) throw new Error("input");
+      request = JSON.parse(line);
+    } catch {
+      send(errorReply(null, -32700, "Invalid memory MCP request"));
+      continue;
+    }
+    const id = request?.id;
+    const method = request?.method;
+    if (method === "ping" && id !== undefined) {
+      send({ jsonrpc: "2.0", id, result: {} });
+      continue;
+    }
+    if (!METHODS.has(method) || (method === "tools/call" && !admitted.has(request.params?.name))) {
+      if (id !== undefined)
+        send(errorReply(id, -32601, "Memory MCP method or tool is not available"));
+      continue;
+    }
+    try {
+      const response = await transport(new URL(relay.mcpPath, relay.endpoint), {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(method === "tools/call" ? 60_000 : 10_000),
+        headers: {
+          Authorization: `Bearer ${relay.token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "Mcp-Method": method,
+          ...(version ? { "Mcp-Protocol-Version": version } : {}),
+          ...(method === "tools/call" ? { "Mcp-Name": request.params.name } : {}),
+        },
+        body: line,
+      });
+      if (id === undefined) {
+        await response.body?.cancel();
+        continue;
+      }
+      const reply = await readJson(response);
+      if (reply?.id !== id || (!response.ok && !reply.error))
+        throw new Error("Memory MCP unavailable");
+      if (
+        method === "initialize" &&
+        typeof reply.result?.protocolVersion === "string" &&
+        /^[A-Za-z0-9_.-]{1,128}$/u.test(reply.result.protocolVersion)
+      ) {
+        version = reply.result.protocolVersion;
+      }
+      if (method === "tools/list" && Array.isArray(reply.result?.tools)) {
+        reply.result.tools = reply.result.tools.filter((tool) => admitted.has(tool?.name));
+      }
+      send(reply);
+    } catch {
+      // A failed call is not retried: the relay may have performed an effect.
+      if (id !== undefined) send(errorReply(id, -32603, "Memory MCP relay unavailable"));
+    }
+  }
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await runMemoryMcp();
+}
