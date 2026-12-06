@@ -231,11 +231,14 @@ function CodeSectionFrame({
   code,
   isShell = false,
   isError = false,
+  grow = false,
 }: {
   label: string;
   code: string;
   isShell?: boolean | undefined;
   isError?: boolean | undefined;
+  /** Fill the remaining height of a sized container and scroll inside. */
+  grow?: boolean | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const [shellMode, setShellMode] = useState<"readable" | "source">("readable");
@@ -250,6 +253,7 @@ function CodeSectionFrame({
     <Box
       data-ui-tool-code-frame={label.toLowerCase()}
       sx={{
+        ...(grow ? { flex: "1 1 auto", minHeight: uiSize(120), display: "flex", flexDirection: "column" } : {}),
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         border: `1px solid ${isError ? tokens.tones.error.border : tokens.border.subtle}`,
         bgcolor: tokens.surface.canvas,
@@ -314,7 +318,7 @@ function CodeSectionFrame({
           m: 0,
           px: uiSize(10),
           py: uiSize(8),
-          maxHeight: uiSize(220),
+          ...(grow ? { flex: 1, minHeight: 0 } : { maxHeight: uiSize(220) }),
           overflowX: wrapped ? "hidden" : "auto",
           overflowY: "auto",
           whiteSpace: wrapped ? "pre-wrap" : "pre",
@@ -345,9 +349,12 @@ function CodeSectionFrame({
 export function RedesignedToolDetailPanel({
   item,
   provider,
+  fill = false,
 }: {
   item: Extract<RenderItem, { kind: "tool" }>;
   provider: string;
+  /** Fill a sized parent (the inspector modal): the output grows and scrolls inside. */
+  fill?: boolean | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const [viewMode, setViewMode] = useState<"formatted" | "raw">("formatted");
@@ -425,6 +432,7 @@ export function RedesignedToolDetailPanel({
     <Box
       data-ui-tool-detail={item.key}
       sx={{
+        ...(fill ? { height: "100%", display: "flex", flexDirection: "column" } : {}),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         border: `1px solid ${isError ? tokens.tones.error.border : tokens.border.subtle}`,
         bgcolor: tokens.surface.panel,
@@ -480,19 +488,20 @@ export function RedesignedToolDetailPanel({
           flexDirection: "column",
           gap: uiSize(8),
           minWidth: 0,
+          ...(fill ? { flex: 1, minHeight: 0, overflowY: "auto" } : {}),
         }}
       >
         {viewMode === "raw" ? (
-          <CodeSectionFrame label="Raw JSON" code={rawJson} />
+          <CodeSectionFrame label="Raw JSON" code={rawJson} grow={fill} />
         ) : (
           <>
             {commandStr ? (
               <CodeSectionFrame label="Command" code={commandStr} isShell />
             ) : Object.keys(rawInputObj).length > 0 ? (
-              <CodeSectionFrame label="Input" code={JSON.stringify(rawInputObj, null, 2)} />
+              <CodeSectionFrame label="Input" code={JSON.stringify(rawInputObj, null, 2)} grow={fill && !outputText} />
             ) : null}
             {outputText ? (
-              <CodeSectionFrame label="Output" code={outputText} isError={isError} />
+              <CodeSectionFrame label="Output" code={outputText} isError={isError} grow={fill} />
             ) : (
               <Text role="caption" tone="muted" sx={{ px: "2px" }}>
                 {item.status === "in_progress" ? "Streaming output…" : "No output recorded."}

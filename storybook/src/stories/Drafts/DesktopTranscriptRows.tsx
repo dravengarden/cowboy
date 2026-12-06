@@ -22,6 +22,8 @@ import type {
   WidgetCheckItem,
 } from "./DesktopToolInspectorModal";
 import { ProviderThinkingIndicator, RedesignedWidgetCard } from "./RedesignedTranscriptParts";
+import { OlderTurnsRow, ReaderMessage, useConversationReader } from "./DesktopConversationReader";
+import { InteractiveWidgetCard, STAGING_DRY_RUN_WIDGET } from "./DesktopWidgets";
 
 export interface DesktopTranscriptData {
   session: SessionMeta;
@@ -38,6 +40,9 @@ type Props = {
   onOpenSideFork?: (() => void) | undefined;
   onOpenSideCall?: ((id: string) => void) | undefined;
   onContinue?: ((sessionId: string, prompt: string) => void) | undefined;
+  /** Sends a widget answer as the next user turn. */
+  onWidgetSubmit?: ((message: string) => void) | undefined;
+  onNotify?: ((msg: string) => void) | undefined;
 };
 
 /** Data-only adapter of ACP render items into the existing Cockpit transcript
@@ -51,7 +56,10 @@ export function DesktopTranscriptRows({
   onOpenSideFork,
   onOpenSideCall,
   onContinue,
+  onWidgetSubmit,
+  onNotify,
 }: Props) {
+  const reader = useConversationReader();
   const tokens = useUiTokens();
   const { session, timeline, calls } = data;
   const provider = isDemoProvider(session.provider)
@@ -80,7 +88,15 @@ export function DesktopTranscriptRows({
                   )),
           )
         : items;
-  const rows = selected.length ? selected : items;
+  const allRows = selected.length ? selected : items;
+  // History paging: the reader shows the latest turns; older ones page in at the top.
+  const turnStarts = allRows
+    .map((item, index) => (item.kind === "message" && item.role === "user" && (!item.origin || item.origin.actor === "human") ? index : -1))
+    .filter((index) => index >= 0);
+  const paged =
+    reader !== null && (activeCase === "full" || activeCase === "short") && reader.shownTurns < turnStarts.length;
+  const hiddenTurns = paged ? turnStarts.length - reader.shownTurns : 0;
+  const rows = paged ? allRows.slice(turnStarts[hiddenTurns]) : allRows;
   const inspectTool = (key: string) =>
     onInspect({
       kind: "tool",
@@ -97,14 +113,20 @@ export function DesktopTranscriptRows({
     switch (item.kind) {
       case "message":
         return (
-          <MessageBubble
+          <ReaderMessage
             key={item.key}
+            messageKey={item.key}
             role={item.role}
-            provider={session.provider}
-            desktop
-            chunks={item.chunks}
-            origin={item.origin}
-          />
+            hasImages={item.chunks.some((chunk) => chunk.type === "image")}
+          >
+            <MessageBubble
+              role={item.role}
+              provider={session.provider}
+              desktop
+              chunks={item.chunks}
+              origin={item.origin}
+            />
+          </ReaderMessage>
         );
       case "thought":
         return (
@@ -210,8 +232,8 @@ export function DesktopTranscriptRows({
             tone: step.state === "done" ? "success" : step.state === "failed" ? "error" : "info",
           }));
           return (
+            <Box key={item.key} data-reader-widget="inspect">
             <RedesignedWidgetCard
-              key={item.key}
               title={document.title}
               summary={document.summary ?? ""}
               handle={widget.handle}
@@ -229,6 +251,7 @@ export function DesktopTranscriptRows({
                 })
               }
             />
+            </Box>
           );
         }
         return (
@@ -246,12 +269,37 @@ export function DesktopTranscriptRows({
     }
   };
 
+  // The agent's staging dry-run question: an interactive widget right after the
+  // last published widget of the full session (plan item 5 waits for the operator).
+  const lastWidget =
+    reader && (activeCase === "full" || activeCase === "short")
+      ? rows.findLastIndex((item) => item.kind === "notice" && Boolean(item.widget))
+      : -1;
+  const dryRunWidget = reader ? (
+    <InteractiveWidgetCard
+      key="widget-dry-run"
+      document={STAGING_DRY_RUN_WIDGET}
+      handle="staging-dry-run"
+      revision={1}
+      age="12s ago"
+      onSubmit={(message) => {
+        onWidgetSubmit?.(message);
+        onNotify?.("Answer sent to the agent as your next turn");
+      }}
+      onOpenImage={(images, index) => reader.openImages(images, index)}
+      onNotify={onNotify}
+      onExit={reader.focusReader}
+    />
+  ) : null;
+
   // Existing compact tool clusters; preserve each tool's seq-derived key.
   const content: React.ReactNode[] = [];
+  if (hiddenTurns > 0) content.push(<OlderTurnsRow key="older-turns" hidden={hiddenTurns} />);
   for (let index = 0; index < rows.length; ) {
     const item = rows[index]!;
     if (item.kind !== "tool") {
       content.push(renderItem(item));
+      if (index === lastWidget) content.push(dryRunWidget);
       index += 1;
       continue;
     }

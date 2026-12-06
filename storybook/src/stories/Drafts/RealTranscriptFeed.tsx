@@ -18,6 +18,7 @@ import {
   Stack,
   Surface,
   Text,
+  UI_FONT_FAMILY,
   UI_RADIUS,
   useUiTokens,
   uiSize,
@@ -51,6 +52,9 @@ import {
 } from "./DesktopToolInspectorModal";
 
 import { DesktopTranscriptRows, type DesktopTranscriptData } from "./DesktopTranscriptRows";
+import { DesktopConversationReader } from "./DesktopConversationReader";
+import { DesktopEmptyConversation, DesktopTranscriptSkeleton, ScrollbackRow } from "./DesktopTranscriptStates";
+import { derive } from "@cowboy/web/derive";
 import type { CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
 
 export interface RealTranscriptFeedProps {
@@ -186,6 +190,7 @@ export function RealTranscriptFeed({
       sx={{
         display: "flex",
         flexDirection: "column",
+        flex: desktop ? 1 : undefined,
         gap: desktop ? uiSize(12) : uiSize(10),
         width: "100%",
         maxWidth: "100%",
@@ -195,6 +200,25 @@ export function RealTranscriptFeed({
         boxSizing: "border-box",
         ...(desktop
           ? {
+              // Q4: transcript body reads at UI_TYPE.lg with the fixed 1.6
+              // reading line height (L49), in the app's UI face — never the
+              // mono stack a native control or inherited theme might pick.
+              fontSize: UI_TYPE.lg,
+              lineHeight: 1.6,
+              fontFamily: UI_FONT_FAMILY.ui,
+              // Production rows emit off-scale sizes (8.3/8.7/7.2px, em-relative
+              // code); snap them to the nearest UI_TYPE step (FOCUS.md "One sizing unit").
+              "& .MuiTypography-caption": { fontSize: UI_TYPE.sm },
+              "& .MuiTypography-body2": { fontSize: UI_TYPE.md },
+              "& [data-thought-state], & [data-thought-state] .MuiBox-root": { fontSize: UI_TYPE.md },
+              "& [data-tool-status] [data-tool-title-lines], & [data-tool-status] [data-tool-title-lines] *": {
+                fontSize: UI_TYPE.md,
+              },
+              "& h1": { fontSize: UI_TYPE["2xl"] },
+              "& h2, & h3": { fontSize: UI_TYPE.xl },
+              "& h4, & h5, & h6": { fontSize: UI_TYPE.lg },
+              "& code": { fontSize: UI_TYPE.base },
+              "& pre, & pre code": { fontSize: UI_TYPE.md },
               "& .MuiPaper-root": {
                 borderRadius: `${String(UI_RADIUS.control)}px`,
               },
@@ -204,15 +228,35 @@ export function RealTranscriptFeed({
     >
       {/* CASE 1: COMPLETE SINGLE-PROVIDER LIVE SESSION */}
       {desktopWire && desktopWire.timeline.length > 0 ? (
-        <DesktopTranscriptRows
-          data={desktopWire}
-          activeCase={activeCase}
-          onInspect={openInspector}
-          onOpenReplyDoc={onOpenReplyDoc}
-          onOpenSideFork={onOpenSideFork}
-          onOpenSideCall={onOpenDesktopCall}
-          onContinue={onContinue}
-        />
+        <DesktopConversationReader
+          onNotify={onNotify}
+          markdownOf={(key) => {
+            const row = derive(desktopWire.timeline).find((item) => item.key === key);
+            return row?.kind === "message"
+              ? row.chunks.map((chunk) => (chunk.type === "text" ? chunk.text : chunk.type === "image" ? `![${chunk.alt ?? "image"}](${chunk.src.slice(0, 32)}…)` : "")).filter(Boolean).join("\n\n")
+              : "";
+          }}
+          onOpenDoc={(key) => {
+            onOpenReplyDoc?.();
+            onNotify?.(`Opened message #${key} as a Doc`);
+          }}
+          onForkFrom={(key) => {
+            onOpenSideFork?.();
+            onNotify?.(`Forked from message #${key} → Fork #2 · keeps this session's cache`);
+          }}
+        >
+          <DesktopTranscriptRows
+            data={desktopWire}
+            activeCase={activeCase}
+            onInspect={openInspector}
+            onOpenReplyDoc={onOpenReplyDoc}
+            onOpenSideFork={onOpenSideFork}
+            onOpenSideCall={onOpenDesktopCall}
+            onContinue={onContinue}
+            onWidgetSubmit={(message) => onContinue?.(desktopWire.session.id, message)}
+            onNotify={onNotify}
+          />
+        </DesktopConversationReader>
       ) : activeCase === "full" || activeCase === "short" ? (
         <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(12), minWidth: 0 }}>
           {/* Calm borderless Continuity / Lineage seam */}
@@ -505,8 +549,8 @@ export function RealTranscriptFeed({
           />
         </Stack>
       ) : activeCase === "empty" ? (
-        /* CASE 4: BORDERLESS EMPTY WORKSPACE CANVAS */
-        <RedesignedEmptyState
+        /* CASE 4: EMPTY CONVERSATION (Ready / Preparing / Blocked / Cleared, one layout) */
+        <DesktopEmptyConversation
           kind={emptyKind}
           context={{
             ...EMPTY_STATE_CONTEXT,
@@ -517,39 +561,39 @@ export function RealTranscriptFeed({
           }}
           crashDetail={
             emptyKind === "blocked"
-              ? `Worker exited before bootstrap: OAuth session expired on ${activeProvider.host}. Sign in again to resume.`
+              ? `Worker exited before bootstrap: the OAuth session expired on ${activeProvider.host}. Sign in again to resume.`
               : null
           }
           onOpenRunConfig={onOpenRunConfig}
           onNotify={onNotify}
         />
       ) : (
-        /* CASE 5: INITIAL SKELETON & SCROLLBACK LOADING */
-        <Stack gap="md">
-          <Text role="overline" tone="muted">
-            Scrollback Backfill (Loading &amp; Failed Retry)
-          </Text>
-          <ScrollbackLoadingSkeleton height={76} loading failed={false} onRetry={() => {}} />
-          <ScrollbackLoadingSkeleton
-            height={44}
-            loading={false}
-            failed
-            onRetry={() => onNotify?.("Retrying scrollback history backfill…")}
+        /* CASE 5: RESTORING SKELETON & SCROLLBACK STATES */
+        <Box
+          tabIndex={0}
+          data-desktop-keys="own"
+          onKeyDown={(e) => {
+            if (e.key === "r" || e.key === "R") {
+              e.preventDefault();
+              e.stopPropagation();
+              onNotify?.("Retrying older turns from hawk…");
+            }
+          }}
+          sx={{ display: "flex", flexDirection: "column", gap: uiSize(12), outline: "none" }}
+        >
+          <ScrollbackRow state="loading" detail="Loading older turns · 12 of 48" />
+          <ScrollbackRow
+            state="failed"
+            detail="Older turns didn't load: connection to hawk reset after 12 of 48."
+            live
+            onRetry={() => onNotify?.("Retrying older turns from hawk…")}
           />
-          <Divider />
-          <Text role="overline" tone="muted">
-            Initial Session Transcript Skeleton
-          </Text>
-          <TranscriptSkeleton desktop={desktop} provider={activeProvider.id} />
-          <Divider />
-          <Text role="overline" tone="muted">
-            Waiting Tail Indicator
-          </Text>
+          <DesktopTranscriptSkeleton provider={activeProvider.id} />
           <ProviderThinkingIndicator
             manifest={activeProvider.manifest}
             activityKey="tail-skeleton-wait"
           />
-        </Stack>
+        </Box>
       )}
 
       {/* Standalone fallback modal when RealTranscriptFeed is mounted without a parent inspector (e.g. Mobile) */}

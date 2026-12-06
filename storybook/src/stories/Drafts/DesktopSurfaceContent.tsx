@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useOpenDraft } from "./draftDocContext";
 import { DesktopDocReview } from "./DesktopDocReview";
+import { DesktopCodeReview } from "./DesktopCodeReview";
 import { Box, ButtonBase } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -537,83 +538,12 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "review") {
-    const file = snapshot.codeFiles.get(CODEC_FILE);
-    const diffLines = file
-      ? file.diff
-          .split("\n")
-          .slice(4)
-          .map((text, index) => ({
-            n: 121 + index,
-            kind: text.startsWith("+")
-              ? ("add" as const)
-              : text.startsWith("-")
-                ? ("del" as const)
-                : ("ctx" as const),
-            text,
-          }))
-      : [];
     return (
-      <Box sx={{ p: uiSize(16), display: "flex", flexDirection: "column", gap: uiSize(10) }}>
-        <Stack direction="row" justify="space-between" align="center">
-          <Stack direction="row" gap="sm" align="center">
-            <Text role="mono" weight={650}>
-              crates/cardea-proto/src/v3.rs
-            </Text>
-            <StatusBadge
-              label={file ? `+${file.additions} -${file.deletions}` : "No changes"}
-              tone="success"
-              mono
-              size="xs"
-            />
-          </Stack>
-          <Text role="micro" tone="muted">
-            Click any diff line to quote into bound Prompt
-          </Text>
-        </Stack>
-        <Surface
-          variant="subtle"
-          radius="control"
-          sx={{ overflow: "hidden", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.md }}
-        >
-          {diffLines.map((line) => (
-            <ButtonBase
-              key={line.n}
-              onClick={() => {
-                onStageCitation(
-                  `[Code Review · crates/cardea-proto/src/v3.rs:L${String(line.n)}] ${line.text}`,
-                );
-                onNotify(`Quoted L${String(line.n)} into ${recipientName}`);
-              }}
-              sx={{
-                display: "flex",
-                width: "100%",
-                justifyContent: "flex-start",
-                gap: uiSize(12),
-                px: uiSize(12),
-                py: uiSize(5),
-                bgcolor:
-                  line.kind === "add"
-                    ? tokens.tones.success.bg
-                    : line.kind === "del"
-                      ? tokens.tones.error.bg
-                      : "transparent",
-                color:
-                  line.kind === "add"
-                    ? tokens.tones.success.fg
-                    : line.kind === "del"
-                      ? tokens.tones.error.fg
-                      : tokens.text.secondary,
-                "&:hover": { filter: "brightness(1.1)" },
-              }}
-            >
-              <Box component="span" sx={{ width: uiSize(28), opacity: 0.6, textAlign: "right" }}>
-                {String(line.n)}
-              </Box>
-              <Box component="span">{line.text}</Box>
-            </ButtonBase>
-          ))}
-        </Surface>
-      </Box>
+      <DesktopCodeReview
+        recipientLabel={recipientName}
+        onStageCitation={onStageCitation}
+        onNotify={onNotify}
+      />
     );
   }
 

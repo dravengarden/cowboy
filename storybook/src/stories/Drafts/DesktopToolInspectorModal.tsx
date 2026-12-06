@@ -237,9 +237,6 @@ export function DesktopToolInspectorModal({
                   Quote to Prompt
                 </Action>
               ) : null}
-              <Action variant="primary" shortcut="Esc" onClick={onClose}>
-                Done
-              </Action>
             </Stack>
           </Box>
         }
@@ -249,10 +246,11 @@ export function DesktopToolInspectorModal({
             sx={{
               display: "grid",
               gridTemplateColumns:
-                payload.tools.length > 1 ? "236px minmax(0, 1fr)" : "minmax(0, 1fr)",
+                payload.tools.length > 1 ? `${uiSize(236)} minmax(0, 1fr)` : "minmax(0, 1fr)",
+              gridTemplateRows: "minmax(0, 1fr)",
               gap: uiSize(12),
-              minHeight: "min(52vh, 440px)",
-              maxHeight: "min(56vh, 480px)",
+              flex: 1,
+              minHeight: 0,
               overflow: "hidden",
             }}
           >
@@ -349,8 +347,8 @@ export function DesktopToolInspectorModal({
               </Box>
             ) : null}
 
-            <Box sx={{ minWidth: 0, minHeight: 0, overflowY: "auto", pr: "2px" }}>
-              <RedesignedToolDetailPanel item={activeTool} provider={payload.provider} />
+            <Box sx={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+              <RedesignedToolDetailPanel item={activeTool} provider={payload.provider} fill />
             </Box>
           </Box>
         ) : payload.kind === "widget" ? (
@@ -359,8 +357,8 @@ export function DesktopToolInspectorModal({
               display: "flex",
               flexDirection: "column",
               gap: uiSize(12),
-              minHeight: uiSize(280),
-              maxHeight: "min(56vh, 480px)",
+              flex: 1,
+              minHeight: 0,
               overflowY: "auto",
             }}
           >
