@@ -6,6 +6,22 @@ import { readableProviderAccent } from "../providerVisual";
 import { contrastRatio } from "../ui/themes/color";
 import { tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
+import { uiSize } from "../ui/tokens/designTokens";
+
+/**
+ * How a mark's `size` maps to CSS: `true` (legacy) authors `size` for a 16px
+ * root and multiplies by the font scale; `"ui"` authors it in Cockpit v4
+ * design px (`uiSize`), so `size={14}` sits exactly beside a `uiSize(14)`
+ * glyph at every font scale; `false` keeps the Desktop size unit.
+ */
+export type ProviderMarkScale = boolean | "ui";
+
+function markLength(size: number, scale: ProviderMarkScale): string {
+  if (scale === "ui") return uiSize(size);
+  return scale
+    ? `calc(${size}px * var(--cowboy-font-scale, 1))`
+    : desktopSize(size);
+}
 
 export function isMonochromeVectorAsset(asset: UiAsset): boolean {
   return (
@@ -43,13 +59,15 @@ export function ProviderAssetGraphic({
   size: number;
   className?: string | undefined;
   sx?: Record<string, unknown>;
-  scaleWithFont?: boolean;
+  scaleWithFont?: ProviderMarkScale;
 }): React.JSX.Element {
   const gradientId = `provider-gradient-${useId().replaceAll(":", "")}`;
   // Cards and chrome follow the global font scale. Transcript status marks
   // retain their authored optical size on touch; Desktop scales them with its
   // root font so small status marks stay legible alongside enlarged text.
-  const scaledSize = scaleWithFont
+  const scaledSize = scaleWithFont === "ui"
+    ? markLength(size, scaleWithFont)
+    : scaleWithFont
     ? `calc(${size}px * var(--cowboy-font-scale, 1))`
     : desktopSize(size);
   if (asset.content.kind === "vector_path") {
@@ -133,7 +151,8 @@ export function ProviderMark({
   size?: number;
   className?: string | undefined;
   appearance?: "plain" | "accentBadge";
-  scaleWithFont?: boolean;
+  /** `"ui"` in Cockpit v4 chrome (see `ProviderMarkScale`). */
+  scaleWithFont?: ProviderMarkScale;
   monochromeColor?: "accent" | "inherit";
 }): React.JSX.Element | null {
   const theme = useTheme();
@@ -178,7 +197,7 @@ export function ProviderMark({
       {graphic}
     </Box>
   ) : graphic;
-  const scaledBadgeSize = `calc(${size}px * var(--cowboy-font-scale, 1))`;
+  const scaledBadgeSize = markLength(size, scaleWithFont === "ui" ? "ui" : true);
   return (
     <Box
       className={className}
@@ -215,7 +234,7 @@ export function ProviderMarkStack({
   size?: number;
   labeled?: boolean;
   className?: string;
-  scaleWithFont?: boolean;
+  scaleWithFont?: ProviderMarkScale;
   monochromeColor?: "accent" | "inherit";
 }): React.JSX.Element | null {
   if (manifests.length === 0) return null;

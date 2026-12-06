@@ -1,3 +1,4 @@
+import { KeyClaimRoot } from "@cowboy/web/ui";
 import React, { useLayoutEffect } from "react";
 import { __definePreview as definePreview } from "@storybook/react";
 import addonA11y from "@storybook/addon-a11y";
@@ -263,7 +264,7 @@ const preview = definePreview({
             <ServicesProvider services={{ clock: FIXED_STORY_CLOCK }}>
               <ReviewAppSettings surfaceKind={profile.kind}>
                 <UnifiedScrollbarBridge />
-                {storyStage(Story)}
+                <KeyClaimRoot>{storyStage(Story)}</KeyClaimRoot>
               </ReviewAppSettings>
             </ServicesProvider>
           </SurfaceScope>
@@ -314,7 +315,7 @@ const preview = definePreview({
                 baseFontSize={baseFontSize}
               >
                 <UnifiedScrollbarBridge />
-                {storyStage(Story)}
+                <KeyClaimRoot>{storyStage(Story)}</KeyClaimRoot>
               </CowboyThemeProvider>
             </ServicesProvider>
           </CowboyReadingSettingsBridge>

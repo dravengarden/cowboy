@@ -65,7 +65,7 @@ export function Field({
     fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
     fontSize: isTouch ? UI_TYPE.xl : UI_TYPE.base,
     lineHeight: 1.45,
-    padding: multiline ? "6px 0" : 0,
+    padding: multiline ? `${uiSize(6)} 0` : 0,
     resize: "none",
   };
 
@@ -81,7 +81,7 @@ export function Field({
             ? undefined
             : isTouch
               ? `${String(UI_TOUCH_TARGET.frequent)}px`
-              : "1.95rem",
+              : uiSize(28),
           px: uiSize(10),
           py: multiline ? uiSize(4) : 0,
           borderRadius: `${String(UI_RADIUS.control)}px`,

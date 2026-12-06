@@ -6,8 +6,7 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -55,7 +54,7 @@ function SplitterReadoutPill({
         color: tokens.text.primary,
         fontFamily: UI_FONT_FAMILY.mono,
         fontSize: UI_TYPE.xs,
-        fontWeight: 680,
+        fontWeight: UI_WEIGHT.heading,
         whiteSpace: "nowrap",
         pointerEvents: "none",
         zIndex: 30,
@@ -64,19 +63,19 @@ function SplitterReadoutPill({
       {active ? (
         <>
           <Keycap keys={isVertical ? "H" : "K"} size="xs" state="active" />
-          <Box component="span" sx={{ color: tokens.accent.main }}>
+          <Box component="span" sx={{ color: tokens.accent.fg }}>
             {valueLabel ?? "Resize"}
           </Box>
           <Keycap keys={isVertical ? "L" : "J"} size="xs" state="active" />
           <Box
             component="span"
-            sx={{ color: tokens.text.muted, fontWeight: 500, fontSize: UI_TYPE.xs }}
+            sx={{ color: tokens.text.muted, fontWeight: UI_WEIGHT.medium, fontSize: UI_TYPE.xs }}
           >
             · ⇧Fast · 0 Reset · Tab · Esc
           </Box>
         </>
       ) : (
-        <Box component="span" sx={{ color: tokens.accent.main }}>
+        <Box component="span" sx={{ color: tokens.accent.fg }}>
           {valueLabel ?? "Resizing"}
         </Box>
       )}

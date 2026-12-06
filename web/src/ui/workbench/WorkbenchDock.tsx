@@ -8,9 +8,9 @@ import {
   type CowboyUiTokens,
   type UiTone,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
+import { OpensChevron } from "../primitives/OpensChevron";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface WorkbenchSlot {
@@ -83,7 +83,7 @@ function SlotRailTile({
           ? `1px dashed ${active ? tokens.accent.main : tokens.border.strong}`
           : `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
         boxShadow: active ? `inset 0 0 0 1px ${tokens.accent.focusHalo}` : "none",
-        color: active ? tokens.accent.main : tokens.text.secondary,
+        color: active ? tokens.accent.fg : tokens.text.secondary,
         transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}`,
       }}
     >
@@ -122,7 +122,7 @@ function SlotRailTile({
         sx={{
           fontFamily: UI_FONT_FAMILY.mono,
           fontSize: UI_TYPE.xs,
-          fontWeight: active ? 700 : 580,
+          fontWeight: active ? UI_WEIGHT.heading : UI_WEIGHT.strong,
           fontStyle: isLive ? "italic" : "normal",
           lineHeight: 1,
           maxWidth: "100%",
@@ -229,7 +229,7 @@ function TacticalRow({
             component="span"
             sx={{
               fontSize: UI_TYPE.md,
-              fontWeight: 650,
+              fontWeight: UI_WEIGHT.strong,
               color: tokens.text.primary,
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -283,7 +283,7 @@ function TacticalRow({
           gap: "2px",
           boxShadow: tokens.shadow.control,
           fontSize: UI_TYPE.xs,
-          fontWeight: 700,
+          fontWeight: UI_WEIGHT.heading,
         }}
       >
         <Box component="span" sx={{ display: "inline-flex", fontSize: UI_TYPE.xl, lineHeight: 1 }}>
@@ -382,7 +382,7 @@ function SlotRailStrip({
             color: tokens.text.secondary,
             fontFamily: UI_FONT_FAMILY.mono,
             fontSize: UI_TYPE.xs,
-            fontWeight: 680,
+            fontWeight: UI_WEIGHT.heading,
           }}
         >
           {overflowCount > 0 ? `+${String(overflowCount)}` : "Deck"}
@@ -401,7 +401,7 @@ function SlotRailStrip({
             border: `1px solid ${tokens.border.subtle}`,
             color: tokens.text.primary,
             fontSize: UI_TYPE["2xl"],
-            fontWeight: 600,
+            fontWeight: UI_WEIGHT.strong,
           }}
         >
           +
@@ -425,7 +425,7 @@ function SlotRailStrip({
             gap: uiSize(4),
             boxShadow: tokens.shadow.control,
             fontSize: UI_TYPE.sm,
-            fontWeight: 700,
+            fontWeight: UI_WEIGHT.heading,
           }}
         >
           {triggerIcon}
@@ -576,12 +576,12 @@ export function MobileAgentCapsuleRail({
           bgcolor: item.active ? tokens.accent.softBg : tokens.surface.panel,
           border: `1px solid ${item.active ? tokens.accent.softBorder : tone !== "neutral" ? palette.border : tokens.border.subtle}`,
           color: item.active
-            ? tokens.accent.main
+            ? tokens.accent.fg
             : tone !== "neutral"
               ? palette.fg
               : tokens.text.secondary,
           fontSize: UI_TYPE.sm,
-          fontWeight: 620,
+          fontWeight: UI_WEIGHT.strong,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
           minWidth: 0,
@@ -589,9 +589,13 @@ export function MobileAgentCapsuleRail({
       >
         {item.running ? <LoadingMark tone={tone} size={11} /> : null}
         <span>{item.label}</span>
-        <Box component="span" sx={{ fontSize: UI_TYPE.sm, opacity: 0.72 }}>
-          {item.kind === "workbench" ? "›" : "▴"}
-        </Box>
+        {item.kind === "workbench" ? (
+          <OpensChevron />
+        ) : (
+          <Box component="span" sx={{ fontSize: UI_TYPE.sm, opacity: 0.72 }}>
+            ▴
+          </Box>
+        )}
       </ButtonBase>
     );
   };

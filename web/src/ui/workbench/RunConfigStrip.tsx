@@ -6,8 +6,7 @@ import {
   UI_RADIUS,
   type UiTone,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { StatusDot } from "../primitives/StatusBadge";
@@ -81,7 +80,7 @@ function RunConfigPill({
         component="span"
         sx={{
           fontSize: UI_TYPE.sm,
-          fontWeight: 620,
+          fontWeight: UI_WEIGHT.strong,
           overflow: "hidden",
           textOverflow: "ellipsis",
           whiteSpace: "nowrap",
@@ -129,7 +128,7 @@ function RunConfigCompact({
           border: `1px solid ${dirty ? tokens.accent.softBorder : tokens.border.subtle}`,
           color: tokens.text.secondary,
           fontSize: UI_TYPE.xs,
-          fontWeight: 580,
+          fontWeight: UI_WEIGHT.strong,
           whiteSpace: "nowrap",
           "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
         },
@@ -139,7 +138,7 @@ function RunConfigCompact({
       {icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", fontSize: UI_TYPE.base, color: tokens.accent.main }}
+          sx={{ display: "inline-flex", fontSize: UI_TYPE.base, color: tokens.accent.fg }}
         >
           {icon}
         </Box>
@@ -225,7 +224,7 @@ export function RunConfigStrip({
         {icon ? (
           <Box
             component="span"
-            sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
+            sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
           >
             {icon}
           </Box>
@@ -257,7 +256,7 @@ export function RunConfigStrip({
                 component="span"
                 title={`${item.label}: ${item.value}`}
                 sx={{
-                  fontWeight: idx < 3 ? 640 : 500,
+                  fontWeight: idx < 3 ? UI_WEIGHT.strong : UI_WEIGHT.medium,
                   fontFamily: idx === 1 ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
                   color:
                     item.tone && item.tone !== "neutral"

@@ -17,6 +17,8 @@ export {
   UI_RADIUS,
   UI_SPACE,
   UI_TOUCH_TARGET,
+  UI_HIT_TARGET,
+  uiHitSlop,
   buildUnifiedScrollbarStyles,
   resolveCowboyUiTokens,
   serializeGuestTheme,

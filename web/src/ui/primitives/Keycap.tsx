@@ -1,8 +1,8 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
-import { isGlobalKey, useKeyScope } from "./KeyScope";
+import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { isGlobalKey, type KeyScopeKind, useKeyScope } from "./KeyScope";
 import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
-import { useKeyClaimed } from "./KeyClaim";
+import { useKeyClaim } from "./KeyClaim";
 import { useUiTokens } from "./useUiTokens";
 
 export type KeycapState = "available" | "active" | "inactive";
@@ -19,7 +19,44 @@ export interface KeycapProps {
   state?: KeycapState | undefined;
   size?: "xs" | "sm" | undefined;
   surface?: KeycapSurface | undefined;
+  /**
+   * Where the binding fires (L70). Omit for the default: leader slots and the
+   * declared `GLOBAL_CHORDS` are global, every other key belongs to its region
+   * and dims while the region lacks focus.
+   */
+  scope?: KeyScopeKind | undefined;
+  /**
+   * The cap describes the binding of whichever focused element currently
+   * claims its key (a footer `Esc · stop filter` hint, L74): it is live only
+   * while such a claim is active, and that claim never dims it.
+   */
+  claimHint?: boolean | undefined;
   sx?: SxProps<Theme> | undefined;
+}
+
+/**
+ * The resting state after scope (L70) and claims (L74): `active` and
+ * `available` both yield to an unfocused region or a foreign key owner.
+ */
+export function restingKeycapState({
+  state,
+  global,
+  scopeFocused,
+  claimed,
+  owned,
+  claimHint,
+}: {
+  state: KeycapState;
+  global: boolean;
+  /** `null` outside any `KeyScope`. */
+  scopeFocused: boolean | null;
+  claimed: boolean;
+  owned: boolean;
+  claimHint: boolean;
+}): KeycapState {
+  if (scopeFocused === false && !global) return "inactive";
+  if (claimHint ? !owned : claimed) return "inactive";
+  return state;
 }
 
 /**
@@ -101,6 +138,8 @@ export function Keycap({
   state = "available",
   size = "sm",
   surface = "default",
+  scope: scopeKind,
+  claimHint = false,
   sx,
 }: KeycapProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -109,11 +148,18 @@ export function Keycap({
   // cap (its scope lacks focus) stays inactive.
   const spot = slotSpotlight(keys, useLeaderSpotlight());
   // L70: a region's own key is unusable while the region lacks focus.
-  const scope = useKeyScope();
-  const scoped = scope !== null && !scope.focused && !isGlobalKey(keys) && state !== "active";
   // L74: a focused inner owner of this key (a field's Esc) disables outer caps.
-  const claimed = useKeyClaimed(keys);
-  const resting: KeycapState = scoped || claimed ? "inactive" : state;
+  // Both apply to `active` caps too — an armed look never outranks focus.
+  const scope = useKeyScope();
+  const claim = useKeyClaim(keys);
+  const resting = restingKeycapState({
+    state,
+    global: isGlobalKey(keys, scopeKind),
+    scopeFocused: scope === null ? null : scope.focused,
+    claimed: claim.claimed,
+    owned: claim.owned,
+    claimHint,
+  });
   const effective: KeycapState =
     spot.reach === null || resting === "inactive"
       ? resting
@@ -136,13 +182,14 @@ export function Keycap({
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
-          minWidth: size === "xs" ? "1.1rem" : "1.25rem",
-          height: size === "xs" ? "1.05rem" : "1.2rem",
+          // Room for one `xs` glyph line plus the 1px borders at every scale.
+          minWidth: size === "xs" ? uiSize(14) : uiSize(16),
+          height: size === "xs" ? uiSize(14) : uiSize(16),
           px: size === "xs" ? uiSize(4) : uiSize(5),
           borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
           fontFamily: UI_FONT_FAMILY.mono,
           fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.xs,
-          fontWeight: isActive ? 700 : 600,
+          fontWeight: isActive ? UI_WEIGHT.heading : UI_WEIGHT.strong,
           lineHeight: 1,
           letterSpacing: "0.02em",
           whiteSpace: "nowrap",
@@ -159,7 +206,8 @@ export function Keycap({
                 bgcolor: "color-mix(in oklch, var(--cb-accent-onSolid) 16%, transparent)",
                 border: "1px solid color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
                 boxShadow: "inset 0 1px 0 color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
-                opacity: 0.92,
+                // Inactive keeps the inactive opacity on a solid fill too.
+                opacity: isInactive ? 0.48 : 0.92,
               }
             : {}),
           transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, color ${UI_MOTION.fast}`,

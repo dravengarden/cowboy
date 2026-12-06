@@ -46,3 +46,25 @@ test("overrides apply last to both views and the matrix validates the override",
     expect.objectContaining({ fg: "syntax.keyword", bg: "editor.background", min: 4.5 }),
   );
 });
+
+test("accent text is measured on its own composited tint (D-03)", () => {
+  // Draven Garden derives exactly as before; a too-dim override is caught.
+  for (const def of THEMES) {
+    const theme = resolveTheme(def);
+    expect(
+      checkContrast(theme).filter((v) => v.fg === "accent.fg" || v.fg === "keycap.activeFg"),
+      def.id,
+    ).toEqual([]);
+  }
+  const dim = resolveTheme({
+    ...DRAVEN_GARDEN_DARK,
+    overrides: { "accent.fg": "#6a55a0", "keycap.activeFg": "#6a55a0" },
+  });
+  expect(checkContrast(dim)).toContainEqual(
+    expect.objectContaining({ fg: "accent.fg", bg: "accent.bg", surface: "surface.panel" }),
+  );
+  expect(checkContrast(dim)).toContainEqual(
+    expect.objectContaining({ fg: "keycap.activeFg", bg: "keycap.activeBg" }),
+  );
+  expect(resolveTheme(DRAVEN_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
+});

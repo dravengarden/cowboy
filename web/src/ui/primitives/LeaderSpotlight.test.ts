@@ -42,10 +42,19 @@ describe("slotSpotlight", () => {
 import { isGlobalKey } from "./KeyScope";
 
 describe("isGlobalKey", () => {
-  test("leader slots and modifier chords are global", () => {
-    for (const k of ["␣TR", "␣1", "⌘↵", "⌃U", "⌥↵", "⇧↵"]) expect(isGlobalKey(k)).toBe(true);
+  test("leader slots and the declared app-global chords are global", () => {
+    for (const k of ["␣TR", "␣1", "␣", "⌘K", "⌥K", "⌘.", "⌘⇧P", "⌘/", "⌃-", "⌃⇧-", "⌘⇧Esc"])
+      expect(isGlobalKey(k)).toBe(true);
+  });
+  test("region chords are scoped like bare keys (L70)", () => {
+    for (const k of ["⇧J", "⇧K", "⌃D", "⌃U", "⌘B", "⌘I", "⌘⇧.", "⌘⇧L", "⌘↵", "⌘S", "⌥↵", "⇧↵", "⌘Z"])
+      expect(isGlobalKey(k)).toBe(false);
   });
   test("bare keys belong to their region", () => {
     for (const k of ["/", "Esc", "J/K", "F", "y", "↵", "Tab"]) expect(isGlobalKey(k)).toBe(false);
+  });
+  test("an explicit scope wins over the glyph default", () => {
+    expect(isGlobalKey("⌘↵", "global")).toBe(true);
+    expect(isGlobalKey("␣TR", "region")).toBe(false);
   });
 });

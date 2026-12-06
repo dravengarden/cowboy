@@ -16,7 +16,7 @@ import { EditorView } from "@codemirror/view";
 import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { cmTheme } from "../../cmTheme";
 import { livePreviewExtensions } from "../../composerExtensions";
-import { UI_FONT_FAMILY, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { ChoiceMenu } from "./ChoiceMenu";
@@ -87,7 +87,7 @@ export function DraftEditor({
           // cmTheme pins `.cm-content`/`.cm-scroller` to 1rem; the draft body
           // follows the type scale instead.
           "& .cm-scroller, & .cm-content": { fontSize: "inherit" },
-          ".cm-content": { padding: "0", lineHeight: "1.72", caretColor: tokens.accent.main },
+          ".cm-content": { padding: "0", lineHeight: "1.6", caretColor: tokens.accent.fg },
           ".cm-line": { padding: "0" },
           "&.cm-focused": { outline: "none" },
           ".cm-scroller": {
@@ -97,7 +97,7 @@ export function DraftEditor({
         }),
       ),
     ],
-    [source, theme, tokens.accent.main],
+    [source, theme, tokens.accent.fg],
   );
   const words = body.trim() ? body.trim().split(/\s+/).length : 0;
 
@@ -151,7 +151,7 @@ export function DraftEditor({
               <Text
                 role="micro"
                 tone={i === all.length - 1 ? "secondary" : "muted"}
-                weight={i === all.length - 1 ? 620 : 500}
+                weight={i === all.length - 1 ? UI_WEIGHT.strong : UI_WEIGHT.medium}
                 truncate
               >
                 {part}
@@ -231,7 +231,7 @@ export function DraftEditor({
             inputProps={{ "aria-label": "Draft title" }}
             sx={{
               fontSize: UI_TYPE.display,
-              fontWeight: 760,
+              fontWeight: UI_WEIGHT.heading,
               letterSpacing: "-0.015em",
               lineHeight: 1.2,
               color: tokens.text.primary,

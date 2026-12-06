@@ -1,8 +1,10 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "./CloseAction";
 import { Keycap } from "../primitives/Keycap";
+import { KeyClaim } from "../primitives/KeyClaim";
+import { KeyScope } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -12,6 +14,30 @@ export type OverlaySize = "compact" | "wide" | "workspace";
 export interface OverlayShortcutHint {
   readonly keys: string;
   readonly label: string;
+}
+
+type FooterHint = OverlayShortcutHint & { readonly claimHint: boolean };
+
+/** A footer `Esc` hint that only restates what the header × does. */
+const CLOSE_MEANING = /^(close|cancel|dismiss)\b/i;
+
+/**
+ * Footer hints after the one-live-binding rule (L74/L79). With a header ×
+ * (`CloseAction`, Esc), an `Esc` hint that merely restates closing is dropped.
+ * An `Esc` hint with another meaning (`Normal`, `stop filter`) is a mode the
+ * focused field owns: it stays, drawn as a claim hint — live only while that
+ * field's `KeyClaim` holds Esc, which also dims the header ×.
+ */
+export function overlayFooterHints(
+  shortcuts: readonly OverlayShortcutHint[],
+  hasClose: boolean,
+): readonly FooterHint[] {
+  return shortcuts.flatMap((hint): FooterHint[] => {
+    const esc = /^esc(ape)?$/i.test(hint.keys.trim());
+    if (!hasClose || !esc) return [{ ...hint, claimHint: false }];
+    if (CLOSE_MEANING.test(hint.label.trim())) return [];
+    return [{ ...hint, claimHint: true }];
+  });
 }
 
 export interface OverlayProps {
@@ -83,7 +109,7 @@ function OverlayFooter({
   footer,
 }: {
   isMobile: boolean;
-  shortcutItems: readonly OverlayShortcutHint[];
+  shortcutItems: readonly FooterHint[];
   footer?: ReactNode | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
@@ -110,7 +136,7 @@ function OverlayFooter({
                 key={`${hint.keys}-${hint.label}`}
                 sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}
               >
-                <Keycap keys={hint.keys} size="xs" />
+                <Keycap keys={hint.keys} size="xs" claimHint={hint.claimHint} />
                 <Text role="micro" tone="muted">
                   {hint.label}
                 </Text>
@@ -187,23 +213,30 @@ export function Overlay({
   const resolvedSize: OverlaySize =
     size ?? (intent === "confirm" ? "compact" : intent === "picker" ? "wide" : "workspace");
 
+  // L50: the target size follows the font scale (design px); the viewport
+  // margins do not. A modal never exceeds its layer and scrolls inside.
+  const margin = `${String(UI_VIEWPORT_MARGIN_PX * 2)}px`;
+  const fit = (designPx: number, axis: "vw" | "vh") =>
+    `min(${uiSize(designPx)}, calc(100${axis} - ${margin}))`;
   const desktopDimensions =
     resolvedSize === "workspace"
       ? {
-          width: "min(1240px, calc(100vw - 48px))",
-          maxWidth: uiSize(1240),
-          height: "min(820px, calc(100vh - 56px))",
-          maxHeight: "calc(100vh - 56px)",
+          width: fit(1240, "vw"),
+          height: fit(820, "vh"),
+          maxWidth: "100%",
+          maxHeight: `calc(100vh - ${margin})`,
         }
       : resolvedSize === "wide"
         ? {
-            width: "min(760px, calc(100vw - 48px))",
-            maxWidth: uiSize(760),
-            maxHeight: "calc(100vh - 72px)",
+            width: fit(760, "vw"),
+            maxWidth: "100%",
+            maxHeight: `calc(100vh - ${margin})`,
           }
         : {
-            width: "100%",
-            maxWidth: uiSize(460),
+            width: fit(460, "vw"),
+            minWidth: fit(360, "vw"),
+            maxWidth: "100%",
+            maxHeight: `calc(100vh - ${margin})`,
           };
 
   const radiusStyle = isMobile
@@ -212,12 +245,9 @@ export function Overlay({
       : `${String(UI_RADIUS.sheet)}px ${String(UI_RADIUS.sheet)}px 0 0`
     : `${String(UI_RADIUS.panel)}px`;
 
-  // One live binding per key (L74): with a header × (CloseAction, Esc), the
-  // footer never repeats Esc; footer buttons carry their own keycaps, so hints
-  // are only for keys no control shows (e.g. "again to confirm").
-  const shortcutItems: readonly OverlayShortcutHint[] = (shortcuts ?? []).filter(
-    (hint) => !(onClose && /^esc$/i.test(hint.keys.trim())),
-  );
+  // One live binding per key (L74/L79): footer buttons carry their own
+  // keycaps, so hints are only for keys no control shows.
+  const shortcutItems = overlayFooterHints(shortcuts ?? [], Boolean(onClose) && !isMobile);
 
   return (
     <Box
@@ -268,6 +298,7 @@ export function Overlay({
           p: bodyPadding ? uiSize(14) : 0,
           flex: 1,
           minHeight: 0,
+          // Padded bodies scroll; unpadded bodies own their own scroll panes.
           overflowY: bodyPadding ? "auto" : "hidden",
           display: "flex",
           flexDirection: "column",
@@ -290,10 +321,22 @@ export interface ModalLayerProps {
    * close path (e.g. a discard confirm), never by ignoring the backdrop.
    */
   onDismiss: () => void;
+  /**
+   * Also run `onDismiss` on an `Esc` nobody inside consumed (L72), for the
+   * topmost layer only. Opt-in while modals still route Esc themselves: a
+   * modal whose own handler takes Esc must `preventDefault()` it.
+   */
+  closeOnEscape?: boolean | undefined;
   /** Stacking order inside the workbench; later layers sit above earlier ones. */
   zIndex?: number | undefined;
   children: ReactNode;
 }
+
+/** Open layers, oldest first; only the last one answers Esc. */
+const openLayers: object[] = [];
+
+/** The keys a modal owns while it is open (L74): nothing behind it shows them live. */
+const MODAL_KEYS = ["Esc", "↵", "⌘↵"] as const;
 
 /**
  * The one global-modal layer: scrim + optical centering.
@@ -303,13 +346,34 @@ export interface ModalLayerProps {
  * workbench. Callers never position modals themselves and never wrap the
  * `Overlay` in a sizing box — `Overlay` owns its size tier, this layer owns
  * placement, so a modal can never drift off-center.
+ *
+ * Keys: the modal is the focused region (`KeyScope focused`), and it claims
+ * `Esc`/`↵`/`⌘↵` so the page behind never shows a second live binding.
  */
 export function ModalLayer({
   onDismiss,
+  closeOnEscape = false,
   zIndex = 40,
   children,
 }: ModalLayerProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  useEffect(() => {
+    const token = {};
+    openLayers.push(token);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!closeOnEscape || event.key !== "Escape" || event.isComposing) return;
+      if (event.defaultPrevented || openLayers.at(-1) !== token) return;
+      event.preventDefault();
+      dismissRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      openLayers.splice(openLayers.indexOf(token), 1);
+    };
+  }, [closeOnEscape]);
   return (
     <Box
       data-ui-modal-layer="true"
@@ -336,7 +400,11 @@ export function ModalLayer({
           minHeight: 0,
         }}
       >
-        {children}
+        <KeyScope focused>
+          <KeyClaim keys={MODAL_KEYS} active>
+            {children}
+          </KeyClaim>
+        </KeyScope>
       </Box>
     </Box>
   );

@@ -6,9 +6,10 @@ import {
   UI_RADIUS,
   type UiTone,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
+// Render-time use only, so the StatusGlyph ↔ LoadingMark import cycle is inert.
+import { glyphStatusFromWord, StatusGlyph } from "./StatusGlyph";
 
 const spinKeyframes = keyframes`
   from { transform: rotate(0deg); }
@@ -111,8 +112,13 @@ export interface StatusBadgeProps {
 }
 
 /**
- * Inert semantic status renderer consolidating legacy StatusChip, TaskChip,
- * CallBadge, StateChip, VerdictChip, EntryBadge, and ScheduleBadge.
+ * Inert data pill consolidating legacy StatusChip, TaskChip, CallBadge,
+ * StateChip, VerdictChip, EntryBadge, and ScheduleBadge.
+ *
+ * Badge rule (L20/L48): only data (versions, counts, sizes) keeps a pill.
+ * A lifecycle word (`Done`, `Running`, `Failed`, `Queued`…) is drawn as its
+ * `StatusGlyph` with the word as tooltip and accessible name, and an empty
+ * label draws nothing — so a caller can never ship a word pill or a blank one.
  */
 export function StatusBadge({
   label,
@@ -123,9 +129,25 @@ export function StatusBadge({
   mono = false,
   size = "sm",
   sx,
-}: StatusBadgeProps): React.JSX.Element {
+}: StatusBadgeProps): React.JSX.Element | null {
   const tokens = useUiTokens();
   const palette = tokens.tones[tone];
+  if (label.trim() === "" && !icon && !dot && !loading) return null;
+  const lifecycle = glyphStatusFromWord(label);
+  if (lifecycle) {
+    return (
+      <Box
+        component="span"
+        data-ui-status-badge={tone}
+        sx={[
+          { display: "inline-flex", alignItems: "center", flexShrink: 0 },
+          ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+        ]}
+      >
+        <StatusGlyph status={lifecycle} label={label} size={size === "xs" ? 12 : 13} />
+      </Box>
+    );
+  }
 
   return (
     <Box
@@ -136,7 +158,7 @@ export function StatusBadge({
           display: "inline-flex",
           alignItems: "center",
           gap: uiSize(5),
-          height: size === "xs" ? "1.18rem" : "1.35rem",
+          height: size === "xs" ? uiSize(16) : uiSize(18),
           px: size === "xs" ? uiSize(6) : uiSize(7),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: palette.bg,
@@ -144,7 +166,7 @@ export function StatusBadge({
           color: palette.fg,
           fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
           fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.sm,
-          fontWeight: 620,
+          fontWeight: UI_WEIGHT.strong,
           lineHeight: 1,
           letterSpacing: mono ? "0.01em" : "0.005em",
           fontVariantNumeric: "tabular-nums",
@@ -159,7 +181,7 @@ export function StatusBadge({
       {!loading && icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", alignItems: "center", fontSize: "0.85em" }}
+          sx={{ display: "inline-flex", alignItems: "center", fontSize: UI_TYPE.md }}
         >
           {icon}
         </Box>
@@ -202,14 +224,14 @@ export function Tag({
     display: "inline-flex",
     alignItems: "center",
     gap: uiSize(5),
-    height: "1.55rem",
+    height: uiSize(22),
     px: uiSize(8),
     borderRadius: `${String(UI_RADIUS.inset)}px`,
     bgcolor: selected ? tokens.accent.softBg : palette.bg,
     border: `1px solid ${selected ? tokens.accent.softBorder : palette.border}`,
-    color: selected ? tokens.accent.main : palette.fg,
+    color: selected ? tokens.accent.fg : palette.fg,
     fontSize: UI_TYPE.sm,
-    fontWeight: selected ? 640 : 540,
+    fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
     lineHeight: 1,
     whiteSpace: "nowrap",
     transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}`,

@@ -143,7 +143,7 @@ export function Text({
         : tone === "muted"
           ? tokens.text.muted
           : tone === "accent"
-            ? tokens.accent.main
+            ? tokens.accent.fg
             : tokens.tones[tone].fg;
 
   return (
@@ -195,7 +195,9 @@ export function Surface({
   const bgcolor =
     variant === "canvas"
       ? tokens.surface.canvas
-      : variant === "subtle" || variant === "inset"
+      : variant === "inset"
+        ? tokens.surface.inset
+        : variant === "subtle"
         ? tokens.surface.subtle
         : variant === "elevated"
           ? tokens.surface.elevated

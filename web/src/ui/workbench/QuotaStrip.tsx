@@ -140,7 +140,7 @@ function FullAccountCell({
               key={group.label}
               sx={{
                 display: "grid",
-                gridTemplateColumns: "66px repeat(2, auto)",
+                gridTemplateColumns: `${uiSize(66)} repeat(2, auto)`,
                 alignItems: "baseline",
                 columnGap: uiSize(8),
                 fontFamily: UI_FONT_FAMILY.mono,
@@ -350,10 +350,40 @@ function accountBreakdown(acc: QuotaAccountReading): string {
  * (L63 space first; reset times are what the owner reads, so they go last):
  * 0 everything · 1 secondary pools move to the tooltip (e.g. Antigravity's
  * Claude/GPT pool) · 2 the tightest window per account, still with its reset ·
- * 3 the tightest window per account without its reset. The full breakdown
- * stays in the tooltip.
+ * 3 the tightest window per account without its reset · 3+k the k roomiest
+ * accounts fold into a trailing `+k` (L50: strips overflow into `+N`, never
+ * clip). The full breakdown stays in the tooltip.
  */
-type QuotaFit = 0 | 1 | 2 | 3;
+type QuotaFit = number;
+
+function QuotaFoldCount({ count }: { count: number }): React.JSX.Element | null {
+  const tokens = useUiTokens();
+  if (count <= 0) return null;
+  return (
+    <Box
+      component="span"
+      aria-label={`${String(count)} more accounts`}
+      sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, color: tokens.text.muted }}
+    >
+      {`+${String(count)}`}
+    </Box>
+  );
+}
+
+/** Accounts still drawn at `fit`; the tightest accounts are kept longest. */
+function fittedAccounts(
+  accounts: readonly QuotaAccountReading[],
+  fit: QuotaFit,
+): readonly QuotaAccountReading[] {
+  const fold = Math.max(0, fit - 3);
+  if (fold === 0) return accounts;
+  const keep = new Set(
+    [...accounts]
+      .sort((a, b) => lowestRemaining([a]) - lowestRemaining([b]))
+      .slice(0, Math.max(1, accounts.length - fold)),
+  );
+  return accounts.filter((acc) => keep.has(acc));
+}
 
 function tightest(windows: readonly QuotaWindowReading[]): QuotaWindowReading[] {
   const min = windows.reduce<QuotaWindowReading | undefined>(
@@ -373,31 +403,62 @@ function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReadin
   return [...groups];
 }
 
-/** Steps `fit` up until the strip no longer overflows; restarts when the bar grows. */
+/**
+ * Steps `fit` up until the strip no longer overflows. More room — the bar
+ * growing, or the global font scale changing the root font size (L50) —
+ * restarts from full detail; a shrinking bar re-measures and sheds.
+ */
 function useQuotaFit(
   ref: React.RefObject<HTMLButtonElement | null>,
   accounts: readonly QuotaAccountReading[],
 ): QuotaFit {
+  const maxFit = 3 + Math.max(0, accounts.length - 1);
   const [fit, setFit] = useState<QuotaFit>(0);
+  const [, setEpoch] = useState(0);
   useLayoutEffect(() => {
     setFit(0);
   }, [accounts]);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && fit < 3 && el.scrollWidth > el.clientWidth + 1) setFit((fit + 1) as QuotaFit);
+    if (el && fit < maxFit && el.scrollWidth > el.clientWidth + 1) setFit(fit + 1);
   });
   useEffect(() => {
-    const host =
-      ref.current?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? ref.current?.parentElement;
-    if (!host || typeof ResizeObserver === "undefined") return undefined;
-    let width = host.clientWidth;
-    const observer = new ResizeObserver(() => {
-      const next = host.clientWidth;
-      if (next > width + 1) setFit(0);
-      width = next;
-    });
-    observer.observe(host);
-    return () => observer.disconnect();
+    const el = ref.current;
+    const host = el?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? el?.parentElement;
+    if (!el || !host) return undefined;
+    const refit = (): void => {
+      setFit(0);
+      setEpoch((n) => n + 1);
+    };
+    let hostWidth = host.clientWidth;
+    let rootFont = getComputedStyle(document.documentElement).fontSize;
+    const resize =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            // More room: start over from full detail. Less room: re-measure,
+            // so the layout effect sheds detail instead of clipping.
+            const next = host.clientWidth;
+            if (next > hostWidth + 1) refit();
+            else if (next < hostWidth - 1) setEpoch((n) => n + 1);
+            hostWidth = next;
+          });
+    resize?.observe(host);
+    const scale =
+      typeof MutationObserver === "undefined"
+        ? undefined
+        : new MutationObserver(() => {
+            const next = getComputedStyle(document.documentElement).fontSize;
+            if (next !== rootFont) {
+              rootFont = next;
+              refit();
+            }
+          });
+    scale?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    return () => {
+      resize?.disconnect();
+      scale?.disconnect();
+    };
   }, [ref]);
   return fit;
 }
@@ -420,6 +481,7 @@ function CompactQuotaButton({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const fit = useQuotaFit(rootRef, accounts);
+  const shown = fittedAccounts(accounts, fit);
 
   return (
     <ButtonBase
@@ -454,7 +516,7 @@ function CompactQuotaButton({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {accounts.map((acc, accIdx) => {
+      {shown.map((acc, accIdx) => {
         const groups = fittedGroups(acc, fit);
         if (groups.length === 0 && !acc.balance) return null;
         const multi = groups.length > 1;
@@ -555,6 +617,7 @@ function CompactQuotaButton({
           </Box>
         );
       })}
+      <QuotaFoldCount count={accounts.length - shown.length} />
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
   );

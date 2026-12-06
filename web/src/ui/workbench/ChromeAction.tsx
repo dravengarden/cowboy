@@ -1,7 +1,8 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
+import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface ChromeActionProps {
@@ -19,6 +20,8 @@ export interface ChromeActionProps {
   text?: string | undefined;
   /** False when the action's scope (e.g. its pane) does not own focus: the keycap goes `inactive`. */
   inScope?: boolean | undefined;
+  /** Where `shortcut` fires (L70); omit for the glyph-based default. */
+  scope?: KeyScopeKind | undefined;
   /**
    * `neutral` (default) chrome chip; `primary` = the one solid accent action of
    * a bar (Send); `danger` = an armed stop/destructive action. Every tone has
@@ -43,6 +46,7 @@ export function ChromeAction({
   dot,
   text,
   inScope = true,
+  scope,
   tone = "neutral",
   disabled = false,
 }: ChromeActionProps): React.JSX.Element {
@@ -57,7 +61,7 @@ export function ChromeAction({
             fg: tokens.tones.error.fg,
           }
         : active
-          ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.main }
+          ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.fg }
           : { bg: tokens.surface.panel, border: tokens.border.subtle, fg: tokens.text.secondary };
   const quiet = tone === "neutral" && !active;
   return (
@@ -77,6 +81,8 @@ export function ChromeAction({
         justifyContent: "center",
         gap: uiSize(4),
         height: uiSize(24),
+        // L36: drawn as the 24px chip, hit as ≥ 28px.
+        ...uiHitSlop(24),
         pl: uiSize(6),
         pr: uiSize(3),
         borderRadius: `${String(UI_RADIUS.control)}px`,
@@ -86,12 +92,21 @@ export function ChromeAction({
         ...UI_CHIP_LABEL,
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
-        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, filter ${UI_MOTION.instant}`,
+        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
         "&:hover": {
-          bgcolor: quiet ? tokens.surface.hover : palette.bg,
-          borderColor: quiet ? tokens.border.strong : palette.border,
+          bgcolor: quiet
+            ? tokens.surface.hover
+            : tone === "primary"
+              ? tokens.accent.solidHover
+              : palette.bg,
+          borderColor: quiet
+            ? tokens.border.strong
+            : tone === "primary"
+              ? tokens.accent.solidHover
+              : tone === "danger"
+                ? tokens.tones.error.solid
+                : palette.border,
           color: quiet ? tokens.text.primary : palette.fg,
-          filter: tone === "neutral" ? undefined : "brightness(1.08)",
         },
       }}
     >
@@ -121,7 +136,9 @@ export function ChromeAction({
         keys={shortcut}
         size="xs"
         surface={tone === "primary" ? "onSolid" : "default"}
-        state={active ? "active" : inScope ? "available" : "inactive"}
+        scope={scope}
+        // A disabled control's key does nothing (FOCUS.md: disabled ⇒ inactive).
+        state={disabled || !inScope ? "inactive" : active ? "active" : "available"}
       />
     </ButtonBase>
   );

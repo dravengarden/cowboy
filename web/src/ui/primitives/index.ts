@@ -1,8 +1,16 @@
 export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { OpensChevron } from "./OpensChevron";
 export { DropdownCaret } from "./DropdownCaret";
-export { isGlobalKey, KeyScope, useKeyScope } from "./KeyScope";
-export { claimKey, KeyClaim, useKeyClaimed } from "./KeyClaim";
+export { GLOBAL_CHORDS, isGlobalKey, KeyScope, type KeyScopeKind, useKeyScope } from "./KeyScope";
+export {
+  claimKey,
+  claimKeys,
+  KeyClaim,
+  KeyClaimRoot,
+  resolveClaim,
+  useKeyClaim,
+  useKeyClaimed,
+} from "./KeyClaim";
 export {
   LeaderSpotlightProvider,
   slotSpotlight,
@@ -47,6 +55,6 @@ export {
   type GlyphStatus,
   type StatusGlyphProps,
 } from "./StatusGlyph";
-export { MicroBadge, MicroBadgeLine, type MicroBadgeSpec } from "./MicroBadge";
+export { MICRO_BADGE_MAX, MicroBadge, MicroBadgeLine, type MicroBadgeSpec } from "./MicroBadge";
 export { FirstLineGlyph, type FirstLineGlyphProps } from "./FirstLineGlyph";
 export { RowLeadingGlyph, RowTrailingBadge, type RowBadgeSource } from "./RowBadge";

@@ -77,7 +77,14 @@ function chrome(
   const accent = (opacity: number) => withAlpha(p.accent, opacity);
   const focus = (weight: number) =>
     ensureContrastOn(mixOklch(p.canvas, p.accent, weight), [p.canvas, p.panel], 3);
-  const accentFg = ensureContrastOn(p.accent, [p.panel, p.elevated], 4.5);
+  // Accent text sits on panels and on its own tint (selected rows, active
+  // chips and keycaps), so it is measured on the composited tint too.
+  const accentBg = accent(dark ? 0.15 : 0.09);
+  const accentFg = ensureContrastOn(
+    p.accent,
+    [p.panel, p.elevated, onSurface(accentBg, p.panel), onSurface(accentBg, p.elevated)],
+    4.5,
+  );
   const onSolid = bestText(p.accent, p.canvas);
   const strongAccent = mixOklch(p.accent, onSolid === WHITE ? BLACK : WHITE, 0.1);
   const selection = accent(dark ? 0.32 : 0.18);
@@ -120,7 +127,7 @@ function chrome(
       solidHover: strongAccent,
       onSolid,
       fg: accentFg,
-      bg: accent(dark ? 0.15 : 0.09),
+      bg: accentBg,
       border: accent(dark ? 0.36 : 0.28),
       focusFill: accent(dark ? 0.065 : 0.04),
       focusHalo: accent(dark ? 0.12 : 0.07),
@@ -384,6 +391,8 @@ export function checkContrast(theme: ResolvedTheme): Violation[] {
   }
   for (const surface of ["surface.panel", "surface.elevated"] as const) {
     check("accent.fg", surface, 4.5);
+    check("accent.fg", "accent.bg", 4.5, surface);
+    check("keycap.activeFg", "keycap.activeBg", 4.5, surface);
     check("text.link", surface, 4.5);
     for (const status of STATUS_KEYS) {
       check(`status.${status}.fg`, surface, 4.5);

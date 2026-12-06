@@ -6,8 +6,7 @@ import {
   UI_RADIUS,
   type UiDensity,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { StatusBadge } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -96,7 +95,7 @@ export function Decision({
           <StatusBadge label="Approval" tone="warning" dot={armed} loading={!armed} size="xs" />
           <Box
             component="span"
-            sx={{ fontSize: UI_TYPE.sm, fontWeight: 600, color: tokens.text.secondary }}
+            sx={{ fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.strong, color: tokens.text.secondary }}
           >
             {sourceLabel}
           </Box>

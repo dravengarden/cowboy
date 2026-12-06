@@ -1,6 +1,6 @@
 import { Box, Tooltip } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface MicroBadgeSpec {
@@ -10,8 +10,11 @@ export interface MicroBadgeSpec {
    * title and accessible name; the badge shows only its glyph (+ `count`).
    */
   readonly label: string;
-  /** A number that is data (workers, forks, notes, approvals): drawn beside the glyph. */
-  readonly count?: number | undefined;
+  /**
+   * A number that is data (workers, forks, notes, approvals): drawn beside the
+   * glyph. A string is a data token drawn the same way (the `+n` overflow).
+   */
+  readonly count?: number | string | undefined;
   readonly tone?: UiTone | undefined;
   readonly icon?: ReactNode | undefined;
   /** Full sentence for the tooltip / accessible name. */
@@ -41,7 +44,7 @@ export function MicroBadge({
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        gap: "2px",
+        gap: uiSize(2),
         height: uiSize(16),
         minWidth: uiSize(16),
         px: count !== undefined ? uiSize(3) : 0,
@@ -50,7 +53,7 @@ export function MicroBadge({
         color: tone === "neutral" ? tokens.text.secondary : palette.fg,
         fontFamily: UI_FONT_FAMILY.ui,
         fontSize: UI_TYPE.xs,
-        fontWeight: 620,
+        fontWeight: UI_WEIGHT.strong,
         lineHeight: 1,
         fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
@@ -83,20 +86,25 @@ export function MicroBadge({
   );
 }
 
+/** Most badges a row may show before folding (requirements L12). */
+export const MICRO_BADGE_MAX = 5;
+
 /**
  * One line of micro badges: attention first (caller orders), at most `max`
- * visible, the rest folded into `+n` with the full list in its tooltip.
+ * (never more than `MICRO_BADGE_MAX`) visible, the rest folded into `+n` with
+ * the full list in its tooltip.
  */
 export function MicroBadgeLine({
   badges,
-  max = 5,
+  max = MICRO_BADGE_MAX,
 }: {
   badges: readonly MicroBadgeSpec[];
   max?: number | undefined;
 }): React.JSX.Element | null {
   if (badges.length === 0) return null;
-  const shown = badges.slice(0, max);
-  const rest = badges.slice(max);
+  const limit = Math.max(1, Math.min(max, MICRO_BADGE_MAX));
+  const shown = badges.slice(0, limit);
+  const rest = badges.slice(limit);
   return (
     <Box
       component="span"
@@ -114,7 +122,8 @@ export function MicroBadgeLine({
       {rest.length > 0 ? (
         <MicroBadge
           id="more"
-          label={`+${String(rest.length)}`}
+          label={`${String(rest.length)} more`}
+          count={`+${String(rest.length)}`}
           hint={rest.map((b) => b.hint ?? b.label).join(" · ")}
         />
       ) : null}

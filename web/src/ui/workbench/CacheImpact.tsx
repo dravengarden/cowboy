@@ -3,7 +3,7 @@ import { Box, Tooltip } from "@mui/material";
 import { Action } from "../primitives/Action";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
-import { UI_FONT_FAMILY, UI_TYPE, uiSize } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, uiSize, UI_WEIGHT } from "../tokens/designTokens";
 import { Overlay } from "./Overlay";
 
 /**
@@ -148,7 +148,7 @@ export function CacheImpactConfirm({
             alignItems: "flex-start",
             gap: uiSize(8),
             p: uiSize(10),
-            borderRadius: uiSize(6),
+            borderRadius: `${String(UI_RADIUS.control)}px`,
             bgcolor: tokens.tones.warning.bg,
             border: `1px solid ${tokens.tones.warning.border}`,
           }}
@@ -157,7 +157,7 @@ export function CacheImpactConfirm({
             <BoltRounded sx={{ fontSize: uiSize(15) }} />
           </Box>
           <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(2), minWidth: 0 }}>
-            <Text role="body" weight={600}>
+            <Text role="body" weight={UI_WEIGHT.strong}>
               {cache.state === "unknown"
                 ? "The next turn may re-send the whole conversation."
                 : "The next turn re-sends the whole conversation without cache."}
@@ -183,7 +183,7 @@ export function CacheImpactConfirm({
                 alignItems: "baseline",
               }}
             >
-              <Text role="body" weight={600} sx={{ whiteSpace: "nowrap" }}>
+              <Text role="body" weight={UI_WEIGHT.strong} sx={{ whiteSpace: "nowrap" }}>
                 {change.label}
               </Text>
               <Box
@@ -212,7 +212,7 @@ export function CacheImpactConfirm({
                 </Box>
                 <Box
                   component="span"
-                  sx={{ color: tokens.text.primary, fontWeight: 600, overflowWrap: "anywhere" }}
+                  sx={{ color: tokens.text.primary, fontWeight: UI_WEIGHT.strong, overflowWrap: "anywhere" }}
                 >
                   {change.to}
                 </Box>

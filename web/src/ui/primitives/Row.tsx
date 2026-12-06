@@ -7,8 +7,7 @@ import {
   type CowboyUiTokens,
   type UiDensity,
   uiSize,
-  UI_TYPE,
-} from "../tokens/designTokens";
+  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export type RowKind = "list" | "tree" | "kv";
@@ -60,7 +59,7 @@ function RowSlots({
             alignItems: "center",
             justifyContent: "center",
             flexShrink: 0,
-            color: selected ? tokens.accent.main : tokens.text.secondary,
+            color: selected ? tokens.accent.fg : tokens.text.secondary,
           }}
         >
           {leading}
@@ -81,7 +80,7 @@ function RowSlots({
           component="span"
           sx={{
             fontSize: isTouch ? UI_TYPE.lg : UI_TYPE.md,
-            fontWeight: selected ? 640 : 520,
+            fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
             color: selected
               ? tokens.text.primary
               : kind === "kv"
@@ -100,7 +99,7 @@ function RowSlots({
             component="span"
             sx={{
               fontSize: isTouch ? UI_TYPE.md : UI_TYPE.sm,
-              fontWeight: 450,
+              fontWeight: UI_WEIGHT.regular,
               color: tokens.text.muted,
               lineHeight: 1.25,
               overflow: "hidden",
@@ -160,10 +159,10 @@ export function Row({
   const minHeight = isTouch
     ? `${String(UI_TOUCH_TARGET.frequent)}px`
     : density === "comfortable"
-      ? "2.75rem"
+      ? uiSize(44)
       : subtitle
-        ? "2.5rem"
-        : "2rem";
+        ? uiSize(40)
+        : uiSize(32); // L36: rows are ≥ 32 design px at every scale.
 
   const containerSx = {
     position: "relative",

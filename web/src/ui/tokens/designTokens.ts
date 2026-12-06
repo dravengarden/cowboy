@@ -63,6 +63,31 @@ export const UI_TOUCH_TARGET = {
 } as const;
 
 /**
+ * Desktop pointer hit targets (requirements L36), in design px: icon buttons
+ * and chips reach at least `icon` (28) and rows at least `row` (32). A
+ * control drawn smaller (the 24px chrome chip) extends its hit area with
+ * `uiHitSlop` instead of growing — no layout change.
+ */
+export const UI_HIT_TARGET = { icon: 28, row: 32 } as const;
+
+/**
+ * Spread into a control's `sx`: an invisible frame that grows the hit area
+ * of a `drawnPx`-tall control to `UI_HIT_TARGET.icon` on every side.
+ */
+export function uiHitSlop(drawnPx: number): Record<string, unknown> {
+  const slop = Math.max(0, (UI_HIT_TARGET.icon - drawnPx) / 2);
+  if (slop === 0) return {};
+  return {
+    position: "relative",
+    "&::after": {
+      content: '""',
+      position: "absolute",
+      inset: `-${uiSize(slop)}`,
+    },
+  };
+}
+
+/**
  * Gap between a modal and the window edge, in CSS px. A viewport-level
  * limit (requirements L50): it does not follow the font scale, so a
  * workspace modal keeps the same breathing room at 50% and 100%.

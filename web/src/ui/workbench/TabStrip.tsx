@@ -6,10 +6,12 @@ import {
   UI_RADIUS,
   type CowboyUiTokens,
   type UiTone,
+  uiHitSlop,
   uiSize,
   UI_TYPE,
   UI_WEIGHT,
 } from "../tokens/designTokens";
+import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
@@ -141,8 +143,8 @@ function TabStripTab({
   const relation = word === "fork" || word === "spawned";
   const activeBg =
     tokens.mode === "dark"
-      ? `color-mix(in oklch, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
-      : `color-mix(in oklch, ${tokens.accent.main} 8%, ${tokens.surface.elevated})`;
+      ? `color-mix(in oklch, ${tokens.accent.solid} 12%, ${tokens.surface.elevated})`
+      : `color-mix(in oklch, ${tokens.accent.solid} 8%, ${tokens.surface.elevated})`;
   // Only the selected (active) tab displays inline close `×`, saving horizontal
   // space across inactive tabs. Inactive tabs remain closeable via middle-click
   // or the overflow menu.
@@ -217,13 +219,13 @@ function TabStripTab({
             sx={{
               display: "inline-flex",
               alignItems: "center",
-              fontSize: "0.92em",
+              fontSize: UI_TYPE.lg,
               // Relationship words (Fork, Spawned) tint the kind icon instead of a pill.
               color:
                 relation && item.badgeTone
                   ? tokens.tones[item.badgeTone].fg
                   : active
-                    ? tokens.accent.main
+                    ? tokens.accent.fg
                     : tokens.text.muted,
               flexShrink: 0,
             }}
@@ -251,7 +253,7 @@ function TabStripTab({
           <Box
             component="span"
             sx={{
-              color: tokens.accent.main,
+              color: tokens.accent.fg,
               fontWeight: UI_WEIGHT.heading,
               fontSize: UI_TYPE.sm,
               flexShrink: 0,
@@ -262,8 +264,10 @@ function TabStripTab({
         ) : null}
         {isCountBadge(item.badge) ? <TabCount count={item.badge} tokens={tokens} /> : null}
         {item.shortcut ? (
+          // The full slot, also on compact tabs: a bare digit would read as a
+          // region key and the leader spotlight (L67) could not reach the tab.
           <Keycap
-            keys={compact && !active ? item.shortcut.replace(/^␣/, "") : item.shortcut}
+            keys={item.shortcut}
             size="xs"
             state={active ? "active" : "available"}
           />
@@ -277,6 +281,8 @@ function TabStripTab({
           sx={{
             width: uiSize(18),
             height: uiSize(18),
+            // L36: hit as ≥ 28px inside the 26px tab without growing it.
+            ...uiHitSlop(18),
             mr: uiSize(3),
             borderRadius: "4px",
             color: tokens.text.muted,
@@ -364,7 +370,7 @@ function TabOverflowMenu({
                   py: uiSize(6),
                   justifyContent: "flex-start",
                   textAlign: "left",
-                  color: active ? tokens.accent.main : tokens.text.primary,
+                  color: active ? tokens.accent.fg : tokens.text.primary,
                 }}
               >
                 {item.running ? (
@@ -428,16 +434,16 @@ function TabOverflowButton({
   level,
   totalOverflow,
   totalItems,
-  hasExternalHandler,
   shortcut,
+  open,
   tokens,
   onClick,
 }: {
   level: "t1" | "t2";
   totalOverflow: number;
   totalItems: number;
-  hasExternalHandler: boolean;
   shortcut?: string | undefined;
+  open: boolean;
   tokens: CowboyUiTokens;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }): React.JSX.Element {
@@ -463,9 +469,10 @@ function TabOverflowButton({
         "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
       }}
     >
-      <span>
-        {hasExternalHandler ? `+${String(totalOverflow)}` : `▾ +${String(totalOverflow)}`}
-      </span>
+      <span>{`+${String(totalOverflow)}`}</span>
+      {/* L68: `+N ▾ ␣WO` — the overflow list drops down in place, so it always
+          carries the one caret, before the keycap. */}
+      <DropdownCaret open={open} />
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
   );
@@ -591,8 +598,8 @@ export function TabStrip({
           level={level}
           totalOverflow={totalOverflow}
           totalItems={items.length + overflowCount}
-          hasExternalHandler={Boolean(onOverflowClick)}
           shortcut={overflowShortcut}
+          open={Boolean(menuAnchor)}
           tokens={tokens}
           onClick={(e) => {
             if (onOverflowClick) onOverflowClick();

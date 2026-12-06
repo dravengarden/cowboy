@@ -117,7 +117,7 @@ function NavigatorHeaderRow({
       >
         <Box
           component="span"
-          sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
+          sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
         >
           {filterIcon ?? <DefaultSearchGlyph />}
         </Box>

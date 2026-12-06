@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS, type UiTone, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { FirstLineGlyph } from "./FirstLineGlyph";
 import { StatusDot } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -66,7 +66,7 @@ export function Notice({
             sx={{
               fontSize: UI_TYPE.md,
               lineHeight: 1.45,
-              fontWeight: 620,
+              fontWeight: UI_WEIGHT.strong,
               color: tokens.text.primary,
             }}
           >

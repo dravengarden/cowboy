@@ -9,8 +9,10 @@ import {
   UI_TYPE,
   UI_WEIGHT,
   UI_CHIP_LABEL,
+  uiHitSlop,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
+import type { KeyScopeKind } from "./KeyScope";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
 
@@ -23,6 +25,8 @@ export interface ActionProps {
   icon?: ReactNode | undefined;
   trailingIcon?: ReactNode | undefined;
   shortcut?: string | undefined;
+  /** Where `shortcut` fires (L70); omit for the glyph-based default. */
+  shortcutScope?: KeyScopeKind | undefined;
   active?: boolean | undefined;
   pending?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -51,21 +55,21 @@ function resolveActionPalette(
     },
     secondary: {
       bg: active ? tokens.accent.softBg : tokens.surface.panel,
-      fg: active ? tokens.accent.main : tokens.text.primary,
+      fg: active ? tokens.accent.fg : tokens.text.primary,
       border: active ? tokens.accent.softBorder : tokens.border.strong,
       hoverBg: active ? tokens.accent.softBg : tokens.surface.elevated,
       shadow: tokens.shadow.control,
     },
     subtle: {
       bg: active ? tokens.accent.softBg : tokens.surface.subtle,
-      fg: active ? tokens.accent.main : tokens.text.secondary,
+      fg: active ? tokens.accent.fg : tokens.text.secondary,
       border: active ? tokens.accent.softBorder : tokens.border.subtle,
       hoverBg: tokens.surface.hover,
       shadow: "none",
     },
     ghost: {
       bg: active ? tokens.accent.softBg : "transparent",
-      fg: active ? tokens.accent.main : tokens.text.secondary,
+      fg: active ? tokens.accent.fg : tokens.text.secondary,
       border: active ? tokens.accent.softBorder : "transparent",
       hoverBg: tokens.surface.hover,
       shadow: "none",
@@ -92,6 +96,7 @@ export function Action({
   icon,
   trailingIcon,
   shortcut,
+  shortcutScope,
   active = false,
   pending = false,
   disabled = false,
@@ -131,6 +136,8 @@ export function Action({
           gap: uiSize(4),
           minHeight,
           height: isTouch ? undefined : minHeight,
+          // L36: a compact chip is hit as ≥ 28px without growing.
+          ...(isTouch ? {} : uiHitSlop(density === "comfortable" ? 28 : 24)),
           minWidth,
           width: fullWidth ? "100%" : undefined,
           pl: iconOnly ? 0 : isTouch ? uiSize(14) : uiSize(8),
@@ -191,7 +198,9 @@ export function Action({
           keys={shortcut}
           size="xs"
           surface={variant === "primary" ? "onSolid" : "default"}
-          state={active ? "active" : "available"}
+          scope={shortcutScope}
+          // A blocked button's key does nothing (FOCUS.md: disabled ⇒ inactive).
+          state={isBlocked ? "inactive" : active ? "active" : "available"}
         />
       ) : null}
     </ButtonBase>

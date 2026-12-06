@@ -8,9 +8,10 @@ import { cssTint } from "../themes/variables";
  * control whose slot the next keys can reach lights up as a whole — not just
  * its keycap — narrows as group keys are typed, and flashes once when its
  * slot runs. Pure presentation: the app's key handler owns the state and
- * passes it in; controls opt in by carrying a `Keycap` inside one of the
- * spotlight targets (`ChromeAction`, `ChoiceMenu`, tabs, `Action`, or any
- * element marked `data-ui-slot-target`).
+ * passes it in. Targeting is automatic: any control — a button
+ * (`ButtonBase`, `<button>`, `role="button"`), a tab, a menu item, a link —
+ * that contains a `Keycap` is a target, so no component needs an attribute.
+ * `data-ui-slot-target` remains for the rare non-button control.
  */
 export interface LeaderSpotlightState {
   /** The leader (`␣`) is armed. */
@@ -49,8 +50,10 @@ export function slotSpotlight(keys: string, state: LeaderSpotlightState): SlotSp
   return { reach: "reachable", typedLength: state.typed.length, hit };
 }
 
-const TARGETS =
-  ":is([data-ui-chrome-action], [data-ui-choice-menu], [data-ui-slot-target], [role='tab'], [data-ui-action])";
+/** Every interactive control that can carry a keycap (L67). */
+export const SPOTLIGHT_TARGETS =
+  ":is(button, a[href], .MuiButtonBase-root, [role='button'], [role='tab'], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [data-ui-chrome-action], [data-ui-choice-menu], [data-ui-slot-target], [data-ui-action])";
+const TARGETS = SPOTLIGHT_TARGETS;
 
 /**
  * Provides the spotlight state and the one set of styles that turns it into
@@ -101,7 +104,14 @@ export function LeaderSpotlightProvider({
             },
           [`[data-ui-leader='armed'] ${TARGETS}:has([data-slot-reach='unreachable']):not(:has([data-slot-reach='reachable']))`]:
             { opacity: 0.55 },
-          [`[data-ui-leader='armed'] [data-ui-content] ${TARGETS}`]: { opacity: 1 },
+          // A control nested in a dimmed control (a tab's close button) is
+          // already dimmed by its parent; never compound to 30%.
+          [`[data-ui-leader='armed'] ${TARGETS}:has([data-slot-reach='unreachable']):not(:has([data-slot-reach='reachable'])) ${TARGETS}`]:
+            { opacity: 1 },
+          // Content never dims: same specificity as the dim rule, and later.
+          [`[data-ui-leader='armed'] [data-ui-content] ${TARGETS}:has([data-slot-reach])`]: {
+            opacity: 1,
+          },
           [`${TARGETS}:has([data-slot-hit='true'])`]: {
             animation: "cowboy-slot-hit 240ms ease-out",
             "@media (prefers-reduced-motion: reduce)": {

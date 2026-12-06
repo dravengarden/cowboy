@@ -127,7 +127,7 @@ export function StatusSegment({
         display: "inline-flex",
         alignItems: "center",
         gap: uiSize(5),
-        height: "1.25rem",
+        height: uiSize(18),
         px: solid ? uiSize(7) : uiSize(4),
         borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
         bgcolor: solid ? palette.bg : "transparent",

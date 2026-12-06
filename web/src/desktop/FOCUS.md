@@ -1266,9 +1266,9 @@ legacy and must not be used in new chrome.)
 ### Key scope
 
 A keycap whose key only fires while its region has focus (bare letters,
-`Enter`, `Esc`, arrows inside a pane, list or bar) renders in the inactive
-(disabled) style while that region is unfocused. Global chords (`␣…`, `⌘`,
-`⌃`, `⌥`, `⇧`+key) never dim. `FocusFrame` provides the scope; other regions
+`Enter`, `Esc`, arrows, and the pane's own modifier chords) renders in the
+inactive (disabled) style while that region is unfocused. Only leader slots
+(`␣…`) and the declared app-global chords never dim. `FocusFrame` provides the scope; other regions
 wrap their content in `KeyScope focused={…}`; `Keycap` applies it.
 
 ### Dropdown caret
