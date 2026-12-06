@@ -155,4 +155,16 @@ impl Supervisor {
         runtime.hibernate_epoch(session_id, Some(snapshot.worker_epoch));
         Ok(())
     }
+
+    pub fn hibernate_stale_native_workers(
+        &self,
+        owner: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+        machine_id: &str,
+        new_generation: u64,
+    ) -> usize {
+        self.router.runtime(machine_id).map_or(0, |runtime| {
+            runtime.hibernate_stale_native_workers(owner, account_id, new_generation)
+        })
+    }
 }

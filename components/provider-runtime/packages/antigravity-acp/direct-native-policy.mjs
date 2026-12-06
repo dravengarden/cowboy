@@ -7,28 +7,33 @@ export const BYPASS_PERMISSIONS = "bypassPermissions";
 
 const READ_ONLY = new Set([
   "read_file",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+  "view_file_outline",
+  "view_code_item",
   "update_steps",
   "ask_question",
   "search_web",
   "list_resources",
   "read_resource",
   "view_content_chunk",
+  "read_board",
 ]);
 const MUTATING = new Set([
   "write_file",
   "edit_file",
   "run_command",
+  "generate_image",
   "define_subagent",
   "send_message",
-]);
-const ORCHESTRATION = new Set([
-  "swarm",
-  "post_message",
-  "read_board",
-  "swarm_wait",
-  "claim_next",
   "run_workflow",
   "schedule",
+  "post_message",
+  "swarm_wait",
+  "claim_next",
+]);
+const ORCHESTRATION = new Set([
   "execute_url",
   "browser_subagent",
   "open_browser_url",
@@ -115,6 +120,11 @@ export function directNativeDecision(
   }
   if (name === "manage_subagents") {
     return writable || readAction(args, ["Action", "action"], ["list"]) ? allow : planRefused();
+  }
+  if (name === "swarm") {
+    return writable || readAction(args, ["Action", "action"], ["status", "models"])
+      ? allow
+      : planRefused();
   }
   if (name === "invoke_subagent") {
     return writable || readAction(args, ["TypeName", "type_name"], ["research"])

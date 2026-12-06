@@ -64,6 +64,111 @@ function useSubscriptionLoginPolling(
   }, [owner, view, requestMismatch]);
 }
 
+function useUsageInvalidationRefresh(
+  active: boolean,
+  ownerId: string,
+  setRevision: React.Dispatch<React.SetStateAction<number>>,
+): void {
+  useEffect(() => {
+    if (!active) return;
+    const onUsageChanged = (event: Event) => {
+      if (
+        (event as CustomEvent<string>).detail === ownerId &&
+        productSyncPrincipal() === ownerId &&
+        !productSessionSignal().aborted
+      ) {
+        setRevision((value) => value + 1);
+      }
+    };
+    window.addEventListener("cowboy:account-usage-changed", onUsageChanged);
+    return () => {
+      window.removeEventListener("cowboy:account-usage-changed", onUsageChanged);
+    };
+  }, [active, ownerId, setRevision]);
+}
+
+function useChallengeClock(expiresAtMs: number | undefined): number {
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!expiresAtMs || expiresAtMs <= Date.now()) return;
+    const timer = setTimeout(
+      () => setClock(Date.now()),
+      Math.min(expiresAtMs - Date.now(), 2_147_483_647),
+    );
+    return () => clearTimeout(timer);
+  }, [expiresAtMs]);
+  return clock;
+}
+
+function useLoginReadinessEffect(
+  scope: LoginScope,
+  machine: string,
+  reference: string | undefined,
+  readinessRevision: number,
+  alive: React.RefObject<boolean>,
+  setOptions: React.Dispatch<React.SetStateAction<LoginOptions | undefined>>,
+  setMethod: React.Dispatch<React.SetStateAction<string>>,
+  setError: React.Dispatch<React.SetStateAction<string>>,
+  setRenewing: React.Dispatch<React.SetStateAction<boolean>>,
+): void {
+  const lastReadinessTarget = useRef("");
+  useEffect(() => {
+    const targetKey = JSON.stringify([
+      machine,
+      reference,
+      scope.account,
+      scope.owner,
+      scope.provider,
+    ]);
+    const targetChanged = lastReadinessTarget.current !== targetKey;
+    lastReadinessTarget.current = targetKey;
+    if (targetChanged) {
+      setOptions(undefined);
+      setMethod("");
+      setError("");
+      setRenewing(false);
+    }
+    if (!machine || reference) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetchProviderAccountLoginReadinessRaw(
+          scope.account,
+          machine,
+          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
+        );
+        if (!response.ok) throw new Error("Could not load login readiness.");
+        const next = loginOptions(await response.json(), scope, machine);
+        if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
+          return;
+        setOptions(next);
+        setMethod((prev) =>
+          !targetChanged && next.methods.some((entry) => entry.available && entry.id === prev)
+            ? prev
+            : (next.methods.find((entry) => entry.available)?.id ?? ""),
+        );
+      } catch {
+        if (!abort.signal.aborted && alive.current) {
+          setError("Could not load login readiness. Check again to retry on this Machine.");
+        }
+      }
+    })();
+    return () => abort.abort();
+  }, [
+    machine,
+    reference,
+    readinessRevision,
+    scope.account,
+    scope.owner,
+    scope.provider,
+    alive,
+    setOptions,
+    setMethod,
+    setError,
+    setRenewing,
+  ]);
+}
+
 export function useSubscriptionLoginFormController({
   scope,
   request,
@@ -79,12 +184,20 @@ export function useSubscriptionLoginFormController({
   const [error, setError] = useState("");
   const [newSignIn, setNewSignIn] = useState(false);
   const [readinessRevision, setReadinessRevision] = useState(0);
+  const [continueSavedMachine, setContinueSavedMachine] = useState(false);
   const reference = newSignIn ? undefined : request;
   const knownRequest = view.pending?.request ?? view.observation?.request_id;
   const requestMismatch = Boolean(
     reference &&
       view.pending &&
       (view.referenceMismatch || (knownRequest && knownRequest !== reference)),
+  );
+  const pendingMachineConflict = Boolean(
+    initialMachine &&
+      !reference &&
+      !continueSavedMachine &&
+      view.pending &&
+      view.pending.machine !== initialMachine,
   );
   const alive = useRef(false);
   const pollingUntil = useRef(Date.now() + 5 * 60_000);
@@ -116,39 +229,32 @@ export function useSubscriptionLoginFormController({
     owner.restore();
     if (request) void owner.resume(request);
     else if (owner.snapshot.pending) void owner.check();
-    if (owner.snapshot.pending) setMachine(owner.snapshot.pending.machine);
+    if (
+      owner.snapshot.pending &&
+      (!initialMachine || owner.snapshot.pending.machine === initialMachine)
+    ) {
+      setMachine(owner.snapshot.pending.machine);
+    }
     return () => {
       alive.current = false;
     };
-  }, [owner, request]);
-  useEffect(() => {
-    setOptions(undefined);
-    setMethod("");
-    setError("");
-    setRenewing(false);
-    if (!machine || reference) return;
-    const abort = new AbortController();
-    void (async () => {
-      try {
-        const response = await fetchProviderAccountLoginReadinessRaw(
-          scope.account,
-          machine,
-          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
-        );
-        if (!response.ok) throw new Error("Could not load login readiness.");
-        const next = loginOptions(await response.json(), scope, machine);
-        if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
-          return;
-        setOptions(next);
-        setMethod(next.methods.find((entry) => entry.available)?.id ?? "");
-      } catch {
-        if (!abort.signal.aborted && alive.current) {
-          setError("Could not load login readiness. Check again to retry on this Machine.");
-        }
-      }
-    })();
-    return () => abort.abort();
-  }, [machine, reference, readinessRevision, scope.account, scope.owner, scope.provider]);
+  }, [owner, request, initialMachine]);
+  useUsageInvalidationRefresh(
+    Boolean(machine && !reference && !view.pending),
+    scope.owner,
+    setReadinessRevision,
+  );
+  useLoginReadinessEffect(
+    scope,
+    machine,
+    reference,
+    readinessRevision,
+    alive,
+    setOptions,
+    setMethod,
+    setError,
+    setRenewing,
+  );
   useEffect(() => {
     if (newSignIn && view.observation?.request_id) onStarted?.(view.observation.request_id);
   }, [newSignIn, view.observation?.request_id, onStarted]);
@@ -162,15 +268,7 @@ export function useSubscriptionLoginFormController({
   };
   useSubscriptionLoginPolling(owner, view, requestMismatch, pollingUntil, setChecksPaused);
   const challenge = view.events.findLast((event) => event.event === "login_challenge");
-  const [clock, setClock] = useState(Date.now);
-  useEffect(() => {
-    if (!challenge || challenge.expires_at_ms <= Date.now()) return;
-    const timer = setTimeout(
-      () => setClock(Date.now()),
-      Math.min(challenge.expires_at_ms - Date.now(), 2_147_483_647),
-    );
-    return () => clearTimeout(timer);
-  }, [challenge]);
+  const clock = useChallengeClock(challenge?.expires_at_ms);
 
   return {
     machines,
@@ -189,6 +287,8 @@ export function useSubscriptionLoginFormController({
     reference,
     knownRequest,
     requestMismatch,
+    pendingMachineConflict,
+    setContinueSavedMachine,
     checksPaused,
     owner,
     resetChecks,

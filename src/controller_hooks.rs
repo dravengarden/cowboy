@@ -8,6 +8,15 @@ use std::{future::Future, pin::Pin, sync::OnceLock};
 
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeAuthExpiredNotification {
+    pub owner_user_id: String,
+    pub account_id: crate::provider_account::ProviderAccountId,
+    pub machine_id: String,
+    pub generation: u64,
+    pub observed_at_ms: i64,
+}
+
 pub struct ControllerHooks {
     pub serve: fn(crate::serve_args::ServeArgs) -> LocalFuture<anyhow::Result<()>>,
     pub init_tracing: fn(),
@@ -17,6 +26,7 @@ pub struct ControllerHooks {
     ) -> anyhow::Result<Option<Box<crate::mcp_binding::NativeLaunchPlan>>>,
     pub launch_extensions:
         fn(&crate::core::Hub, &crate::model::SessionMeta) -> crate::runtime_wire::SessionExtensions,
+    pub on_native_auth_expired: fn(NativeAuthExpiredNotification),
 }
 
 static HOOKS: OnceLock<ControllerHooks> = OnceLock::new();
@@ -52,6 +62,12 @@ pub fn launch_extensions(
             memory_recall: false,
             experiment: None,
         },
+    }
+}
+
+pub fn on_native_auth_expired(notification: NativeAuthExpiredNotification) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.on_native_auth_expired)(notification);
     }
 }
 

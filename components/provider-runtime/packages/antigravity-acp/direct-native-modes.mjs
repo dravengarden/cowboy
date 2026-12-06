@@ -17,6 +17,7 @@ const BYPASS_MODE = {
 const NATIVE_MODES = [
   { id: "default", name: "Default" },
   { id: "accept-edits", name: "Accept edits" },
+  { id: "auto", name: "Auto" },
   { id: "plan", name: "Plan" },
 ];
 
@@ -34,7 +35,7 @@ export function directNativePermissionMode(nativeMode, bypass) {
 }
 
 export function canSelectBypassLocally(nativeMode) {
-  return nativeMode === "default" || nativeMode === "accept-edits";
+  return isUnrestrictedMode(nativeMode);
 }
 
 function modeChoices(options) {

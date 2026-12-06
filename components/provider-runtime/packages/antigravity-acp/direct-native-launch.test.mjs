@@ -593,12 +593,34 @@ test("direct-native dev environment admits only named variables and uses existin
     assert.equal(split[name], undefined);
 });
 
-test("missing or malformed owner MCP config is best-effort", async (t) => {
+test("missing or malformed owner MCP config is best-effort and discovers gemini and repo MCP configs", async (t) => {
   const root = realpathSync(mkdtempSync("/tmp/agy-mcp-"));
+  const repo = join(root, "repo");
+  mkdirSync(join(root, ".gemini", "config"), { recursive: true });
+  mkdirSync(join(root, ".gemini", "antigravity-cli"), { recursive: true });
+  mkdirSync(repo, { recursive: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  assert.deepEqual(await nativeLocalMcpServers(root, root), []);
+  assert.deepEqual(await nativeLocalMcpServers(root, repo), []);
   writeFileSync(join(root, ".claude.json"), "{invalid");
-  assert.deepEqual(await nativeLocalMcpServers(root, root), []);
+  assert.deepEqual(await nativeLocalMcpServers(root, repo), []);
+  writeFileSync(
+    join(root, ".gemini", "config", "mcp_config.json"),
+    JSON.stringify({ mcpServers: { docs: { command: "docs-mcp", args: ["--global"] } } }),
+  );
+  writeFileSync(
+    join(repo, ".mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        docs: { command: "docs-mcp", args: ["--repo"] },
+        lint: { command: "lint-mcp" },
+      },
+    }),
+  );
+  const discovered = await nativeLocalMcpServers(root, repo);
+  assert.deepEqual(discovered, [
+    { name: "docs", command: "docs-mcp", args: ["--repo"], env: [] },
+    { name: "lint", command: "lint-mcp", args: [], env: [] },
+  ]);
 });
 
 test("direct-native rejects a managed or remote binding and an invalid hook before spawning agy", async (t) => {

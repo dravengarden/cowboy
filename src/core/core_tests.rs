@@ -4931,6 +4931,7 @@ fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identit
         provider_generation_digest: "actual-digest".to_owned(),
         provider_account_id: before.provider_account_id.clone(),
         provider_auth_generation: before.provider_auth_generation,
+        provider_credential_auth_generation: None,
         provider_behavior: Some(behavior),
         cwd: before.cwd.clone(),
         agent_session_id: before.agent_session_id.clone(),

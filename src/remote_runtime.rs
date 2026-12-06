@@ -45,6 +45,7 @@ mod subagent_delivery;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 mod native_admission;
+mod native_donor;
 mod notice_recovery;
 mod pending_commands;
 mod prompt_tracking;
@@ -2009,6 +2010,11 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             continue;
         }
+        if native_donor::maybe_stage_donor_reset_before_prompt(shared, &key, version, &command)
+            .await
+        {
+            continue;
+        }
         if !config_sync::prepare_or_park_prompt_for_send(shared, &key, version, &mut command) {
             continue;
         }
@@ -2220,6 +2226,7 @@ fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) ->
         || launch.provider_version != session.provider_version
         || launch.provider_generation_digest != session.provider_generation_digest
         || launch.provider_auth_generation != session.provider_auth_generation
+        || launch.provider_credential_auth_generation != session.provider_credential_auth_generation
         || session
             .agent_session_id
             .as_ref()
@@ -2918,62 +2925,11 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
 
 use prompt_tracking::{handle_rejected_command_with_provenance, project_turn_ended};
 
-fn projected_provider_auth_failure(
-    hub: &Hub,
-    session_id: &str,
-    event: &RuntimeEvent,
-) -> Option<(String, crate::provider_account::ProviderAccountId, u64)> {
-    let RuntimeEvent::Status {
-        detail: Some(detail),
-        ..
-    } = event
-    else {
-        return None;
-    };
-    if !crate::provider_behavior::is_provider_auth_required_error(detail) {
-        return None;
-    }
-    let meta = hub.session_info(session_id)?.meta;
-    Some((
-        meta.provider,
-        meta.provider_account_id,
-        meta.provider_auth_generation?,
-    ))
-}
+#[cfg(test)]
+use native_donor::projected_provider_auth_failure;
 
 fn mark_projected_provider_auth_expired(shared: &Shared, session_id: &str, event: &RuntimeEvent) {
-    let Some(provider_auth) = shared.provider_auth.as_ref() else {
-        return;
-    };
-    let Some((provider_id, account_id, generation)) =
-        projected_provider_auth_failure(&shared.hub, session_id, event)
-    else {
-        return;
-    };
-    let scope =
-        native_admission::credential_scope(shared, provider_auth, &account_id, &provider_id);
-    match scope.and_then(|scope| scope.mark_expired(&provider_id, generation)) {
-        Ok(Some(status)) => tracing::warn!(
-            session = session_id,
-            provider = %provider_id,
-            auth_generation = generation,
-            authentication_state = ?status.authentication_state,
-            "Agent rejected the projected Provider credentials"
-        ),
-        Ok(None) => tracing::debug!(
-            session = session_id,
-            provider = %provider_id,
-            auth_generation = generation,
-            "ignoring stale Provider credential rejection"
-        ),
-        Err(error) => tracing::error!(
-            session = session_id,
-            provider = %provider_id,
-            auth_generation = generation,
-            %error,
-            "persisting expired Provider authentication state"
-        ),
-    }
+    native_donor::mark_projected_provider_auth_expired(shared, session_id, event);
 }
 
 const REMOTE_COMPACT_FAILURE_PREFIX: &str = "Error running remote compact task:";
@@ -3998,6 +3954,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: Some("agent-1".to_owned()),
@@ -7783,6 +7740,7 @@ mod tests {
                 provider_generation_digest: "sha256:test".to_owned(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: Some("ag-1".to_owned()),

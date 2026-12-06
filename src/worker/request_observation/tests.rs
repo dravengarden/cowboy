@@ -27,6 +27,7 @@ pub(super) fn fixture_input(provider: &str) -> (WorkerArgs, PreparedLaunch) {
         provider_version: "test".into(),
         provider_generation_digest: "fixture-signed-generation".into(),
         provider_auth_generation: None,
+        provider_credential_auth_generation: None,
         provider_account_id: Default::default(),
         cwd: "/fixture/workspace".into(),
         resume: None,

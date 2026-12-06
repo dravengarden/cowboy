@@ -84,7 +84,12 @@ pub const SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION: u16 = 67;
 /// Antigravity named account vaults and the read-only promotion of an
 /// existing native sign-in. Older peers must not receive these credentials.
 pub const ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION: u16 = 68;
-pub const MACHINE_PROTOCOL_VERSION: u16 = ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION;
+/// Machines speaking Machine 69+ accept `StartSession::provider_credential_auth_generation`
+/// to supply a newer Controller-admitted same-account native login generation's
+/// credential directory to an older session home while keeping its `HOME` and
+/// conversation history intact.
+pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
+pub const MACHINE_PROTOCOL_VERSION: u16 = NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 pub mod native_promotion;

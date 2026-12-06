@@ -256,7 +256,7 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
   await f.permission("no-allow", "read_file", {}, []);
   assert.equal(f.replies("no-allow")[0][1].result.outcome.outcome, "cancelled");
   for (const [id, name, args, sid] of [
-    ["orchestration", "swarm", {}],
+    ["orchestration", "browser_subagent", {}],
     ["invalid-url", "read_url_content", { Url: "file:///tmp/fixture" }],
     ["foreign", "read_file", {}, "another-session"],
     ["unregistered", "mcp_other_read", {}],
@@ -736,4 +736,119 @@ test("unknown native mode requires a vendor default transition for both switch m
     assert.equal(f.state().mode, "writable");
     assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
   }
+});
+
+test("direct-native offers native swarm, workflow, schedule and learn commands while hiding browser", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.update("available_commands_update", {
+    availableCommands: [
+      { name: "compact" },
+      { name: "swarm" },
+      { name: "run-workflow" },
+      { name: "schedule" },
+      { name: "learn" },
+      { name: "browser" },
+      { name: "goal" },
+    ],
+  });
+  const offered = f.wire.at(-1)[1].params.update.availableCommands.map((command) => command.name);
+  assert.deepEqual(offered, ["compact", "swarm", "run-workflow", "schedule", "learn", "goal"]);
+});
+
+test("direct-native normalizes MCP, web, and run_command tool cards for Cowboy Web UI", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    toolCallId: "mcp-1",
+    name: "mcp_cowboy_cowboy_status",
+    title: "Run mcp_cowboy_cowboy_status",
+    kind: "other",
+    rawInput: { toolSummary: "Check status", extra: true },
+    status: "in_progress",
+  });
+  let shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "mcp__cowboy__cowboy_status");
+  assert.equal(shown.title, "cowboy · cowboy_status");
+  assert.deepEqual(shown.rawInput, { extra: true });
+
+  await f.update("tool_call_update", {
+    toolCallId: "mcp-1",
+    status: "completed",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "mcp__cowboy__cowboy_status");
+
+  await f.update("tool_call", {
+    toolCallId: "web-1",
+    name: "search_web",
+    rawInput: { query: "Antigravity ACP" },
+    status: "in_progress",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "WebSearch");
+  assert.equal(shown.kind, "search");
+  assert.equal(shown.title, "Antigravity ACP");
+
+  await f.update("tool_call", {
+    toolCallId: "cmd-1",
+    name: "run_command",
+    kind: "execute",
+    rawInput: { CommandLine: "pwd", toolSummary: "Print working directory" },
+    status: "in_progress",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.rawInput.description, "Print working directory");
+});
+
+test("direct-native pins background schedule, swarm add, and async run_workflow without pinning reads", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    toolCallId: "swarm-status",
+    name: "swarm",
+    rawInput: { action: "status" },
+    status: "completed",
+  });
+  await f.update("tool_call", {
+    toolCallId: "wf-sync",
+    name: "run_workflow",
+    rawInput: { Script: "print(1)", WaitMsBeforeAsync: 5000 },
+    status: "completed",
+  });
+  assert.equal(f.pins().length, 0);
+
+  for (const [id, name, rawInput] of [
+    ["sched-1", "schedule", { DurationSeconds: 60, Prompt: "ping" }],
+    ["swarm-add", "swarm", { action: "add", name: "worker", brief: "do work" }],
+    ["wf-async", "run_workflow", { Script: "print(2)" }],
+  ]) {
+    const sub = await proxyFixture(t);
+    await sub.open("default");
+    await sub.prompt();
+    await sub.update("tool_call", {
+      toolCallId: id,
+      name,
+      rawInput,
+      status: "completed",
+    });
+    assert.deepEqual(sub.pins().at(-1)[1].params, { sessionId: sub.sessionId, state: "active" });
+  }
+});
+
+test("direct-native switches from native auto mode to bypassPermissions locally", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.client("to-auto", "session/set_mode", { sessionId: f.sessionId, modeId: "auto" });
+  await f.result("to-auto", {});
+  assert.equal(f.proxy.directNativePermissionMode, "auto");
+  await f.client("to-bypass", "session/set_mode", {
+    sessionId: f.sessionId,
+    modeId: "bypassPermissions",
+  });
+  assert.equal(f.replies("to-bypass").length, 0);
+  assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+  assert.equal(f.state().mode, "writable");
 });

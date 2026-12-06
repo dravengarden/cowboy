@@ -525,6 +525,12 @@ pub struct StartSession {
     pub provider_generation_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_auth_generation: Option<u64>,
+    /// Optional newer Controller-admitted same-account native login generation
+    /// whose credential directory supplies live credentials for an older session
+    /// home (`provider_auth_generation`). Sent only to Machines speaking
+    /// `NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION` (69+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_credential_auth_generation: Option<u64>,
     /// Signed, closed Cowboy host-integration interface. The Machine derives
     /// this again from the installed package before starting the worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1128,6 +1134,7 @@ pub enum RuntimeEvent {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Frame {
     ExecutionRequest {
         request: Box<crate::execution_protocol::RuntimeRequest>,

@@ -419,6 +419,12 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
             {
                 EventAttempt::Disconnected => return Ok(()),
                 EventAttempt::Settled => {
+                    super::native_donor::persist_native_auth_expired_before_ack(
+                        shared,
+                        &session_id,
+                        &event,
+                    )
+                    .await;
                     clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
                     break;
                 }
