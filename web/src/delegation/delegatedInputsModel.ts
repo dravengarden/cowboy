@@ -6,7 +6,7 @@
 import type { PeerWatch } from "../api/peerWatchesApi";
 import type { CallApproval, CallApprovalDecision } from "../callApproval";
 import { callApprovalDecisions } from "../callApproval";
-import type { PeerWatchInput, PeerWatchInputOption } from "../protocol";
+import type { ChildPendingInput, SessionChildRelation, PeerWatchInput, PeerWatchInputOption } from "../protocol";
 
 export type CallApprovalInput = Extract<PeerWatchInput, { kind: "call_approval" }>;
 
@@ -15,6 +15,7 @@ export interface DelegatedInput {
   key: string;
   /** How the parent names the executor: its task id, else its title. */
   task: string;
+  relation?: SessionChildRelation;
   input: PeerWatchInput;
 }
 
@@ -43,30 +44,31 @@ export function delegatedTaskLabel(
 export function delegatedInputs(
   watches: readonly PeerWatch[],
   titles?: ReadonlyMap<string, string>,
+  childInputs: readonly ChildPendingInput[] = [],
 ): DelegatedInput[] {
   const rows: DelegatedInput[] = [];
   const index = new Map<string, number>();
-  for (const watch of watches) {
-    for (const input of watch.inputs ?? []) {
-      const identity = input.kind === "call_approval"
-        ? `${input.child}\u0000call_approval`
-        : `${input.child}\u0000${input.kind}\u0000${input.request_id}`;
-      const entry: DelegatedInput = {
-        key: delegatedInputKey(input.child, input.request_id),
-        task: delegatedTaskLabel(watch, titles),
-        input,
-      };
-      const at = index.get(identity);
-      if (at === undefined) {
-        index.set(identity, rows.length);
-        rows.push(entry);
-        continue;
-      }
-      const known = rows[at]!.input;
-      if (
-        input.kind === "call_approval" && known.kind === "call_approval" &&
-        input.prompt_revision > known.prompt_revision
-      ) {
+  const entries: ChildPendingInput[] = [
+    ...watches.flatMap((watch) => (watch.inputs ?? []).map((input): ChildPendingInput => ({
+      child: input.child, task: delegatedTaskLabel(watch, titles), relation: "delegation", input,
+    }))),
+    ...childInputs,
+  ];
+  for (const { input, task, relation } of entries) {
+    const identity = input.kind === "call_approval"
+      ? `${input.child}\u0000call_approval`
+      : `${input.child}\u0000${input.kind}\u0000${input.request_id}`;
+    const entry: DelegatedInput = { key: delegatedInputKey(input.child, input.request_id), task, relation, input };
+    const at = index.get(identity);
+    if (at === undefined) {
+      index.set(identity, rows.length);
+      rows.push(entry);
+    } else {
+      const known = rows[at]!;
+      if (input.kind === "call_approval" && known.input.kind === "call_approval" &&
+        input.prompt_revision < known.input.prompt_revision) {
+        rows[at] = { ...known, task, relation };
+      } else {
         rows[at] = entry;
       }
     }

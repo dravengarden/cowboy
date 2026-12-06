@@ -6,9 +6,9 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { PeerWatch } from "./api/peerWatchesApi";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { DelegatedInputsStrip } from "./delegation/DelegatedInputsStrip";
+import { REVEAL_DELEGATED_INPUTS_EVENT, DelegatedInputsStrip } from "./delegation/DelegatedInputsStrip";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
-import type { PeerWatchInput, SessionMeta } from "./protocol";
+import type { ChildPendingInput, PeerWatchInput, SessionMeta } from "./protocol";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
 import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
@@ -59,6 +59,29 @@ const question: PeerWatchInput = {
   ],
 };
 
+const forkPermission: PeerWatchInput = {
+  kind: "permission",
+  child: "fork-child",
+  request_id: "fork-perm-1",
+  title: "Write file",
+  summary: "Write file\npath: src/demo.ts",
+  options: [
+    { id: "once", label: "Yes", kind: "allow_once" },
+    { id: "no", label: "No", kind: "reject_once" },
+  ],
+};
+const spawnedPermission: PeerWatchInput = {
+  kind: "permission",
+  child: "spawn-child",
+  request_id: "spawn-perm-1",
+  title: "Run tests",
+  summary: "Run tests\ncommand: bun test",
+  options: [
+    { id: "once", label: "Yes", kind: "allow_once" },
+    { id: "no", label: "No", kind: "reject_once" },
+  ],
+};
+
 function watch(target: string, task: string, inputs: PeerWatchInput[]): PeerWatch {
   return {
     sender: "planner",
@@ -83,7 +106,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
   };
   const sent: Record<string, unknown>[] = [];
   const posts: { path: string; body: unknown }[] = [];
-  let pending = { permission: true, call: true, question: true };
+  let pending = { permission: true, call: true, question: true, fork: false, spawned: false };
   const sockets: FixtureSocket[] = [];
   const until = async (predicate: () => boolean, message: string): Promise<void> => {
     for (let i = 0; i < 250; i++) {
@@ -142,12 +165,21 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
       });
     }
     if (path === "/api/sessions/planner/watches") {
+      const childInputs: ChildPendingInput[] = [
+        ...(pending.fork
+          ? [{ child: "fork-child", task: "Fork experiment", relation: "forked" as const, input: forkPermission }]
+          : []),
+        ...(pending.spawned
+          ? [{ child: "spawn-child", task: "Spawned worker", relation: "spawned" as const, input: spawnedPermission }]
+          : []),
+      ];
       return Response.json({
         watches: [
           watch("second", "t4", pending.permission ? [permission] : []),
           watch("third", "t5", pending.call ? [call] : []),
           watch("fourth", "t6", pending.question ? [question] : []),
         ],
+        child_inputs: childInputs,
       });
     }
     if (path.endsWith("/calls/approval") && init?.method === "POST") {
@@ -211,21 +243,77 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
     );
     const strip = container.querySelector<HTMLElement>("[data-delegated-inputs-strip='mobile']");
     const desktopStrip = container.querySelector<HTMLElement>("[data-delegated-inputs-strip='desktop']");
+    const stripStyle = strip ? getComputedStyle(strip) : null;
     check(
       strip?.textContent?.includes("3 sub-tasks need your input") === true &&
         strip.getAttribute("data-composer-stack-slot") === "inputs" &&
-        strip.querySelector("[data-delegated-input]") === null &&
+        strip.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") === "true" &&
+        strip.querySelectorAll("[data-delegated-input]").length === 3 &&
+        strip.querySelector("[data-delegated-input-relation='delegation']")?.textContent?.includes("↳") === true &&
+        stripStyle?.backdropFilter === "none" &&
         desktopStrip?.textContent?.includes("3 sub-tasks need your input") === true &&
-        desktopStrip.getAttribute("data-composer-stack-slot") === null,
-      "the composer strip counts sub-tasks and starts collapsed (Mobile and Desktop)",
+        desktopStrip.getAttribute("data-composer-stack-slot") === null &&
+        desktopStrip.querySelectorAll("[data-delegated-input]").length === 3,
+      "the composer strip auto-expands on undismissed keys with paint-only chrome (Mobile and Desktop)",
     );
+    // Manual collapse records current keys and stays collapsed until a new key arrives.
     strip?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
-    await until(() => strip?.querySelectorAll("[data-delegated-input]").length === 3, "strip did not expand");
-    check(true, "the strip expands to the same rows");
+    await until(
+      () =>
+        strip?.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") === "false" &&
+        strip.querySelector("[data-delegated-input]") === null,
+      "strip did not collapse on click",
+    );
+    refresh();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    if (strip?.querySelector("[data-delegated-input]") !== null) {
+      throw new Error("collapsed strip re-expanded without a new key");
+    }
+    // New non-delegation forked & spawned child inputs arrive -> strip auto-expands with relation cues.
+    pending = { ...pending, fork: true, spawned: true };
+    refresh();
+    await until(() => strip?.querySelectorAll("[data-delegated-input]").length === 5, "strip did not auto-expand on new keys");
+    const forkRow = strip?.querySelector<HTMLElement>("[data-delegated-input='fork-child:fork-perm-1']") ?? null;
+    const spawnedRow = strip?.querySelector<HTMLElement>("[data-delegated-input='spawn-child:spawn-perm-1']") ?? null;
+    const forkRel = forkRow?.querySelector("[data-delegated-input-relation='forked']");
+    const spawnedRel = spawnedRow?.querySelector("[data-delegated-input-relation='spawned']");
+    if (
+      !forkRel?.textContent?.includes("⑂") ||
+      !forkRel.textContent.includes("Fork experiment") ||
+      !button(forkRow, "Open task") ||
+      !spawnedRel?.textContent?.includes("↳") ||
+      !spawnedRel.textContent.includes("Spawned worker") ||
+      !button(spawnedRow, "Open task")
+    ) {
+      throw new Error("fork/spawned child inputs missing relation glyph or Open task action");
+    }
+    // Manual collapse then reveal event expands the strip immediately.
+    strip?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
+    await until(() => strip?.querySelector("[data-delegated-input]") === null, "strip did not re-collapse");
+    globalThis.dispatchEvent(new CustomEvent(REVEAL_DELEGATED_INPUTS_EVENT, { detail: { sessionId: "planner" } }));
+    await until(() => strip?.querySelectorAll("[data-delegated-input]").length === 5, "reveal event did not expand strip");
+    // Answering a non-delegation fork child in place targets the child, never the parent.
+    await until(() => !button(forkRow, "Allow once")?.disabled, "socket not ready for fork input");
+    button(strip?.querySelector<HTMLElement>("[data-delegated-input='fork-child:fork-perm-1']") ?? null, "Allow once")?.click();
+    await until(
+      () => sent.some((command) => command.type === "permission" && command.session_id === "fork-child"),
+      "fork child permission answer not sent",
+    );
+    const forkAnswer = sent.find((command) => command.session_id === "fork-child");
+    if (forkAnswer?.request_id !== "fork-perm-1" || forkAnswer.option_id !== "once") {
+      throw new Error(`unexpected fork child answer: ${JSON.stringify(forkAnswer)}`);
+    }
+    pending = { ...pending, fork: false, spawned: false };
+    refresh();
+    await until(() => strip?.querySelectorAll("[data-delegated-input]").length === 3, "fork/spawned rows did not clear");
+    check(true, "manual collapse persists until new keys arrive and fork/spawned inputs answer in place");
+    // Re-collapse before answering permission so we verify resolving a dismissed key keeps it collapsed.
+    strip?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
+    await until(() => strip?.querySelector("[data-delegated-input]") === null, "strip did not collapse before resolution");
     await until(() => !button(permissionRow, "Allow once")?.disabled, "socket not ready");
     button(permissionRow, "Allow once")?.click();
-    await until(() => sent.some((command) => command.type === "permission"), "permission answer not sent");
-    const answer = sent.find((command) => command.type === "permission");
+    await until(() => sent.some((command) => command.type === "permission" && command.session_id === "second"), "permission answer not sent");
+    const answer = sent.find((command) => command.type === "permission" && command.session_id === "second");
     check(
       answer?.session_id === "second" && answer.request_id === "perm-2" && answer.option_id === "once" &&
         !sent.some((command) => command.session_id === "planner"),
@@ -234,6 +322,9 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
     pending = { ...pending, permission: false };
     refresh();
     await until(() => row("second:perm-2") === null, "answered row did not leave");
+    if (strip?.querySelector("[data-delegated-input]") !== null) {
+      throw new Error("resolving an already-dismissed key unexpectedly re-expanded the strip");
+    }
     check(true, "the row leaves once the child's watch no longer lists it");
     const callRow = row("third:apr-1")!;
     button(callRow, "Allow for this task")?.click();
@@ -256,7 +347,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
       reply?.request_id === "q-1" && reply.option_id === "pg",
       "Answer opens the child's question in place and answers the child",
     );
-    pending = { permission: false, call: false, question: false };
+    pending = { permission: false, call: false, question: false, fork: false, spawned: false };
     refresh();
     await until(
       () =>

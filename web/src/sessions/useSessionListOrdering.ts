@@ -50,7 +50,8 @@ export function useSessionListOrdering({
     projectedFolder?: string | null,
   ): void => {
     const moved = movedKey ? rowByKey.get(movedKey) : undefined;
-    if (!moved || moved.kind === "empty") return;
+    if (!moved || moved.kind === "empty" || moved.kind === "session-child" ||
+      moved.kind === "session-child-overflow") return;
     if (moved.kind === "folder") {
       const siblings = order
         .map((key) => rowByKey.get(key))
@@ -123,15 +124,11 @@ export function useSessionListOrdering({
     onReorder: (order): void =>
       applyRowOrder(order, sortable.draggingId ?? movedRowKey(rowKeys, order)),
     onDrop: (order, drag): void => {
+      const dragged = rowByKey.get(drag.id);
+      if (dragged?.kind === "session-child" || dragged?.kind === "session-child-overflow") return;
       const over = drag.overId ? rowByKey.get(drag.overId) : undefined;
-      if (drag.id.startsWith("draft:") && over?.kind === "session") {
-        onDraftCopy(drag.id.slice(6), over.session);
-        return;
-      }
-      if (drag.id.startsWith("draft:") && over?.kind === "folder") {
-        applyRowOrder(order, drag.id, over.folder.id);
-        return;
-      }
+      if (drag.id.startsWith("draft:") && over?.kind === "session") { onDraftCopy(drag.id.slice(6), over.session); return; }
+      if (drag.id.startsWith("draft:") && over?.kind === "folder") { applyRowOrder(order, drag.id, over.folder.id); return; }
       const projection = projectDrag(drag);
       applyRowOrder(order, drag.id, projection ? projection.folder : undefined);
     },

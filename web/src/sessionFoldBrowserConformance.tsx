@@ -9,6 +9,8 @@ import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { SessionFoldIcon, useSessionFoldControl } from "./SessionFoldControl";
 import { MobileSessionsDock } from "./MobileSessionsDock";
 import { CreateDialog } from "./App";
+import { SessionAttentionMenu } from "./SessionAttention";
+import { SessionList } from "./SessionList";
 import { runFolderCreationBrowserChecks } from "./folderCreationBrowserChecks";
 import { checkSessionAttention } from "./sessionAttentionBrowserChecks";
 export { renderSessionAttentionPreview } from "./sessionAttentionBrowserChecks";
@@ -29,10 +31,234 @@ function check(value: unknown, message: string): asserts value {
 
 const INSET = 84;
 
+function makeChildFoldFixtureSessions(): SessionMeta[] {
+  // Ordered oldest -> newest because displayedSessionOrder reverses sessions.
+  return [
+    { id: "child-idle-1", title: "Idle task 1", provider: "codex", cwd: "/tmp/f", status: "exited", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t1" },
+    { id: "child-idle-2", title: "Idle task 2", provider: "codex", cwd: "/tmp/f", status: "running", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t2" },
+    { id: "child-idle-3", title: "Idle spawned 3", provider: "codex", cwd: "/tmp/f", status: "running", parent_session_id: "parent-main", parent_relation: "spawned" },
+    { id: "child-idle-4", title: "Idle task 4", provider: "codex", cwd: "/tmp/f", status: "exited", parent_session_id: "parent-main", parent_relation: "delegation" },
+    { id: "child-fork", title: "Fork branch", provider: "claude-code", cwd: "/tmp/f", status: "running", forked_from: "parent-main" },
+    { id: "child-busy", title: "Running worker", provider: "codex", cwd: "/tmp/f", status: "busy", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t5" },
+    { id: "child-attn", title: "Blocked worker", provider: "codex", cwd: "/tmp/f", status: "busy", parent_session_id: "parent-main", parent_relation: "delegation", delegation_task_id: "t6", attention: { approvals: 1, questions: 0 } },
+    { id: "parent-main", title: "Main planner", provider: "claude-code", cwd: "/tmp/f", status: "running" },
+  ];
+}
+
+async function checkSessionChildFolding(): Promise<void> {
+  const storageKey = "cowboy:session-children:expanded";
+  const previousStorage = localStorage.getItem(storageKey);
+  localStorage.removeItem(storageKey);
+  const originalFetch = globalThis.fetch;
+  const detachCalls: { path: string; body: unknown }[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/sidebar-detach") && init?.method === "POST") {
+      detachCalls.push({ path, body: JSON.parse(String(init.body ?? "{}")) });
+      return new Response(null, { status: 204 });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const picked: string[] = [];
+  const revealed: string[] = [];
+  const onReveal = (event: Event): void => {
+    const id = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+    if (id) revealed.push(id);
+  };
+  globalThis.addEventListener("cowboy:reveal-delegated-inputs", onReveal);
+  const renderList = (rows: SessionMeta[], activeId: string, desktop: boolean): void =>
+    flushSync(() =>
+      root.render(
+        <BrowserProductTheme>
+          <CssBaseline />
+          <SurfaceProvider>
+            <Box sx={{ width: desktop ? 340 : 375, height: 640 }}>
+              <SessionList
+                sessions={rows}
+                drafts={[]}
+                activeId={activeId}
+                onDraftAction={() => {}}
+                onDraftCopy={() => {}}
+                onPick={(id) => { picked.push(id); }}
+                onNew={() => {}}
+                onRequestDelete={() => {}}
+                onRequestInfo={() => {}}
+                onRequestReload={() => {}}
+                onRequestRename={() => {}}
+                loaded
+                desktop={desktop}
+              />
+            </Box>
+          </SurfaceProvider>
+        </BrowserProductTheme>,
+      ),
+    );
+  const childIds = (): string[] =>
+    [...host.querySelectorAll<HTMLElement>("[data-session-child-row]")].map(
+      (el) => el.dataset.sessionChildRow ?? "",
+    );
+  try {
+    let rows = makeChildFoldFixtureSessions();
+    renderList(rows, "parent-main", true);
+    await tick();
+    // 1. Default collapsed parent + compact fold pill + aggregated parent attention badge.
+    check(childIds().length === 0, "folded children should be collapsed by default");
+    const pill = (): HTMLElement | null =>
+      host.querySelector<HTMLElement>('[data-session-child-fold="parent-main"]');
+    check(
+      pill()?.getAttribute("aria-expanded") === "false" &&
+        pill()?.dataset.sessionChildFoldTone === "warning" &&
+        pill()?.querySelector("[data-session-child-fold-spinner='true']") !== null &&
+        pill()?.textContent?.includes("↳ 6") === true &&
+        pill()?.textContent?.includes("⑂ 1") === true,
+      `unexpected parent fold pill: ${pill()?.textContent}`,
+    );
+    const parentRow = host.querySelector<HTMLElement>('[data-desktop-item="parent-main"]');
+    check(
+      parentRow?.querySelector("[data-session-action-needed]")?.textContent?.includes("Sub-task input needed") === true,
+      "parent row badge did not aggregate folded child attention",
+    );
+    // 2. Clicking fold pill expands without selecting parent, enforces 3-bucket order & 5-item cap.
+    flushSync(() => pill()!.click());
+    await tick();
+    check(picked.length === 0, "clicking fold pill must not select the parent session");
+    check(pill()?.getAttribute("aria-expanded") === "true", "fold pill did not toggle aria-expanded");
+    check(
+      JSON.stringify(childIds()) ===
+        JSON.stringify(["child-attn", "child-busy", "child-fork", "child-idle-4", "child-idle-3"]),
+      `unexpected 3-bucket / 5-cap child order: ${JSON.stringify(childIds())}`,
+    );
+    check(
+      host.querySelector('[data-session-child-row="child-attn"] [data-session-child-task-id="t6"]') !== null,
+      "delegation_task_id cue missing on child row",
+    );
+    // 3. Overflow row toggles Show N more / Show fewer.
+    const overflow = (): HTMLElement | null =>
+      host.querySelector<HTMLElement>('[data-session-child-overflow="parent-main"]');
+    check(overflow()?.textContent?.includes("Show 2 more") === true, `unexpected overflow label: ${overflow()?.textContent}`);
+    flushSync(() => overflow()!.click());
+    await tick();
+    check(childIds().length === 7, `Show more should reveal all 7 children, got ${childIds().length}`);
+    check(overflow()?.textContent?.includes("Show fewer") === true, `expected Show fewer, got ${overflow()?.textContent}`);
+    flushSync(() => overflow()!.click());
+    await tick();
+    check(childIds().length === 5 && overflow()?.textContent?.includes("Show 2 more") === true, "Show fewer did not restore 5-item cap");
+    // 4. Active child beyond the 5-item cap auto-expands parent and reveals itself.
+    flushSync(() => pill()!.click());
+    await tick();
+    check(childIds().length === 0, "clicking fold pill did not collapse children");
+    renderList(rows, "child-idle-1", true);
+    await tick();
+    check(
+      childIds().includes("child-idle-1") &&
+        host.querySelector('[data-session-child-row="child-idle-1"]')?.getAttribute("data-desktop-current") === "true",
+      `active child beyond cap was not auto-revealed: ${JSON.stringify(childIds())}`,
+    );
+    // 5. Desktop keyboard l/h/j/k on parent and child rows.
+    renderList(rows, "parent-main", true);
+    await tick();
+    flushSync(() => pill()!.click());
+    await tick();
+    check(childIds().length === 0, "parent should be collapsed before keyboard check");
+    const parentEl = host.querySelector<HTMLElement>('[data-desktop-item="parent-main"]')!;
+    parentEl.focus();
+    const sendKey = (target: HTMLElement, key: string): void => {
+      flushSync(() => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+    };
+    sendKey(parentEl, "l");
+    await tick();
+    check(childIds().length === 5 && picked.length === 0, "pressing l on collapsed parent should expand without opening");
+    sendKey(parentEl, "j");
+    await tick();
+    const firstChildEl = host.querySelector<HTMLElement>('[data-desktop-item="child-attn"]')!;
+    check(document.activeElement === firstChildEl, "pressing j from parent did not focus first child");
+    sendKey(firstChildEl, "h");
+    await tick();
+    check(document.activeElement === parentEl, "pressing h on child did not focus parent");
+    sendKey(parentEl, "h");
+    await tick();
+    check(childIds().length === 0, "pressing h on expanded parent did not collapse it");
+    // 6. Detach action: Desktop hover button + Mobile session menu.
+    flushSync(() => pill()!.click());
+    await tick();
+    const detachBtn = host.querySelector<HTMLButtonElement>('[data-session-child-detach="child-busy"]');
+    check(detachBtn !== null, "Desktop child row missing hover/focus detach button");
+    flushSync(() => detachBtn.click());
+    await tick();
+    check(
+      detachCalls.length === 1 &&
+        detachCalls[0]?.path === "/api/sessions/child-busy/sidebar-detach" &&
+        JSON.stringify(detachCalls[0].body) === JSON.stringify({ detached: true }),
+      `unexpected Desktop detach call: ${JSON.stringify(detachCalls)}`,
+    );
+    rows = rows.map((s) => (s.id === "child-busy" ? { ...s, sidebar_detached: true } : s));
+    renderList(rows, "parent-main", true);
+    await tick();
+    check(
+      host.querySelector('[data-session-child-row="child-busy"]') === null &&
+        host.querySelector('[data-desktop-item="child-busy"]') !== null &&
+        pill()?.textContent?.includes("↳ 5") === true,
+      "detached child did not hoist to top-level",
+    );
+    // Mobile session menu detach.
+    renderList(rows, "parent-main", false);
+    await tick();
+    const forkActions = host.querySelector<HTMLButtonElement>('[aria-label="row actions child-fork"]');
+    check(forkActions !== null, "Mobile child row missing actions menu button");
+    flushSync(() => forkActions.click());
+    await tick();
+    const mobileDetach = document.querySelector<HTMLElement>("[data-session-menu-detach]");
+    check(mobileDetach !== null && mobileDetach.textContent?.includes("Detach to top-level") === true, "Mobile menu missing Detach to top-level");
+    flushSync(() => mobileDetach.click());
+    await tick();
+    check(
+      detachCalls.at(-1)?.path === "/api/sessions/child-fork/sidebar-detach" &&
+        detachCalls.length > 1,
+      `unexpected Mobile detach call: ${JSON.stringify(detachCalls)}`,
+    );
+    // 7. Attention Inbox routes folded child entry to its root parent and dispatches strip reveal.
+    const inboxPicked: string[] = [];
+    flushSync(() =>
+      root.render(
+        <BrowserProductTheme>
+          <CssBaseline />
+          <SessionAttentionMenu sessions={rows} onPick={(id) => { inboxPicked.push(id); }} />
+        </BrowserProductTheme>,
+      ),
+    );
+    await tick();
+    const inboxBtn = host.querySelector<HTMLButtonElement>('[data-session-attention-inbox="all"]');
+    check(inboxBtn !== null && inboxBtn.textContent?.includes("1 need action") === true, `unexpected folded inbox count: ${inboxBtn?.textContent}`);
+    flushSync(() => inboxBtn.click());
+    await tick();
+    const childMenuItem = document.querySelector<HTMLElement>('[data-session-attention-session="child-attn"]');
+    check(childMenuItem?.dataset.sessionAttentionTarget === "parent-main", "folded child attention item did not target root parent");
+    flushSync(() => childMenuItem!.click());
+    await tick();
+    check(
+      inboxPicked[0] === "parent-main" && revealed.includes("parent-main"),
+      `attention routing failed: picked=${JSON.stringify(inboxPicked)} revealed=${JSON.stringify(revealed)}`,
+    );
+  } finally {
+    globalThis.removeEventListener("cowboy:reveal-delegated-inputs", onReveal);
+    globalThis.fetch = originalFetch;
+    if (previousStorage === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previousStorage);
+    root.unmount();
+    host.remove();
+  }
+}
+
 /** Real fold hook, tree projection and action island; isolated data. */
 export async function runSessionFoldBrowserConformance(): Promise<string[]> {
   await runFolderCreationBrowserChecks();
   await checkSessionAttention();
+  await checkSessionChildFolding();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);

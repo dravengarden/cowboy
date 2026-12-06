@@ -47,7 +47,10 @@ impl PendingActions {
         meta.attention = pending.summary();
         pending
     }
-    pub(super) fn observe(&mut self, event: &Event) {
+    /// Whether the pending input projection changed, even if the summary
+    /// counts are unchanged (a request id may be reused with new details).
+    pub(super) fn observe(&mut self, event: &Event) -> bool {
+        let count = self.requests.len();
         match event {
             Event::PermissionRequest {
                 request_id,
@@ -116,6 +119,7 @@ impl PendingActions {
         }
         self.metadata
             .retain(|(id, _)| self.requests.contains_key(id));
+        self.requests.len() != count || matches!(event, Event::PermissionRequest { .. })
     }
 
     fn cache_metadata(&mut self, id: &str, metadata: Value) {
@@ -133,8 +137,10 @@ impl PendingActions {
         }
     }
 
-    pub(super) fn reconcile(&mut self, ids: &[String]) {
+    pub(super) fn reconcile(&mut self, ids: &[String]) -> bool {
+        let count = self.requests.len();
         self.requests.retain(|id, _| ids.contains(id));
+        let removed = self.requests.len() != count;
         self.metadata
             .retain(|(id, _)| self.requests.contains_key(id));
         for id in ids {
@@ -145,6 +151,7 @@ impl PendingActions {
                 tool: None,
             });
         }
+        removed || self.requests.len() != count
     }
 
     pub(super) fn summary(&self) -> SessionAttention {
@@ -340,29 +347,33 @@ impl Hub {
     /// Accepted native snapshots restore requests even when their transcript row
     /// has left the hot tail. This is presentation only, never approval authority.
     pub fn reconcile_session_attention(&self, session_id: &str, ids: &[String]) {
-        let changed = {
+        let (changed, inputs_changed) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
             };
             // Recover question/tool descriptions from the retained tail after
             // a Controller restart; native ids decide which are still live.
+            let mut inputs_changed = false;
             for envelope in session.log.iter().rev() {
                 if let Event::PermissionRequest { request_id, .. } = &envelope.event
                     && ids.contains(request_id)
                     && !session.pending_actions.requests.contains_key(request_id)
                 {
-                    session.pending_actions.observe(&envelope.event);
+                    inputs_changed |= session.pending_actions.observe(&envelope.event);
                 }
             }
-            session.pending_actions.reconcile(ids);
+            inputs_changed |= session.pending_actions.reconcile(ids);
             let summary = session.pending_actions.summary();
             let changed = session.meta.attention != summary;
             session.meta.attention = summary;
-            changed
+            (changed, inputs_changed)
         };
         if changed {
             self.broadcast_session(session_id);
+        }
+        if inputs_changed {
+            self.broadcast_sidebar_parent_inputs(session_id);
         }
     }
 }

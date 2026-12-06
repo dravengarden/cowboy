@@ -52,6 +52,7 @@ primary phone/desktop product path.
 - [`design/sol-delegation-plan.md`](design/sol-delegation-plan.md) — Implementation plan for Sol delegation: tasks, owned paths, executors, guidance text and dispatch waves (superseded by `design/cowboy-mcp-skills-plan.md`)
 - [`design/cowboy-mcp-skills.md`](design/cowboy-mcp-skills.md) — Cowboy MCP Skills design principles and universal Skills over MCP architecture: SEP-2640 (`io.modelcontextprotocol/skills`), default/priority-only Skill Config (`review` & `delegation`), `Settings → Cowboy Integration`, stateless explicit `/cowboy:<skill>` bridge, and Sol delegation toggle removal
 - [`design/cowboy-mcp-skills-plan.md`](design/cowboy-mcp-skills-plan.md) — Orthogonal three-wave delegation plan for Cowboy MCP Skills, `Settings → Cowboy Integration`, Review/Delegation config migration, and SEP-2640 MCP support
+- [`design/sidebar-tasks-fold-mvp-plan.md`](design/sidebar-tasks-fold-mvp-plan.md) — Implementation plan for sidebar child-session folding MVP (delegation, spawned, fork), persisted Detach, and main-agent in-place permission/approval UX
 - [`antigravity-remote-freeze.md`](antigravity-remote-freeze.md) — Owner decision on Antigravity remote maintenance and the move to native mode
 - [`superagent-patterns.md`](superagent-patterns.md) — Proposed global/workspace/project pattern profiles, Markdown contracts, evidence-based refinement, adoption and supervision boundaries
 - [`examples/superagent-patterns/global.md`](examples/superagent-patterns/global.md) — Inactive example: owner-global pattern selection

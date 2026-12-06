@@ -88,6 +88,8 @@ fn estimated_session_meta_bytes(meta: &SessionMeta) -> usize {
         .saturating_add(opt(&meta.resource_wait))
         .saturating_add(opt(&meta.continued_from))
         .saturating_add(opt(&meta.forked_from))
+        .saturating_add(opt(&meta.parent_session_id))
+        .saturating_add(opt(&meta.delegation_task_id))
         .saturating_add(opt(&meta.agent_session_id));
     if let Some(usage) = meta.usage.as_ref() {
         size = size
@@ -299,7 +301,7 @@ impl Hub {
         // same worker incarnation never becomes a newer observation.
         let subagent_child = live_subagent_child(&event).map(str::to_owned);
         let mut subagent_anchor = None;
-        let (envelope, attention_changed, native_wait_started, cleared_handoff) = {
+        let (envelope, attention_changed, inputs_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
@@ -341,7 +343,8 @@ impl Hub {
                 cleared_handoff |=
                     Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
             }
-            s.pending_actions.observe(&event);
+            let inputs_changed =
+                s.pending_actions.observe(&event) || matches!(event, Event::Lifecycle { .. });
             let attention = s.pending_actions.summary();
             let attention_changed = s.meta.attention != attention;
             s.meta.attention = attention;
@@ -418,6 +421,7 @@ impl Hub {
             (
                 envelope,
                 attention_changed,
+                inputs_changed,
                 native_wait_started,
                 cleared_handoff,
             )
@@ -426,6 +430,9 @@ impl Hub {
             self.emit_pending(session_id);
         }
         self.finish_pushed_event(session_id, envelope, attention_changed, native_wait_started);
+        if inputs_changed {
+            self.broadcast_sidebar_parent_inputs(session_id);
+        }
         true
     }
 

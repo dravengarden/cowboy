@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import type { PeerWatch } from "../api/peerWatchesApi";
 import { setActiveSessionId } from "../controlPlane";
 import { useConnected, useStoreSelector } from "../store";
-import { usePeerWatches } from "../usePeerWatches";
+import { usePeerWatchSnapshot } from "../usePeerWatches";
 import { type DelegatedInput, delegatedInputs } from "./delegatedInputsModel";
 
 const NO_TITLES = "[]";
@@ -32,9 +32,9 @@ function useExecutorTitles(watches: readonly PeerWatch[]): ReadonlyMap<string, s
 }
 
 export function useDelegatedInputs(sessionId: string): readonly DelegatedInput[] {
-  const watches = usePeerWatches(sessionId);
+  const { watches, child_inputs } = usePeerWatchSnapshot(sessionId);
   const titles = useExecutorTitles(watches);
-  return useMemo(() => delegatedInputs(watches, titles), [watches, titles]);
+  return useMemo(() => delegatedInputs(watches, titles, child_inputs), [watches, titles, child_inputs]);
 }
 
 /** Open the executor itself, as the delegated-task line's links do. */
