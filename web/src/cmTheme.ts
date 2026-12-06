@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import type { Theme } from "@mui/material";
+import { CSS_TOKENS as colors } from "./ui/themes/variables";
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
@@ -9,7 +10,7 @@ import type { Extension } from "@codemirror/state";
 // (Task composer-cm6, plan Step 6 — the "yes, customizable to MUI" answer.)
 export function cmTheme(theme: Theme, mono = false): Extension {
   const dark = theme.palette.mode === "dark";
-  const accent = theme.palette.primary.main;
+  const accent = colors.editor.cursor;
   // Match the MUI theme's own typography so the editor text is indistinguishable
   // from a real MUI input.
   const fontStack = theme.typography.fontFamily ??
@@ -30,36 +31,29 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // the input ignored a sub-1.0 scale. line-height follows the reading
       // line-height setting via the CSS var (useGlobalFontScale sets it).
       "&": {
-        color: theme.palette.text.primary,
+        color: colors.text.primary,
         backgroundColor: "transparent",
         fontSize: "1rem",
-        // Drive the mdlive engine's `--atomic-editor-*` colour tokens from the MUI
-        // theme so the live-preview markdown (headings, links, inline code, quote
-        // rails, selection…) tracks cowboy's LIGHT/DARK + accent automatically.
-        // Without this the engine fell back to its built-in DARK defaults (its
-        // `[data-theme=light] .atomic-cm-editor` overrides never matched cowboy's
-        // editor), so markdown rendered dark-on-light in light mode. Typography
-        // tokens are owned by cmTheme above; the `--atomic-editor-hl-*` code-syntax
-        // tokens are skipped (cowboy passes `codeLanguages: []`, so no nested
-        // grammar tokens are ever emitted).
-        "--atomic-editor-fg": theme.palette.text.primary,
-        "--atomic-editor-fg-muted": theme.palette.text.secondary,
-        "--atomic-editor-fg-faint": theme.palette.text.disabled,
-        "--atomic-editor-bg": theme.palette.background.paper,
-        "--atomic-editor-bg-panel": theme.palette.background.paper,
-        "--atomic-editor-bg-surface": dark
-          ? alpha("#ffffff", 0.06)
-          : alpha("#000000", 0.04),
-        "--atomic-editor-border": theme.palette.divider,
-        "--atomic-editor-accent": accent,
-        "--atomic-editor-accent-bright": theme.palette.primary.light,
-        "--atomic-editor-accent-soft": alpha(accent, 0.3),
-        "--atomic-editor-link": accent,
-        "--atomic-editor-link-hover": theme.palette.primary.light,
-        "--atomic-editor-code-bg": alpha(accent, dark ? 0.16 : 0.08),
-        "--atomic-editor-selection-bg": alpha(accent, dark ? 0.32 : 0.18),
-        "--atomic-editor-initial-reveal-bg": alpha(accent, 0.16),
-        "--atomic-editor-initial-reveal-bg-strong": alpha(accent, 0.3),
+        // Keep the vendored live-preview CSS interface, but all paints
+        // resolve from the same document tokens (no standalone palette).
+        "--atomic-editor-fg": colors.text.primary,
+        "--atomic-editor-fg-muted": colors.text.secondary,
+        "--atomic-editor-fg-faint": colors.text.disabled,
+        "--atomic-editor-bg": colors.surface.inset,
+        "--atomic-editor-bg-panel": colors.surface.panel,
+        "--atomic-editor-bg-surface": colors.element.hover,
+        "--atomic-editor-border": colors.border.default,
+        "--atomic-editor-accent": colors.accent.solid,
+        "--atomic-editor-accent-bright": colors.accent.fg,
+        "--atomic-editor-accent-soft": colors.accent.border,
+        "--atomic-editor-link": colors.text.link,
+        "--atomic-editor-link-hover": colors.text.linkHover,
+        "--atomic-editor-code-bg": colors.accent.bg,
+        "--atomic-editor-selection-bg": colors.editor.selection,
+        "--atomic-editor-initial-reveal-bg": colors.highlight.mention,
+        "--atomic-editor-initial-reveal-bg-strong": colors.accent.border,
+        "--atomic-editor-search-bg": colors.editor.findMatch,
+        "--atomic-editor-search-bg-active": colors.editor.findMatchActive,
       },
       ".cm-content": {
         fontFamily: editorFont,
@@ -97,7 +91,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // Unfocused: a hollow accent outline (the package blanks the glyph there).
       ".cm-fat-cursor": {
         background: `${accent} !important`,
-        color: `${theme.palette.primary.contrastText} !important`,
+        color: `${colors.accent.onSolid} !important`,
       },
       "&:not(.cm-focused) .cm-fat-cursor": {
         background: "none !important",
@@ -109,7 +103,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       "&:focus-within:not(.cm-focused) .cm-fat-cursor, &.cm-vim-command-focused:not(.cm-focused) .cm-fat-cursor":
         {
           background: `${accent} !important`,
-          color: `${theme.palette.primary.contrastText} !important`,
+          color: `${colors.accent.onSolid} !important`,
           outline: "none !important",
           opacity: "1 !important",
         },
@@ -141,36 +135,30 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       "&.cm-vim-native-caret .cm-cursorLayer.cm-vimCursorLayer": {
         display: "none !important",
       },
-      ".cm-placeholder": { color: theme.palette.text.disabled },
+      ".cm-placeholder": { color: colors.text.placeholder },
       "&.cm-focused": { outline: "none" },
       // Selection — use the MUI selection token in both the focused and
       // unfocused states so it matches a real input.
       "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-        { backgroundColor: theme.palette.action.selected },
+        { backgroundColor: colors.editor.selection },
       // Desktop Vim Visual mode keeps focus on its IME-safe command sink, so
       // native ::selection is not painted. Its Desktop-only decoration uses the
       // same semantic selection colour, with enough opacity to remain legible
       // on both light and dark themes.
       ".cm-vim-visual-selection": {
-        backgroundColor: alpha(
-          theme.palette.primary.main,
-          theme.palette.mode === "dark" ? 0.3 : 0.2,
-        ),
+        backgroundColor: colors.editor.selection,
         borderRadius: "2px",
       },
       ".cm-vim-visual-line": {
-        backgroundColor: alpha(
-          theme.palette.primary.main,
-          theme.palette.mode === "dark" ? 0.24 : 0.14,
-        ),
+        backgroundColor: colors.editor.selectionInactive,
       },
       // Autocomplete popup → MUI Paper.
       ".cm-tooltip": {
-        backgroundColor: theme.palette.background.paper,
-        color: theme.palette.text.primary,
-        border: `1px solid ${theme.palette.divider}`,
+        backgroundColor: colors.surface.elevated,
+        color: colors.text.primary,
+        border: `1px solid ${colors.border.default}`,
         borderRadius: "8px",
-        boxShadow: theme.shadows[6],
+        boxShadow: colors.shadow.panel,
         overflow: "hidden",
       },
       ".cm-tooltip.cm-tooltip-autocomplete > ul": {
@@ -182,12 +170,12 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         lineHeight: "1.4",
       },
       ".cm-tooltip-autocomplete ul li[aria-selected]": {
-        backgroundColor: theme.palette.action.hover,
-        color: theme.palette.text.primary,
+        backgroundColor: colors.element.hover,
+        color: colors.text.primary,
       },
       ".cm-completionLabel": { fontFamily: fontStack },
       ".cm-completionDetail": {
-        color: theme.palette.text.secondary,
+        color: colors.text.secondary,
         fontStyle: "normal",
         marginLeft: "8px",
         fontSize: "0.85em",
@@ -199,8 +187,8 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         padding: "0 6px",
         margin: "0 1px",
         borderRadius: "6px",
-        backgroundColor: theme.palette.action.selected,
-        color: theme.palette.text.primary,
+        backgroundColor: colors.editor.selectionInactive,
+        color: colors.text.primary,
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
         fontSize: "0.9em",
         lineHeight: "1.5",
@@ -225,7 +213,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         margin: "0 0.3em 0 0",
         verticalAlign: "-0.15em",
         position: "relative",
-        border: `1.5px solid ${theme.palette.text.disabled}`,
+        border: `1.5px solid ${colors.text.placeholder}`,
         borderRadius: "0.28em",
         backgroundColor: "transparent",
         cursor: "pointer",
@@ -244,7 +232,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         top: "0.08em",
         width: "0.2em",
         height: "0.42em",
-        border: `solid ${theme.palette.primary.contrastText}`,
+        border: `solid ${colors.accent.onSolid}`,
         borderWidth: "0 0.12em 0.12em 0",
         transform: "rotate(45deg)",
       },
@@ -255,7 +243,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // a real Bold cut would; Latin bold only gains a fraction of a pixel.
       // Headings share the treatment.
       ".cm-atomic-strong, .cm-atomic-strong *, .cm-line.cm-atomic-h1, .cm-line.cm-atomic-h2, .cm-line.cm-atomic-h3": {
-        color: dark ? "#ffffff" : "#000000",
+        color: colors.text.primary,
         fontWeight: 700,
         WebkitTextStroke: "0.025em currentColor",
       },
@@ -263,7 +251,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // the markdown highlighter tints monospace tokens with the accent, which
       // made `code` indistinguishable from a link.
       ".cm-atomic-inline-code, .cm-atomic-inline-code *": {
-        color: theme.palette.text.primary,
+        color: colors.text.primary,
       },
       // `==highlight==` (composerHighlight.ts + the mdlive node-class entries).
       // A yellow marker like Obsidian — theme-tuned: a solid warm yellow on
@@ -271,10 +259,8 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // (inherited light text stays legible). box-decoration-break so a wrapped
       // highlight keeps its rounding on each line fragment.
       ".cm-atomic-highlight": {
-        backgroundColor: dark
-          ? "rgba(255, 213, 79, 0.26)"
-          : "rgba(255, 235, 130, 0.9)",
-        color: dark ? "inherit" : "#000",
+        backgroundColor: colors.highlight.match,
+        color: colors.text.primary,
         borderRadius: "3px",
         padding: "0 1px",
         WebkitBoxDecorationBreak: "clone",

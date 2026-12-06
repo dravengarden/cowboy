@@ -7,7 +7,6 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { Theme } from "@mui/material/styles";
-import { alpha } from "@mui/material/styles";
 
 const ADDED = Decoration.line({ class: "cowboy-review-added" });
 const REMOVED = Decoration.line({ class: "cowboy-review-removed" });
@@ -41,7 +40,6 @@ function decorate(view: EditorView): DecorationSet {
 
 /** Line backgrounds for a unified diff, computed for the visible range only. */
 export function reviewDiffDecorations(theme: Theme): Extension {
-  const dark = theme.palette.mode === "dark";
   return [
     ViewPlugin.fromClass(class {
       decorations: DecorationSet;
@@ -53,11 +51,11 @@ export function reviewDiffDecorations(theme: Theme): Extension {
       }
     }, { decorations: (plugin) => plugin.decorations }),
     EditorView.theme({
-      ".cowboy-review-added": { backgroundColor: alpha(theme.palette.success.main, dark ? 0.16 : 0.12) },
-      ".cowboy-review-removed": { backgroundColor: alpha(theme.palette.error.main, dark ? 0.16 : 0.1) },
+      ".cowboy-review-added": { backgroundColor: "var(--cb-diff-added-bg)" },
+      ".cowboy-review-removed": { backgroundColor: "var(--cb-diff-removed-bg)" },
       ".cowboy-review-hunk": {
-        color: theme.palette.primary.main,
-        backgroundColor: theme.palette.action.hover,
+        color: "var(--cb-status-info-fg)",
+        backgroundColor: "var(--cb-diff-modified-bg)",
       },
       ".cowboy-review-meta": { color: theme.palette.text.secondary },
     }),

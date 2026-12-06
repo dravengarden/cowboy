@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   EditorState,
   type Extension,
@@ -9,7 +10,7 @@ import {
 } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { Box, useTheme } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   lineAnchorTarget,
@@ -224,6 +225,7 @@ export default function CodeViewer({
       syntaxHighlighting(highlightStyle),
       EditorView.theme({
         "&": {
+          backgroundColor: "var(--cb-editor-background)",
           height: softWrap ? "auto" : "100%",
           ...(softWrap ? { minHeight: "100%" } : {}),
           fontSize: `${fontSize}px`,
@@ -248,8 +250,9 @@ export default function CodeViewer({
         },
         ".cm-line": { padding: "0 12px" },
         ".cm-gutters": {
-          backgroundColor: theme.palette.background.default,
-          borderRightColor: theme.palette.divider,
+          backgroundColor: "var(--cb-editor-gutter)",
+          color: "var(--cb-editor-lineNumber)",
+          borderRightColor: "var(--cb-border-subtle)",
           // Sticky gutters re-stick under a parent translate. Wrap-on
           // has no X pan, so keep them in flow and unpromoted.
           ...(softWrap
@@ -257,29 +260,21 @@ export default function CodeViewer({
             : {}),
         },
         ".cowboy-diff-added": {
-          backgroundColor: theme.palette.mode === "dark"
-            ? "rgba(46, 160, 67, 0.18)"
-            : "rgba(46, 160, 67, 0.12)",
+          backgroundColor: "var(--cb-diff-added-bg)",
         },
         ".cowboy-diff-removed": {
-          backgroundColor: theme.palette.mode === "dark"
-            ? "rgba(248, 81, 73, 0.18)"
-            : "rgba(248, 81, 73, 0.12)",
+          backgroundColor: "var(--cb-diff-removed-bg)",
         },
         ".cowboy-diff-hunk": {
-          color: theme.palette.primary.main,
-          backgroundColor: theme.palette.action.hover,
+          color: "var(--cb-status-info-fg)",
+          backgroundColor: "var(--cb-diff-modified-bg)",
         },
         ".cowboy-diff-word-added": {
-          backgroundColor: theme.palette.mode === "dark"
-            ? "rgba(46, 160, 67, 0.42)"
-            : "rgba(46, 160, 67, 0.28)",
+          backgroundColor: "var(--cb-diff-added-word)",
           borderRadius: "2px",
         },
         ".cowboy-diff-word-removed": {
-          backgroundColor: theme.palette.mode === "dark"
-            ? "rgba(248, 81, 73, 0.42)"
-            : "rgba(248, 81, 73, 0.26)",
+          backgroundColor: "var(--cb-diff-removed-word)",
           borderRadius: "2px",
         },
         ".cowboy-diff-context-fold": {
@@ -325,21 +320,21 @@ export default function CodeViewer({
         },
         "@keyframes cowboy-navigation-pulse": {
           "0%": {
-            backgroundColor: alpha(theme.palette.primary.main, 0.34),
+            backgroundColor: cssTint(tokenVar("accent.solid"), 0.34),
             boxShadow: `0 0 0 3px ${
-              alpha(theme.palette.primary.main, 0.18)
+              cssTint(tokenVar("accent.solid"), 0.18)
             }`,
           },
           "38%": {
-            backgroundColor: alpha(theme.palette.primary.main, 0.24),
+            backgroundColor: cssTint(tokenVar("accent.solid"), 0.24),
             boxShadow: `0 0 0 6px ${
-              alpha(theme.palette.primary.main, 0.08)
+              cssTint(tokenVar("accent.solid"), 0.08)
             }`,
           },
           "100%": {
-            backgroundColor: alpha(theme.palette.primary.main, 0),
+            backgroundColor: cssTint(tokenVar("accent.solid"), 0),
             boxShadow: `0 0 0 0 ${
-              alpha(theme.palette.primary.main, 0)
+              cssTint(tokenVar("accent.solid"), 0)
             }`,
           },
         },
@@ -351,7 +346,7 @@ export default function CodeViewer({
         "@media (prefers-reduced-motion: reduce)": {
           ".cowboy-navigation-target": {
             animationDuration: "0.01ms",
-            backgroundColor: alpha(theme.palette.primary.main, 0.18),
+            backgroundColor: cssTint(tokenVar("accent.solid"), 0.18),
           },
         },
       }),
@@ -663,6 +658,7 @@ export default function CodeViewer({
         height: softWrap ? "auto" : "100%",
         minHeight: softWrap ? "100%" : 0,
         "& > div": {
+          backgroundColor: "var(--cb-editor-background)",
           height: softWrap ? "auto" : "100%",
           minHeight: softWrap ? "100%" : undefined,
         },

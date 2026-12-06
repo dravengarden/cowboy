@@ -8,16 +8,12 @@ import { EditorView } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import type { Extension } from '@codemirror/state';
 
-// Package CSS custom properties. Every value below falls back to a
-// dark-neutral default; consumers override by setting the prefixed vars
-// (`--atomic-editor-*`) at any ancestor of the editor. The defaults are
-// deliberately unscoped so the package is usable standalone without
-// forcing the consumer to theme it first.
-
+// LOCAL: colour fallback aliases use Cowboy's semantic theme variables.
+// The prefixed customization seam remains available; no local palette.
 export const atomicEditorTheme: Extension = EditorView.theme(
   {
     '&': {
-      color: 'var(--atomic-editor-fg, #dcddde)',
+      color: 'var(--atomic-editor-fg, var(--cb-text-primary))',
       backgroundColor: 'transparent',
       fontFamily: 'var(--atomic-editor-font, system-ui, -apple-system, BlinkMacSystemFont, sans-serif)',
       fontSize: 'var(--atomic-editor-body-size, 1rem)',
@@ -29,7 +25,7 @@ export const atomicEditorTheme: Extension = EditorView.theme(
       overflow: 'auto',
     },
     '.cm-content': {
-      caretColor: 'var(--atomic-editor-accent-bright, #a78bfa)',
+      caretColor: 'var(--atomic-editor-accent-bright, var(--cb-accent-fg))',
       padding: '0',
       paddingBottom: '40vh',
       // CM6's base theme sets `min-width: max-content` on
@@ -60,7 +56,7 @@ export const atomicEditorTheme: Extension = EditorView.theme(
       outline: 'none',
     },
     '.cm-cursor, .cm-dropCursor': {
-      borderLeftColor: 'var(--atomic-editor-accent-bright, #a78bfa)',
+      borderLeftColor: 'var(--atomic-editor-accent-bright, var(--cb-accent-fg))',
       borderLeftWidth: '2px',
     },
     // The focused-selection selector must mirror CodeMirror's base-theme
@@ -73,7 +69,7 @@ export const atomicEditorTheme: Extension = EditorView.theme(
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection':
       {
         backgroundColor:
-          'var(--atomic-editor-selection-bg, color-mix(in srgb, #7c3aed 28%, #1e1e1e 72%))',
+          'var(--atomic-editor-selection-bg, var(--cb-editor-selection))',
       },
     '.cm-activeLine': {
       backgroundColor: 'transparent',
@@ -82,15 +78,15 @@ export const atomicEditorTheme: Extension = EditorView.theme(
       display: 'none',
     },
     '.cm-tooltip': {
-      backgroundColor: 'var(--atomic-editor-bg-surface, #2d2d2d)',
-      color: 'var(--atomic-editor-fg, #dcddde)',
-      border: '1px solid var(--atomic-editor-border, #3d3d3d)',
+      backgroundColor: 'var(--atomic-editor-bg-surface, var(--cb-element-hover))',
+      color: 'var(--atomic-editor-fg, var(--cb-text-primary))',
+      border: '1px solid var(--atomic-editor-border, var(--cb-border-default))',
       borderRadius: '6px',
     },
     '.cm-panels': {
-      backgroundColor: 'var(--atomic-editor-bg-panel, #252525)',
-      color: 'var(--atomic-editor-fg, #dcddde)',
-      borderColor: 'var(--atomic-editor-border, #3d3d3d)',
+      backgroundColor: 'var(--atomic-editor-bg-panel, var(--cb-surface-panel))',
+      color: 'var(--atomic-editor-fg, var(--cb-text-primary))',
+      borderColor: 'var(--atomic-editor-border, var(--cb-border-default))',
     },
     '.cm-panel.cm-search': {
       padding: '8px 12px',
@@ -101,29 +97,29 @@ export const atomicEditorTheme: Extension = EditorView.theme(
       fontSize: '0.8125rem',
     },
     '.cm-panel.cm-search input[type=text]': {
-      backgroundColor: 'var(--atomic-editor-bg, #1e1e1e)',
-      color: 'var(--atomic-editor-fg, #dcddde)',
-      border: '1px solid var(--atomic-editor-border, #3d3d3d)',
+      backgroundColor: 'var(--atomic-editor-bg, var(--cb-surface-inset))',
+      color: 'var(--atomic-editor-fg, var(--cb-text-primary))',
+      border: '1px solid var(--atomic-editor-border, var(--cb-border-default))',
       borderRadius: '4px',
       padding: '4px 8px',
     },
     '.cm-panel.cm-search button': {
       backgroundColor: 'transparent',
-      color: 'var(--atomic-editor-fg-muted, #888)',
-      border: '1px solid var(--atomic-editor-border, #3d3d3d)',
+      color: 'var(--atomic-editor-fg-muted, var(--cb-text-secondary))',
+      border: '1px solid var(--atomic-editor-border, var(--cb-border-default))',
       borderRadius: '4px',
       padding: '4px 10px',
       cursor: 'pointer',
     },
     '.cm-searchMatch': {
       backgroundColor:
-        'var(--atomic-editor-search-bg, color-mix(in srgb, #7c3aed 26%, transparent 74%))',
+        'var(--atomic-editor-search-bg, var(--cb-editor-findMatch))',
       borderRadius: '2px',
     },
     '.cm-searchMatch.cm-searchMatch-selected': {
       backgroundColor:
-        'var(--atomic-editor-search-bg-active, color-mix(in srgb, #7c3aed 60%, transparent 40%))',
-      outline: '1px solid var(--atomic-editor-accent-bright, #a78bfa)',
+        'var(--atomic-editor-search-bg-active, var(--cb-editor-findMatchActive))',
+      outline: '1px solid var(--atomic-editor-accent-bright, var(--cb-accent-fg))',
     },
   },
   { dark: true },
@@ -143,71 +139,71 @@ export const atomicMarkdownHighlight = HighlightStyle.define([
   { tag: t.heading4, fontWeight: '700' },
   { tag: [t.heading5, t.heading6], fontWeight: '700' },
 
-  { tag: t.strong, fontWeight: '700', color: 'var(--atomic-editor-fg, #dcddde)' },
-  { tag: t.emphasis, fontStyle: 'italic', color: 'var(--atomic-editor-fg, #dcddde)' },
-  { tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--atomic-editor-fg-muted, #888)' },
+  { tag: t.strong, fontWeight: '700', color: 'var(--atomic-editor-fg, var(--cb-text-primary))' },
+  { tag: t.emphasis, fontStyle: 'italic', color: 'var(--atomic-editor-fg, var(--cb-text-primary))' },
+  { tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--atomic-editor-fg-muted, var(--cb-text-secondary))' },
 
   {
     tag: [t.monospace],
     fontFamily: 'var(--atomic-editor-font-mono, ui-monospace, monospace)',
-    color: 'var(--atomic-editor-link, #818cf8)',
+    color: 'var(--atomic-editor-link, var(--cb-text-link))',
   },
 
-  { tag: t.link, color: 'var(--atomic-editor-link, #818cf8)' },
-  { tag: t.url, color: 'var(--atomic-editor-link, #818cf8)' },
+  { tag: t.link, color: 'var(--atomic-editor-link, var(--cb-text-link))' },
+  { tag: t.url, color: 'var(--atomic-editor-link, var(--cb-text-link))' },
 
-  { tag: t.processingInstruction, color: 'var(--atomic-editor-fg-faint, #666)' },
-  { tag: t.contentSeparator, color: 'var(--atomic-editor-fg-faint, #666)' },
-  { tag: t.quote, color: 'var(--atomic-editor-fg-muted, #888)' },
-  { tag: t.list, color: 'var(--atomic-editor-fg, #dcddde)' },
-  { tag: t.meta, color: 'var(--atomic-editor-fg-faint, #666)' },
+  { tag: t.processingInstruction, color: 'var(--atomic-editor-fg-faint, var(--cb-text-disabled))' },
+  { tag: t.contentSeparator, color: 'var(--atomic-editor-fg-faint, var(--cb-text-disabled))' },
+  { tag: t.quote, color: 'var(--atomic-editor-fg-muted, var(--cb-text-secondary))' },
+  { tag: t.list, color: 'var(--atomic-editor-fg, var(--cb-text-primary))' },
+  { tag: t.meta, color: 'var(--atomic-editor-fg-faint, var(--cb-text-disabled))' },
 
   // Nested code-language tokens. `@codemirror/lang-markdown` wires the
   // grammars from `code-languages.ts` into fenced blocks whose info
   // string matches — each fence gets a real AST, so tags below apply.
   {
     tag: [t.keyword, t.modifier, t.operatorKeyword, t.controlKeyword, t.definitionKeyword, t.moduleKeyword, t.self],
-    color: 'var(--atomic-editor-hl-keyword, #c792ea)',
+    color: 'var(--atomic-editor-hl-keyword, var(--cb-syntax-keyword))',
   },
   {
     tag: [t.string, t.special(t.string), t.character, t.attributeValue],
-    color: 'var(--atomic-editor-hl-string, #c3e88d)',
+    color: 'var(--atomic-editor-hl-string, var(--cb-syntax-string))',
   },
   {
     tag: [t.number, t.integer, t.float, t.bool, t.null, t.atom],
-    color: 'var(--atomic-editor-hl-number, #f78c6c)',
+    color: 'var(--atomic-editor-hl-number, var(--cb-syntax-number))',
   },
   {
     tag: [t.comment, t.lineComment, t.blockComment, t.docComment],
-    color: 'var(--atomic-editor-hl-comment, #6a7a82)',
+    color: 'var(--atomic-editor-hl-comment, var(--cb-syntax-comment))',
     fontStyle: 'italic',
   },
   {
     tag: [t.typeName, t.className, t.namespace, t.standard(t.variableName)],
-    color: 'var(--atomic-editor-hl-type, #ffcb6b)',
+    color: 'var(--atomic-editor-hl-type, var(--cb-syntax-type))',
   },
   {
     tag: [t.function(t.variableName), t.function(t.propertyName), t.macroName],
-    color: 'var(--atomic-editor-hl-function, #82aaff)',
+    color: 'var(--atomic-editor-hl-function, var(--cb-syntax-function))',
   },
   {
     tag: [t.propertyName, t.attributeName, t.definition(t.propertyName)],
-    color: 'var(--atomic-editor-hl-property, #82aaff)',
+    color: 'var(--atomic-editor-hl-property, var(--cb-syntax-property))',
   },
-  { tag: t.regexp, color: 'var(--atomic-editor-hl-regexp, #f07178)' },
-  { tag: t.escape, color: 'var(--atomic-editor-hl-escape, #89ddff)' },
+  { tag: t.regexp, color: 'var(--atomic-editor-hl-regexp, var(--cb-syntax-regexp))' },
+  { tag: t.escape, color: 'var(--atomic-editor-hl-escape, var(--cb-syntax-escape))' },
   {
     tag: [t.tagName, t.angleBracket],
-    color: 'var(--atomic-editor-hl-tag, #f07178)',
+    color: 'var(--atomic-editor-hl-tag, var(--cb-syntax-tag))',
   },
   {
     tag: [t.variableName, t.labelName, t.definition(t.variableName), t.local(t.variableName)],
-    color: 'var(--atomic-editor-hl-variable, #eeffff)',
+    color: 'var(--atomic-editor-hl-variable, var(--cb-syntax-variable))',
   },
-  { tag: t.operator, color: 'var(--atomic-editor-hl-operator, #89ddff)' },
-  { tag: t.invalid, color: 'var(--atomic-editor-hl-invalid, #ff5370)' },
+  { tag: t.operator, color: 'var(--atomic-editor-hl-operator, var(--cb-syntax-operator))' },
+  { tag: t.invalid, color: 'var(--atomic-editor-hl-invalid, var(--cb-syntax-invalid))' },
 
-  { tag: [t.punctuation, t.bracket, t.squareBracket, t.paren, t.brace], color: 'var(--atomic-editor-fg-muted, #888)' },
+  { tag: [t.punctuation, t.bracket, t.squareBracket, t.paren, t.brace], color: 'var(--atomic-editor-fg-muted, var(--cb-text-secondary))' },
 ]);
 
 export const atomicMarkdownSyntax = syntaxHighlighting(atomicMarkdownHighlight);

@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import type { Theme } from "@mui/material";
+import { CSS_TOKENS as colors, cssTint } from "../ui/themes/variables";
 
 export const MARKDOWN_BASE_SX = {
   wordBreak: "break-word",
@@ -29,34 +30,29 @@ export const MARKDOWN_BASE_SX = {
   "& .katex-error": { color: "inherit !important", overflowWrap: "anywhere", whiteSpace: "normal" },
 } as const;
 
-export const MARKDOWN_SURFACE_SX = (theme: Theme) => {
-  const dark = theme.palette.mode === "dark";
-  const accent = theme.palette.primary.main;
-  const accentSoft = dark ? theme.palette.primary.light : theme.palette.primary.dark;
-  return {
-    ...MARKDOWN_BASE_SX,
-    "& ul[data-md-list='true'] > li::marker": {
-      color: alpha(accent, dark ? 0.72 : 0.65),
-    },
-    "& [data-md-inline-code='true']": {
-      ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
-      bgcolor: dark
-        ? `color-mix(in srgb, ${accent} 13%, rgba(255, 255, 255, 0.04))`
-        : alpha(accent, 0.07),
-      border: `1px solid ${alpha(dark ? theme.palette.primary.light : accent, dark ? 0.16 : 0.14)}`,
-      color: `color-mix(in srgb, ${theme.palette.text.primary} ${dark ? 82 : 76}%, ${accentSoft})`,
-    },
-  };
-};
+export const MARKDOWN_SURFACE_SX = (_theme: Theme) => ({
+  ...MARKDOWN_BASE_SX,
+  "& ul[data-md-list='true'] > li::marker": { color: colors.accent.fg },
+  "& [data-md-inline-code='true']": {
+    ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
+    bgcolor: colors.accent.bg,
+    border: `1px solid ${colors.accent.border}`,
+    color: colors.syntax.variable,
+  },
+});
 
 export const MARKDOWN_INVERT_SX = {
   ...MARKDOWN_BASE_SX,
   "& [data-md-inline-code='true']": {
     ...MARKDOWN_BASE_SX["& [data-md-inline-code='true']"],
-    bgcolor: "rgba(255, 255, 255, 0.18)",
-    border: "1px solid rgba(255, 255, 255, 0.22)",
+    bgcolor: cssTint(colors.accent.onSolid, 0.18),
+    border: `1px solid ${cssTint(colors.accent.onSolid, 0.22)}`,
   },
-  "& [data-md-quote='true']": { ...MARKDOWN_BASE_SX["& [data-md-quote='true']"], borderColor: "rgba(255,255,255,0.4)", color: "rgba(255,255,255,0.85)" },
+  "& [data-md-quote='true']": {
+    ...MARKDOWN_BASE_SX["& [data-md-quote='true']"],
+    borderColor: cssTint(colors.accent.onSolid, 0.4),
+    color: cssTint(colors.accent.onSolid, 0.85),
+  },
 } as const;
 
 /// Render markdown text. Memoized on `text` so streamed updates don't

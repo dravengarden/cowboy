@@ -27,7 +27,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Box, IconButton, Link, Menu, MenuItem, useTheme } from "@mui/material";
+import { Box, IconButton, Link, Menu, MenuItem } from "@mui/material";
 import { Check, ContentCopy } from "@mui/icons-material";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -40,10 +40,8 @@ import { hasNativeExternalOpener, openExternalUrl, safeExternalUrl, shouldRouteE
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { Collapsible } from "./tools/Collapsible";
 import { PrismAsyncLight as SyntaxHighlighter } from "react-syntax-highlighter";
-import {
-  oneDark,
-  oneLight,
-} from "react-syntax-highlighter/dist/esm/styles/prism";
+import { PRISM_THEME } from "./markdown/prismTheme";
+import { CSS_TOKENS as colors, cssTint } from "./ui/themes/variables";
 import { normalizeSyntaxLanguage } from "./syntaxLanguages";
 import { cachedInlineRenderer } from "./syntaxRenderer";
 import {
@@ -126,16 +124,12 @@ function MarkdownTableCell({ children }: { children?: ReactNode }): React.JSX.El
 function CodeBlock({
   code,
   lang,
-  codeTheme,
-  dark,
   centerCopy,
   touchWrap,
   pending = false,
 }: {
   code: string;
   lang: string;
-  codeTheme: typeof oneDark;
-  dark: boolean;
   centerCopy: boolean;
   touchWrap: boolean;
   /** The fence is still streaming; copying now would capture partial code. */
@@ -196,8 +190,8 @@ function CodeBlock({
     whiteSpace: wrapOnTouch ? "pre-wrap" : "pre",
     overflowWrap: wrapOnTouch ? "anywhere" : "normal",
     wordBreak: wrapOnTouch ? "break-word" : "normal",
-    bgcolor: dark ? "#282c34" : "#fafafa",
-    color: dark ? "#abb2bf" : "#383a42",
+    bgcolor: colors.editor.background,
+    color: colors.text.primary,
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: "0.8em",
     lineHeight: 1.5,
@@ -250,18 +244,8 @@ function CodeBlock({
         lineHeight: 1,
         whiteSpace: "nowrap",
         "& .MuiSvgIcon-root": { fontSize: "1rem" },
-        color: copied
-          ? "success.main"
-          : dark
-            ? "rgba(255,255,255,0.82)"
-            : "rgba(0,0,0,0.55)",
-        bgcolor: copied
-          ? dark
-            ? "rgba(63,185,80,0.18)"
-            : "rgba(46,160,67,0.12)"
-          : dark
-            ? "rgba(40,44,52,0.7)"
-            : "rgba(255,255,255,0.82)",
+        color: copied ? colors.status.success.fg : colors.text.secondary,
+        bgcolor: copied ? colors.status.success.bg : cssTint(colors.surface.elevated, 0.88),
         // Do not give every code block its own backdrop-filter layer. Long
         // generated answers can contain hundreds of copy controls; WebKit
         // otherwise re-samples every off-screen blur while the transcript
@@ -279,14 +263,14 @@ function CodeBlock({
           "opacity .15s, background-color .18s, color .18s, border-color .18s, padding .18s, gap .18s",
         ...(!copied && {
           "&:hover": {
-            bgcolor: dark ? "rgba(40,44,52,0.95)" : "rgba(255,255,255,0.98)",
+            bgcolor: colors.surface.elevated,
           },
         }),
         // Streaming: a muted, inert control in the same place, so the button
         // does not appear to jump in when the fence closes.
         "&.Mui-disabled": {
           opacity: 0.3,
-          color: dark ? "rgba(255,255,255,0.82)" : "rgba(0,0,0,0.55)",
+          color: colors.text.secondary,
         },
       }}
     >
@@ -320,6 +304,8 @@ function CodeBlock({
           color: "currentColor",
           fontWeight: 700,
         },
+        "& [data-diff-sign='+']::before": { color: colors.diff.added.gutter },
+        "& [data-diff-sign='-']::before": { color: colors.diff.removed.gutter },
         ...(wrapOnTouch && {
           "@media (hover: none), (pointer: coarse)": {
             "& pre, & code": {
@@ -338,21 +324,17 @@ function CodeBlock({
             fontWeight: 540,
           },
           "& .token.dsl-regex-expression": {
-            boxShadow: dark
-              ? "inset 0 -1px rgba(111, 181, 255, 0.52)"
-              : "inset 0 -1px rgba(9, 105, 218, 0.38)",
+            boxShadow: `inset 0 -1px ${colors.status.info.border}`,
           },
           "& .token.dsl-sed-expression": {
-            boxShadow: dark
-              ? "inset 0 -1px rgba(225, 183, 96, 0.5)"
-              : "inset 0 -1px rgba(154, 103, 0, 0.38)",
+            boxShadow: `inset 0 -1px ${colors.status.warning.border}`,
           },
           "& .token.shell-origin": {
             display: "inline-block",
-            color: dark ? "#8fb8d8" : "#356b91",
-            backgroundColor: dark ? "rgba(90, 146, 184, 0.14)" : "rgba(53, 107, 145, 0.09)",
+            color: colors.status.info.fg,
+            backgroundColor: colors.status.info.bg,
             border: "1px solid",
-            borderColor: dark ? "rgba(143, 184, 216, 0.24)" : "rgba(53, 107, 145, 0.18)",
+            borderColor: colors.status.info.border,
             borderRadius: "0.34em",
             paddingInline: "0.32em",
             fontSize: "0.86em",
@@ -360,17 +342,15 @@ function CodeBlock({
             letterSpacing: "0.01em",
           },
           "& .token.shell-resource-path": {
-            color: dark ? "#a7c8c2" : "#376f69",
+            color: colors.syntax.link,
             textDecoration: "underline dotted",
-            textDecorationColor: dark ? "rgba(167, 200, 194, 0.32)" : "rgba(55, 111, 105, 0.25)",
+            textDecorationColor: colors.accent.border,
             textUnderlineOffset: "0.16em",
           },
           "& .token.embedded-json-inline": {
             // A subtle edge marks the language boundary without turning a
             // short argument into a pill or stealing space from the command.
-            boxShadow: dark
-              ? "inset 2px 0 rgba(194, 137, 245, 0.45)"
-              : "inset 2px 0 rgba(130, 80, 185, 0.32)",
+            boxShadow: `inset 2px 0 ${colors.accent.border}`,
             paddingInlineStart: "0.28em",
           },
         }),
@@ -415,7 +395,7 @@ function CodeBlock({
         : (
           <SyntaxHighlighter
             language={syntaxLanguage}
-            style={codeTheme}
+            style={PRISM_THEME}
             // The library renderer recomputes the theme's selector list for
             // every token; this one caches each class list's style.
             renderer={cachedInlineRenderer}
@@ -445,9 +425,9 @@ function CodeBlock({
                     marginInline: -12,
                     paddingInline: 12,
                     background: sign === "+"
-                      ? dark ? "rgba(46, 160, 67, 0.15)" : "rgba(46, 160, 67, 0.09)"
+                      ? colors.diff.added.bg
                       : sign === "-"
-                      ? dark ? "rgba(248, 81, 73, 0.15)" : "rgba(248, 81, 73, 0.09)"
+                      ? colors.diff.removed.bg
                       : "transparent",
                   },
                 };
@@ -508,7 +488,7 @@ type MarkdownImplProps = {
   streaming?: boolean;
   previewLinks?: boolean;
   /** When true, render on a primary-colored bubble (the user's own
-   *  messages). Switches code-block theme to light-on-dark inverse. */
+   *  messages). Code wells always use the active editor tokens. */
   invert?: boolean;
   centerCopy?: boolean;
   touchWrap?: boolean;
@@ -531,9 +511,6 @@ const MarkdownImpl = memo(function MarkdownImpl({
   frontmatter = false,
   onLinkClick,
 }: MarkdownImplProps): React.JSX.Element {
-  const theme = useTheme();
-  const dark = theme.palette.mode === "dark" || invert;
-  const codeTheme = dark ? oneDark : oneLight;
   const renderedText = useMemo(() => normalizeMarkdownMath(text), [text]);
   const surface = useContext(SurfaceContext);
   const coarse = surface
@@ -615,12 +592,10 @@ const MarkdownImpl = memo(function MarkdownImpl({
       const pending = streamingRef.current && start !== undefined && end !== undefined &&
         fencedCodeIsOpen(renderedTextRef.current.slice(start, end));
       const block = (
-        <MarkdownCodeBoundary code={text} dark={dark}>
+        <MarkdownCodeBoundary code={text}>
           <CodeBlock
             code={text}
             lang={lang}
-            codeTheme={codeTheme}
-            dark={dark}
             centerCopy={centerCopy}
             touchWrap={touchWrap}
             pending={pending}
@@ -692,7 +667,7 @@ const MarkdownImpl = memo(function MarkdownImpl({
     ul: MarkdownUl,
     ol: MarkdownOl,
     blockquote: MarkdownBlockquote,
-  }), [centerCopy, codeTheme, dark, invert, touchWrap, nativeLinkMenu]);
+  }), [centerCopy, invert, touchWrap, nativeLinkMenu]);
 
   return (
     <>
