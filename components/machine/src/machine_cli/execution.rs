@@ -73,7 +73,11 @@ impl Manager {
     /// A bound runtime may use only its exact Machine-prepared private entry.
     /// Neither an advertised source root nor a caller-supplied path substitutes
     /// for this marker, and checking it never creates or repairs an entry.
-    pub(super) fn owns_runtime_entry(&self, session: &crate::runtime_wire::StartSession) -> bool {
+    pub(super) fn owns_runtime_entry(
+        &self,
+        session: &crate::runtime_wire::StartSession,
+        workspaces: &[MachineWorkspace],
+    ) -> bool {
         if let Some(record) = session
             .execution_binding
             .as_ref()
@@ -88,19 +92,28 @@ impl Manager {
                         &session.provider_account_id,
                         &session.cwd,
                     )
-                    && self
-                        .worktrees
-                        .for_session(&session.session_id)
-                        .canonicalize()
-                        .is_ok_and(|root| {
-                            let checkout = root.join(&session.session_id);
-                            checkout
-                                .symlink_metadata()
-                                .is_ok_and(|metadata| metadata.is_dir())
-                                && Path::new(&session.cwd).canonicalize().is_ok_and(|cwd| {
-                                    cwd == Path::new(&session.cwd) && cwd.starts_with(&checkout)
-                                })
-                        })
+                    && match binding.mode {
+                        crate::execution_environment::ColocatedWorkspaceMode::Worktree => self
+                            .worktrees
+                            .for_session(&session.session_id)
+                            .canonicalize()
+                            .is_ok_and(|root| {
+                                let checkout = root.join(&session.session_id);
+                                checkout
+                                    .symlink_metadata()
+                                    .is_ok_and(|metadata| metadata.is_dir())
+                                    && Path::new(&session.cwd).canonicalize().is_ok_and(|cwd| {
+                                        cwd == Path::new(&session.cwd) && cwd.starts_with(&checkout)
+                                    })
+                            }),
+                        crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit => {
+                            crate::session_workspace::colocated::verify_in_place_entry(
+                                &binding,
+                                &self.worktrees,
+                                workspaces,
+                            )
+                        }
+                    }
             });
         }
         if let Some(child) = session
