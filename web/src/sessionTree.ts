@@ -1,3 +1,5 @@
+import { childBucket, childRelation, groupSessionChildren, summarizeSessionChildren, visibleSessionChildren } from "./sessions/sessionChildGroups";
+import type { SessionChildRelation } from "./protocol";
 import { isManagedChild } from "./managedCalls";
 import { isTriggerSession } from "./triggerModel";
 import type { DraftMetadata } from "./documents/model";
@@ -65,7 +67,34 @@ export interface DraftRow {
   readonly depth: number;
   readonly folder: string | null;
 }
-export type SessionTreeRow = FolderRow | SessionRow | DraftRow | EmptyFolderRow;
+export interface SessionChildRow {
+  kind: "session-child";
+  session: SessionMeta;
+  parentId: string;
+  relation: SessionChildRelation;
+  needsAttention: boolean;
+  depth: number;
+  folder: string | null;
+}
+
+export interface SessionChildOverflowRow {
+  kind: "session-child-overflow";
+  parentId: string;
+  hiddenCount: number;
+  expandedAll: boolean;
+  depth: number;
+  folder: string | null;
+}
+
+export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | EmptyFolderRow;
+export type SessionTreeRow = LegacySessionTreeRow | SessionChildRow | SessionChildOverflowRow;
+
+export interface SessionChildFoldOptions {
+  expandedParents?: ReadonlySet<string>;
+  showAllParents?: ReadonlySet<string>;
+  activeId?: string | null;
+  callApprovalSessionIds?: ReadonlySet<string>;
+}
 
 export function sessionActivity(
   sessions: readonly Pick<SessionMeta, "status" | "background_tasks">[],
@@ -82,10 +111,26 @@ export function sessionActivity(
   return { working, attention, live };
 }
 
+function foldedFolderActivity(sessions: readonly SessionMeta[], calls: ReadonlySet<string>): FolderActivity {
+  let working = 0;
+  let attention = 0;
+  let live = 0;
+  for (const session of sessions) {
+    const bucket = childBucket(session, calls);
+    if (bucket === 0) attention++;
+    else if (bucket === 1) working++;
+    else if (session.status === "running") live++;
+  }
+  return { working, attention, live };
+}
+
 export interface SessionTree {
   readonly rows: readonly SessionTreeRow[];
   /** Effective folder of every session, root = `null`. */
   readonly folderOf: ReadonlyMap<string, string | null>;
+  readonly parentOf: ReadonlyMap<string, string>;
+  readonly childrenByParent: ReadonlyMap<string, readonly SessionMeta[]>;
+  readonly childSummaries: ReadonlyMap<string, ReturnType<typeof summarizeSessionChildren>>;
 }
 
 /** Busy needs the eye first; a cut-off turn next; idle last. */
@@ -142,9 +187,10 @@ export function buildSessionTree(
   collapsed: ReadonlySet<string>,
   drafts: readonly DraftMetadata[] = [],
   order: readonly string[] = [],
+  options?: SessionChildFoldOptions,
 ): SessionTree {
   const ids = new Set(value.folders.map((folder) => folder.id));
-  const parentOf = (folder: SessionFolder): string | null =>
+  const folderParentOf = (folder: SessionFolder): string | null =>
     folder.parent &&
     ids.has(folder.parent) &&
     !folderAncestors(value, folder.parent).includes(folder.id)
@@ -152,7 +198,7 @@ export function buildSessionTree(
       : null;
   const children = new Map<string | null, SessionFolder[]>();
   for (const folder of value.folders) {
-    const parent = parentOf(folder);
+    const parent = folderParentOf(folder);
     const list = children.get(parent) ?? [];
     list.push(folder);
     children.set(parent, list);
@@ -175,6 +221,11 @@ export function buildSessionTree(
     sessionsIn.set(folder, list);
   }
 
+  const calls = options?.callApprovalSessionIds ?? new Set<string>();
+  const { parentOf, childrenByParent } = groupSessionChildren(options ? sessions : [], folderOf, calls);
+  const childSummaries = new Map([...childrenByParent].map(([id, children]) => [
+    id, summarizeSessionChildren(children, calls),
+  ]));
   const descendants = new Map<string, SessionMeta[]>();
   const summarize = (id: string): SessionMeta[] => {
     const found = [...(sessionsIn.get(id) ?? [])];
@@ -213,7 +264,7 @@ export function buildSessionTree(
             );
           }).length,
         status: mostUrgentStatus(below.map((session) => session.status)),
-        activity: sessionActivity(below),
+        activity: options ? foldedFolderActivity(below, calls) : sessionActivity(below),
       });
       if (!expanded) continue;
       const before = rows.length;
@@ -234,7 +285,7 @@ export function buildSessionTree(
             folder: parent,
           }),
         ),
-      ...(sessionsIn.get(parent) ?? []).map(
+      ...(sessionsIn.get(parent) ?? []).filter((session) => !parentOf.has(session.id)).map(
         (session): SessionRow => ({
           kind: "session",
           session,
@@ -250,14 +301,32 @@ export function buildSessionTree(
         (ranks.get(a.kind === "draft" ? `draft:${a.draft.id}` : `session:${a.session.id}`) ?? -1) -
         (ranks.get(b.kind === "draft" ? `draft:${b.draft.id}` : `session:${b.session.id}`) ?? -1),
     );
-    rows.push(...items);
+    for (const item of items) {
+      rows.push(item);
+      if (item.kind !== "session") continue;
+      const id = item.session.id;
+      const folded = childrenByParent.get(id);
+      if (!folded || (!options?.expandedParents?.has(id) &&
+        parentOf.get(options?.activeId ?? "") !== id)) continue;
+      const expandedAll = options?.showAllParents?.has(id) ?? false;
+      const { visible, hiddenCount, canCollapse } = visibleSessionChildren(folded, calls, expandedAll, options?.activeId);
+      for (const session of visible) rows.push({
+        kind: "session-child", session, parentId: id, relation: childRelation(session),
+        needsAttention: childBucket(session, calls) === 0, depth: depth + 1, folder: parent,
+      });
+      if (hiddenCount || (expandedAll && canCollapse)) rows.push({
+        kind: "session-child-overflow", parentId: id, hiddenCount, expandedAll,
+        depth: depth + 1, folder: parent,
+      });
+    }
   };
   emit(null, 0);
-  return { rows, folderOf };
+  return { rows, folderOf, parentOf, childrenByParent, childSummaries };
 }
 
 /** Stable list key of a row: the session id, `folder:<id>` or `empty:<id>`. */
 export function sessionTreeRowKey(row: SessionTreeRow): string {
+  if (row.kind === "session-child-overflow") return `child-overflow:${row.parentId}`;
   return row.kind === "folder"
     ? `folder:${row.folder.id}`
     : row.kind === "empty"
@@ -371,6 +440,9 @@ export function projectSessionDrop(
   originDepth: number,
   depthOffset = 0,
 ): SessionDropProjection {
+  const topLevel = (row: SessionTreeRow): boolean => row.kind !== "session-child" && row.kind !== "session-child-overflow";
+  index = rows.slice(0, index).filter(topLevel).length;
+  rows = rows.filter(topLevel);
   const above = rows[index - 1];
   if (!above) return { folder: null, depth: 0 };
   const below = rows[index];
