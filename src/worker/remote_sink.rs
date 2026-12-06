@@ -335,6 +335,9 @@ impl AgentSink for RemoteSink {
     fn raw_wrap_up_launch_eligible(&self, session_id: &str) -> bool {
         session_id == self.shared.session_id && self.shared.raw_wrap_up_launch_eligible()
     }
+    fn raw_native_steering_launch_eligible(&self, session_id: &str) -> bool {
+        session_id == self.shared.session_id && self.shared.raw_native_steering_launch_eligible()
+    }
     fn wrap_up_target_matches(
         &self,
         session_id: &str,

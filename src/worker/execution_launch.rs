@@ -115,7 +115,7 @@ pub(super) async fn prepare(
     spec: &mut LaunchSpec,
 ) -> Result<(Option<Endpoint>, Option<ManagedRound>)> {
     if select_colocated_profile(args, spec)? {
-        // The agent spawns in args.cwd (the attested worktree) and uses its
+        // The agent spawns in args.cwd (the attested workspace) and uses its
         // own tools. There is no remote executor, descriptor or process ledger.
         return Ok((None, None));
     }
@@ -470,7 +470,9 @@ impl super::Shared {
 }
 
 #[cfg(test)]
-pub(super) fn colocated_worker_args() -> WorkerArgs {
+pub(super) fn colocated_worker_args(
+    mode: crate::execution_environment::ColocatedWorkspaceMode,
+) -> WorkerArgs {
     let pending: crate::execution_environment::ColocatedPendingV1 =
         serde_json::from_value(serde_json::json!({
             "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
@@ -479,14 +481,20 @@ pub(super) fn colocated_worker_args() -> WorkerArgs {
         }))
         .unwrap();
     let binding = pending
-        .finalize(
+        .finalize_with_mode(
             crate::execution_environment::WorkspaceLocation {
                 id: "repo".into(),
                 worktree_id: "s".into(),
                 source_path: "/source/repo".into(),
-                cwd: "/worktrees/s".into(),
+                cwd: if mode.is_worktree() {
+                    "/worktrees/s"
+                } else {
+                    "/source/repo"
+                }
+                .into(),
             },
             "incarnation".into(),
+            mode,
         )
         .unwrap();
     WorkerArgs {
@@ -519,7 +527,8 @@ pub(super) fn colocated_worker_args() -> WorkerArgs {
 mod colocated_tests {
     use super::*;
     use crate::execution_environment::{
-        DIRECT_NATIVE_ARGUMENT, DIRECT_NATIVE_ARGUMENT_ENV, SPLIT_EXECUTION_ARGUMENT,
+        ColocatedWorkspaceMode, DIRECT_NATIVE_ARGUMENT, DIRECT_NATIVE_ARGUMENT_ENV,
+        SPLIT_EXECUTION_ARGUMENT,
     };
     use crate::provider::remote_generation;
 
@@ -539,7 +548,16 @@ mod colocated_tests {
 
     #[test]
     fn colocated_profile_is_selected_from_signed_arguments_only() {
-        let mut args = colocated_worker_args();
+        assert_colocated_profile(ColocatedWorkspaceMode::Worktree);
+    }
+
+    #[test]
+    fn colocated_in_place_profile_requires_the_same_signed_admission() {
+        assert_colocated_profile(ColocatedWorkspaceMode::InPlaceNonGit);
+    }
+
+    fn assert_colocated_profile(mode: ColocatedWorkspaceMode) {
+        let mut args = colocated_worker_args(mode);
         args.mcp_plan = Some(Box::new(crate::mcp_binding::NativeLaunchPlan {
             schema: 1,
             command: "/local/bin/cowboy".into(),
@@ -580,18 +598,43 @@ mod colocated_tests {
         let account = std::mem::take(&mut args.provider_account_id);
         assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
         args.provider_account_id = account;
-        args.cwd = "/source/repo".into();
+        args.provider = "codex".into();
         assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.provider = "antigravity".into();
+        args.session_id = "other".into();
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.session_id = "s".into();
+        args.provider_auth_generation = Some(0);
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.provider_auth_generation = Some(1);
+        let cwd = args.cwd.clone();
+        args.cwd = if mode.is_worktree() {
+            "/source/repo"
+        } else {
+            "/worktrees/s"
+        }
+        .into();
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.cwd = cwd;
 
-        let pending = args
+        let binding = args
             .execution_binding
             .as_ref()
             .unwrap()
             .colocated()
-            .unwrap()
-            .pending;
+            .unwrap();
+        let mut malformed = serde_json::to_value(&binding).unwrap();
+        malformed["mode"] = serde_json::json!(if mode.is_worktree() {
+            "in_place_non_git"
+        } else {
+            "worktree"
+        });
         args.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
-            serde_json::to_value(pending).unwrap(),
+            malformed,
+        ));
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(binding.pending).unwrap(),
         ));
         assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
 

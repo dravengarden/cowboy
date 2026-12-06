@@ -857,6 +857,7 @@ mod account_admission_tests {
             worker_environment: BTreeMap::new(),
             provider_store: store,
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(2),
             call_context_root: None,
             memory_relay: None,

@@ -16,6 +16,7 @@ import {
   directNativePermissionOptions,
   directNativePublicHost,
   directNativeToolProvenance,
+  toolCallInput,
 } from "./direct-native-policy.mjs";
 import {
   beginDirectNativeSessionOpen,
@@ -34,7 +35,7 @@ import {
   settleDirectNativeActivity,
   releaseDirectNativeActivity,
 } from "./direct-native-pins.mjs";
-import { Compaction, compactionStatus, isCompactionPrompt } from "./compaction.mjs";
+import { Compaction, compactionStatus, isCompactionPrompt, isSlashPrompt } from "./compaction.mjs";
 import { allowedTool, URL_DENIAL_REASON, webUrlArguments, WEB_TOOLS } from "./hook.mjs";
 import {
   hasManagedRound,
@@ -104,6 +105,7 @@ export const RUNTIME_REQUESTS = Object.freeze([
   "session/load",
   "session/resume",
   "session/prompt",
+  "_session/steering",
   "session/cancel",
   "session/set_mode",
   "session/set_model",
@@ -112,6 +114,7 @@ export const RUNTIME_REQUESTS = Object.freeze([
 export const RUNTIME_NOTIFICATIONS = Object.freeze(["session/cancel", "cowboy/wrapUpHint"]);
 export const WRAP_UP_HINT_METHOD = "cowboy/wrapUpHint";
 export const WRAP_UP_CAPABILITY_KEY = "cowboy.dev/wrapUpSteering";
+export const NATIVE_STEERING_CAPABILITY_KEY = "cowboy.dev/nativeSteering";
 export const CLEAN_RECYCLE_CAPABILITY_KEY = "cowboy.dev/cleanRecycle";
 export const ATTEMPT_NONCE_KEY = "cowboy.dev/attemptNonce";
 /** Agent requests and notifications forwarded to the worker. */
@@ -1691,7 +1694,9 @@ export class AcpProxy {
         map?.delete(id);
       } else if (
         typeof update.name === "string" ||
-        (this.directNative && typeof resolvedName === "string" && Object.hasOwn(update, "rawInput"))
+        (this.directNative &&
+          typeof resolvedName === "string" &&
+          (Object.hasOwn(update, "rawInput") || Object.hasOwn(update, "args")))
       ) {
         if (!map) {
           map = new Map();
@@ -1769,9 +1774,12 @@ export class AcpProxy {
           this.calls.delete(key);
         }
       }
-      if (name === "update_steps" && Array.isArray(update.rawInput?.steps)) {
-        const plan = planUpdate(update.rawInput, { native: true });
-        if (plan) this.client({ ...message, params: { ...message.params, update: plan } });
+      if (name === "update_steps") {
+        const plan = planUpdate(toolCallInput(update), { native: true });
+        if (plan) {
+          this.client({ ...message, params: { ...message.params, update: plan } });
+          return undefined;
+        }
       }
       const shown = presentDirectNativeToolCall(update, {
         known: name,
@@ -1902,6 +1910,9 @@ export class AcpProxy {
   beginShutdown() {
     if (this.closing) return;
     this.closing = true;
+    // Leave already-written `turn.pendingSteer` unsettled until buffered stdout
+    // drains (`handoffPromptReply`) or `settleExit` fails it as uncertain;
+    // answering `promptRequired` here would falsely promise `not_delivered`.
     if (this.directNative) syncDirectNativeMode(this);
     this.abortAllStepRetryWaiters();
     this.retirePermissions({ reason: "Antigravity proxy is shutting down.", notifyWorker: true });
@@ -2351,6 +2362,7 @@ export class AcpProxy {
       typeof sessionId !== "string" ||
       typeof attemptNonce !== "string" ||
       !attemptNonce ||
+      this.directNative ||
       this.managed !== false ||
       this.subagents.owns(sessionId)
     ) {
@@ -2369,6 +2381,124 @@ export class AcpProxy {
       return;
     }
     entry.wrapUp.pending = true;
+  }
+
+  replySteering(id, outcome) {
+    this.client({ jsonrpc: "2.0", id, result: { outcome } });
+  }
+
+  /** Steering bypasses the client queue, but can only join a prompt already sent to agy. */
+  handleSteering(id, params) {
+    const sessionId = params?.sessionId;
+    const priority = params?._meta?.steering?.priority;
+    const turn = this.turns.get(sessionId);
+    const oldAgyId = turn?.activeAgyId;
+    const oldRecord = this.pending.get(oldAgyId);
+    if (
+      this.closing ||
+      this.managed !== false ||
+      typeof sessionId !== "string" ||
+      sessionId.length === 0 ||
+      this.subagents.owns(sessionId) ||
+      (priority !== undefined && priority !== "now") ||
+      !Array.isArray(params?.prompt) ||
+      params.prompt.length === 0 ||
+      isSlashPrompt(params.prompt) ||
+      !turn ||
+      turn.cancelled ||
+      turn.compacting ||
+      turn.structured ||
+      turn.closed ||
+      turn.violation !== undefined ||
+      turn.uncertain !== undefined ||
+      turn.pendingSteer !== undefined ||
+      oldAgyId === undefined ||
+      oldRecord?.method !== "session/prompt" ||
+      oldRecord.sessionId !== sessionId ||
+      oldRecord.internal ||
+      oldRecord.finalized ||
+      oldRecord.supersededBy !== undefined
+    ) {
+      this.replySteering(id, "promptRequired");
+      return;
+    }
+    const steerAgyId = `cowboy-steer-${randomUUID()}`;
+    this.pending.set(steerAgyId, {
+      ...oldRecord,
+      replyId: oldRecord.replyId ?? oldAgyId,
+      steerFrom: oldAgyId,
+      steerClientId: id,
+    });
+    oldRecord.supersededBy = steerAgyId;
+    turn.pendingSteer = { clientSteerId: id, oldAgyId, newAgyId: steerAgyId };
+    try {
+      this.agent({
+        jsonrpc: "2.0",
+        id: steerAgyId,
+        method: "session/prompt",
+        params: { sessionId, prompt: params.prompt },
+      });
+    } catch (error) {
+      this.log(`client steering failed: ${error?.message ?? String(error)}`);
+      this.pending.delete(steerAgyId);
+      delete oldRecord.supersededBy;
+      this.finishPendingSteer(turn, "promptRequired");
+    }
+  }
+
+  /** Answer the steering RPC once, independently of native prompt ownership. */
+  finishPendingSteer(turn, outcome) {
+    const pending = turn?.pendingSteer;
+    if (!pending) return;
+    // Stop may settle the steering RPC before either native reply arrives.
+    // Keep the linked prompt records until the reply order decides who owns
+    // the original worker prompt; never treat both as its ending.
+    turn.pendingSteer = undefined;
+    const next = this.pending.get(pending.newAgyId);
+    if (next) delete next.steerClientId;
+    this.replySteering(pending.clientSteerId, outcome);
+  }
+
+  /** Fail an already-written steering RPC when agy exits before confirming handoff. */
+  failPendingSteer(turn, message) {
+    const pending = turn?.pendingSteer;
+    if (!pending) return;
+    turn.pendingSteer = undefined;
+    const next = this.pending.get(pending.newAgyId);
+    if (next) delete next.steerClientId;
+    this.client({
+      jsonrpc: "2.0",
+      id: pending.clientSteerId,
+      error: {
+        code: TURN_ERROR_CODE,
+        message: "antigravity_steering_uncertain",
+        data: { message },
+      },
+    });
+  }
+
+  /** Consume intermediate native replies before any ordinary turn cleanup. */
+  handoffPromptReply(id, record, turn, message) {
+    if (record.steerFrom !== undefined) {
+      // The new prompt answered before its predecessor (e.g. a rejection).
+      // No handoff was confirmed; the predecessor still owns the turn.
+      const old = this.pending.get(record.steerFrom);
+      if (old?.supersededBy === id) delete old.supersededBy;
+      if (turn?.pendingSteer?.newAgyId === id) this.finishPendingSteer(turn, "promptRequired");
+      return true;
+    }
+    if (record.supersededBy === undefined || turn?.activeAgyId !== id) return false;
+    const next = this.pending.get(record.supersededBy);
+    if (next?.steerFrom !== id) return false;
+    // agy 1.5.22 ends the old RPC, not the running turn. Keep the evidence
+    // cursor, tool/permission state and facade lifetime across this handoff.
+    // Keep an absent usage report too: the existing aggregation pipeline
+    // must not relabel a later report alone as the complete turn's usage.
+    turn.attemptUsage.push(message.result?.usage);
+    turn.activeAgyId = record.supersededBy;
+    delete next.steerFrom;
+    this.finishPendingSteer(turn, turn.cancelled ? "promptRequired" : "injected");
+    return true;
   }
 
   /** Reserve an inbound `session/prompt` synchronously upon arrival so a
@@ -2430,11 +2560,15 @@ export class AcpProxy {
   }
 
   /** Messages from the worker are handled strictly in order, except synchronous
-   * `cowboy/wrapUpHint` and `session/cancel` bypasses, and synchronous
+   * `cowboy/wrapUpHint`, `session/cancel` and `_session/steering` bypasses, and synchronous
    * `session/prompt` reservation ahead of `this.queue`. */
   fromClient(message) {
     if (message?.method === "_cowboy/cancelTurn" && message.id !== undefined) {
       return this.confirmCancel(message);
+    }
+    if (message?.method === "_session/steering" && message.id !== undefined) {
+      this.handleSteering(message.id, message.params);
+      return Promise.resolve();
     }
     if (
       message !== null &&
@@ -3073,6 +3207,7 @@ export class AcpProxy {
           : undefined;
         this.turns.set(sessionId, {
           id,
+          activeAgyId: id,
           attempt: Symbol("attempt"),
           attemptNonce,
           workflowTurn,
@@ -3199,6 +3334,9 @@ export class AcpProxy {
         await this.cancel({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
       }
     }
+    // Even when a cancellation cannot be delivered (for example, a closed
+    // turn or unavailable writer), its outstanding steering RPC must settle.
+    this.finishPendingSteer(turn, "promptRequired");
     this.client({ jsonrpc: "2.0", id, result: { outcome } });
   }
 
@@ -3237,6 +3375,7 @@ export class AcpProxy {
         // recovery retries, hints, and pending permissions fence immediately.
         turn.cancelled = true;
         turn.closed = true;
+        this.finishPendingSteer(turn, "promptRequired");
         if (turn.wrapUp) turn.wrapUp.pending = false;
         this.subagents.cancelled(sessionId);
         this.abortStepRetryWaiters(sessionId);
@@ -3307,9 +3446,15 @@ export class AcpProxy {
       if (turn.tools.size < MAX_TOOL_CALLS || turn.tools.has(id)) {
         turn.tools.set(id, this.directNative ? provenance : update.name);
       }
-    } else if (this.directNative && typeof id === "string" && Object.hasOwn(update, "rawInput")) {
-      if (turn.tools.has(id)) turn.tools.set(id, provenance);
-      else if (replayMap?.has(id)) replayMap.set(id, provenance);
+    } else if (this.directNative && typeof id === "string") {
+      if (update.sessionUpdate === "tool_call") {
+        // A fresh but nameless announcement cannot reuse the prior call's
+        // identity/input, even if agy reuses its toolCallId.
+        turn.tools.delete(id);
+      } else if (Object.hasOwn(update, "rawInput") || Object.hasOwn(update, "args")) {
+        if (turn.tools.has(id)) turn.tools.set(id, provenance);
+        else if (replayMap?.has(id)) replayMap.set(id, provenance);
+      }
     }
     const replayName =
       typeof id === "string" &&
@@ -3495,6 +3640,8 @@ export class AcpProxy {
   settleExit({ force = false } = {}) {
     this.beginShutdown();
     if (this.killed === undefined && !force) return;
+    const steerExitText = this.killed ?? "Antigravity ended before confirming steering delivery.";
+    for (const turn of this.turns.values()) this.failPendingSteer(turn, steerExitText);
     // Rows first: the worker must see every child end before the parent does.
     this.subagents.exited();
     const open = [
@@ -3505,7 +3652,8 @@ export class AcpProxy {
     ];
     for (const [id, record] of open) {
       this.pending.delete(id);
-      if (record.finalized) continue;
+      // An unconfirmed steer is only a shadow of the still-pending owner.
+      if (record.finalized || record.steerFrom !== undefined) continue;
       record.finalized = true;
       const replyId = record.replyId ?? id;
       this.settling.delete(replyId);
@@ -4189,6 +4337,7 @@ export class AcpProxy {
       if (result.agentCapabilities?._meta && typeof result.agentCapabilities._meta === "object") {
         delete result.agentCapabilities._meta.steering;
         delete result.agentCapabilities._meta[WRAP_UP_CAPABILITY_KEY];
+        delete result.agentCapabilities._meta[NATIVE_STEERING_CAPABILITY_KEY];
       }
       const meta =
         result._meta && typeof result._meta === "object" && !Array.isArray(result._meta)
@@ -4196,8 +4345,13 @@ export class AcpProxy {
           : {};
       delete meta.steering;
       delete meta[WRAP_UP_CAPABILITY_KEY];
+      delete meta[NATIVE_STEERING_CAPABILITY_KEY];
       if (!runtime.managed) {
-        meta[WRAP_UP_CAPABILITY_KEY] = { v: 1, adapter: "cowboy-antigravity-acp" };
+        meta.steering = { supported: true, idleBehavior: "promptRequired", priorities: ["now"] };
+        meta[NATIVE_STEERING_CAPABILITY_KEY] = { v: 1, adapter: "cowboy-antigravity-acp" };
+        if (!this.directNative) {
+          meta[WRAP_UP_CAPABILITY_KEY] = { v: 1, adapter: "cowboy-antigravity-acp" };
+        }
       }
       if (Object.keys(meta).length > 0) result._meta = meta;
       else delete result._meta;
@@ -4232,6 +4386,7 @@ export class AcpProxy {
     // settled: a built-in tool reported in the same chunk as this result,
     // or while it settles, still turns the reply into a violation.
     const turn = this.turns.get(record.sessionId);
+    if (this.handoffPromptReply(id, record, turn, message)) return;
     // A correction prompt answers the worker's prompt it continues.
     const replyId = record.replyId ?? id;
     // Registered until its reply is written: a forced exit answers it.
@@ -4285,7 +4440,6 @@ export class AcpProxy {
       this.markModelCatalogStale(miss.modelKey);
     }
     if (problem && (await this.correct(record, turn, problem, replyId, settled, message))) {
-      this.settling.delete(replyId);
       return;
     }
     const settledHadConcurrent =
@@ -4294,7 +4448,6 @@ export class AcpProxy {
       turn?.attemptConcurrent === true ||
       this.hasOtherActiveTurns(record.sessionId);
     if (await this.autoContinueStepFailure(record, turn, replyId, settled, message)) {
-      this.settling.delete(replyId);
       return;
     }
     if (turn?.structured) this.sealed.add(record.sessionId);
@@ -4325,7 +4478,8 @@ export class AcpProxy {
       turn.cancelled !== true &&
       turn.subagents !== true &&
       !turn.childBackends?.length &&
-      !turn.attemptBackends?.length
+      !turn.attemptBackends?.length &&
+      !turn.attemptUsage?.length
         ? localRejection(message.error, backend, record.params)
         : undefined;
     // Emitted only while the proxy still runs this turn: a stop or a forced
@@ -4903,7 +5057,10 @@ export class AcpProxy {
     structured.closed = false;
     structured.final = undefined;
     const retry = `cowboy-correction-${randomUUID()}`;
+    // Transfer ownership before the next RPC can answer or shutdown runs.
+    this.settling.delete(replyId);
     this.pending.set(retry, { ...record, cursor, replyId });
+    turn.activeAgyId = retry;
     turn.closed = false;
     turn.terminalNotice = undefined;
     turn.gapTerminalFailure = undefined;
@@ -5069,7 +5226,10 @@ export class AcpProxy {
     const recoveryBlock = stepRecoveryBlock(failure, structuredNonce);
     this.rememberRecoveryEcho(record.sessionId, recoveryBlock.text);
     const retry = `cowboy-step-retry-${randomUUID()}`;
+    // Transfer ownership before the next RPC can answer or shutdown runs.
+    this.settling.delete(replyId);
     this.pending.set(retry, { ...record, cursor, replyId });
+    turn.activeAgyId = retry;
     turn.closed = false;
     turn.terminalNotice = undefined;
     turn.gapTerminalFailure = undefined;

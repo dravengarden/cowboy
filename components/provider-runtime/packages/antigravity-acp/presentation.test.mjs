@@ -399,16 +399,70 @@ test("native file cards retain inputs and existing diff and location metadata", 
 });
 
 test("native search and activity cards have concise titles", () => {
-  for (const [name, input, title] of [
-    ["grep_search", { Query: "needle" }, "Search needle"],
-    ["find_by_name", { Pattern: "*.js" }, "Find *.js"],
-    ["list_dir", { path: "/repo" }, "List /repo"],
-    ["invoke_subagent", { TypeName: "worker" }, "Subagent: worker"],
-    ["manage_task", { action: "list" }, "Manage task: list"],
-    ["generate_image", { Prompt: "a tree" }, "Generate image: a tree"],
+  for (const [name, input, title, kind] of [
+    ["grep_search", { Query: "needle" }, "Search needle", "read"],
+    ["find_by_name", { Pattern: "*.js" }, "Find *.js", "read"],
+    ["list_dir", { path: "/repo" }, "List /repo", "read"],
+    ["invoke_subagent", { TypeName: "worker" }, "Subagent: worker", "other"],
+    ["manage_task", { action: "list" }, "Manage task: list", "other"],
+    ["generate_image", { Prompt: "a tree" }, "Generate image: a tree", "other"],
+    ["ask_question", {}, "Ask question", "other"],
+    ["claim_next", {}, "Claim next", "other"],
+    ["list_resources", {}, "List resources", "other"],
+    ["read_resource", {}, "Read resource", "other"],
+    ["update_steps", {}, "Update plan", "other"],
   ]) {
-    const shown = presentDirectNativeToolCall(call(name, input));
-    assert.equal(shown.title, title);
-    assert.equal(shown.rawInput, input);
+    for (const original of [call(name, input), call(name, undefined, { args: input })]) {
+      const shown = presentDirectNativeToolCall(original);
+      assert.equal(shown.title, title);
+      assert.equal(shown.rawInput, input);
+      assert.equal(shown.kind, kind);
+    }
   }
+});
+
+test("direct-native args become ACP rawInput for file, command, MCP and web tool cards", () => {
+  const readArgs = { Path: "/repo/file", StartLine: 3 };
+  const original = call("read_file", undefined, { args: readArgs });
+  const read = presentDirectNativeToolCall(original);
+  assert.equal(read.rawInput, readArgs);
+  assert.equal(read.title, "Read /repo/file");
+  assert.deepEqual(read.locations, [{ path: "/repo/file", line: 3 }]);
+  assert.equal(original.rawInput, undefined, "presentation never mutates agy's update");
+  const edit = presentDirectNativeToolCall(
+    call("edit_file", null, {
+      args: { TargetFile: "/repo/file", Edits: [{ Target: "before", Replacement: "after" }] },
+    }),
+  );
+  assert.equal(edit.kind, "edit");
+  assert.deepEqual(edit.content, [
+    { type: "diff", path: "/repo/file", oldText: "before", newText: "after" },
+  ]);
+  const command = presentDirectNativeToolCall(
+    call("run_command", undefined, { args: { CommandLine: "pwd", toolSummary: "Where am I?" } }),
+  );
+  assert.equal(command.rawInput.description, "Where am I?");
+  const mcp = call("mcp_cowboy_cowboy_status", undefined, {
+    args: { toolSummary: "Status", field: "value" },
+  });
+  assert.deepEqual(presentDirectNativeToolCall(mcp).rawInput, { field: "value" });
+  assert.deepEqual(presentDirectNativeToolCall(mcp, { preserveInput: true }).rawInput, mcp.args);
+  const web = presentDirectNativeToolCall(
+    call("search_web", undefined, { args: { query: "example", toolSummary: "Search" } }),
+  );
+  assert.equal(web.kind, "search", "web search remains distinct from local workspace search");
+  assert.equal(web.name, "WebSearch");
+  assert.equal(web.title, "example");
+  assert.deepEqual(web.rawInput, { query: "example" });
+  const precedence = presentDirectNativeToolCall(
+    call("read_file", { Path: "/repo/raw" }, { args: { Path: "/repo/args" } }),
+  );
+  assert.equal(precedence.title, "Read /repo/raw");
+  const namedUpdate = presentDirectNativeToolCall(
+    { sessionUpdate: "tool_call_update", args: { Query: "new needle" } },
+    { known: "grep_search" },
+  );
+  assert.equal(namedUpdate.title, "Search new needle");
+  assert.equal(namedUpdate.kind, "read");
+  assert.deepEqual(namedUpdate.rawInput, { Query: "new needle" });
 });

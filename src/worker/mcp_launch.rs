@@ -82,13 +82,23 @@ fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution_environment::ColocatedWorkspaceMode;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn colocated_mcp_freeze_admits_only_finalized_matching_ordinary_workers() {
+        assert_colocated_mcp_admission(ColocatedWorkspaceMode::Worktree);
+    }
+
+    #[test]
+    fn colocated_in_place_mcp_freeze_requires_matching_ordinary_binding() {
+        assert_colocated_mcp_admission(ColocatedWorkspaceMode::InPlaceNonGit);
+    }
+
+    fn assert_colocated_mcp_admission(mode: ColocatedWorkspaceMode) {
         use crate::execution_environment::ExecutionBinding;
-        let mut args = super::super::execution_launch::colocated_worker_args();
+        let mut args = super::super::execution_launch::colocated_worker_args(mode);
         args.mcp_plan = Some(Box::new(serde_json::from_value(json!({
             "schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
         })).unwrap()));
@@ -96,9 +106,17 @@ mod tests {
         assert!(!accepts_mcp(&args, false));
         assert!(freeze(&args, false).is_err());
         for fault in [
-            "pending", "account", "cwd", "session", "provider", "system", "missing",
+            "pending",
+            "account",
+            "cwd",
+            "session",
+            "provider",
+            "system",
+            "missing",
+            "mode",
+            "workspace",
         ] {
-            let mut changed = super::super::execution_launch::colocated_worker_args();
+            let mut changed = super::super::execution_launch::colocated_worker_args(mode);
             changed.mcp_plan = args.mcp_plan.clone();
             match fault {
                 "pending" => {
@@ -112,11 +130,31 @@ mod tests {
                     changed.execution_binding = Some(ExecutionBinding::from_record(json!(pending)));
                 }
                 "account" => changed.provider_account_id = Default::default(),
-                "cwd" => changed.cwd = "/source/repo".into(),
+                "cwd" => {
+                    changed.cwd = if mode.is_worktree() {
+                        "/source/repo"
+                    } else {
+                        "/worktrees/s"
+                    }
+                    .into()
+                }
                 "session" => changed.session_id = "other".into(),
                 "provider" => changed.provider = "codex".into(),
                 "system" => changed.system = true,
                 "missing" => changed.execution_binding = None,
+                "mode" | "workspace" => {
+                    let mut record = changed.execution_binding.as_ref().unwrap().record().clone();
+                    if fault == "mode" {
+                        record["mode"] = json!(if mode.is_worktree() {
+                            "in_place_non_git"
+                        } else {
+                            "worktree"
+                        });
+                    } else {
+                        record["workspace"]["worktree_id"] = json!("foreign");
+                    }
+                    changed.execution_binding = Some(ExecutionBinding::from_record(record));
+                }
                 _ => unreachable!(),
             }
             assert!(!accepts_mcp(&changed, true), "{fault}");

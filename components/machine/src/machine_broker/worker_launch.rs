@@ -426,9 +426,15 @@ impl Broker {
                     == Some(&binding.pending.machine_id),
                 "colocated binding names another Machine"
             );
+            let configured = self
+                .args
+                .configured_workspaces
+                .as_ref()
+                .map(|snapshot| snapshot());
             crate::session_workspace::colocated::verify_colocated_launch(
                 &binding,
                 &self.args.worktree_root,
+                configured.as_deref(),
             )
             .await?;
         }
@@ -1181,4 +1187,190 @@ fn colocated_native_launch_accepts_only_finalized_matching_antigravity_declarati
     ));
     session.provider = "claude-code".into();
     assert!(invalid_execution_binding(&session));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_in_place_broker_launch_rechecks_registry_and_permanent_deletion_keeps_source() {
+    use crate::execution_environment::{
+        ColocatedPendingV1, ColocatedWorkspaceMode, ExecutionBinding,
+    };
+    use crate::machine_protocol::{MachineWorkspace, colocated::Outcome};
+    use crate::session_workspace::{WorktreeRoots, colocated::prepare_colocated_with_in_place};
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(source.join("target")).unwrap();
+    // Even marked Cargo caches in the shared source are not owned by a
+    // colocated Session's deletion cleanup.
+    std::fs::write(source.join("target/.rustc_info.json"), b"{}").unwrap();
+    std::fs::write(
+        source.join("target/CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("shared.txt"), b"keep").unwrap();
+    let roots = WorktreeRoots::single(root.path().join("worktrees"));
+    let workspace = MachineWorkspace {
+        id: "project".into(),
+        display_name: "Project".into(),
+        canonical_path: source.to_str().unwrap().into(),
+    };
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep",
+        "session_id": "in-place", "machine_id": "hawk", "workspace_id": "project",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+    }))
+    .unwrap();
+    let Outcome::Prepared {
+        workspace: location,
+        worktree_incarnation,
+        mode: ColocatedWorkspaceMode::InPlaceNonGit,
+    } = prepare_colocated_with_in_place(&pending, &roots, std::slice::from_ref(&workspace), true)
+        .await
+    else {
+        panic!("expected attested in-place workspace");
+    };
+    let binding = pending
+        .finalize_with_mode(
+            location,
+            worktree_incarnation,
+            ColocatedWorkspaceMode::InPlaceNonGit,
+        )
+        .unwrap();
+    let provider_source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+        include_str!("../../../../plugins/antigravity/provider.json"),
+    )
+    .unwrap();
+    let package = cowboy_provider_sdk::build_package(provider_source.compile().unwrap()).unwrap();
+    let package_path = root.path().join("provider.json");
+    std::fs::write(&package_path, package.canonical_bytes().unwrap()).unwrap();
+    let behavior = package.manifest.runtime.behavior.clone();
+    let session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": pending.session_id, "provider": "antigravity", "provider_version": package.manifest.version,
+        "provider_generation_digest": "signed", "provider_auth_generation": 1,
+        "provider_account_id": pending.account_id, "cwd": pending.source_path,
+        "generation": "worker", "execution_binding": binding
+    })).unwrap();
+    let installed = Some(ProviderLaunchContext {
+        package_path,
+        command: "/local/bin/agy".into(),
+        version: session.provider_version.clone(),
+        behavior,
+        environment: Default::default(),
+        remove_environment: Default::default(),
+        remove_environment_prefixes: Default::default(),
+        home: Some(root.path().into()),
+        execution_jsonrpc: false,
+        mcp_bindings: true,
+        network: None,
+        managed_continue_profiles: Default::default(),
+        portable_auth_evidence: None,
+        native_donor_auth_evidence: None,
+    });
+    let registry = Arc::new(Mutex::new(vec![workspace.clone()]));
+    let broker = Arc::new(Broker::new(MachineBrokerArgs {
+        socket: root.path().join("broker.sock"),
+        worker_command: PathBuf::from("/bin/false"),
+        desired_generation: "worker".into(),
+        spawn_mode: SpawnMode::Direct,
+        worker_environment: BTreeMap::from([("COWBOY_LOGS_MACHINE_ID".into(), "hawk".into())]),
+        provider_store: Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                &root.path().join("plugins"),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        ),
+        worktree_root: roots.clone(),
+        configured_workspaces: Some(Arc::new({
+            let registry = registry.clone();
+            move || registry.lock().clone()
+        })),
+        worker_ready_timeout: Duration::from_secs(2),
+        call_context_root: None,
+        memory_relay: None,
+        host_ipv4_only_egress: None,
+    }));
+    let unavailable = Broker::new(MachineBrokerArgs {
+        configured_workspaces: None,
+        ..broker.args.clone()
+    });
+    assert!(
+        unavailable
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
+    assert!(uses_native_workspace(&session));
+    let environment = broker
+        .prepare_launch_environment(&session, &installed)
+        .await
+        .unwrap();
+    assert!(
+        !environment
+            .iter()
+            .any(|(key, _)| *key == crate::execution_relay::EXECUTION_LEDGER_ENV)
+    );
+
+    registry.lock().clear();
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
+    registry.lock().push(workspace);
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_ok()
+    );
+    let mut wrong = session.clone();
+    wrong.cwd = "/worktrees/in-place".into();
+    assert!(
+        broker
+            .prepare_launch_environment(&wrong, &installed)
+            .await
+            .is_err()
+    );
+    let mut malformed = serde_json::to_value(binding).unwrap();
+    malformed["mode"] = serde_json::json!("worktree");
+    wrong = session.clone();
+    wrong.execution_binding = Some(ExecutionBinding::from_record(malformed));
+    assert!(
+        broker
+            .prepare_launch_environment(&wrong, &installed)
+            .await
+            .is_err()
+    );
+
+    let marker = roots.primary().join(".colocated-in-place/in-place.json");
+    assert!(marker.is_file());
+    broker
+        .sessions
+        .lock()
+        .insert(session.session_id.clone(), session.clone());
+    broker
+        .handle_owner_stop(session.session_id.clone(), "delete".into())
+        .await;
+    assert!(
+        broker
+            .permanently_deleted_sessions
+            .lock()
+            .contains(&session.session_id)
+    );
+    assert!(!marker.exists());
+    assert!(broker.deleted_session_workspaces.lock().is_empty());
+    assert_eq!(std::fs::read(source.join("shared.txt")).unwrap(), b"keep");
+    assert!(source.join("target/.rustc_info.json").is_file());
+    assert!(source.join("target/CACHEDIR.TAG").is_file());
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
 }

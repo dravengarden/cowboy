@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::{
     core::Hub,
-    execution_environment::{ColocatedPendingV1, ExecutionBinding},
+    execution_environment::{ColocatedPendingV1, ColocatedWorkspaceMode, ExecutionBinding},
     machine_control::colocated::PrepareError,
     machine_protocol::colocated::{FailureCode, Outcome},
     store::{Store, colocated_binding::ColocatedPreparation},
@@ -373,8 +373,9 @@ async fn finish_prepared(
     generation: &crate::store::colocated_binding::ColocatedGeneration,
     workspace: crate::execution_environment::WorkspaceLocation,
     worktree_incarnation: String,
+    mode: ColocatedWorkspaceMode,
 ) -> Result<ColocatedPreparation> {
-    match pending.finalize(workspace, worktree_incarnation) {
+    match pending.finalize_with_mode(workspace, worktree_incarnation, mode) {
         Ok(binding) => {
             store
                 .prepare_colocated_binding(pending, Some((&binding, generation)))
@@ -403,6 +404,7 @@ async fn advance(state: &AppState, store: &Store, pending: &ColocatedPendingV1) 
                 Ok(Outcome::Prepared {
                     workspace,
                     worktree_incarnation,
+                    mode,
                 }) => {
                     finish_prepared(
                         store,
@@ -411,6 +413,7 @@ async fn advance(state: &AppState, store: &Store, pending: &ColocatedPendingV1) 
                         &generation,
                         workspace,
                         worktree_incarnation,
+                        mode,
                     )
                     .await?
                 }
@@ -487,8 +490,7 @@ fn colocated_driver_guard_excludes_duplicate_and_releases_on_drop() {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn colocated_invalid_prepared_reply_is_terminal() {
+async fn check_colocated_reply(cwd: &str, mode: ColocatedWorkspaceMode, valid: bool) {
     let temp = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", temp.path().join("store.db").display());
     let store = Store::connect(&url, temp.path().join("artifacts"))
@@ -519,7 +521,16 @@ async fn colocated_invalid_prepared_reply_is_terminal() {
         id: pending.workspace_id.clone(),
         worktree_id: pending.session_id.clone(),
         source_path: pending.source_path.clone(),
-        cwd: pending.source_path.clone(),
+        cwd: cwd.into(),
+    };
+    let expected = if valid {
+        ColocatedPreparation::Finalized(Box::new(
+            pending
+                .finalize_with_mode(workspace.clone(), "incarnation".into(), mode)
+                .unwrap(),
+        ))
+    } else {
+        ColocatedPreparation::Failed
     };
     assert_eq!(
         finish_prepared(
@@ -528,11 +539,12 @@ async fn colocated_invalid_prepared_reply_is_terminal() {
             &request,
             &generation,
             workspace,
-            "incarnation".into()
+            "incarnation".into(),
+            mode,
         )
         .await
         .unwrap(),
-        ColocatedPreparation::Failed
+        expected
     );
     assert_eq!(
         store
@@ -540,8 +552,26 @@ async fn colocated_invalid_prepared_reply_is_terminal() {
             .await
             .unwrap()
             .0,
-        ColocatedPreparation::Failed
+        expected
     );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_invalid_prepared_reply_is_terminal() {
+    check_colocated_reply("/src/repo", ColocatedWorkspaceMode::Worktree, false).await;
+    check_colocated_reply(
+        "/worktrees/session",
+        ColocatedWorkspaceMode::InPlaceNonGit,
+        false,
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_in_place_prepared_reply_finalizes_at_the_source_path() {
+    check_colocated_reply("/src/repo", ColocatedWorkspaceMode::InPlaceNonGit, true).await;
 }
 
 #[cfg(test)]
