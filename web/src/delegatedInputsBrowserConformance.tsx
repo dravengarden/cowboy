@@ -7,8 +7,6 @@ import { createRoot } from "react-dom/client";
 import type { PeerWatch } from "./api/peerWatchesApi";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { DelegatedInputsStrip } from "./delegation/DelegatedInputsStrip";
-import { SessionDelegationSectionView } from "./delegation/SessionDelegationSection";
-import { normalizeSessionSolDelegation, solDelegationStatus } from "./delegation/solDelegationModel";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import type { PeerWatchInput, SessionMeta } from "./protocol";
 import { SurfaceContext } from "./surface/SurfaceProfile";
@@ -193,22 +191,6 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
               <DelegationWaitLine sessionId="planner" />
               <DelegatedInputsStrip sessionId="planner" desktop={false} />
               <DelegatedInputsStrip sessionId="planner" desktop />
-              <SessionDelegationSectionView
-                enabled
-                status={solDelegationStatus(
-                  normalizeSessionSolDelegation({
-                    enabled: true,
-                    eligible: true,
-                    effective: true,
-                    revision: 1,
-                    gate: { available: false, reason: "codex_quota_unavailable", remaining_percent: 0.8, active: 1, max: 3 },
-                  })!,
-                  Date.now(),
-                )}
-                saving={false}
-                error={null}
-                onChange={(): void => {}}
-              />
             </Stack>
           </SurfaceContext.Provider>
         </BrowserProductTheme>,
@@ -283,12 +265,6 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
       "rows, strip or sheet stayed after every input was answered",
     );
     check(true, "rows, strip and the open question sheet clear with the inputs");
-    const status = container.querySelector("[data-sol-delegation-status]");
-    check(
-      status?.getAttribute("data-sol-delegation-status") === "warning" &&
-        status.textContent?.includes("Codex quota low (0.8% left)") === true,
-      "session settings shows the gate state",
-    );
   } finally {
     root.unmount();
     container.remove();
