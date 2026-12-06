@@ -7,8 +7,12 @@ import {
   SendRounded,
 } from "@mui/icons-material";
 import {
+  Action,
   ChromeAction,
+  CloseAction,
   Keycap,
+  KeyClaim,
+  KeyScope,
   MicroBadge,
   ReaderViewport,
   Stack,
@@ -59,14 +63,54 @@ export interface DesktopDocReviewProps {
   onCopyText: (text: string) => void;
   onApprove: () => void;
   newId: () => string;
+  /**
+   * Mounted inside the Artifact Browser: the browser's header already shows
+   * the path and its notes bar carries Copy / Approve / Stage, so the reader
+   * drops its own path and footer (no CSS reaching into its children).
+   */
+  embedded?: boolean | undefined;
+  /** What the diff compares against, for its labels ("the last review"). */
+  baseLabel?: string | undefined;
 }
 
+/** Inline Markdown in section text: `code`, **bold** and *emphasis* (V-01). */
+function InlineMarkdown({ text }: { text: string }): React.JSX.Element {
+  const tokens = useUiTokens();
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g);
+  return (
+    <>
+      {parts.map((part, i) => {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 1)
+          return (
+            <Box
+              key={i}
+              component="code"
+              sx={{
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontSize: "0.9em",
+                px: "0.3em",
+                borderRadius: `${String(UI_RADIUS.tail)}px`,
+                bgcolor: tokens.surface.subtle,
+                border: `1px solid ${tokens.border.subtle}`,
+              }}
+            >
+              {part.slice(1, -1)}
+            </Box>
+          );
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 3)
+          return <strong key={i}>{part.slice(2, -2)}</strong>;
+        if (part.startsWith("*") && part.endsWith("*") && part.length > 2) return <em key={i}>{part.slice(1, -1)}</em>;
+        return <React.Fragment key={i}>{part}</React.Fragment>;
+      })}
+    </>
+  );
+}
+
+// `D` is the diff chip's own keycap; the legend never repeats it (C-07).
 const LEGEND: readonly [string, string][] = [
   ["j/k", "section"],
   ["c", "comment"],
   ["n/N", "note"],
-  ["r", "resolve"],
-  ["D", "diff"],
 ];
 
 /**
@@ -93,6 +137,8 @@ export function DesktopDocReview({
   onCopyText,
   onApprove,
   newId,
+  embedded = false,
+  baseLabel = "the last review",
 }: DesktopDocReviewProps): React.JSX.Element {
   const tokens = useUiTokens();
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -111,6 +157,21 @@ export function DesktopDocReview({
     if (composing) requestAnimationFrame(() => composerRef.current?.focus());
   }, [composing]);
 
+  // The section cursor stays in view (j/k/gg/G/n/N).
+  const sectionId = paragraphs[cursor]?.id;
+  useEffect(() => {
+    if (!sectionId) return;
+    rootRef.current
+      ?.querySelector<HTMLElement>(`[data-doc-section="${CSS.escape(sectionId)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [sectionId]);
+
+  const cancelComposer = () => {
+    setComposing(null);
+    setDraft("");
+    rootRef.current?.focus({ preventScroll: true });
+  };
+
   const saveNote = () => {
     if (!composing || !draft.trim()) return;
     onAddAnnotation({
@@ -126,14 +187,16 @@ export function DesktopDocReview({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (composing) {
+    const inComposer = composerRef.current !== null && e.target === composerRef.current;
+    if (composing && (inComposer || e.key === "Escape")) {
+      // The composer owns its keys while it has focus; Esc cancels from anywhere.
       if (e.key === "Escape") {
         e.preventDefault();
-        setComposing(null);
-        setDraft("");
-        rootRef.current?.focus();
+        e.stopPropagation();
+        cancelComposer();
       } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
+        e.stopPropagation();
         saveNote();
       }
       return;
@@ -154,13 +217,18 @@ export function DesktopDocReview({
     const k = e.key;
     if (k !== "g") pendingG.current = false;
     let handled = true;
-    if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(paragraphs.length - 1, c + 1));
+    const last = Math.max(0, paragraphs.length - 1);
+    if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(last, c + 1));
     else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
-    else if (k === "G") setCursor(paragraphs.length - 1);
+    else if (k === "G") setCursor(last);
     else if (k === "g") {
       if (pendingG.current) setCursor(0);
       pendingG.current = !pendingG.current;
-    } else if (k === "c" || k === "Enter") setComposing(paragraphs[cursor] ?? null);
+    } else if (k === "c" || k === "Enter") {
+      // A kept draft (composer blurred) is resumed, not replaced.
+      if (composing) composerRef.current?.focus();
+      else setComposing(paragraphs[cursor] ?? null);
+    }
     else if (k === "n" || k === "N") {
       if (!annotations.length) return;
       setNoteCursor((n) => {
@@ -171,7 +239,7 @@ export function DesktopDocReview({
         if (pi >= 0) setCursor(pi);
         return next;
       });
-    } else if (k === "r" && noteCursor !== null && annotations[noteCursor])
+    } else if (k === "r" && noteCursor !== null && annotations[noteCursor]?.status === "draft")
       onResolveAnnotation(annotations[noteCursor].id);
     else if (k === "x" && noteCursor !== null && annotations[noteCursor]) {
       onRemoveAnnotation(annotations[noteCursor].id);
@@ -210,35 +278,41 @@ export function DesktopDocReview({
             direction="row"
             justify="space-between"
             align="center"
-            sx={{ flexWrap: "nowrap", minWidth: 0 }}
+            // Space first (S-03): the legend wraps under the path instead of
+            // colliding with it when the reader is narrow.
+            sx={{ flexWrap: "wrap", rowGap: uiSize(4), columnGap: uiSize(10), minWidth: 0 }}
           >
-            <Stack direction="row" gap="sm" align="center" sx={{ minWidth: 0 }}>
-              <Text role="mono" truncate>
-                {path}
-              </Text>
-              <Text role="micro" tone="muted">
+            <Stack direction="row" gap="sm" align="center" sx={{ minWidth: 0, flex: "1 1 auto" }}>
+              {embedded ? null : (
+                <Text role="mono" truncate>
+                  {path}
+                </Text>
+              )}
+              <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
                 {revision}
               </Text>
             </Stack>
-            <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
-              {/* Live legend: the reader's keys, lit while it owns focus. */}
-              {LEGEND.map(([keys, label]) => (
-                <Box
-                  key={keys}
-                  sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
-                >
-                  <Keycap keys={keys} size="xs" state={owns ? "available" : "inactive"} />
-                  <Text role="micro" tone="muted">
-                    {label}
-                  </Text>
-                </Box>
-              ))}
+            <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0, flexWrap: "wrap" }}>
+              {/* Live legend: the reader's keys, lit while it owns focus (dim while typing a note). */}
+              <KeyScope focused={owns && !composing}>
+                {LEGEND.map(([keys, label]) => (
+                  <Box
+                    key={keys}
+                    sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+                  >
+                    <Keycap keys={keys} size="xs" state={owns && !composing ? "available" : "inactive"} />
+                    <Text role="micro" tone="muted">
+                      {label}
+                    </Text>
+                  </Box>
+                ))}
+              </KeyScope>
               <ChromeAction
-                label={diff ? "Hide changes since v1" : "Show changes since v1"}
+                label={diff ? `Hide changes since ${baseLabel}` : `Show changes since ${baseLabel}`}
                 icon={<DifferenceOutlined />}
                 shortcut="D"
                 active={diff}
-                inScope={owns}
+                inScope={owns && !composing}
                 onClick={() => setDiff((v) => !v)}
               />
             </Stack>
@@ -263,35 +337,48 @@ export function DesktopDocReview({
                   inputRef={composerRef}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  // Clicking away from an empty note closes it; a typed draft
+                  // stays (resume with c) and the reader's keys work again.
+                  onBlur={() => {
+                    if (!draft.trim()) setComposing(null);
+                  }}
                   placeholder="What should change?"
                   multiline
                   minRows={2}
                   fullWidth
                   sx={{ mt: uiSize(4), fontSize: UI_TYPE.md, color: tokens.text.primary }}
                 />
-                <Stack direction="row" justify="flex-end" gap="xs" sx={{ mt: uiSize(6) }}>
-                  <Keycap keys="Esc" size="xs" />
-                  <Text role="micro" tone="muted">
-                    cancel
-                  </Text>
-                  <Keycap keys="⌘↵" size="xs" state="active" />
-                  <Text role="micro" tone="muted">
-                    save
-                  </Text>
-                </Stack>
+                {/* The composer owns Esc / ⌘↵ while open (one live Esc, L74). */}
+                <KeyClaim keys={["Esc", "⌘↵"]} active>
+                  <Stack direction="row" justify="flex-end" align="center" gap="xs" sx={{ mt: uiSize(6) }}>
+                    <CloseAction subject="note" onClick={cancelComposer} />
+                    <Action
+                      variant="primary"
+                      shortcut="⌘↵"
+                      icon={<SendRounded fontSize="inherit" />}
+                      disabled={!draft.trim()}
+                      onClick={saveNote}
+                    >
+                      Save
+                    </Action>
+                  </Stack>
+                </KeyClaim>
               </Box>
             ) : null}
             {annotations.map((a, i) => {
               const focused = noteCursor === i;
               return (
-                <ButtonBase
+                <Box
                   key={a.id}
+                  role="button"
+                  tabIndex={-1}
                   onClick={() => {
                     setNoteCursor(i);
                     const pi = paragraphs.findIndex((p) => p.section === a.section);
                     if (pi >= 0) setCursor(pi);
                   }}
                   sx={{
+                    cursor: "pointer",
                     display: "block",
                     width: "100%",
                     textAlign: "left",
@@ -328,26 +415,34 @@ export function DesktopDocReview({
                     {`“${a.quote}”`}
                   </Text>
                   <Text role="caption" sx={{ display: "block", mt: uiSize(4) }}>
-                    {a.comment}
+                    <InlineMarkdown text={a.comment} />
                   </Text>
                   {focused ? (
                     <Stack direction="row" gap="xs" align="center" sx={{ mt: uiSize(6) }}>
-                      <Keycap keys="r" size="xs" />
-                      <Text role="micro" tone="muted">
-                        resolve
-                      </Text>
-                      <Keycap keys="x" size="xs" />
-                      <Text role="micro" tone="muted">
-                        remove
-                      </Text>
+                      {a.status === "draft" ? (
+                        <Action variant="ghost" shortcut="r" onClick={() => onResolveAnnotation(a.id)}>
+                          Resolve
+                        </Action>
+                      ) : null}
+                      <Action
+                        variant="ghost"
+                        shortcut="x"
+                        onClick={() => {
+                          onRemoveAnnotation(a.id);
+                          setNoteCursor(null);
+                        }}
+                      >
+                        Remove
+                      </Action>
                     </Stack>
                   ) : null}
-                </ButtonBase>
+                </Box>
               );
             })}
           </>
         }
         footer={
+          embedded ? undefined : (
           <Box
             sx={{
               display: "flex",
@@ -386,13 +481,15 @@ export function DesktopDocReview({
               onClick={() => onStageText(text)}
             />
           </Box>
+          )
         }
       >
         <Stack gap="md">
           <Stack gap="xs">
             <Text
               role="title"
-              sx={{ fontSize: UI_TYPE["2xl"], fontFamily: UI_FONT_FAMILY.reading }}
+              // Document titles use the UI face (L80): the Reading font is for prose.
+              sx={{ fontSize: UI_TYPE["2xl"], fontFamily: UI_FONT_FAMILY.ui }}
             >
               {title}
             </Text>
@@ -435,7 +532,7 @@ export function DesktopDocReview({
                   {diff && p.diff !== "unchanged" ? (
                     <MicroBadge
                       id="diff"
-                      label={p.diff === "added" ? "Added in v2" : "Edited since v1"}
+                      label={p.diff === "added" ? `Added since ${baseLabel}` : `Edited since ${baseLabel}`}
                       tone={p.diff === "added" ? "success" : "warning"}
                       icon={<DifferenceOutlined />}
                     />
@@ -443,7 +540,7 @@ export function DesktopDocReview({
                   {isCursor ? <Keycap keys="c" size="xs" state="active" /> : null}
                 </Stack>
                 <Text role="reading" sx={{ display: "block", mt: uiSize(4) }}>
-                  {p.text}
+                  <InlineMarkdown text={p.text} />
                 </Text>
               </ButtonBase>
             );

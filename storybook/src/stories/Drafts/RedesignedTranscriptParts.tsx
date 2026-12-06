@@ -26,6 +26,8 @@ import {
 import {
   Action,
   Keycap,
+  OpensChevron,
+  type CowboyUiTokens,
   LoadingMark,
   Stack,
   StatusBadge,
@@ -178,38 +180,39 @@ function MicroCopyButton({ text, label }: { text: string; label: string }): Reac
   );
 }
 
-function highlightShellLine(line: string, dark: boolean): React.ReactNode {
+/** Shell colouring from the theme's syntax roles (L58: no colour literals). */
+function highlightShellLine(line: string, tokens: CowboyUiTokens): React.ReactNode {
   const trimmed = line.trim();
   if (!trimmed) return "\u00a0";
   if (trimmed.startsWith("#")) {
     return (
-      <Box component="span" sx={{ color: dark ? "#7e8596" : "#6c7382", fontStyle: "italic" }}>
+      <Box component="span" sx={{ color: tokens.syntax.comment, fontStyle: "italic" }}>
         {line}
       </Box>
     );
   }
-  const tokens = line.split(/(\s+)/);
+  const words = line.split(/(\s+)/);
   let seenCmd = false;
-  return tokens.map((tok, i) => {
+  return words.map((tok, i) => {
     if (/^\s+$/.test(tok)) return tok;
     if (!seenCmd) {
       seenCmd = true;
       return (
-        <Box key={i} component="span" sx={{ color: dark ? "#8cc4ff" : "#1d4ed8", fontWeight: 620 }}>
+        <Box key={i} component="span" sx={{ color: tokens.syntax.function, fontWeight: 620 }}>
           {tok}
         </Box>
       );
     }
     if (tok.startsWith("-")) {
       return (
-        <Box key={i} component="span" sx={{ color: dark ? "#e5b567" : "#9a5b13" }}>
+        <Box key={i} component="span" sx={{ color: tokens.syntax.attribute }}>
           {tok}
         </Box>
       );
     }
     if (tok.includes("/") || tok.endsWith(".ts") || tok.endsWith(".tsx") || tok.endsWith(".md")) {
       return (
-        <Box key={i} component="span" sx={{ color: dark ? "#86d3c1" : "#1d6f5f" }}>
+        <Box key={i} component="span" sx={{ color: tokens.syntax.string }}>
           {tok}
         </Box>
       );
@@ -217,7 +220,7 @@ function highlightShellLine(line: string, dark: boolean): React.ReactNode {
     if (tok === "&&" || tok === "||" || tok === "|") {
       seenCmd = false;
       return (
-        <Box key={i} component="span" sx={{ color: dark ? "#c792ea" : "#7e22ce", fontWeight: 600 }}>
+        <Box key={i} component="span" sx={{ color: tokens.syntax.operator, fontWeight: 600 }}>
           {tok}
         </Box>
       );
@@ -332,7 +335,7 @@ function CodeSectionFrame({
         {isShell
           ? displayCode.split("\n").map((line, idx) => (
               <Box key={idx} component="div">
-                {highlightShellLine(line, tokens.mode === "dark")}
+                {highlightShellLine(line, tokens)}
               </Box>
             ))
           : displayCode}
@@ -660,7 +663,7 @@ export function RedesignedEmptyState({
           gap: uiSize(6),
           px: uiSize(10),
           py: uiSize(5),
-          borderRadius: "999px",
+          borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tokens.surface.subtle,
           border: `1px solid ${tokens.border.subtle}`,
         }}
@@ -680,7 +683,7 @@ export function RedesignedEmptyState({
             gap: uiSize(4),
             px: uiSize(6),
             height: uiSize(20),
-            borderRadius: "999px",
+            borderRadius: `${String(UI_RADIUS.control)}px`,
             color: tokens.accent.main,
             fontSize: UI_TYPE.xs,
             fontWeight: 620,
@@ -698,7 +701,6 @@ export function RedesignedEmptyState({
         <Stack direction="row" gap="xs" align="center">
           <Action
             variant="primary"
-            shortcut="r"
             icon={<RefreshOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={() => onNotify?.("Re-authenticating provider account on hawk…")}
           >
@@ -749,7 +751,7 @@ export function RedesignedEmptyState({
             sx={{
               mt: uiSize(8),
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(136px, 1fr))",
+              gridTemplateColumns: `repeat(auto-fit, minmax(${uiSize(136)}, 1fr))`,
               gap: uiSize(6),
               textAlign: "left",
             }}
@@ -864,7 +866,7 @@ export function RedesignedWidgetCard({
               <Text role="caption" weight={660} truncate>
                 {title}
               </Text>
-              <StatusBadge label={summary} tone="success" size="xs" />
+              {summary ? <StatusBadge label={summary} tone="success" size="xs" /> : null}
             </Stack>
           </Box>
         </Stack>
@@ -894,7 +896,8 @@ export function RedesignedWidgetCard({
           >
             <OpenInFullRounded sx={{ fontSize: uiSize(11.5) }} />
             <span>{open ? "Fold" : "Inspect"}</span>
-            <Keycap keys="o" size="xs" />
+            {/* Opens the inspector modal (›); the reader's ↵ / l open a selected widget. */}
+            {open ? null : <OpensChevron />}
           </ButtonBase>
         </Stack>
       </Box>
@@ -911,7 +914,7 @@ export function RedesignedWidgetCard({
         <Box
           sx={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+            gridTemplateColumns: `repeat(auto-fit, minmax(${uiSize(200)}, 1fr))`,
             gap: uiSize(6),
           }}
         >
@@ -968,7 +971,7 @@ export function RedesignedWidgetCard({
             }}
           >
             <Text role="micro" tone="secondary">
-              Sandboxed host widget · inherits Curlseal theme tokens via SerializableGuestTheme ·
+              Sandboxed host widget · inherits the active theme's tokens via SerializableGuestTheme ·
               zero guest JS leakage
             </Text>
             <StatusBadge label="Verified Guest IR" tone="accent" size="xs" />

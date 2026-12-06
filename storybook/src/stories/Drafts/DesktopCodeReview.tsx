@@ -35,6 +35,7 @@ import {
   WarningAmberOutlined,
 } from "@mui/icons-material";
 import {
+  Action,
   ChoiceMenu,
   ChromeAction,
   CloseAction,
@@ -120,8 +121,10 @@ interface Delegation {
 }
 
 const DESIGN_ROOT_PX = 10.4;
-const WIDE_PX = 1240;
-const NAV_COLUMN_PX = 720;
+// FOCUS.md "Review": the Inspector sits on the right from 1320 px of Review
+// width; below 900 px the Navigator folds to a rail.
+const WIDE_PX = 1320;
+const NAV_COLUMN_PX = 900;
 const COMPACT_HEADER_PX = 640;
 
 function isLeaderArmed(): boolean {
@@ -202,22 +205,23 @@ function tokenize(text: string, lang: ReviewLanguage): { kind: TokenKind; text: 
 
 function tokenColor(kind: TokenKind, tokens: CowboyUiTokens): string | undefined {
   switch (kind) {
+    // Theme syntax roles (L58): never status tones for code colour.
     case "kw":
-      return tokens.accent.main;
+      return tokens.syntax.keyword;
     case "str":
-      return tokens.tones.success.fg;
+      return tokens.syntax.string;
     case "com":
-      return tokens.text.muted;
+      return tokens.syntax.comment;
     case "num":
-      return tokens.tones.warning.fg;
+      return tokens.syntax.number;
     case "type":
-      return tokens.tones.info.fg;
+      return tokens.syntax.type;
     case "fn":
-      return tokens.text.primary;
+      return tokens.syntax.function;
     case "md-head":
-      return tokens.text.primary;
+      return tokens.syntax.heading;
     case "md-code":
-      return tokens.accent.main;
+      return tokens.syntax.string;
     default:
       return undefined;
   }
@@ -696,7 +700,9 @@ export function DesktopCodeReview({
   };
 
   const sendToPrompt = (stay: boolean) => {
-    const insp = region === "insp" && inspTab === "problems" ? fileProblems[inspCursor] ?? problems[inspCursor] : undefined;
+    // The Inspector lists this file's problems, then the other files' ones:
+    // send exactly the row under the cursor.
+    const insp = region === "insp" && inspTab === "problems" ? inspList()[inspCursor]?.problem : undefined;
     if (insp) {
       onStageCitation(`${insp.path}:L${String(insp.line)} · ${insp.title} (${insp.origin})\n${insp.body}`);
       onNotify(`Sent problem “${insp.title}” to ${recipientLabel}'s Prompt`);
@@ -773,11 +779,22 @@ export function DesktopCodeReview({
   const stepTab = (offset: number) => {
     const idx = tabs.findIndex((t) => t.path === activePath);
     const next = tabs[(idx + offset + tabs.length) % tabs.length];
-    if (next) {
-      setActivePath(next.path);
-      setCursor(1);
-      setVisualAnchor(null);
-    }
+    if (next) switchTab(next.path);
+  };
+  /** Switching file tabs drops every per-file transient (selection, hover, note). */
+  const switchTab = (path: string) => {
+    setActivePath(path);
+    setCursor(1);
+    setVisualAnchor(null);
+    setHover(null);
+    setComposing(null);
+    setNoteDraft("");
+  };
+  /** Closing the note composer clears its draft and gives the keys back. */
+  const closeComposer = () => {
+    setComposing(null);
+    setNoteDraft("");
+    rootRef.current?.focus({ preventScroll: true });
   };
 
   const runCheck = () => {
@@ -923,17 +940,29 @@ export function DesktopCodeReview({
         e.stopPropagation();
         if (e.key === "Escape" && !filter) setFilterOpen(false);
         if (e.key === "Escape" && filter) setFilter("");
-        setNavCursor(navRows.findIndex((r) => r.kind === "file"));
+        // No match leaves the cursor on the first row, never on -1.
+        setNavCursor(Math.max(0, navRows.findIndex((r) => r.kind === "file")));
         rootRef.current?.focus({ preventScroll: true });
       }
       return;
     }
     if (e.key === " " || e.metaKey || e.altKey) return;
     // Region motion inside Review; the outer edges fall through to the cockpit.
-    if (e.ctrlKey && (e.key === "h" || e.key === "l")) {
-      const order: Region[] = [...(navColumn || navInset ? (["nav"] as const) : []), "doc", ...(inspHidden ? [] : (["insp"] as const))];
-      const at = order.indexOf(region);
-      const next = order[at + (e.key === "l" ? 1 : -1)];
+    // Ctrl-H/L move across columns; with the Inspector stacked below the
+    // Document (narrow), Ctrl-J/K move down to it and back up.
+    const stackedInsp = !wide && !inspHidden;
+    if (e.ctrlKey && (e.key === "h" || e.key === "l" || (stackedInsp && (e.key === "j" || e.key === "k")))) {
+      let next: Region | undefined;
+      if (e.key === "j" || e.key === "k") next = e.key === "j" ? (region === "doc" ? "insp" : undefined) : region === "insp" ? "doc" : undefined;
+      else {
+        const order: Region[] = [
+          ...(navColumn || navInset ? (["nav"] as const) : []),
+          "doc",
+          ...(inspHidden || stackedInsp ? [] : (["insp"] as const)),
+        ];
+        const at = order.indexOf(region === "insp" && stackedInsp ? "doc" : region);
+        next = order[at + (e.key === "l" ? 1 : -1)];
+      }
       if (next) {
         e.preventDefault();
         e.stopPropagation();
@@ -945,7 +974,9 @@ export function DesktopCodeReview({
     pendingRef.current = "";
     const k = e.key;
     let handled = true;
-    const half = Math.max(4, Math.floor((docScrollRef.current?.clientHeight ?? 400) / 2 / 22));
+    // Half a page in real (scaled) rows: measure a row instead of assuming 22 px.
+    const rowPx = docScrollRef.current?.querySelector<HTMLElement>("[data-review-row]")?.offsetHeight || 22;
+    const half = Math.max(4, Math.floor((docScrollRef.current?.clientHeight ?? 400) / 2 / rowPx));
 
     if (k === "Escape") {
       if (hover) setHover(null);
@@ -1258,7 +1289,7 @@ export function DesktopCodeReview({
             }}
           >
             {t === "changes" ? `Changes ${String(REVIEW_CHANGES.length)}` : "Files"}
-            <Keycap keys={t === "changes" ? "␣VC" : "␣VF"} size="xs" state={navTab === t ? "available" : "inactive"} />
+            <Keycap keys={t === "changes" ? "␣VC" : "␣VF"} size="xs" />
           </ButtonBase>
         ))}
         <Box sx={{ flex: 1 }} />
@@ -1303,7 +1334,13 @@ export function DesktopCodeReview({
       <Box role="tree" aria-label="Changed files" sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: uiSize(4) }}>
         {navRows.length === 0 ? (
           <Text role="caption" tone="muted" sx={{ px: uiSize(10), py: uiSize(8) }}>
-            {unreadOnly ? "Every change is reviewed · ␣VU shows all" : `No path matches “${filter}”`}
+            {unreadOnly ? (
+              <>
+                Every change is reviewed · <Keycap keys="␣VU" size="xs" /> shows all
+              </>
+            ) : (
+              `No path matches “${filter}”`
+            )}
           </Text>
         ) : null}
         {navRows.map((row, i) => {
@@ -1315,6 +1352,9 @@ export function DesktopCodeReview({
             <ButtonBase
               key={row.id}
               role="treeitem"
+              aria-selected={isOpen}
+              aria-level={row.depth + 1}
+              {...(row.kind === "dir" ? { "aria-expanded": !collapsedDirs.has(row.path) } : {})}
               data-desktop-item={isCursor ? "cursor" : undefined}
               onClick={() => {
                 setNavCursor(i);
@@ -1396,13 +1436,21 @@ export function DesktopCodeReview({
                       label={`${String(fileProblemCount)} problem${fileProblemCount > 1 ? "s" : ""}`}
                       count={fileProblemCount}
                       tone={worst.includes("error") ? "error" : worst.includes("warning") ? "warning" : "info"}
-                      icon={<WarningAmberOutlined fontSize="inherit" />}
+                      icon={
+                        worst.includes("error") ? (
+                          <ErrorOutlineOutlined fontSize="inherit" />
+                        ) : worst.includes("warning") ? (
+                          <WarningAmberOutlined fontSize="inherit" />
+                        ) : (
+                          <InfoOutlined fontSize="inherit" />
+                        )
+                      }
                     />
                   ) : null}
                   {row.change ? (
                     <Box component="span" sx={{ flexShrink: 0, fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, display: "inline-flex", gap: uiSize(3) }}>
-                      <Box component="span" sx={{ color: tokens.tones.success.fg }}>{`+${String(row.change.additions)}`}</Box>
-                      <Box component="span" sx={{ color: tokens.tones.error.fg }}>{`−${String(row.change.deletions)}`}</Box>
+                      <Box component="span" sx={{ color: tokens.diff.added.fg }}>{`+${String(row.change.additions)}`}</Box>
+                      <Box component="span" sx={{ color: tokens.diff.removed.fg }}>{`−${String(row.change.deletions)}`}</Box>
                     </Box>
                   ) : null}
                   {row.change ? (
@@ -1454,7 +1502,7 @@ export function DesktopCodeReview({
         flexShrink: 0,
         textAlign: "right",
         pr: uiSize(6),
-        color: kind === "add" ? tokens.tones.success.fg : kind === "delete" ? tokens.tones.error.fg : tokens.text.muted,
+        color: kind === "add" ? tokens.diff.added.fg : kind === "delete" ? tokens.diff.removed.fg : tokens.text.muted,
         opacity: label === undefined || label === "" ? 0 : 0.75,
         userSelect: "none",
       }}
@@ -1463,7 +1511,7 @@ export function DesktopCodeReview({
     </Box>
   );
   const rowBg = (kind: RowKind) =>
-    kind === "add" ? tokens.tones.success.bg : kind === "delete" ? tokens.tones.error.bg : kind === "hunk" ? tokens.accent.softBg : "transparent";
+    kind === "add" ? tokens.diff.added.bg : kind === "delete" ? tokens.diff.removed.bg : kind === "hunk" ? tokens.diff.modified.bg : "transparent";
   const sign = (kind: RowKind) => (kind === "add" ? "+" : kind === "delete" ? "−" : " ");
 
   const problemCard = (p: ReviewProblem) => {
@@ -1504,10 +1552,18 @@ export function DesktopCodeReview({
           </Text>
         </Box>
         <Box sx={{ alignSelf: "center", flexShrink: 0 }}>
-          <ChromeAction label="Send this problem to the Prompt" icon={<SendOutlined fontSize="inherit" />} shortcut="␣VS" onClick={() => {
-            onStageCitation(`${p.path}:L${String(p.line)} · ${p.title} (${p.origin})\n${p.body}`);
-            onNotify(`Sent problem “${p.title}” to ${recipientLabel}'s Prompt`);
-          }} />
+          {/* ␣VS sends this problem only while it is the Inspector's cursor row. */}
+          {(() => {
+            const sendProblem = () => {
+              onStageCitation(`${p.path}:L${String(p.line)} · ${p.title} (${p.origin})\n${p.body}`);
+              onNotify(`Sent problem “${p.title}” to ${recipientLabel}'s Prompt`);
+            };
+            return focused ? (
+              <ChromeAction label="Send this problem to the Prompt" icon={<SendOutlined fontSize="inherit" />} shortcut="␣VS" onClick={sendProblem} />
+            ) : (
+              <Action variant="ghost" iconOnly ariaLabel="Send this problem to the Prompt" icon={<SendOutlined fontSize="inherit" />} onClick={sendProblem} />
+            );
+          })()}
         </Box>
       </Box>
     );
@@ -1575,16 +1631,14 @@ export function DesktopCodeReview({
         fullWidth
         value={noteDraft}
         onChange={(e) => setNoteDraft(e.target.value)}
-        placeholder="Review note — stays in Review until you send the batch (␣VS)"
+        placeholder="Review note — stays in Review until you send the batch"
         inputProps={{ "aria-label": "Review note", "data-desktop-vim": "off" }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
-            setComposing(null);
-            setNoteDraft("");
-            rootRef.current?.focus({ preventScroll: true });
+            closeComposer();
           } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
             saveNote(noteDraft);
@@ -1596,7 +1650,7 @@ export function DesktopCodeReview({
         sx={{ fontSize: UI_TYPE.base, lineHeight: 1.5, color: tokens.text.primary }}
       />
       <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), mt: uiSize(4) }}>
-        <CloseAction subject="review note" onClick={() => setComposing(null)} />
+        <CloseAction subject="review note" onClick={closeComposer} />
         <ChromeAction label="Save note" icon={<SendOutlined fontSize="inherit" />} shortcut="⌘↵" tone="primary" onClick={() => saveNote(noteDraft)} />
       </Box>
     </Box>
@@ -1688,7 +1742,7 @@ export function DesktopCodeReview({
               }}
             >
               {renderGutter(side.label, side.kind)}
-              <Box component="span" sx={{ width: uiSize(10), flexShrink: 0, color: side.kind === "add" ? tokens.tones.success.fg : tokens.tones.error.fg }}>
+              <Box component="span" sx={{ width: uiSize(10), flexShrink: 0, color: side.kind === "add" ? tokens.diff.added.fg : tokens.diff.removed.fg }}>
                 {sign(side.kind)}
               </Box>
               <Box component="span" sx={{ minWidth: 0, flex: 1, whiteSpace: "pre-wrap", overflowWrap: "anywhere", pr: uiSize(6) }}>
@@ -1701,7 +1755,7 @@ export function DesktopCodeReview({
         <Box data-review-row={i} onMouseDown={(e) => { setRegion("doc"); if (e.shiftKey) setVisualAnchor((a) => a ?? cursor); setCursor(i); }} sx={rowSx}>
           {isSourceTab ? null : renderGutter(row.oldLine, row.kind === "add" ? "context" : row.kind)}
           {renderGutter(row.kind === "delete" ? undefined : line, row.kind)}
-          <Box component="span" sx={{ width: uiSize(12), flexShrink: 0, color: row.kind === "add" ? tokens.tones.success.fg : tokens.tones.error.fg }}>
+          <Box component="span" sx={{ width: uiSize(12), flexShrink: 0, color: row.kind === "add" ? tokens.diff.added.fg : tokens.diff.removed.fg }}>
             {sign(row.kind)}
           </Box>
           <Box component="span" sx={{ whiteSpace: "pre", pr: uiSize(16) }}>
@@ -1802,10 +1856,7 @@ export function DesktopCodeReview({
             overflowCount={narrowTabs && tabItems.length > 1 ? tabItems.length - 1 : undefined}
             overflowShortcut="gt"
             onOverflowClick={() => stepTab(1)}
-            onSelect={(id) => {
-              setActivePath(id);
-              setCursor(1);
-            }}
+            onSelect={(id) => switchTab(id)}
           />
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(4), px: uiSize(6), flexShrink: 0 }}>
@@ -1829,7 +1880,6 @@ export function DesktopCodeReview({
           <ChromeAction
             label="Whole file or the patch's context"
             icon={<DifferenceOutlined fontSize="inherit" />}
-            text={compactHeader ? undefined : wholeFile ? "Whole file" : layout === "split" ? "Split diff" : "Unified diff"}
             shortcut="␣VZ"
             active={wholeFile}
             onClick={() => setWholeFile((w) => !w)}
@@ -1905,7 +1955,8 @@ export function DesktopCodeReview({
             >
               {t === "references" ? `Refs · ${references?.symbol ?? ""}` : t[0]!.toUpperCase() + t.slice(1)}
               {n !== undefined ? <Box component="span" sx={{ fontWeight: 500, color: tokens.text.muted }}>{String(n)}</Box> : null}
-              {t === "outline" ? <Keycap keys="gO" size="xs" state={inspTab === t ? "available" : "inactive"} /> : null}
+              {/* gO works from the Document (FOCUS.md): live there, dim elsewhere. */}
+              {t === "outline" ? <Keycap keys="gO" size="xs" state={region === "doc" ? "available" : "inactive"} /> : null}
             </ButtonBase>
           );
         })}
@@ -1934,7 +1985,15 @@ export function DesktopCodeReview({
           </Box>
         ) : inspectorItems.length === 0 ? (
           <Text role="caption" tone="muted" sx={{ px: uiSize(10), py: uiSize(6) }}>
-            {inspTab === "problems" ? "No problems · ␣VK runs the check, ␣VR asks a reviewer" : inspTab === "hunks" ? "Source file · no hunks" : "No symbols"}
+            {inspTab === "problems" ? (
+              <>
+                No problems · <Keycap keys="␣VK" size="xs" /> runs the check, <Keycap keys="␣VR" size="xs" /> asks a reviewer
+              </>
+            ) : inspTab === "hunks" ? (
+              "Source file · no hunks"
+            ) : (
+              "No symbols"
+            )}
           </Text>
         ) : (
           inspectorItems.map((item, i) => {
@@ -1992,23 +2051,16 @@ export function DesktopCodeReview({
   );
 
   const rail = (
-    <Box sx={{ width: uiSize(36), flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: uiSize(6), py: uiSize(6), borderRight: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}>
+    // Folded Navigator (< 900 px): one ChromeAction per view, icon + its real
+    // chord in one chip (no corner keycaps, never stacked: L51/L63).
+    <Box sx={{ flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: uiSize(6), py: uiSize(6), px: uiSize(4), borderRight: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}>
       {(
         [
           ["c", "Changes", <DifferenceOutlined key="c" fontSize="inherit" />],
           ["f", "Files", <FolderOutlined key="f" fontSize="inherit" />],
         ] as const
       ).map(([k, label, icon]) => (
-        <ButtonBase
-          key={k}
-          title={`${label} · ␣V${k.toUpperCase()}`}
-          aria-label={`${label} (␣V${k.toUpperCase()})`}
-          onClick={() => leaderRef.current(k)}
-          sx={{ position: "relative", width: uiSize(28), height: uiSize(28), borderRadius: `${String(UI_RADIUS.control)}px`, fontSize: UI_TYPE.lg, color: tokens.text.secondary, "&:hover": { bgcolor: tokens.surface.hover } }}
-        >
-          {icon}
-          <Keycap keys={k.toUpperCase()} size="xs" sx={{ position: "absolute", right: uiSize(-4), bottom: uiSize(-4) }} />
-        </ButtonBase>
+        <ChromeAction key={k} label={label} icon={icon} shortcut={`␣V${k.toUpperCase()}`} onClick={() => leaderRef.current(k)} />
       ))}
     </Box>
   );
@@ -2051,7 +2103,7 @@ export function DesktopCodeReview({
               zIndex: 6,
               top: 0,
               bottom: 0,
-              left: uiSize(36),
+              left: uiSize(64),
               width: `min(${uiSize(300)}, calc(100% - ${uiSize(48)}))`,
               boxShadow: tokens.shadow.overlay,
               borderRight: `1px solid ${tokens.border.strong}`,

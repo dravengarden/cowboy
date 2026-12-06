@@ -336,6 +336,26 @@ export function DesktopConversationReader({
     if (target !== rootRef.current && target.closest("[data-reader-widget]")) return;
     const sc = scrollerRef.current;
     const page = sc?.clientHeight ?? 600;
+    // One reading line (j/k) at the current font scale, not a fixed 44 px.
+    const lineStep =
+      (parseFloat(getComputedStyle(rootRef.current ?? document.documentElement).lineHeight) || 26) * 1.5;
+    /** The selected widget, else the one nearest the viewport centre (FOCUS.md). */
+    const targetWidget = (): HTMLElement | undefined => {
+      const els = widgetEls();
+      if (widgetIdx !== null) return els[widgetIdx];
+      if (!sc || !els.length) return undefined;
+      const box = sc.getBoundingClientRect();
+      const mid = box.top + box.height / 2;
+      return els
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.bottom > box.top && r.top < box.bottom;
+        })
+        .sort(
+          (a, b) =>
+            Math.abs(a.getBoundingClientRect().top - mid) - Math.abs(b.getBoundingClientRect().top - mid),
+        )[0];
+    };
     const k = e.key;
     const g = pendingG.current;
     pendingG.current = false;
@@ -349,11 +369,11 @@ export function DesktopConversationReader({
         if (sc && sc.scrollTop < 8) loadOlder();
         else sc?.scrollBy({ top: -(k === "u" ? page / 2 : page * 0.9) });
       } else handled = false;
-    } else if (k === "j" || k === "ArrowDown") sc?.scrollBy({ top: 44 });
+    } else if (k === "j" || k === "ArrowDown") sc?.scrollBy({ top: lineStep });
     else if (k === "k" || k === "ArrowUp") {
       pause();
       if (sc && sc.scrollTop < 8) loadOlder();
-      else sc?.scrollBy({ top: -44 });
+      else sc?.scrollBy({ top: -lineStep });
     } else if (k === "g" && g) {
       loadOlder(true);
       setCursorKey(null);
@@ -374,13 +394,29 @@ export function DesktopConversationReader({
       if (key) void copyMessage(key, k === "y" ? "rich" : "markdown");
       else onNotify?.("No message in view to copy");
     } else if (k === "Tab") selectWidget(e.shiftKey ? -1 : 1);
-    else if ((k === "Enter" || k === "l" || k === "L") && widgetIdx !== null) {
-      const el = widgetEls()[widgetIdx];
-      if (el?.dataset.readerWidget === "interactive") {
+    else if ((k === "Enter" || k === "L") && cursorKey) runMessageAction("doc", cursorKey);
+    else if (k === "Enter" || k === "l") {
+      // ↵ / l open the selected widget (or the one nearest the centre).
+      const el = targetWidget();
+      if (!el) handled = false;
+      else if (el.dataset.readerWidget === "interactive") {
         el.focus();
         el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      } else el?.querySelector<HTMLElement>("button")?.click();
-    } else if ((k === "Enter" || k === "L") && cursorKey) runMessageAction("doc", cursorKey);
+      } else el.querySelector<HTMLElement>("button")?.click();
+    } else if (k === "h") {
+      // h closes the selected widget: an entered interactive widget steps out.
+      const el = targetWidget();
+      if (el?.dataset.readerWidget === "interactive" && el.contains(document.activeElement))
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      else if (widgetIdx !== null) setWidgetIdx(null);
+      else handled = false;
+    } else if (k === "x" && widgetIdx !== null) {
+      // x on a stoppable background-task row opens its Stop confirm; else nothing.
+      const el = widgetEls()[widgetIdx];
+      const stop = el?.dataset.readerWidget === "task" ? el.querySelector<HTMLElement>("[data-reader-stop]") : null;
+      if (stop) stop.click();
+      else handled = false;
+    }
     else if (k === "B" && cursorKey) runMessageAction("fork", cursorKey);
     else if (k === "o" && cursorKey) runMessageAction("image", cursorKey);
     else if (k === "Escape") {
@@ -450,6 +486,8 @@ export function DesktopConversationReader({
           flexDirection: "column",
           minWidth: 0,
           flex: 1,
+          // The floating bar never covers the cursor message or a selected widget.
+          "& [data-reader-message], & [data-reader-widget]": { scrollMarginBottom: uiSize(48) },
           "& [data-reader-widget][data-reader-selected='true']": {
             outline: `1px solid ${tokens.border.focusItem}`,
             outlineOffset: "2px",
@@ -462,7 +500,7 @@ export function DesktopConversationReader({
           following={following}
           newCount={newCount}
           owns={owns}
-          cursor={cursorKey ? readerCursorMeta(cursorKey) : null}
+          cursor={cursorKey ? readerCursorMeta(rootRef.current, cursorKey) : null}
           onMessageAction={(action) => {
             if (cursorKey) runMessageAction(action, cursorKey);
           }}
@@ -491,11 +529,16 @@ export function DesktopConversationReader({
   );
 }
 
-/** Position and capabilities of the cursor message, read from the DOM. */
+/**
+ * Position and capabilities of the cursor message, read from this reader's
+ * own DOM (never the document: split panes each have a reader).
+ */
 function readerCursorMeta(
+  root: HTMLElement | null,
   key: string,
 ): { index: number; total: number; hasImages: boolean } | null {
-  const all = [...document.querySelectorAll<HTMLElement>("[data-reader-message]")];
+  if (!root) return null;
+  const all = [...root.querySelectorAll<HTMLElement>("[data-reader-message]")];
   const at = all.findIndex((el) => el.dataset.readerMessage === key);
   if (at < 0) return null;
   return {
@@ -616,7 +659,6 @@ function FollowBar({
           {following ? (
             <ChromeAction
               label="Pause following"
-              text="Pause"
               icon={<PauseOutlined fontSize="inherit" />}
               shortcut="F"
               inScope={owns}
@@ -625,7 +667,6 @@ function FollowBar({
           ) : (
             <ChromeAction
               label="Jump to the latest output and follow"
-              text="Latest"
               icon={<ArrowDownwardOutlined fontSize="inherit" />}
               shortcut="G"
               active
@@ -685,7 +726,7 @@ type MessageActionSpec = {
 
 /** The message cursor's actions (shown in the reader bar, not on the bubble). */
 function messageActionsFor(hasImages: boolean): MessageActionSpec[] {
-  return ([] = [
+  return [
     {
       action: "copy" as const,
       label: "Copy rich text",
@@ -720,7 +761,7 @@ function messageActionsFor(hasImages: boolean): MessageActionSpec[] {
           },
         ]
       : []),
-  ]);
+  ];
 }
 
 /** One transcript message under the reader: cursor ring and its actions. */

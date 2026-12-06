@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { createContext, useContext, useEffect, useMemo } from "react";
 import { CssBaseline, ThemeProvider, useTheme } from "@mui/material";
 import { createCowboyTheme } from "@cowboy/web/theme";
 import {
@@ -7,6 +7,19 @@ import {
   useThemePreview,
   useThemeSettings,
 } from "@cowboy/web/ui";
+
+/**
+ * The host appearance that "System" resolves to. In the app that is the OS
+ * (`prefers-color-scheme`); in Storybook/Canvas it is the review toolbar's
+ * appearance, which `CockpitThemeStage` provides. `null` = read the OS.
+ */
+const HostAppearanceContext = createContext<"dark" | "light" | null>(null);
+
+export function useHostAppearance(): "dark" | "light" {
+  const host = useContext(HostAppearanceContext);
+  if (host) return host;
+  return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 /**
  * Paints the cockpit from the theme runtime, as the production root does.
@@ -30,9 +43,11 @@ export function CockpitThemeStage({
   // Passive effect: runs after the decorator's layout effect, so it wins.
   useEffect(() => applyThemeToDocument(resolved), [resolved]);
   return (
-    <ThemeProvider theme={theme} storageManager={null}>
-      <CssBaseline enableColorScheme />
-      {children}
-    </ThemeProvider>
+    <HostAppearanceContext.Provider value={outer.palette.mode}>
+      <ThemeProvider theme={theme} storageManager={null}>
+        <CssBaseline enableColorScheme />
+        {children}
+      </ThemeProvider>
+    </HostAppearanceContext.Provider>
   );
 }

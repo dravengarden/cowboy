@@ -26,7 +26,10 @@ import {
   ZoomInOutlined,
 } from "@mui/icons-material";
 import {
+  Action,
   ChromeAction,
+  CloseAction,
+  KeyScope,
   ChromeGroup,
   KeyClaim,
   Keycap,
@@ -64,6 +67,9 @@ export interface ArtifactViewerProps {
   readonly onAddNote: (section: string, quote: string, comment: string) => void;
   readonly onOpenFile: (path: string) => void;
   readonly onNotify: (msg: string) => void;
+  /** Orphaned notes (missing files) can still be resolved or removed. */
+  readonly onResolveNote?: ((id: string) => void) | undefined;
+  readonly onRemoveNote?: ((id: string) => void) | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,12 +173,19 @@ function ViewerFrame({
   children: React.ReactNode;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  // The legend and actions are live only while the viewer owns the keys and
+  // no text field inside it has focus (L70/L74: no bare letter while typing).
+  const [live, setLive] = useState(false);
   return (
     <Box
       tabIndex={0}
       data-artifact-viewer={viewerId}
       data-desktop-keys="own"
       onKeyDown={onKeyDown}
+      onFocusCapture={(e) => setLive(!isTextTarget(e.target))}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setLive(false);
+      }}
       sx={{
         height: "100%",
         minHeight: 0,
@@ -209,12 +222,14 @@ function ViewerFrame({
         >
           {label}
         </Box>
-        <Legend items={legend} />
-        {actions ? (
-          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
-            {actions}
-          </Box>
-        ) : null}
+        <KeyScope focused={live}>
+          <Legend items={legend} />
+          {actions ? (
+            <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
+              {actions}
+            </Box>
+          ) : null}
+        </KeyScope>
       </Box>
       <Box
         ref={bodyRef}
@@ -309,14 +324,11 @@ export function NoteComposer({
             mt: uiSize(6),
           }}
         >
-          <Keycap keys="Esc" size="xs" />
-          <Text role="micro" tone="muted">
-            cancel
-          </Text>
-          <Keycap keys="⌘↵" size="xs" state="active" />
-          <Text role="micro" tone="muted">
-            add note
-          </Text>
+          {/* Real controls (K-11): × cancels (Esc), Add note saves (⌘↵). */}
+          <CloseAction subject="note" onClick={onCancel} />
+          <Action variant="primary" shortcut="⌘↵" disabled={!draft.trim()} onClick={save}>
+            Add note
+          </Action>
         </Box>
       </Box>
     </KeyClaim>
@@ -485,7 +497,8 @@ export function MetadataViewer({
           {raw ? "item.ts · TypeScript" : "Work-item metadata"}
         </Text>
       }
-      legend={[["r", raw ? "card" : "raw"]]}
+      // `r` is the chip's own key; `y` (copy, raw only) is the one hidden key, so the legend names it.
+      legend={raw ? [["y", "copy"]] : []}
       actions={
         <ChromeAction
           label={raw ? "Show the metadata card" : "Show the raw TypeScript"}
@@ -652,10 +665,8 @@ export function ImageViewer({
             </Text>
           </>
         }
-        legend={[
-          ["[ ]", "image"],
-          ["c", "note"],
-        ]}
+        // `[` `]` are the toolbar chips' own keys; the legend never repeats a cap (C-07).
+        legend={[["c", "note"]]}
         actions={
           <ChromeGroup label="Image actions">
             <ChromeAction
@@ -759,6 +770,8 @@ export function ImageViewer({
           placeItems: actual ? "start" : "center",
           p: uiSize(16),
           bgcolor: tokens.surface.inset,
+          // Fit mode sizes the image box from the body's content box (cq units).
+          ...(actual ? {} : { containerType: "size" }),
         }}
       >
         {image ? (
@@ -767,10 +780,12 @@ export function ImageViewer({
               actual
                 ? { position: "relative", display: "inline-block", lineHeight: 0 }
                 : {
+                    // The wrapper is exactly the rendered image box (no
+                    // letterbox), so click and pin percentages stay on the
+                    // image for portrait and landscape alike.
                     position: "relative",
                     lineHeight: 0,
-                    height: "100%",
-                    maxWidth: "100%",
+                    width: `min(100cqw, calc(100cqh * ${String(image.width)} / ${String(image.height)}))`,
                     aspectRatio: `${String(image.width)} / ${String(image.height)}`,
                   }
             }
@@ -801,7 +816,6 @@ export function ImageViewer({
                       display: "block",
                       width: "100%",
                       height: "100%",
-                      objectFit: "contain",
                       cursor: "crosshair",
                     }
               }
@@ -912,17 +926,48 @@ export function JsonViewer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const data = useMemo(() => {
+    const text = file.text ?? "null";
+    // `.jsonl`: one JSON value per line, shown as an array of records.
+    const parseLines = (): unknown =>
+      text
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => {
+          try {
+            return JSON.parse(line) as unknown;
+          } catch {
+            return line;
+          }
+        });
+    if (file.path.endsWith(".jsonl")) return parseLines();
     try {
-      return JSON.parse(file.text ?? "null") as unknown;
+      return JSON.parse(text) as unknown;
     } catch {
-      return null;
+      return parseLines();
     }
-  }, [file.text]);
+  }, [file.text, file.path]);
+  // Start with the top level open and every deeper container folded (no
+  // fixture-specific keys).
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set(["$.worktree", "$.target"]),
+    () =>
+      new Set(
+        flattenJson(data, new Set())
+          // Deeper containers fold, except the ones leading to a note.
+          .filter(
+            (r) =>
+              r.container &&
+              r.depth >= 2 &&
+              !notes.some((n) => n.section === r.path || n.section.startsWith(`${r.path}.`) || n.section.startsWith(`${r.path}[`)),
+          )
+          .map((r) => r.path),
+      ),
   );
   const rows = useMemo(() => flattenJson(data, collapsed), [data, collapsed]);
   const [cursor, setCursor] = useState(0);
+  // Folding (`za`, `zM`, `h`) can shorten the list under the cursor: clamp it.
+  useEffect(() => {
+    if (cursor > rows.length - 1) setCursor(Math.max(0, rows.length - 1));
+  }, [cursor, rows.length]);
   const pending = useRef<"g" | "z" | null>(null);
   const composer = useComposer(rootRef, onAddNote);
   const row = rows[Math.min(cursor, rows.length - 1)];
@@ -993,9 +1038,9 @@ export function JsonViewer({
             ))}
           </Box>
         }
+        // `y` is the toolbar chip's own key; the legend never repeats a cap (C-07).
         legend={[
           ["za", "fold"],
-          ["y", "copy path"],
           ["c", "note"],
         ]}
         actions={
@@ -1159,6 +1204,18 @@ export function LogViewer({
       setSeen(lines.length);
     }
   }, [following, lines.length]);
+
+  // Scrolling up with the wheel or trackpad pauses Follow, like the reader:
+  // a live write never yanks the view back while you read older lines.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) setFollowing(false);
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const matches = useMemo(() => {
     if (!query) return [];
@@ -1497,8 +1554,21 @@ export function PatchViewer({
       };
     });
   }, [patch, split]);
-  const safeCursor = Math.min(cursor, rows.length - 1);
+  const safeCursor = Math.max(0, Math.min(cursor, rows.length - 1));
   useScrollCursor(bodyRef, safeCursor);
+  // Split columns are as wide as their longest line (in ch), so long lines
+  // scroll sideways with the body instead of being cut off.
+  const splitCh = useMemo(
+    () =>
+      rows.reduce(
+        (acc, r) => ({
+          left: Math.max(acc.left, (r.left?.text.length ?? 0) + 2),
+          right: Math.max(acc.right, r.text.length + 2),
+        }),
+        { left: 0, right: 0 },
+      ),
+    [rows],
+  );
   const hunkStarts = rows.flatMap((r, i) => (r.kind === "hunk" ? [i] : []));
   const stepHunk = (dir: -1 | 1) => {
     const next =
@@ -1645,7 +1715,9 @@ export function PatchViewer({
                 onClick={() => setCursor(i)}
                 sx={{
                   display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+                  width: "max-content",
+                  minWidth: "100%",
+                  gridTemplateColumns: `minmax(calc(${String(splitCh.left)}ch + ${uiSize(56)}), 1fr) minmax(calc(${String(splitCh.right)}ch + ${uiSize(56)}), 1fr)`,
                   fontFamily: UI_FONT_FAMILY.mono,
                   fontSize: UI_TYPE.sm,
                   lineHeight: 1.7,
@@ -1662,7 +1734,6 @@ export function PatchViewer({
                     sx={{
                       display: "flex",
                       minWidth: 0,
-                      overflow: "hidden",
                       bgcolor: i === safeCursor ? undefined : cellBg(side.kind),
                       borderLeft: s === 1 ? `1px solid ${tokens.border.subtle}` : undefined,
                     }}
@@ -1680,15 +1751,17 @@ export function PatchViewer({
                     >
                       {side.label}
                     </Box>
-                    <Box
-                      sx={{
-                        pl: uiSize(6),
-                        whiteSpace: "pre",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
+                    <Box sx={{ pl: uiSize(6), pr: uiSize(10), whiteSpace: "pre" }}>
                       {cell(side.kind, side.text)}
+                      {/* Hunk notes show in Split too (on the new side's hunk row). */}
+                      {s === 1 && hunkNotes.length ? (
+                        <Box
+                          component="span"
+                          sx={{ ml: uiSize(8), display: "inline-flex", verticalAlign: "middle" }}
+                        >
+                          <NoteMark notes={hunkNotes} />
+                        </Box>
+                      ) : null}
                     </Box>
                   </Box>
                 ))}
@@ -1734,33 +1807,81 @@ export function PatchViewer({
 // ---------------------------------------------------------------------------
 // Other text — mono with line numbers.
 
-export function CodeViewer({ file }: ArtifactViewerProps): React.JSX.Element {
-  const lines = (file.text ?? "").replace(/\n$/, "").split("\n");
+export function CodeViewer({ file, notes, focused, onAddNote }: ArtifactViewerProps): React.JSX.Element {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const lines = useMemo(() => (file.text ?? "").replace(/\n$/, "").split("\n"), [file.text]);
+  const [cursor, setCursor] = useState(0);
+  const pendingG = useRef(false);
+  const composer = useComposer(rootRef, onAddNote);
+  useScrollCursor(bodyRef, cursor);
+  const ts = /\.(m?[jt]sx?|json)$/.test(file.path);
+  const move = (to: number) => setCursor(Math.max(0, Math.min(lines.length - 1, to)));
+  const page = () =>
+    Math.max(4, Math.floor((bodyRef.current?.clientHeight ?? 400) / 2 / (bodyRef.current?.querySelector<HTMLElement>("[data-row]")?.offsetHeight || 18)));
   return (
-    <ViewerFrame
-      viewerId="code"
-      label={
-        <Text role="caption" tone="secondary">
-          {`${String(lines.length)} lines`}
-        </Text>
-      }
-      legend={[]}
-      onKeyDown={() => undefined}
-      bodySx={{ py: uiSize(6) }}
-    >
-      {lines.map((l, i) => (
-        <LineRow
-          key={i}
-          index={i}
-          gutter={i + 1}
-          cursor={false}
-          noted={false}
-          onClick={() => undefined}
-        >
-          {l}
-        </LineRow>
-      ))}
-    </ViewerFrame>
+    <Box ref={rootRef} sx={{ height: "100%" }}>
+      <ViewerFrame
+        viewerId="code"
+        bodyRef={bodyRef}
+        label={
+          <Text role="caption" tone="secondary">
+            {`${String(lines.length)} lines · L${String(cursor + 1)}`}
+          </Text>
+        }
+        legend={[
+          ["j/k", "line"],
+          ["c", "note"],
+        ]}
+        footer={composer.node}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || isTextTarget(e.target)) return;
+          if (e.ctrlKey && (e.key === "d" || e.key === "u")) {
+            e.preventDefault();
+            move(cursor + (e.key === "d" ? page() : -page()));
+            return;
+          }
+          if (!plainKey(e)) return;
+          const k = e.key;
+          const wasG = pendingG.current;
+          pendingG.current = false;
+          let handled = true;
+          if (k === "j" || k === "ArrowDown") move(cursor + 1);
+          else if (k === "k" || k === "ArrowUp") move(cursor - 1);
+          else if (k === "g") {
+            if (wasG) move(0);
+            else pendingG.current = true;
+          } else if (k === "G") move(lines.length - 1);
+          else if (k === "c")
+            composer.open({ section: `L${String(cursor + 1)}`, quote: (lines[cursor] ?? "").trim().slice(0, 96) });
+          else handled = false;
+          if (handled) e.preventDefault();
+        }}
+        bodySx={{ py: uiSize(6) }}
+      >
+        {lines.map((l, i) => {
+          const lineNotes = notes.filter((n) => n.section === `L${String(i + 1)}`);
+          return (
+            <LineRow
+              key={i}
+              index={i}
+              gutter={i + 1}
+              gutterChars={String(lines.length).length}
+              cursor={focused && i === cursor}
+              noted={lineNotes.length > 0}
+              onClick={() => setCursor(i)}
+            >
+              {ts ? <SyntaxTs text={l} /> : l}
+              {lineNotes.length ? (
+                <Box component="span" sx={{ ml: uiSize(8), display: "inline-flex", verticalAlign: "middle" }}>
+                  <NoteMark notes={lineNotes} />
+                </Box>
+              ) : null}
+            </LineRow>
+          );
+        })}
+      </ViewerFrame>
+    </Box>
   );
 }
 
@@ -1835,13 +1956,8 @@ export function BinaryViewer({ file, focused, onNotify }: ArtifactViewerProps): 
         </Box>
         <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
           <ChromeAction
-            label="Open with another application"
-            icon={
-              <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
-                <OpenInNewOutlined fontSize="inherit" />
-                <OpensChevron />
-              </Box>
-            }
+            label="Open with another application ›"
+            icon={<OpenInNewOutlined fontSize="inherit" />}
             shortcut="o"
             inScope={focused}
             onClick={openWith}
@@ -1852,8 +1968,14 @@ export function BinaryViewer({ file, focused, onNotify }: ArtifactViewerProps): 
   );
 }
 
-export function MissingViewer({ file, notes }: ArtifactViewerProps): React.JSX.Element {
+export function MissingViewer({
+  file,
+  notes,
+  onResolveNote,
+  onRemoveNote,
+}: ArtifactViewerProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const count = notes.length;
   return (
     <ViewerFrame
       viewerId="missing"
@@ -1867,7 +1989,9 @@ export function MissingViewer({ file, notes }: ArtifactViewerProps): React.JSX.E
       bodySx={{ p: uiSize(16) }}
     >
       <Text role="body" tone="secondary">
-        {`${file.path} no longer exists. Its ${String(notes.length)} note${notes.length === 1 ? " stays" : "s stay"} readable and ${notes.length === 1 ? "is" : "are"} marked orphaned.`}
+        {count === 0
+          ? `${file.path} no longer exists. It had no notes.`
+          : `${file.path} no longer exists. Its ${count === 1 ? "note stays" : `${String(count)} notes stay`} readable, ${count === 1 ? "is" : "are"} marked orphaned and ${count === 1 ? "is" : "are"} never sent with the review.`}
       </Text>
       {notes.map((n) => (
         <Box
@@ -1877,12 +2001,27 @@ export function MissingViewer({ file, notes }: ArtifactViewerProps): React.JSX.E
             p: uiSize(8),
             borderRadius: `${String(UI_RADIUS.control)}px`,
             bgcolor: tokens.surface.panel,
+            display: "flex",
+            alignItems: "flex-start",
+            gap: uiSize(8),
           }}
         >
-          <Text role="micro" tone="muted">{`${n.section} · orphaned`}</Text>
-          <Text role="caption" sx={{ display: "block" }}>
-            {n.comment}
-          </Text>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Text role="micro" tone="muted">{`${n.section} · orphaned${n.status === "resolved" ? " · resolved" : ""}`}</Text>
+            <Text role="caption" sx={{ display: "block" }}>
+              {n.comment}
+            </Text>
+          </Box>
+          {n.status === "draft" && onResolveNote ? (
+            <Action variant="ghost" onClick={() => onResolveNote(n.id)}>
+              Resolve
+            </Action>
+          ) : null}
+          {onRemoveNote ? (
+            <Action variant="ghost" onClick={() => onRemoveNote(n.id)}>
+              Remove
+            </Action>
+          ) : null}
         </Box>
       ))}
     </ViewerFrame>

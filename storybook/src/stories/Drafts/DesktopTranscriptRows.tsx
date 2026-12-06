@@ -162,23 +162,32 @@ export function DesktopTranscriptRows({
             />
           </ReaderMessage>
         );
+      // Every expandable / inspectable transcript block is a reader widget, so
+      // Tab / ⇧Tab reach it and ↵ / l open it (FOCUS.md "Conversation reader").
       case "thought":
         return (
-          <ThoughtCard
-            key={item.key}
-            provider={session.provider}
-            manifest={manifest}
-            desktop
-            streaming={busy && item === items.at(-1)}
-            sections={item.sections}
-          />
+          <Box key={item.key} data-reader-widget="inspect">
+            <ThoughtCard
+              provider={session.provider}
+              manifest={manifest}
+              desktop
+              streaming={busy && item === items.at(-1)}
+              sections={item.sections}
+            />
+          </Box>
         );
       case "tool":
         return (
-          <ToolCard key={item.key} item={item} desktop selected={false} onOpen={inspectTool} />
+          <Box key={item.key} data-reader-widget="inspect">
+            <ToolCard item={item} desktop selected={false} onOpen={inspectTool} />
+          </Box>
         );
       case "permission":
-        return <PermissionCard key={item.key} item={item} />;
+        return (
+          <Box key={item.key} data-reader-widget="inspect">
+            <PermissionCard item={item} />
+          </Box>
+        );
       case "lifecycle":
         return (
           <Surface key={item.key} variant="subtle" radius="control" padding="sm">
@@ -196,33 +205,41 @@ export function DesktopTranscriptRows({
           </Surface>
         );
       case "compaction":
+        // Exactly COMPACTING_NOTICE ("Compacting...") so the bubble renders the
+        // production compacting widget; both rows are reader messages (J/K, y).
         return (
           <Stack key={item.key} gap="xs">
-            <MessageBubble
-              role="assistant"
-              provider={session.provider}
-              desktop
-              chunks={[
-                {
-                  type: "text",
-                  text: item.status === "completed" ? "Context compacted." : "Compacting context…",
-                },
-              ]}
-            />
-            {item.summary ? (
+            <ReaderMessage messageKey={item.key} role="assistant" hasImages={false}>
               <MessageBubble
                 role="assistant"
                 provider={session.provider}
                 desktop
-                chunks={[{ type: "text", text: item.summary }]}
+                chunks={[
+                  {
+                    type: "text",
+                    text: item.status === "completed" ? "Context compacted." : "Compacting...",
+                  },
+                ]}
               />
+            </ReaderMessage>
+            {item.summary ? (
+              <ReaderMessage messageKey={`${item.key}-summary`} role="assistant" hasImages={false}>
+                <MessageBubble
+                  role="assistant"
+                  provider={session.provider}
+                  desktop
+                  chunks={[{ type: "text", text: item.summary }]}
+                />
+              </ReaderMessage>
             ) : null}
           </Stack>
         );
       case "call": {
         const call = calls?.find((candidate) => candidate.call_id === item.callId);
         if (!call || !onOpenSideCall) return null;
-        const who = call.preset === "astra-max" ? "Astra" : "Opus";
+        // The preset's family names the reviewer (`astra-max` → Astra, `sol-6-2-max` → Sol).
+        const family = (call.preset ?? "").split("-")[0] ?? "";
+        const who = family ? family[0]!.toUpperCase() + family.slice(1) : "Review";
         const state =
           call.state === "completed"
             ? "completed"
@@ -230,17 +247,19 @@ export function DesktopTranscriptRows({
               ? "failed"
               : "in_progress";
         return (
-          <ToolCard
-            key={item.key}
-            item={linkRowItem({
-              key: item.key,
-              title: `Review call · ${who}${state === "failed" ? " — failed" : ""}`,
-              status: state,
-            })}
-            desktop
-            selected={false}
-            onOpen={() => onOpenSideCall(call.call_id)}
-          />
+          // A background-task row: Tab selects it, ↵ / l open it (status glyph carries failure).
+          <Box key={item.key} data-reader-widget="task">
+            <ToolCard
+              item={linkRowItem({
+                key: item.key,
+                title: `Review call · ${who}`,
+                status: state,
+              })}
+              desktop
+              selected={false}
+              onOpen={() => onOpenSideCall(call.call_id)}
+            />
+          </Box>
         );
       }
       case "forked":
@@ -299,13 +318,14 @@ export function DesktopTranscriptRows({
           );
         }
         return (
-          <MessageBubble
-            key={item.key}
-            role="assistant"
-            provider={session.provider}
-            desktop
-            chunks={[{ type: "text", text: `**${item.title}**\n\n${item.description ?? ""}` }]}
-          />
+          <ReaderMessage key={item.key} messageKey={item.key} role="assistant" hasImages={false}>
+            <MessageBubble
+              role="assistant"
+              provider={session.provider}
+              desktop
+              chunks={[{ type: "text", text: `**${item.title}**\n\n${item.description ?? ""}` }]}
+            />
+          </ReaderMessage>
         );
       }
       default:
@@ -351,9 +371,12 @@ export function DesktopTranscriptRows({
     const start = index;
     while (rows[index]?.kind === "tool") cluster.push(renderItem(rows[index++]!));
     content.push(
-      <MuiStack key={`tools-${rows[start]!.key}`} spacing={0.75} sx={{ minWidth: 0 }}>
+      <Box
+        key={`tools-${rows[start]!.key}`}
+        sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), minWidth: 0 }}
+      >
         {cluster}
-      </MuiStack>,
+      </Box>,
     );
   }
 
@@ -367,12 +390,14 @@ export function DesktopTranscriptRows({
       {content}
       {/* "Open reply as Document" is the message bar's L action (reader). */}
       {onOpenSideFork && calls?.length ? (
-        <ToolCard
-          item={linkRowItem({ key: "fork-1", title: "Fork #1 · writable", status: "completed" })}
-          desktop
-          selected={false}
-          onOpen={() => onOpenSideFork()}
-        />
+        <Box data-reader-widget="inspect">
+          <ToolCard
+            item={linkRowItem({ key: "fork-1", title: "Fork #1 · writable", status: "completed" })}
+            desktop
+            selected={false}
+            onOpen={() => onOpenSideFork()}
+          />
+        </Box>
       ) : null}
       {busy && !session.attention?.approvals ? (
         <ProviderThinkingIndicator

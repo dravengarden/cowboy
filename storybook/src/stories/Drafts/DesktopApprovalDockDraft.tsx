@@ -9,6 +9,7 @@ import {
 } from "@mui/icons-material";
 import {
   Keycap,
+  KeyClaim,
   LoadingMark,
   Text,
   UI_FONT_FAMILY,
@@ -113,17 +114,62 @@ export interface ApprovalWaiting {
 
 export type ApprovalRisk = "read" | "write" | "production";
 
+const RISK_ORDER: Record<ApprovalRisk, number> = { read: 0, write: 1, production: 2 };
+
+const PRODUCTION_RE =
+  /\b(prod|production)\b|--remote\b|\bdeploy\b|\bmigrat|terraform apply|kubectl (apply|delete)|sys-activate/;
+
+/** Read-only commands; a segment is `read` only when it is one of these. */
+const READ_RE =
+  /^(cat|ls|rg|grep|head|tail|wc|find|journalctl|git (status|diff|log|show))(\s|$)/;
+
+/** Flags that turn an otherwise read-only command into a write. */
+const WRITE_FLAG_RE = /(^|\s)(-delete|-exec(dir)?|-ok|-fprint\w*|-i|--in-place|-o|--output(=|\s))(\s|$)/;
+
+/** One simple command (no chaining) → its tier. */
+function classifySegment(segment: string): ApprovalRisk {
+  // Strip leading env assignments, `sudo`, `env`, `time`, `nohup`, `command`.
+  let s = segment.trim();
+  let elevated = false;
+  for (;;) {
+    const next = s
+      .replace(/^[a-z_][a-z0-9_]*=\S*\s+/i, "")
+      .replace(/^(env|time|nohup|command|exec|nice)\s+/, "");
+    const sudo = next.replace(/^(sudo|doas)(\s+-\S+)*\s+/, "");
+    if (sudo !== next) elevated = true;
+    if (sudo === s) break;
+    s = sudo;
+  }
+  if (s === "") return "read";
+  if (PRODUCTION_RE.test(s)) return "production";
+  if (elevated) return "write";
+  if (READ_RE.test(s) && !WRITE_FLAG_RE.test(s)) return "read";
+  return "write";
+}
+
 /**
- * Coarse risk tier from the subject. Production wins over write, write over
- * read; anything unrecognised is a write (never under-warn).
+ * Coarse risk tier from the subject (L71). Production wins over write, write
+ * over read; anything unrecognised is a write (never under-warn). A shell
+ * compound (`;` `&&` `||` `|` `&`, newlines) takes the highest tier of its
+ * parts, and redirections, command substitution, `sudo` or any unknown
+ * command can never be read-only.
  */
 export function classifyApprovalRisk(subject: string): ApprovalRisk {
-  const s = subject.toLowerCase();
-  if (/\b(prod|production)\b|--remote\b|\bdeploy\b|\bmigrat|terraform apply|kubectl (apply|delete)|sys-activate/.test(s))
-    return "production";
-  if (/--tools read-only|^\s*(cat|ls|rg|grep|head|tail|wc|find|journalctl|git (status|diff|log|show))\b/.test(s))
-    return "read";
-  return "write";
+  const s = subject.toLowerCase().trim();
+  if (PRODUCTION_RE.test(s)) return "production";
+  // Delegation requests that are read-only by declaration (no shell syntax).
+  if (/--tools read-only/.test(s) && !/[;&|<>`]|\$\(/.test(s)) return "read";
+  // Command substitution, process substitution, heredocs and output
+  // redirection can write anywhere: never read-only. (`2>&1` and `>/dev/null`
+  // only discard output, so they don't count.)
+  const withoutBenign = s.replace(/\d?>\s*&\s*\d|\d?>>?\s*\/dev\/null\b/g, " ");
+  let floor: ApprovalRisk = "read";
+  if (/`|\$\(|[<>]\(|<<|>|\btee\b|\bxargs\b/.test(withoutBenign)) floor = "write";
+  const segments = withoutBenign.split(/\|\||&&|[;|&\n]/);
+  return segments.reduce<ApprovalRisk>((max, part) => {
+    const risk = classifySegment(part);
+    return RISK_ORDER[risk] > RISK_ORDER[max] ? risk : max;
+  }, floor);
 }
 
 export function riskMeta(risk: ApprovalRisk, tokens: CowboyUiTokens) {
@@ -621,7 +667,9 @@ export function ConversationApprovalDock({
         }}
       >
         {courseOpen ? (
-          <>
+          // The open field owns Esc (Back); any outer Esc (the banner's
+          // Collapse) shows inactive meanwhile (L74, one live Esc).
+          <KeyClaim keys={["Esc"]} active>
             <Box sx={{ flex: 1 }} />
             <ButtonBase
               onClick={onCancelCourse}
@@ -662,7 +710,7 @@ export function ConversationApprovalDock({
               Decline and send
               <Keycap keys="⌘↵" size="xs" surface="onSolid" />
             </ButtonBase>
-          </>
+          </KeyClaim>
         ) : (
           <>
             {allows.map(({ c, i }) => choiceButton(c, i, "card"))}

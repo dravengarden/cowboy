@@ -33,8 +33,12 @@ import {
   TuneOutlined,
 } from "@mui/icons-material";
 import {
+  CheckCircleOutlineRounded,
+} from "@mui/icons-material";
+import {
   ChromeAction,
   ChromeGroup,
+  CloseAction,
   CommandMenu,
   DropdownCaret,
   FocusFrame,
@@ -323,7 +327,7 @@ function FileRow({
   const missing = row.kind === "file" && row.file.missing === true;
   return (
     <Box
-      role={row.kind === "dir" ? "treeitem" : "option"}
+      role="treeitem"
       aria-selected={open}
       aria-expanded={row.kind === "dir" ? expanded : undefined}
       data-row-path={row.path}
@@ -508,6 +512,8 @@ export function DesktopArtifactBrowser({
     files[0]?.path ??
     "";
   const [current, setCurrent] = useState(firstPath);
+  const currentRef = useRef(firstPath);
+  currentRef.current = current;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(files.length > LARGE_DIRECTORY ? [] : allDirs(files)),
   );
@@ -537,7 +543,12 @@ export function DesktopArtifactBrowser({
 
   const folded = designWidth < FOLD_BELOW_PX;
   const paneFocused = region !== null;
-  const pending = notes.filter((n) => n.status === "draft");
+  // Notes on a missing file stay readable (orphaned) but are never compiled or sent.
+  const missingPaths = useMemo(
+    () => new Set(files.filter((f) => f.missing).map((f) => f.path)),
+    [files],
+  );
+  const pending = notes.filter((n) => n.status === "draft" && !missingPaths.has(n.file));
   const reviewText = compileArtifactReview(artifact.root, artifact.revision, pending);
   const currentFile = files.find((f) => f.path === current);
   const fileOrder = useMemo(
@@ -581,7 +592,8 @@ export function DesktopArtifactBrowser({
       i += 1;
       setLiveLines((prev) => [...prev, line]);
       setLiveAt(Date.now());
-      setChanged((prev) => new Set(prev).add(liveWrite.path));
+      // The open file updates in place: `●` marks only files you are not viewing.
+      if (currentRef.current !== liveWrite.path) setChanged((prev) => new Set(prev).add(liveWrite.path));
     }, liveWrite.intervalMs ?? 2400);
     return () => window.clearInterval(id);
   }, [liveWrite]);
@@ -638,16 +650,25 @@ export function DesktopArtifactBrowser({
   }, [safeCursor]);
 
   const focusRegion = useCallback((r: Region) => {
-    requestAnimationFrame(() => {
-      if (r === "files") filesRef.current?.focus();
-      else
-        (
-          viewerRef.current?.querySelector<HTMLElement>(
-            "[data-ui-doc-review], [data-artifact-viewer]",
-          ) ?? viewerRef.current
-        )?.focus();
-    });
+    // Two frames: a file switch remounts the viewer, and the new one must be
+    // committed before it takes focus (else focus lands on the old one → BODY).
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (r === "files") filesRef.current?.focus();
+        else
+          (
+            viewerRef.current?.querySelector<HTMLElement>(
+              "[data-ui-doc-review], [data-artifact-viewer]",
+            ) ?? viewerRef.current
+          )?.focus();
+      }),
+    );
   }, []);
+
+  // Folding unmounts Files: if it had focus, the viewer takes it (never BODY).
+  useEffect(() => {
+    if (folded && region === "files") focusRegion("viewer");
+  }, [folded, region, focusRegion]);
 
   // Focus once the first width measurement decided whether Files is folded.
   const autoFocused = useRef(false);
@@ -680,6 +701,7 @@ export function DesktopArtifactBrowser({
   );
 
   const stepFile = (dir: -1 | 1) => {
+    if (fileOrder.length === 0) return;
     const i = fileOrder.findIndex((f) => f.path === current);
     const next = fileOrder[(i + dir + fileOrder.length) % fileOrder.length];
     if (next) openFile(next.path);
@@ -759,12 +781,13 @@ export function DesktopArtifactBrowser({
       leaderRef.current = false;
       if (!text && !mod && !e.altKey) {
         const k = e.key.toLowerCase();
-        if (k === "f" || k === "e") {
+        // The pane binds ␣F (file switcher) and ␣Y (copy all notes, L43); no ␣E (L81).
+        if (k === "f" || k === "y") {
           e.preventDefault();
           e.stopPropagation();
           disarmHostLeader();
           if (k === "f") openSwitcher();
-          else openMore();
+          else copyNotes();
           return;
         }
         // Any other leader key belongs to the cockpit: mark it consumed for the viewer.
@@ -799,7 +822,16 @@ export function DesktopArtifactBrowser({
       bracketRef.current = null;
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "f") stepFile(dir);
+      if (e.key === "[" || e.key === "]") {
+        // Rapid `]` `]`: the first press runs now, the second waits for its own chord.
+        sendCommand(dir, null);
+        const next = e.key === "[" ? -1 : 1;
+        const t = window.setTimeout(() => {
+          bracketRef.current = null;
+          sendCommand(next, null);
+        }, BRACKET_TIMEOUT_MS);
+        bracketRef.current = { dir: next, timer: t };
+      } else if (e.key === "f") stepFile(dir);
       else sendCommand(dir, e.key);
       return;
     }
@@ -816,9 +848,9 @@ export function DesktopArtifactBrowser({
     }
     let handled = true;
     if (e.key === "Tab") {
+      // Tab / ⇧Tab switch Files and Viewer inside the pane (L81).
       if (!folded) focusRegion(region === "files" ? "viewer" : "files");
     } else if (e.key === "-") reveal();
-    else if (e.key === "Y") copyNotes();
     else handled = false;
     if (handled) {
       e.preventDefault();
@@ -868,6 +900,7 @@ export function DesktopArtifactBrowser({
       requestAnimationFrame(() => filterRef.current?.focus());
     } else if (k === "y" && row) copyPath(row.path);
     else if (k === "o" && row) openInEditor(row.path);
+    else if (k === "m") openMore();
     else handled = false;
     if (handled) {
       e.preventDefault();
@@ -907,7 +940,7 @@ export function DesktopArtifactBrowser({
       id: "copy-notes",
       group: "Artifact",
       title: "Copy all notes as Markdown",
-      shortcut: "Y",
+      shortcut: "␣Y",
       icon: <ContentCopyOutlined />,
     },
     {
@@ -961,6 +994,8 @@ export function DesktopArtifactBrowser({
           onAddNote({ id: newId(), file: current, section, quote, comment, status: "draft" }),
         onOpenFile: (path) => openFile(path),
         onNotify,
+        onResolveNote,
+        onRemoveNote,
       }
     : null;
 
@@ -973,10 +1008,6 @@ export function DesktopArtifactBrowser({
           <Box
             sx={{
               height: "100%",
-              // The browser's notes bar replaces the reader's own footer here.
-              "& [data-ui-doc-review] > [data-ui-reader-viewport] > :last-child": {
-                display: "none",
-              },
               // Space first: when the viewer is short the notes rail moves under
               // the text instead of squeezing it (wants a DocReview prop).
               containerType: "inline-size",
@@ -1006,6 +1037,7 @@ export function DesktopArtifactBrowser({
               onStageText={stageNotes}
               onCopyText={copyNotes}
               onApprove={() => onApprove?.()}
+              embedded
             />
           </Box>
         );
@@ -1078,7 +1110,7 @@ export function DesktopArtifactBrowser({
           </>
         )}
         <DropdownCaret open={switcherOpen} />
-        <Keycap keys="␣F" size="xs" state={switcherOpen ? "active" : "available"} />
+        <Keycap keys="␣F" size="xs" />
       </ButtonBase>
     </Box>
   );
@@ -1094,21 +1126,18 @@ export function DesktopArtifactBrowser({
           onClick={() => copyPath(current)}
         />
         <ChromeAction
-          label="Open in editor (new tab)"
-          icon={
-            <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
-              <OpenInNewOutlined fontSize="inherit" />
-              <OpensChevron />
-            </Box>
-          }
+          label="Open in editor (new tab) ›"
+          icon={<OpenInNewOutlined fontSize="inherit" />}
           shortcut="o"
           inScope={region === "files"}
           onClick={() => openInEditor(current)}
         />
+        {/* L81: the pane's More is the header ⋯, region key `m` in Files (no ␣E). */}
         <ChromeAction
           label="More artifact actions"
           icon={<MoreHorizOutlined fontSize="inherit" />}
-          shortcut="␣E"
+          shortcut="m"
+          inScope={region === "files"}
           active={moreOpen}
           onClick={() => (moreOpen ? setMoreOpen(false) : openMore())}
         />
@@ -1393,6 +1422,27 @@ export function DesktopArtifactBrowser({
               </Text>
             </Box>
           ) : null}
+          {/* Empty artifact (artifact-browser.md §5): metadata only, plus "No document yet". */}
+          {files.some((f) => f.kind === "markdown") ? null : (
+            <Box
+              role="status"
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: uiSize(6),
+                px: uiSize(12),
+                minHeight: uiSize(28),
+                bgcolor: tokens.surface.subtle,
+                borderBottom: `1px solid ${tokens.border.subtle}`,
+                flexShrink: 0,
+              }}
+            >
+              <ArticleOutlined sx={{ fontSize: uiSize(14), color: tokens.text.muted }} />
+              <Text role="caption" tone="muted">
+                No document yet
+              </Text>
+            </Box>
+          )}
           <Box ref={viewerRef} tabIndex={-1} sx={{ flex: 1, minHeight: 0, outline: "none" }}>
             <React.Fragment key={current}>{renderViewer()}</React.Fragment>
           </Box>
@@ -1471,10 +1521,20 @@ export function DesktopArtifactBrowser({
           <ChromeAction
             label="Copy all notes as Markdown"
             icon={<ContentCopyOutlined fontSize="inherit" />}
-            shortcut="Y"
+            shortcut="␣Y"
             disabled={pending.length === 0}
             onClick={copyNotes}
           />
+          {onApprove && currentFile?.kind === "markdown" ? (
+            // The document reader's Approve (⌘⇧↵) lives here: the browser's bar
+            // replaces the reader's own footer (L-18).
+            <ChromeAction
+              label="Approve this revision"
+              icon={<CheckCircleOutlineRounded fontSize="inherit" />}
+              shortcut="⌘⇧↵"
+              onClick={onApprove}
+            />
+          ) : null}
           <ChromeAction
             label={`Stage ${String(pending.length)} notes into ${targetLabel}'s Prompt`}
             icon={<SendRounded fontSize="inherit" />}
@@ -1585,16 +1645,14 @@ export function DesktopArtifactBrowser({
               <Text role="micro" tone="muted">
                 open
               </Text>
-              <Keycap keys="Esc" size="xs" />
-              <Text role="micro" tone="muted">
-                close
-              </Text>
+              <Box sx={{ flex: 1 }} />
+              <CloseAction subject="file switcher" onClick={() => closeSwitcher()} />
             </Box>
           </Box>
         </KeyClaim>
       ) : null}
 
-      {/* More (␣E): a dropdown in place; closes on an outside press. */}
+      {/* More (⋯ m): a dropdown in place; closes on an outside press. */}
       {moreOpen ? (
         <Box
           ref={moreRef}

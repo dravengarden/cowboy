@@ -11,12 +11,7 @@ import {
   LanguageOutlined,
   TerminalOutlined,
 } from "@mui/icons-material";
-import {
-  MessageBubble,
-  ThoughtCard,
-  ToolCard,
-  type ConversationEmptyKind,
-} from "@cowboy/web/components";
+import { type ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
   AnnotationCard,
@@ -38,14 +33,12 @@ import {
   uiSize,
   UI_TYPE,
 } from "@cowboy/web/ui";
-import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
   type DesktopSurfaceId,
   type PlanParagraph,
   type PromptTarget,
 } from "./cockpitFixtures";
-import type { InspectorPayload, ToolRenderItem } from "./DesktopToolInspectorModal";
-import { ProviderThinkingIndicator } from "./RedesignedTranscriptParts";
+import type { InspectorPayload } from "./DesktopToolInspectorModal";
 import { RealTranscriptFeed } from "./RealTranscriptFeed";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { targetSessionId, sessionModel, latestAssistantReply } from "./desktopCockpitData";
@@ -54,7 +47,6 @@ import {
   CODEC_FILE,
   type CockpitTranscriptCase,
 } from "../../runtime/cockpitWireFixtures";
-import { derive, type RenderItem } from "@cowboy/web/derive";
 import { reviewFindings } from "@cowboy/web/managedCalls";
 import { isDemoProvider } from "../../fixtures/providerFacts";
 import { type TranscriptProviderId } from "./transcriptRichFixtures";
@@ -214,12 +206,6 @@ export function DesktopSurfaceContent({
     );
   }
 
-  const desktopBubbleRadiusSx = {
-    "& .MuiPaper-root": {
-      borderRadius: `${String(UI_RADIUS.control)}px`,
-    },
-  };
-
   const renderProvenanceSeam = (
     icon: React.ReactNode,
     label: string,
@@ -230,241 +216,95 @@ export function DesktopSurfaceContent({
       data-ui-provenance-seam="true"
       sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px", minWidth: 0 }}
     >
-      <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
-      <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
+      <Box sx={{ flex: "1 1 0", minWidth: uiSize(8), height: "1px", bgcolor: tokens.border.subtle }} />
+      {/* The label truncates before the action ever clips (narrow panes). */}
+      <Stack direction="row" gap="xs" align="center" sx={{ flex: "0 1 auto", minWidth: 0 }}>
         {icon}
-        <Text role="micro" tone="muted">
+        <Text role="micro" tone="muted" truncate sx={{ minWidth: 0 }}>
           {label}
         </Text>
         {actionLabel && onAction ? (
           <ButtonBase
             onClick={onAction}
             sx={{
+              flexShrink: 0,
               fontSize: UI_TYPE.xs,
               fontWeight: 620,
               color: tokens.accent.main,
               px: uiSize(4),
+              borderRadius: `${String(UI_RADIUS.control)}px`,
+              "&:focus-visible": { outline: `1px solid ${tokens.border.focus}` },
             }}
           >
             {actionLabel}
           </ButtonBase>
         ) : null}
       </Stack>
-      <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
+      <Box sx={{ flex: "1 1 0", minWidth: uiSize(8), height: "1px", bgcolor: tokens.border.subtle }} />
     </Box>
   );
 
-  if (activeT2 === "worker-m1" || activeT2 === "worker-m2a") {
-    const isM1 = activeT2 === "worker-m1";
+  // Worker and Fork sessions read like Main (L-08): the same RealTranscriptFeed
+  // + DesktopConversationReader (follow, cursor, yank, paging, every tool,
+  // permission, compaction and notice row, Markdown rendered in the Reading
+  // font), under one compact provenance seam.
+  if (activeT2 === "worker-m1" || activeT2 === "worker-m2a" || activeT2 === "fork1") {
+    const isFork = activeT2 === "fork1";
     const meta = metas[activeT2];
     const sessionId = targetSessionId(activeT2, rootId);
     const session = snapshot.sessions.find((s) => s.id === sessionId);
-    const workerRows = derive(snapshot.timelines.get(sessionId) ?? []);
-    const workerMessages = workerRows.filter(
-      (row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message",
+    const fallbackProvider: TranscriptProviderId = isFork ? "claude-code" : "codex";
+    const provider: TranscriptProviderId =
+      session && isDemoProvider(session.provider) ? session.provider : fallbackProvider;
+    const timeline = snapshot.timelines.get(sessionId) ?? [];
+    const seam = renderProvenanceSeam(
+      isFork ? (
+        <CallSplitOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
+      ) : (
+        <TerminalOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
+      ),
+      `${meta.provenance} · ${meta.provider} · ${meta.model} (${meta.host})`,
+      isFork ? "Open source" : "Open parent",
+      () => onSelectT2("conv"),
     );
-    const firstUser = workerMessages.find((row) => row.role === "user");
-    const firstReply = workerMessages.find((row) => row.role === "assistant");
-    const workerThought = workerRows.find((row) => row.kind === "thought");
-    const workerTools = workerRows.filter((row): row is ToolRenderItem => row.kind === "tool");
     if (!session)
       return (
         <RealTranscriptFeed
           desktop
+          header={seam}
           activeCase="empty"
-          providerId="codex"
+          providerId={fallbackProvider}
           isRunning={false}
           onOpenRunConfig={onOpenRunConfig}
         />
       );
-    const workerSent = workerMessages.filter((row) => row !== firstUser && row !== firstReply);
     return (
-      <Box
-        data-ui-worker-session={activeT2}
-        sx={{
-          p: uiSize(14),
-          display: "flex",
-          flexDirection: "column",
-          gap: uiSize(12),
-          width: "100%",
-          boxSizing: "border-box",
-          ...desktopBubbleRadiusSx,
-        }}
-      >
-        {renderProvenanceSeam(
-          <TerminalOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />,
-          `${meta.provenance} · ${meta.provider} · ${meta.model} (${meta.host})`,
-          "Open parent",
-          () => onSelectT2("conv"),
-        )}
-        <MessageBubble
-          role="user"
-          provider="codex"
-          desktop
-          origin={firstUser?.origin}
-          chunks={firstUser?.chunks ?? []}
-        />
-        <ThoughtCard
-          provider="codex"
-          manifest={PROVIDER_MANIFESTS.codex}
-          desktop
-          streaming={session.status === "busy"}
-          sections={workerThought?.kind === "thought" ? workerThought.sections : []}
-        />
-        {(() => {
-          const workerTool = workerTools.at(-1);
-          if (!workerTool) return null;
-          return (
-            <ToolCard
-              item={workerTool}
-              desktop
-              selected={false}
-              onOpen={() =>
-                onInspect
-                  ? onInspect({
-                      kind: "tool",
-                      tools: workerTools,
-                      initialIndex: Math.max(0, workerTools.length - 1),
-                      provider: "codex",
-                      sessionLabel: meta.label,
-                    })
-                  : onNotify(`Inspecting live tool output for ${meta.shortLabel}`)
-              }
-            />
-          );
-        })()}
-        <MessageBubble
-          role="assistant"
-          provider="codex"
-          desktop
-          chunks={firstReply?.chunks ?? []}
-        />
-        {(runningByTarget?.[activeT2] ?? true) ? (
-          <ProviderThinkingIndicator
-            manifest={PROVIDER_MANIFESTS.codex}
-            activityKey={`worker-${activeT2}`}
-            initialElapsedSec={isM1 ? 22 : 11}
-          />
-        ) : (
-          <Box
-            data-ui-turn-stopped="true"
-            sx={{ display: "flex", alignItems: "center", gap: uiSize(10), py: "2px" }}
-          >
-            <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
-            <Text
-              role="micro"
-              tone="muted"
-            >{`${meta.shortLabel} stopped · ready for next prompt`}</Text>
-            <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
-          </Box>
-        )}
-        {workerSent.map((m, idx) => (
-          <MessageBubble
-            key={m.key}
-            role={m.role}
-            provider="codex"
-            desktop
-            origin={m.origin}
-            chunks={m.chunks}
-          />
-        ))}
-      </Box>
-    );
-  }
-
-  if (activeT2 === "fork1") {
-    const forkMeta = metas.fork1;
-    const rows = derive(snapshot.timelines.get(targetSessionId("fork1", rootId)) ?? []);
-    const forkMessages = rows.filter(
-      (row): row is Extract<RenderItem, { kind: "message" }> => row.kind === "message",
-    );
-    const firstUser = forkMessages.find((row) => row.role === "user");
-    const firstReply = forkMessages.find((row) => row.role === "assistant");
-    const forkThought = rows.find((row) => row.kind === "thought");
-    const forkTools = rows.filter((row): row is ToolRenderItem => row.kind === "tool");
-    const forkTool = forkTools.at(-1);
-    if (!snapshot.sessions.some((s) => s.id === targetSessionId("fork1", rootId)))
-      return (
+      <Box data-ui-worker-session={isFork ? undefined : activeT2} data-ui-fork-session={isFork ? activeT2 : undefined} sx={{ display: "contents" }}>
         <RealTranscriptFeed
           desktop
-          activeCase="empty"
-          providerId="claude-code"
-          isRunning={false}
+          header={seam}
+          activeCase={timeline.length ? "full" : "empty"}
+          providerId={provider}
+          emptyKind={emptyKind}
+          isRunning={runningByTarget?.[activeT2] ?? session.status === "busy"}
+          desktopWire={{
+            session,
+            timeline,
+            model: sessionModel(snapshot, session),
+            calls: snapshot.managedCalls?.filter((c) => c.placement.parent_session_id === sessionId),
+          }}
+          onContinue={(id, prompt) => mock.submitPreviewPrompt(id, prompt, false)}
+          onInspect={onInspect}
+          onOpenReplyDoc={onOpenReplyDoc}
+          onOpenSideFork={() => onSelectT2("fork1")}
+          onOpenDesktopCall={(id) => {
+            selectCall(id);
+            onSelectT2("call-astra");
+          }}
           onOpenRunConfig={onOpenRunConfig}
+          onNotify={onNotify}
+          nextForkLabel={isFork ? "Fork #2" : "a new fork"}
         />
-      );
-    return (
-      <Box
-        data-ui-fork-session="fork1"
-        sx={{
-          p: uiSize(14),
-          display: "flex",
-          flexDirection: "column",
-          gap: uiSize(12),
-          width: "100%",
-          boxSizing: "border-box",
-          ...desktopBubbleRadiusSx,
-        }}
-      >
-        {renderProvenanceSeam(
-          <CallSplitOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />,
-          `${forkMeta.provenance} · ${forkMeta.provider} · ${forkMeta.model} (${forkMeta.host})`,
-          "Open source",
-          () => onSelectT2("conv"),
-        )}
-        <MessageBubble
-          role="user"
-          provider="claude-code"
-          desktop
-          chunks={firstUser?.chunks ?? []}
-        />
-        <ThoughtCard
-          provider="claude-code"
-          manifest={PROVIDER_MANIFESTS.claudeCode}
-          desktop
-          streaming={false}
-          sections={
-            forkThought?.kind === "thought"
-              ? forkThought.sections
-              : ["Read-only local fixture database comparison."]
-          }
-        />
-        {forkTool ? (
-          <ToolCard
-            item={forkTool}
-            desktop
-            selected={false}
-            onOpen={() =>
-              onInspect
-                ? onInspect({
-                    kind: "tool",
-                    tools: forkTools,
-                    initialIndex: Math.max(0, forkTools.length - 1),
-                    provider: "claude-code",
-                    sessionLabel: forkMeta.label,
-                  })
-                : onNotify("Inspected D1 outbox query output")
-            }
-          />
-        ) : null}
-        <MessageBubble
-          role="assistant"
-          provider="claude-code"
-          desktop
-          chunks={firstReply?.chunks ?? []}
-        />
-        {forkMessages
-          .filter((m) => m !== firstUser && m !== firstReply)
-          .map((m) => (
-            <MessageBubble
-              key={m.key}
-              role={m.role}
-              provider="claude-code"
-              desktop
-              origin={m.origin}
-              chunks={m.chunks}
-            />
-          ))}
       </Box>
     );
   }
@@ -500,7 +340,7 @@ export function DesktopSurfaceContent({
               <StatusBadge
                 label={
                   call?.state === "completed"
-                    ? `Approved · ${findings.length} finding`
+                    ? `Approved · ${String(findings.length)} finding${findings.length === 1 ? "" : "s"}`
                     : (call?.state ?? "Not started")
                 }
                 tone={call?.state === "failed" ? "error" : "success"}
@@ -607,9 +447,12 @@ export function DesktopSurfaceContent({
           >
             {browserCaptured ? "Release input" : "Capture input"}
           </Action>
+          {/* Keyed chrome control: icon + keycap only, the name lives in the tooltip (L29/L73). */}
           <Action
             variant="secondary"
             shortcut="␣UZ"
+            iconOnly
+            ariaLabel={zenMode ? "Exit Stage Zen" : "Stage Zen"}
             icon={
               zenMode ? (
                 <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
@@ -618,9 +461,7 @@ export function DesktopSurfaceContent({
               )
             }
             onClick={onToggleZen}
-          >
-            {zenMode ? "Exit Zen" : "Stage Zen"}
-          </Action>
+          />
         </Stack>
       </Surface>
       <Surface

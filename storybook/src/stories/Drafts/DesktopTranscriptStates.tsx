@@ -127,7 +127,7 @@ export function DesktopEmptyConversation({
   const rows: DetailRow[] = [
     {
       id: "provider",
-      icon: <ProviderMark manifest={facts.manifest} role="icon" size={13} />,
+      icon: <ProviderMark manifest={facts.manifest} role="icon" size={13} scaleWithFont="ui" />,
       label: "Provider",
       value: `${facts.name} ${version}`,
       status: kind === "blocked" ? "failed" : kind === "preparing" ? "running" : "done",
@@ -238,7 +238,7 @@ export function DesktopEmptyConversation({
               border: `1px solid ${kind === "blocked" ? tokens.tones.error.border : tokens.border.subtle}`,
             }}
           >
-            <ProviderMark manifest={facts.manifest} role="icon" size={26} />
+            <ProviderMark manifest={facts.manifest} role="icon" size={26} scaleWithFont="ui" />
             {head.status ? (
               <Box
                 sx={{
@@ -404,7 +404,7 @@ export function DesktopTranscriptSkeleton({ provider }: { provider: string }): R
       sx={{ display: "flex", flexDirection: "column", gap: uiSize(12), minWidth: 0 }}
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), color: tokens.text.muted, fontSize: UI_TYPE.sm }}>
-        <ProviderMark manifest={facts.manifest} role="icon" size={14} />
+        <ProviderMark manifest={facts.manifest} role="icon" size={14} scaleWithFont="ui" />
         <span>{`Restoring ${facts.name} conversation`}</span>
         <LoadingMark tone="accent" size={10} label="Restoring" />
       </Box>

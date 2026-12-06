@@ -5,7 +5,7 @@
 
 import React, { useRef, useState } from "react";
 import { Box } from "@mui/material";
-import { Notice, uiSize, useUiTokens } from "@cowboy/web/ui";
+import { Notice, UI_RADIUS, uiSize, useUiTokens } from "@cowboy/web/ui";
 import preview from "../../../.storybook/preview";
 import { DesktopArtifactBrowser } from "./DesktopArtifactBrowser";
 import {
@@ -21,6 +21,11 @@ const INITIAL_NOTES: readonly ArtifactNote[] = [
   ...INITIAL_EVIDENCE_NOTES,
 ];
 
+const EMPTY_ARTIFACT = {
+  ...CARDEA_ARTIFACT,
+  files: CARDEA_ARTIFACT.files.filter((f) => f.kind === "metadata"),
+};
+
 const LIVE = {
   path: "evidence/outbox-410.log",
   lines: OUTBOX_LOG_LIVE_LINES,
@@ -32,11 +37,14 @@ function ArtifactBrowserHarness({
   height,
   initialPath,
   live = false,
+  empty = false,
 }: {
   width: number;
   height: number;
   initialPath?: string | undefined;
   live?: boolean | undefined;
+  /** Metadata only: the empty-artifact state (artifact-browser.md §5). */
+  empty?: boolean | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const [notes, setNotes] = useState<readonly ArtifactNote[]>(INITIAL_NOTES);
@@ -60,14 +68,14 @@ function ArtifactBrowserHarness({
           display: "flex",
           flexDirection: "column",
           border: `1px solid ${tokens.border.subtle}`,
-          borderRadius: uiSize(8),
+          borderRadius: `${String(UI_RADIUS.panel)}px`,
           overflow: "hidden",
           bgcolor: tokens.surface.panel,
         }}
       >
         <DesktopArtifactBrowser
-          artifact={CARDEA_ARTIFACT}
-          notes={notes}
+          artifact={empty ? EMPTY_ARTIFACT : CARDEA_ARTIFACT}
+          notes={empty ? [] : notes}
           initialPath={initialPath}
           autoFocus
           liveWrite={live ? LIVE : undefined}
@@ -133,4 +141,9 @@ export const Narrow = meta.story({
 export const LiveWrite = meta.story({
   name: "Live write",
   args: { width: 1240, height: 760, initialPath: "evidence/outbox-410.log", live: true },
+});
+
+/** Metadata only: the metadata card plus "No document yet". */
+export const Empty = meta.story({
+  args: { width: 1240, height: 600, empty: true },
 });

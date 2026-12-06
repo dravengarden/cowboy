@@ -15,6 +15,7 @@ import {
 import {
   Action,
   Divider,
+  ModalLayer,
   Stack,
   Surface,
   Text,
@@ -75,12 +76,18 @@ export interface RealTranscriptFeedProps {
   isRunning?: boolean | undefined;
   sentMessages?: readonly string[] | undefined;
   onInspect?: ((payload: InspectorPayload) => void) | undefined;
-  onOpenReplyDoc?: (() => void) | undefined;
-  onOpenSideFork?: (() => void) | undefined;
+  /** Opens a message as a Doc; `key` is the reader's selected message. */
+  onOpenReplyDoc?: ((key?: string) => void) | undefined;
+  /** Forks; `key` is the message the fork starts from. */
+  onOpenSideFork?: ((key?: string) => void) | undefined;
   onOpenSideCall?: (() => void) | undefined;
   onOpenDesktopCall?: ((id: string) => void) | undefined;
   onOpenRunConfig?: (() => void) | undefined;
   onNotify?: ((msg: string) => void) | undefined;
+  /** Compact provenance seam above the transcript (Worker / Fork sessions). */
+  header?: React.ReactNode | undefined;
+  /** Label of the next fork a message would create (`Fork #2`). */
+  nextForkLabel?: string | undefined;
 }
 
 const WIDGET_CHECKS: readonly WidgetCheckItem[] = [
@@ -132,6 +139,8 @@ export function RealTranscriptFeed({
   onOpenDesktopCall,
   onOpenRunConfig,
   onNotify,
+  header,
+  nextForkLabel = "a new fork",
 }: RealTranscriptFeedProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [fallbackInspect, setFallbackInspect] = useState<InspectorPayload | null>(null);
@@ -236,10 +245,19 @@ export function RealTranscriptFeed({
               "& .MuiPaper-root": {
                 borderRadius: `${String(UI_RADIUS.control)}px`,
               },
+              // No edge stripes (L9/L43): a quote is an inset fill, not a 3px bar.
+              "& [data-md-root] blockquote": {
+                borderLeft: "none",
+                bgcolor: tokens.surface.subtle,
+                borderRadius: `${String(UI_RADIUS.control)}px`,
+                px: uiSize(10),
+                py: uiSize(6),
+              },
             }
           : {}),
       }}
     >
+      {header}
       {/* CASE 1: COMPLETE SINGLE-PROVIDER LIVE SESSION */}
       {desktopWire && desktopWire.timeline.length > 0 ? (
         <DesktopConversationReader
@@ -260,12 +278,12 @@ export function RealTranscriptFeed({
               : "";
           }}
           onOpenDoc={(key) => {
-            onOpenReplyDoc?.();
+            onOpenReplyDoc?.(key);
             onNotify?.(`Opened message #${key} as a Doc`);
           }}
           onForkFrom={(key) => {
-            onOpenSideFork?.();
-            onNotify?.(`Forked from message #${key} → Fork #2 · keeps this session's cache`);
+            onOpenSideFork?.(key);
+            onNotify?.(`Forked from message #${key} → ${nextForkLabel} · keeps this session's cache`);
           }}
         >
           <DesktopTranscriptRows
@@ -300,7 +318,7 @@ export function RealTranscriptFeed({
               </Text>
               {onOpenSideFork ? (
                 <ButtonBase
-                  onClick={onOpenSideFork}
+                  onClick={() => onOpenSideFork()}
                   sx={{
                     fontSize: UI_TYPE.xs,
                     fontWeight: 620,
@@ -366,7 +384,7 @@ export function RealTranscriptFeed({
                 <Action
                   variant="ghost"
                   icon={<DescriptionOutlined sx={{ fontSize: uiSize(12.5) }} />}
-                  onClick={onOpenReplyDoc}
+                  onClick={() => onOpenReplyDoc()}
                 >
                   Open reply as Document
                 </Action>
@@ -625,26 +643,14 @@ export function RealTranscriptFeed({
 
       {/* Standalone fallback modal when RealTranscriptFeed is mounted without a parent inspector (e.g. Mobile) */}
       {fallbackInspect ? (
-        <Box
-          onClick={() => setFallbackInspect(null)}
-          sx={{
-            position: "fixed",
-            inset: 0,
-            bgcolor: tokens.surface.scrim,
-            display: "grid",
-            placeItems: "center",
-            p: uiSize(14),
-            zIndex: 60,
-          }}
-        >
-          <Box onClick={(e) => e.stopPropagation()}>
-            <DesktopToolInspectorModal
-              payload={fallbackInspect}
-              onClose={() => setFallbackInspect(null)}
-              onNotify={onNotify}
-            />
-          </Box>
-        </Box>
+        // Standalone stories: the shared modal layer (scrim, Esc, backdrop click; L8/L72).
+        <ModalLayer onDismiss={() => setFallbackInspect(null)} closeOnEscape zIndex={60}>
+          <DesktopToolInspectorModal
+            payload={fallbackInspect}
+            onClose={() => setFallbackInspect(null)}
+            onNotify={onNotify}
+          />
+        </ModalLayer>
       ) : null}
     </Box>
   );

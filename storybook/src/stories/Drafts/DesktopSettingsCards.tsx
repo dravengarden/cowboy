@@ -374,8 +374,8 @@ export function SettingsConfirm({
   onCancel,
 }: {
   facts: ConfirmFacts;
-  /** The key that opened this confirm; pressing it again confirms. */
-  triggerKey: string;
+  /** The mnemonic that opened this confirm; pressing it again confirms. Never plain Enter (L79). */
+  triggerKey?: string | undefined;
   onConfirm: () => void;
   onCancel: () => void;
 }): React.JSX.Element {
@@ -392,9 +392,7 @@ export function SettingsConfirm({
       title={facts.title}
       subtitle={facts.subject}
       onClose={onCancel}
-      shortcuts={[
-        { keys: triggerKey, label: "Again confirms" },
-      ]}
+      shortcuts={triggerKey ? [{ keys: triggerKey.toUpperCase(), label: "again confirms" }] : []}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
           <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
@@ -402,7 +400,8 @@ export function SettingsConfirm({
           </Action>
         </Box>
       }
-      sx={{ width: uiSize(460) }}
+      // Scaled target width, never wider than the viewport minus its fixed margin (L50).
+      sx={{ width: `min(${uiSize(460)}, calc(100vw - 48px))`, maxHeight: "calc(100vh - 48px)" }}
     >
       <Box
         data-settings-confirm=""

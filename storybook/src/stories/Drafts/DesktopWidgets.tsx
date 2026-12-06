@@ -13,15 +13,20 @@ import {
   ArrowUpwardOutlined,
   CheckBoxOutlineBlankOutlined,
   CheckBoxOutlined,
+  ErrorOutlineOutlined,
+  InfoOutlined,
   RadioButtonCheckedOutlined,
   RadioButtonUncheckedOutlined,
   SendOutlined,
+  WarningAmberOutlined,
   WidgetsOutlined,
 } from "@mui/icons-material";
 import {
+  Action,
   ChromeAction,
   CloseAction,
   FirstLineGlyph,
+  ModalLayer,
   Keycap,
   StatusGlyph,
   Text,
@@ -67,6 +72,16 @@ const TONE: Record<Tone, UiTone> = {
   error: "error",
   running: "accent",
 };
+
+/** One glyph per tone (V-04): warnings and errors never borrow the waiting hourglass. */
+function ToneGlyph({ tone, size }: { tone: UiTone; size: number }): React.JSX.Element {
+  const tokens = useUiTokens();
+  if (tone === "success") return <StatusGlyph status="done" size={size} />;
+  if (tone === "accent") return <StatusGlyph status="running" size={size} />;
+  const Icon = tone === "error" ? ErrorOutlineOutlined : tone === "warning" ? WarningAmberOutlined : InfoOutlined;
+  const color = tone === "neutral" ? tokens.text.muted : tokens.tones[tone].fg;
+  return <Icon aria-hidden sx={{ fontSize: uiSize(size + 1), color, flexShrink: 0 }} />;
+}
 
 function cellValue(cell: Cell): string {
   if (cell === null) return "—";
@@ -131,8 +146,14 @@ export function InteractiveWidgetCard({
 
   const prepareSubmit = (f: Field | undefined) => {
     const target =
-      f ?? fields.find((x) => x.kind === "choice") ?? fields.find((x) => x.kind === "button" && x.node.variant === "primary");
+      f ??
+      fields.find((x) => x.kind === "choice") ??
+      fields.find((x) => x.kind === "button" && x.node.variant === "primary" && !x.node.disabled);
     if (!target) return;
+    if (target.kind === "button" && target.node.disabled) {
+      onNotify?.(`“${target.node.label}” is not available right now`);
+      return;
+    }
     if (target.kind === "choice") {
       const selected = (values[target.node.id] ?? []).map(
         (v) => target.node.options.find((o) => o.value === v)?.label ?? v,
@@ -185,17 +206,17 @@ export function InteractiveWidgetCard({
       else if (e.key !== " ") handled = true;
       else handled = false;
     } else if (!entered) {
-      if (e.key === "Enter" || e.key === "l" || e.key === "L") {
+      if (mod && e.key === "Enter") prepareSubmit(undefined);
+      else if ((e.key === "Enter" || e.key === "l" || e.key === "L") && fields.length > 0) {
         setEntered(true);
         setFieldIdx(0);
-      } else if (mod && e.key === "Enter") prepareSubmit(undefined);
-      else handled = false;
+      } else handled = false;
     } else if (e.key === "Escape") {
       setEntered(false);
       onExit?.();
     } else if (e.key === "Tab" || e.key === "l" || e.key === "L" || e.key === "h" || e.key === "H") {
       const back = (e.key === "Tab" && e.shiftKey) || e.key === "h" || e.key === "H";
-      setFieldIdx((i) => (i + (back ? -1 : 1) + fields.length) % fields.length);
+      if (fields.length > 0) setFieldIdx((i) => (i + (back ? -1 : 1) + fields.length) % fields.length);
     } else if (mod && e.key === "Enter") prepareSubmit(field);
     else if (field?.kind === "choice" && (e.key === "j" || e.key === "k" || e.key === "ArrowDown" || e.key === "ArrowUp")) {
       const down = e.key === "j" || e.key === "ArrowDown";
@@ -207,7 +228,7 @@ export function InteractiveWidgetCard({
       if (field.kind === "choice") {
         const opt = field.node.options[optionIdx[field.node.id] ?? 0];
         if (opt) toggleOption(field.node, opt.value);
-      } else prepareSubmit(field);
+      } else if (!field.node.disabled) prepareSubmit(field);
     } else if (/^[1-9]$/.test(e.key) && field?.kind === "choice") {
       const opt = field.node.options[Number(e.key) - 1];
       if (opt) {
@@ -304,6 +325,25 @@ export function InteractiveWidgetCard({
             );
           })}
         </Box>
+        {node.submit ? (
+          // The choice's own Send control (contract: Mobile button, Desktop ⌘↵):
+          // pointer users submit the checked options here; it opens the confirm.
+          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), mt: uiSize(8) }}>
+            <Action
+              variant="primary"
+              icon={<SendOutlined fontSize="inherit" />}
+              shortcut={focused ? "⌘↵" : undefined}
+              disabled={(values[node.id] ?? []).length === 0}
+              onClick={() => {
+                setEntered(true);
+                setFieldIdx(fields.indexOf(f));
+                prepareSubmit(f);
+              }}
+            >
+              {node.submit.label ?? "Send"}
+            </Action>
+          </Box>
+        ) : null}
       </Box>
     );
   };
@@ -427,7 +467,7 @@ export function InteractiveWidgetCard({
                       >
                         {c.format === "status" && tone ? (
                           <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
-                            <StatusGlyph status={tone === "success" ? "done" : tone === "error" ? "failed" : "waiting"} size={11} />
+                            <ToneGlyph tone={tone} size={11} />
                             {cellValue(cell)}
                           </Box>
                         ) : (
@@ -573,7 +613,7 @@ export function InteractiveWidgetCard({
             }}
           >
             <FirstLineGlyph linePx={12.5} lineHeight={1.45}>
-              <StatusGlyph status={node.severity === "error" ? "failed" : node.severity === "success" ? "done" : "waiting"} size={12} />
+              <ToneGlyph tone={node.severity} size={12} />
             </FirstLineGlyph>
             <Box sx={{ fontSize: UI_TYPE.base, lineHeight: 1.45, color: tokens.text.primary }}>
               {node.title ? <b>{`${node.title} · `}</b> : null}
@@ -596,7 +636,11 @@ export function InteractiveWidgetCard({
       onKeyDown={onKeyDown}
       onFocus={() => setOwns(true)}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOwns(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setOwns(false);
+          // Leaving the card leaves its fields too; the next visit starts at `↵ answer`.
+          if (!confirm) setEntered(false);
+        }
       }}
       sx={{
         position: "relative",
@@ -648,7 +692,7 @@ export function InteractiveWidgetCard({
         </Box>
         <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>{`#${handle} · r${String(revision)} · ${age}`}</Text>
         <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), fontSize: UI_TYPE.xs, color: tokens.text.muted }}>
-          {entered ? (
+          {confirm ? null : entered ? (
             <>
               <Keycap keys="⇥" size="xs" />
               <Keycap keys="H/L" size="xs" /> fields <Keycap keys="Esc" size="xs" />
@@ -664,20 +708,12 @@ export function InteractiveWidgetCard({
         {renderNode(document.root, "root")}
       </Box>
       {confirm ? (
-        <Box
-          role="alertdialog"
-          aria-label="Confirm widget answer"
-          sx={{
-            position: "absolute",
-            inset: 0,
-            display: "flex",
-            alignItems: "flex-end",
-            justifyContent: "center",
-            p: uiSize(10),
-            bgcolor: tokens.surface.scrim,
-          }}
-        >
+        // The card's confirm sits in the shared modal layer (L8): scrim click
+        // and Esc dismiss, and it owns Esc/⌘↵ while open.
+        <ModalLayer onDismiss={() => setConfirm(null)} zIndex={5}>
           <Box
+            role="alertdialog"
+            aria-label="Confirm widget answer"
             sx={{
               width: "100%",
               maxWidth: uiSize(560),
@@ -733,7 +769,7 @@ export function InteractiveWidgetCard({
               />
             </Box>
           </Box>
-        </Box>
+        </ModalLayer>
       ) : null}
     </Box>
   );

@@ -1,17 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, CssBaseline, ThemeProvider } from "@mui/material";
+import React, { useEffect, useRef, useState } from "react";
+import { Box } from "@mui/material";
 import { PaletteOutlined } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
-import { createCowboyTheme } from "@cowboy/web/theme";
-import {
-  ChromeAction,
-  Text,
-  UI_RADIUS,
-  applyThemeToDocument,
-  uiSize,
-  useActiveTheme,
-  useUiTokens,
-} from "@cowboy/web/ui";
+import { ChromeAction, Text, UI_RADIUS, uiSize, useUiTokens } from "@cowboy/web/ui";
+import { CockpitThemeStage } from "./CockpitThemeStage";
 import { DesktopThemePicker } from "./DesktopThemePicker";
 
 /**
@@ -21,16 +13,8 @@ import { DesktopThemePicker } from "./DesktopThemePicker";
  * everything here, exactly as it repaints the app.
  */
 function RuntimeThemeStage({ children }: { children: React.ReactNode }): React.JSX.Element {
-  const resolved = useActiveTheme();
-  const theme = useMemo(() => createCowboyTheme(resolved, 13), [resolved]);
-  // Passive effect: runs after the decorator's layout effect, so it wins.
-  useEffect(() => applyThemeToDocument(resolved), [resolved]);
-  return (
-    <ThemeProvider theme={theme}>
-      <CssBaseline enableColorScheme />
-      {children}
-    </ThemeProvider>
-  );
+  // "System" follows the Storybook appearance toolbar (the host), not the OS.
+  return <CockpitThemeStage>{children}</CockpitThemeStage>;
 }
 
 /** A quiet stand-in workbench so the live preview has an app to repaint. */
@@ -113,7 +97,6 @@ function Board(): React.JSX.Element {
           <Box sx={{ position: "absolute", top: uiSize(5), right: uiSize(12), display: "flex", gap: uiSize(6) }}>
             <ChromeAction
               label="Theme"
-              text="Theme"
               icon={<PaletteOutlined fontSize="inherit" />}
               shortcut="␣UT"
               onClick={() => setOpen(true)}

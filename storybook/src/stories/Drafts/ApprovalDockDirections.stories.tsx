@@ -136,7 +136,7 @@ function riskMeta(risk: Risk, tokens: CowboyUiTokens) {
 }
 
 function Mark({ provider }: { provider: DemoProviderId }): React.JSX.Element {
-  return <ProviderMark manifest={DEMO_PROVIDERS[provider].manifest} size={14} />;
+  return <ProviderMark manifest={DEMO_PROVIDERS[provider].manifest} size={14} scaleWithFont="ui" />;
 }
 
 function CommandWell({

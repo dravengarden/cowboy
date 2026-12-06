@@ -127,8 +127,6 @@ import {
   useReadingSettings,
 } from "@cowboy/web/readingSettings";
 import { DEFAULT_FONT_ID, FONT_PRESETS, getFontPreset } from "@cowboy/web/fonts";
-import { appearancePalette } from "@cowboy/web/appearanceThemes";
-import { useThemeMode, type Mode as ThemeMode } from "@cowboy/web/theme";
 import { ProviderMark } from "@cowboy/web/components";
 import {
   Action,
@@ -136,7 +134,7 @@ import {
   CacheImpactMark,
   type CacheImpactSession,
   ChoiceMenu,
-  DEFAULT_ACCENT_THEME_ID,
+  defaultThemeId,
   FirstLineGlyph,
   FocusFrame,
   Keycap,
@@ -152,12 +150,18 @@ import {
   UI_TYPE,
   uiSize,
   needsCacheConfirm,
-  resolveCowboyUiTokens,
+  resolvedTheme,
+  setThemeForAppearance,
+  setThemeMode,
+  themeForAppearance,
+  useThemeSettings,
   useUiTokens,
+  type ThemeMode,
   type CacheImpactChange,
   type CacheImpactState,
   type UiTone,
   KeyClaim,
+  ModalLayer,
   UI_CHIP_LABEL,
   UI_WEIGHT,
 } from "@cowboy/web/ui";
@@ -286,6 +290,8 @@ interface SettingDef {
   readonly placeholder?: string | undefined;
   readonly validate?: ((value: string) => string | undefined) | undefined;
   readonly onSubmit?: ((value: string) => void) | undefined;
+  /** Text rows: edits stay a local draft until `↵` submits (Esc discards). */
+  readonly staged?: boolean | undefined;
   /** Disabled reason; the row stays visible and reachable. */
   readonly disabled?: string | undefined;
   readonly children?: readonly SettingDef[] | undefined;
@@ -541,28 +547,18 @@ function SegmentedChoice({
   );
 }
 
-/** Seven-colour strip: canvas, panel, text, accent, success, warning, error. */
-function ThemeSwatches({ dark }: { dark: boolean }): React.JSX.Element {
+/** Seven-colour strip of the slot's real theme: canvas, panel, text, accent, success, warning, error. */
+function ThemeSwatches({ themeId, slot }: { themeId: string; slot: "dark" | "light" }): React.JSX.Element {
   const tokens = useUiTokens();
-  const pal = appearancePalette(DEFAULT_ACCENT_THEME_ID, dark);
-  const slot = resolveCowboyUiTokens({
-    mode: dark ? "dark" : "light",
-    canvas: pal.background.default,
-    paper: pal.background.paper,
-    primary: pal.primary.main,
-    secondary: pal.secondary.main,
-    primaryContrastText: pal.primary.contrastText,
-    textPrimary: pal.text.primary,
-    textSecondary: pal.text.secondary,
-  });
+  const t = resolvedTheme(themeForAppearance(slot, themeId)).nested;
   const colours = [
-    slot.surface.canvas,
-    slot.surface.panel,
-    slot.text.primary,
-    slot.accent.main,
-    slot.tones.success.solid,
-    slot.tones.warning.solid,
-    slot.tones.error.solid,
+    t.surface.canvas,
+    t.surface.panel,
+    t.text.primary,
+    t.accent.solid,
+    t.status.success.solid,
+    t.status.warning.solid,
+    t.status.error.solid,
   ];
   return (
     <Box
@@ -645,8 +641,10 @@ export function DesktopWorkspaceModal({
   const isDark = theme.palette.mode === "dark";
   const { snapshot } = useDesktopCockpitData();
   const reading = useReadingSettings();
-  // Theme is the app's real persisted mode (the same store production Settings write).
-  const themeControls = useThemeMode();
+  // Theme rows read the app's real theme runtime (the same store the picker and
+  // production Settings write). The document itself is themed by the app root,
+  // so no second `useThemeMode()` effect is installed here.
+  const themeSettings = useThemeSettings();
 
   // ---- local mock state (non-wired rows) ---------------------------------
   const [values, setValues] = useState<Record<string, SettingValue>>({});
@@ -659,6 +657,15 @@ export function DesktopWorkspaceModal({
     { id: "cowboy", profile: "cowboy-desktop", preset: "Fable Max", coordinator: "Cockpit v4 design" },
   ]);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  /** Staged text rows (API keys): the draft applies only on ↵. */
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const dropDraft = (id: string): void =>
+    setDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
 
   const hasProviderUpdate = providerUpdateAvailable && !updateApplied;
 
@@ -794,24 +801,35 @@ export function DesktopWorkspaceModal({
 
     // 1 Appearance & Reading -------------------------------------------------
     // Mode + a Dark and a Light theme slot (L60); the picker itself is owned elsewhere.
-    const themeSlot = (slot: "dark" | "light", name: string): SettingDef =>
-      action(`appearance.theme.${slot}`, slot === "dark" ? "Dark theme" : "Light theme",
+    const themeSlot = (slot: "dark" | "light"): SettingDef => {
+      const id = slot === "dark" ? themeSettings.darkThemeId : themeSettings.lightThemeId;
+      const def = themeForAppearance(slot, id);
+      return action(`appearance.theme.${slot}`, slot === "dark" ? "Dark theme" : "Light theme",
         `Used when Mode resolves to ${slot}${isDark === (slot === "dark") ? " · active now" : ""}`,
         slot === "dark" ? <DarkModeOutlined sx={g14} /> : <LightModeOutlined sx={g14} />,
         "Choose",
         () => (onOpenThemePicker ? onOpenThemePicker(slot) : setOwnPickerSlot(slot)),
         {
           opens: true,
-          keywords: `theme colour color scheme ${name} picker swatch ␣UT`,
+          keywords: `theme colour color scheme ${def.name} picker swatch`,
+          // `u` resets the slot to its default theme; the dot marks a change.
+          defaultValue: defaultThemeId(slot),
+          read: () => def.id,
+          write: (v) => setThemeForAppearance(slot, String(v)),
+          options: [
+            { id: def.id, label: def.name },
+            { id: defaultThemeId(slot), label: themeForAppearance(slot, defaultThemeId(slot)).name },
+          ],
           status: (
             <Stack2>
-              <ThemeSwatches dark={slot === "dark"} />
+              <ThemeSwatches themeId={def.id} slot={slot} />
               <Text role="body" tone="secondary" sx={{ whiteSpace: "nowrap", fontSize: UI_TYPE.sm }}>
-                {name}
+                {def.name}
               </Text>
             </Stack2>
           ),
         });
+    };
     const appearance: SettingDef[] = [
       choice("appearance.mode", "Mode", "Follow the system or pin dark or light", <ContrastOutlined sx={g14} />,
         [
@@ -821,11 +839,11 @@ export function DesktopWorkspaceModal({
         ], "system", {
           key: "m",
           keywords: "theme color colour mode palette dark light appearance",
-          read: () => themeControls.mode,
-          write: (v) => themeControls.setMode(String(v) as ThemeMode),
+          read: () => themeSettings.mode,
+          write: (v) => setThemeMode(String(v) as ThemeMode),
         }),
-      themeSlot("dark", "Draven Garden Dark"),
-      themeSlot("light", "Draven Garden Light"),
+      themeSlot("dark"),
+      themeSlot("light"),
       choice("appearance.iconFamily", "App icon", "Flat or Flow style; its colour follows the theme", <AppsOutlined sx={g14} />,
         opts("Flat", "Flow"), "Flow", { keywords: "app icon style" }),
       choice("appearance.font", "Reading font", "Typeface used for transcript prose", <FontDownloadOutlined sx={g14} />,
@@ -863,7 +881,7 @@ export function DesktopWorkspaceModal({
           { id: "automatic", label: "Automatically after countdown", short: "Automatic" },
           { id: "manual", label: "When I click Update", short: "Manual" },
         ], "automatic", { keywords: "client update web reload" }),
-      choice("appearance.leaderPanel", "Leader panel", "Where the which-key panel opens after ␣", <KeyboardOutlined sx={g14} />,
+      choice("appearance.leaderPanel", "Leader panel", "Where the which-key panel opens after the leader key (Space)", <KeyboardOutlined sx={g14} />,
         LEADER_PANEL_PLACEMENTS.map((p) => ({ id: p.id, label: p.label })),
         "bottom-right",
         {
@@ -897,10 +915,10 @@ export function DesktopWorkspaceModal({
         [
           { id: "jj", label: "jj" },
           { id: "jk", label: "jk" },
-          { id: "fd", label: "fd" },
+          { id: "kj", label: "kj" },
           { id: "none", label: "Esc only" },
         ], "jj", { disabled: local("editor.vim", true) ? undefined : "Needs Vim keybindings" }),
-      choice("editor.attentionReturn", "After answering elsewhere", "After ␣AG and an answer in that session: come back (⌃I goes there again) or stay", <KeyboardReturnOutlined sx={g14} />,
+      choice("editor.attentionReturn", "After answering elsewhere", "After jumping to a waiting request and answering it there: come back (⌃I goes there again) or stay", <KeyboardReturnOutlined sx={g14} />,
         ATTENTION_RETURN_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
         "return",
         {
@@ -915,7 +933,7 @@ export function DesktopWorkspaceModal({
         glyph: <DescriptionOutlined sx={g14} />,
         kind: "text",
         multiline: true,
-        defaultValue: "inoremap jj <Esc>\nnnoremap ; :\nset timeoutlen=300",
+        defaultValue: "inoremap jj <Esc>\nnnoremap ; :\nset timeoutlen=1000",
         keywords: "vimrc mapping noremap timeout",
         disabled: local("editor.vim", true) ? undefined : "Needs Vim keybindings",
         validate: (text) => {
@@ -934,7 +952,7 @@ export function DesktopWorkspaceModal({
         { keywords: "markdown raw composer ␣UE" }),
       toggle("editor.debug", "Debug mode", "Verbose composer input logs for agents", <BugReportOutlined sx={g14} />, false),
       action("editor.shortcuts", "Shortcut guide", "Every Desktop binding, searchable", <HelpOutlineOutlined sx={g14} />,
-        "Open", () => onNotify("Opened the shortcut guide (⌘/)"), { keywords: "keys help keymap" }),
+        "Open", () => onNotify("Opened the shortcut guide (⌘/)"), { keywords: "keys help keymap", opens: true }),
     ];
 
     // 3 Notifications -------------------------------------------------------
@@ -1031,7 +1049,7 @@ export function DesktopWorkspaceModal({
           id: p,
           label: name,
           description: `${manifest.display.vendor} · ${facts.accountLabel}`,
-          glyph: <ProviderMark manifest={manifest} size={14} />,
+          glyph: <ProviderMark manifest={manifest} size={14} scaleWithFont="ui" />,
           kind: "panel" as const,
           attention: updatable,
           keywords: `${facts.brand} ${pid} account login plugin`,
@@ -1043,7 +1061,7 @@ export function DesktopWorkspaceModal({
           ),
           card: {
             name,
-            mark: <ProviderMark manifest={manifest} size={18} />,
+            mark: <ProviderMark manifest={manifest} size={18} scaleWithFont="ui" />,
             subtitle: manifest.display.vendor,
             version: `v${running}`,
             status: statusGlyph,
@@ -1103,6 +1121,11 @@ export function DesktopWorkspaceModal({
               cardKey: "k",
               defaultValue: pid === "deepseek-harness" ? "sk-ds-••••••••••••4f2a" : "",
               placeholder: "Paste a key",
+              // A pasted key applies only on ↵, through the cache confirm (L56).
+              staged: true,
+              cacheImpact: "live" as const,
+              cacheScope: pid,
+              cacheReason: "swaps the credential running sessions use",
               disabled: method === "api" ? undefined : "Only with API key authorization",
             },
             action(`${p}.login`, "Sign in again", "Recover an expired or revoked login", <LoginOutlined sx={g14} />,
@@ -1298,7 +1321,21 @@ export function DesktopWorkspaceModal({
         "auto", { keywords: "placement schedule" }),
       action("machines.reload", "Reload active runtime", "Restart the open session's provider runtime", <RestartAltOutlined sx={g14} />,
         "Reload", () => (onReloadRuntime ? onReloadRuntime() : onNotify("Reloaded the session runtime on hawk")),
-        { keywords: "␣TL restart", cacheImpact: "live", cacheScope: main && main.provider in DEMO_PROVIDERS ? (main.provider as DemoProviderId) : "all", cacheReason: "restarts the runtime; the next turn writes the cache again" }),
+        {
+          keywords: "restart runtime",
+          cacheImpact: "live",
+          cacheScope: main && main.provider in DEMO_PROVIDERS ? (main.provider as DemoProviderId) : "all",
+          cacheReason: "restarts the runtime; the next turn writes the cache again",
+          // Interrupting (L65): confirmed even when the cache is already cold.
+          confirm: {
+            title: "Reload the active runtime?",
+            subject: main?.title ?? "Open session",
+            stops: "The running turn and any tool call in flight.",
+            lost: "Unsent tool output from the interrupted turn.",
+            keeps: "The transcript, queue and drafts.",
+            confirmLabel: "Reload",
+          },
+        }),
     ];
 
     // 6 Accounts & Usage ----------------------------------------------------
@@ -1324,7 +1361,7 @@ export function DesktopWorkspaceModal({
         id: u,
         label: acc.accountName,
         description: facts?.accountLabel ?? acc.id,
-        glyph: facts ? <ProviderMark manifest={facts.manifest} size={14} /> : <DataUsageOutlined sx={g14} />,
+        glyph: facts ? <ProviderMark manifest={facts.manifest} size={14} scaleWithFont="ui" /> : <DataUsageOutlined sx={g14} />,
         kind: "panel" as const,
         attention: tone === "warning" || tone === "error",
         keywords: "quota limit reset window credits account",
@@ -1335,7 +1372,7 @@ export function DesktopWorkspaceModal({
         ) : null,
         card: {
           name: acc.accountName,
-          mark: facts ? <ProviderMark manifest={facts.manifest} size={18} /> : cardMark(DataUsageOutlined),
+          mark: facts ? <ProviderMark manifest={facts.manifest} size={18} scaleWithFont="ui" /> : cardMark(DataUsageOutlined),
           subtitle: facts?.accountLabel ?? acc.id,
           status: statusGlyph,
           summary: [
@@ -1471,7 +1508,13 @@ export function DesktopWorkspaceModal({
           choice("usage.logs.provider", "Provider", "Filter by vendor", <FilterListOutlined sx={g14} />,
             [{ id: "all", label: "All" }, ...DEMO_PROVIDER_IDS.map((id) => ({ id, label: DEMO_PROVIDERS[id].brand }))], "all"),
           action("usage.logs.open", "Open usage logs", "Opens with the filters above", <ReceiptLongOutlined sx={g14} />,
-            "Open", () => onNotify("Opened usage logs · last 24 h")),
+            "Open", () => {
+              const range = String(local("usage.logs.range", "24h"));
+              const provider = String(local("usage.logs.provider", "all"));
+              const rangeLabel = { "1h": "last hour", "24h": "last 24 h", "7d": "last 7 days", "30d": "last 30 days" }[range] ?? range;
+              const providerLabel = provider === "all" ? "all providers" : (DEMO_PROVIDERS[provider as DemoProviderId]?.brand ?? provider);
+              onNotify(`Opened usage logs · ${providerLabel} · ${rangeLabel}`);
+            }, { opens: true }),
         ],
       },
     ];
@@ -1502,7 +1545,18 @@ export function DesktopWorkspaceModal({
             action(`account.passkeys.${k.id}`, k.label, k.detail, <FingerprintOutlined sx={g14} />, "Remove", () => {
               setRemoved((prev) => new Set(prev).add(`passkey.${k.id}`));
               onNotify(`Removed passkey ${k.label}`);
-            }, { danger: true, disabled: passkeys.length <= 1 ? "Keep at least one passkey" : undefined }),
+            }, {
+              danger: true,
+              disabled: passkeys.length <= 1 ? "Keep at least one passkey" : undefined,
+              confirm: {
+                title: `Remove passkey ${k.label}?`,
+                subject: k.detail,
+                stops: "Signing in or stepping up with this authenticator.",
+                lost: "The passkey; enroll it again to use it.",
+                keeps: "Your other passkeys and every signed-in device.",
+                confirmLabel: "Remove passkey",
+              },
+            }),
           ),
           action("account.passkeys.add", "Add passkey", "Enroll this device's authenticator", <AddOutlined sx={g14} />,
             "Add", () => onNotify("Passkey enrollment started")),
@@ -1542,11 +1596,32 @@ export function DesktopWorkspaceModal({
           action(`account.devices.${d.id}`, d.label, d.detail, <DevicesOutlined sx={g14} />, "Revoke", () => {
             setRemoved((prev) => new Set(prev).add(`device.${d.id}`));
             onNotify(`Revoked ${d.label}`);
-          }, { danger: true, disabled: d.id === "mba" ? "Use Sign out for this device" : undefined }),
+          }, {
+            danger: true,
+            disabled: d.id === "mba" ? "Use Sign out for this device" : undefined,
+            confirm: {
+              title: `Revoke ${d.label}?`,
+              subject: d.detail,
+              stops: "That device's session; it is signed out at once.",
+              lost: "Its unsent drafts that were not synced yet.",
+              keeps: "This device and every other signed-in client.",
+              confirmLabel: "Revoke",
+            },
+          }),
         ),
       },
       action("account.signout", "Sign out", "Ends this session; other devices stay signed in", <LogoutOutlined sx={g14} />,
-        "Sign out", () => onNotify("Signed out (passkey confirmation required)"), { danger: true }),
+        "Sign out", () => onNotify("Signed out (passkey confirmation required)"), {
+          danger: true,
+          confirm: {
+            title: "Sign out of Cowboy on this device?",
+            subject: "draven · this browser",
+            stops: "This browser's session; you sign in with a passkey to return.",
+            lost: "Nothing on the server; local unsynced drafts stay on this device.",
+            keeps: "Running sessions and every other signed-in device.",
+            confirmLabel: "Sign out",
+          },
+        }),
     ];
 
     // 8 Agents & Tools ------------------------------------------------------
@@ -1561,7 +1636,7 @@ export function DesktopWorkspaceModal({
     const agentKinds = DEMO_PROVIDER_IDS.map((id) => ({
       id,
       label: DEMO_PROVIDERS[id].manifest.display.name,
-      icon: <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={12} />,
+      icon: <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={12} scaleWithFont="ui" />,
     }));
     const agents: SettingDef[] = [
       choice("agents.kind", "Agent kind", "Defaults for every session of this kind; a session can change them in its Tools", <SmartToyOutlined sx={g14} />,
@@ -1574,7 +1649,20 @@ export function DesktopWorkspaceModal({
         "Reset", () => {
           setValues((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.endsWith(`@${k}`))));
           onNotify(`Reset agent tools for ${DEMO_PROVIDERS[k].manifest.display.name}`);
-        }, { cacheImpact: "live", cacheScope: k, cacheReason: "restores the tool set of running sessions" }),
+        }, {
+          cacheImpact: "live",
+          cacheScope: k,
+          cacheReason: "restores the tool set of running sessions",
+          // Throws away every customised row below (L65), cache warm or not.
+          confirm: {
+            title: `Reset ${DEMO_PROVIDERS[k].manifest.display.name} to provider defaults?`,
+            subject: "Agents & Tools",
+            stops: "Nothing running stops; new turns use the defaults.",
+            lost: "Every customised row below for this agent kind.",
+            keeps: "Other agent kinds and per-session overrides.",
+            confirmLabel: "Reset",
+          },
+        }),
       toggle("agents.calls", "Allow calls", "Let this agent call other agents", <CallMadeOutlined sx={g14} />, true,
         { ...scoped("agents.calls"), cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the Cowboy calls tools" }),
       choice("agents.default", "Default agent", "Auto tries the allowed agents in order", <PersonOutlineOutlined sx={g14} />,
@@ -1616,9 +1704,9 @@ export function DesktopWorkspaceModal({
             "64000", { ordered: true, disabled: renewOn ? undefined : "Turn on renewal", cacheImpact: "live" as const, cacheReason: "changes when sessions restart with fresh context" }),
           ...DEMO_PROVIDER_IDS.map((id) =>
             id === "deepseek-harness"
-              ? info(`agents.renewal.${id}`, DEMO_PROVIDERS[id].manifest.display.name, "Disabled by policy · no prompt cache", <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} />,
+              ? info(`agents.renewal.${id}`, DEMO_PROVIDERS[id].manifest.display.name, "Disabled by policy · no prompt cache", <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} scaleWithFont="ui" />,
                   <MonoValue>—</MonoValue>)
-              : choice(`agents.renewal.${id}`, DEMO_PROVIDERS[id].manifest.display.name, "Idle renewal threshold", <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} />,
+              : choice(`agents.renewal.${id}`, DEMO_PROVIDERS[id].manifest.display.name, "Idle renewal threshold", <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} scaleWithFont="ui" />,
                   [
                     { id: "default", label: id === "claude-code" ? "Default (5 min)" : "Default (1 h)", short: "Default" },
                     { id: "off", label: "Off" },
@@ -1746,22 +1834,26 @@ export function DesktopWorkspaceModal({
   const [searchFocused, setSearchFocused] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const rowsScrollRef = useRef<HTMLDivElement | null>(null);
-  const sectionHeaderRef = useRef<HTMLDivElement | null>(null);
+  // Every section header has the same geometry; measure the first one (the
+  // one at the top of the scroller) and re-measure only when it changes.
+  const [sectionHeaderEl, setSectionHeaderEl] = useState<HTMLDivElement | null>(null);
   const [sectionHeaderH, setSectionHeaderH] = useState(0);
   useLayoutEffect(() => {
-    const el = sectionHeaderRef.current;
+    const el = sectionHeaderEl;
     if (!el) return;
     const ro = new ResizeObserver(() => setSectionHeaderH(el.offsetHeight));
     ro.observe(el);
     setSectionHeaderH(el.offsetHeight);
     return () => ro.disconnect();
-  });
+  }, [sectionHeaderEl]);
   /**
    * Collapsing a group whose header is stuck keeps that header where the eye
    * is (scroll anchoring): after the rows close, the header sits right under
    * the section header instead of the view jumping to whatever followed.
    */
   const collapseAnchor = useRef<{ id: string } | null>(null);
+  /** Set on an anchored frame so the cursor's `scrollIntoView` doesn't undo it. */
+  const anchoredFrame = useRef(false);
   useLayoutEffect(() => {
     const pending = collapseAnchor.current;
     collapseAnchor.current = null;
@@ -1769,8 +1861,14 @@ export function DesktopWorkspaceModal({
     if (!pending || !scroller) return;
     const head = scroller.querySelector<HTMLElement>(`[data-settings-row="${CSS.escape(pending.id)}"]`);
     if (!head) return;
+    // Both directions: rows closing above pull it up, scroll clamping at the
+    // end of the list pushes it down; either way it returns under the header.
     const delta = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top - sectionHeaderH;
-    if (delta < 0) scroller.scrollTop += delta;
+    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
+    anchoredFrame.current = true;
+    requestAnimationFrame(() => {
+      anchoredFrame.current = false;
+    });
   }, [expanded, sectionHeaderH]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
@@ -1781,7 +1879,8 @@ export function DesktopWorkspaceModal({
   const [labelsArmed, setLabelsArmed] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{
     facts: ConfirmFacts;
-    triggerKey: string;
+    /** The explicit mnemonic that opened it (pressing it again confirms); never plain Enter. */
+    triggerKey?: string | undefined;
     run: () => void;
   } | null>(null);
 
@@ -1883,7 +1982,7 @@ export function DesktopWorkspaceModal({
   });
 
   useEffect(() => {
-    if (!cursorId) return;
+    if (!cursorId || anchoredFrame.current) return;
     rowRefs.current.get(cursorId)?.scrollIntoView({ block: "nearest" });
   }, [cursorId, activeSectionId, query]);
 
@@ -1903,7 +2002,9 @@ export function DesktopWorkspaceModal({
 
   const modified = (def: SettingDef): boolean => {
     if (def.kind === "panel") return (def.children ?? []).some((c) => modified(c));
-    if (def.kind === "action" || def.kind === "info" || def.defaultValue === undefined) return false;
+    if (def.kind === "info" || def.defaultValue === undefined) return false;
+    // Actions count only when they read a real value (theme slots).
+    if (def.kind === "action" && !def.read) return false;
     return get(def) !== def.defaultValue;
   };
 
@@ -1922,7 +2023,7 @@ export function DesktopWorkspaceModal({
   });
 
   /** Every user-driven value change goes through here (L56 confirm for live cache-breakers). */
-  const commit = (def: SettingDef, value: SettingValue, triggerKey = "↵"): void => {
+  const commit = (def: SettingDef, value: SettingValue, triggerKey?: string): void => {
     if (value === get(def)) return;
     const apply = (): void => {
       if (def.cacheImpact === "live") confirmCache([cacheChange(def, value)], def.cacheScope ?? "all", () => set(def, value));
@@ -1939,7 +2040,7 @@ export function DesktopWorkspaceModal({
     def.confirm ?? {
       title: `${def.actionLabel ?? "Run"} · ${def.label}?`,
       subject: def.description ?? def.label,
-      stops: def.description ?? `${def.label} runs now.`,
+      stops: `${def.actionLabel ?? "Run"} ${def.label} now.`,
       lost: "This cannot be undone from Settings.",
       keeps: "Everything else keeps running.",
       confirmLabel: def.actionLabel ?? "Confirm",
@@ -1954,8 +2055,11 @@ export function DesktopWorkspaceModal({
       for (const d of leaves) set(d, d.defaultValue!);
       onNotify(`${def.label} reset to default`);
     };
-    if (live.length)
-      confirmCache(live.map((d) => cacheChange(d, d.defaultValue!)), live[0]?.cacheScope ?? "all", apply);
+    // The confirm covers every scope the reset reaches: one scope stays that
+    // scope, two different ones (or any `all`) widen to every warm session.
+    const scopes = new Set(live.map((d) => d.cacheScope ?? "all"));
+    const scope: DemoProviderId | "all" = scopes.size === 1 ? [...scopes][0]! : "all";
+    if (live.length) confirmCache(live.map((d) => cacheChange(d, d.defaultValue!)), scope, apply);
     else apply();
   };
 
@@ -1990,7 +2094,7 @@ export function DesktopWorkspaceModal({
     });
   };
 
-  const activate = (row: FlatRow, triggerKey = "↵"): void => {
+  const activate = (row: FlatRow, triggerKey?: string): void => {
     const def = row.def;
     if (def.card && !terms.length) {
       enterCard(row.sectionId, def.id);
@@ -2012,17 +2116,18 @@ export function DesktopWorkspaceModal({
       setEditingId(def.id);
       requestAnimationFrame(() => editorRefs.current.get(def.id)?.focus());
     } else if (def.kind === "action") {
-      const run = (): void => {
-        if (def.cacheImpact === "live")
-          confirmCache(
-            [{ label: def.label, from: "Current", to: def.actionLabel ?? "Run", reason: def.cacheReason ?? "the next turn writes the cache again" }],
-            def.cacheScope ?? "all",
-            () => def.onActivate?.(),
-          );
-        else def.onActivate?.();
-      };
-      // Destructive actions always confirm in a modal (L65), clicked or keyed.
-      if (def.danger || def.confirm) setPendingConfirm({ facts: confirmFactsFor(def), triggerKey, run });
+      const run = (): void => def.onActivate?.();
+      const warm = def.cacheImpact === "live" && warmSessions(def.cacheScope ?? "all").length > 0;
+      // A warm cache-breaker confirms once, in CacheImpactConfirm (it carries
+      // the interrupt facts too, L56); otherwise destructive and interrupting
+      // actions confirm in the L65 modal, clicked or keyed, cache cold or not.
+      if (warm)
+        confirmCache(
+          [{ label: def.label, from: "Current", to: def.actionLabel ?? "Run", reason: def.cacheReason ?? "the next turn writes the cache again" }],
+          def.cacheScope ?? "all",
+          run,
+        );
+      else if (def.danger || def.confirm) setPendingConfirm({ facts: confirmFactsFor(def), triggerKey, run });
       else run();
     }
   };
@@ -2054,30 +2159,47 @@ export function DesktopWorkspaceModal({
   // ---- keyboard -------------------------------------------------------------
   const handlerRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   handlerRef.current = (event: KeyboardEvent): void => {
-    if (event.isComposing || menuOpenId) return;
+    // The own theme picker owns every key while it is open.
+    if (event.isComposing || menuOpenId || ownPickerSlot) return;
     if (pendingCache) {
+      // CacheImpactConfirm owns ⌘↵ / ⇧↵ / Esc; nothing else leaks behind (Tab
+      // keeps moving focus inside the dialog).
+      if (event.key === "Tab") return;
       if (event.key === "Escape") setPendingCache(null);
       else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         pendingCache.apply();
         setPendingCache(null);
-      } else return;
+      }
       event.preventDefault();
       event.stopPropagation();
       return;
     }
     if (pendingConfirm) {
-      // L65: ⌘↵ or the triggering key again confirms, Esc cancels; nothing else leaks behind.
+      // L65/L79: ⌘↵ or the triggering mnemonic again confirms, Esc cancels.
+      // Plain Enter never confirms (FOCUS: a confirmation must never also
+      // accept plain Enter), and nothing else leaks behind.
+      if (event.key === "Tab") return;
       const mod = event.metaKey || event.ctrlKey;
+      const trigger = pendingConfirm.triggerKey;
       const again =
         !mod &&
-        (pendingConfirm.triggerKey === "↵"
-          ? event.key === "Enter"
-          : event.key.toLowerCase() === pendingConfirm.triggerKey.toLowerCase());
+        !event.repeat &&
+        trigger !== undefined &&
+        event.key.length === 1 &&
+        event.key.toLowerCase() === trigger.toLowerCase();
       if (event.key === "Escape") setPendingConfirm(null);
-      else if ((event.key === "Enter" && mod) || again) {
+      else if ((event.key === "Enter" && mod && !event.repeat) || again) {
         pendingConfirm.run();
         setPendingConfirm(null);
       }
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (helpOpen) {
+      // The help sheet is modal: `?`/Esc close it, nothing leaks behind.
+      if (event.key === "Tab") return;
+      if (event.key === "?" || event.key === "Escape") setHelpOpen(false);
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -2094,7 +2216,10 @@ export function DesktopWorkspaceModal({
         event.preventDefault();
         if (isSearch) setQuery("");
         (target as HTMLElement).blur();
-        if (!isSearch) setEditingId(null);
+        if (!isSearch) {
+          if (cursorRow?.def.staged) dropDraft(cursorRow.def.id);
+          setEditingId(null);
+        }
         rootRef.current?.focus({ preventScroll: true });
         return;
       }
@@ -2105,6 +2230,11 @@ export function DesktopWorkspaceModal({
         if (isSearch) {
           const first = flat.find((r) => r.isMatch) ?? flat[0];
           if (first) setCursorId(first.def.id);
+        } else if (cursorRow?.def.staged) {
+          const draft = drafts[cursorRow.def.id];
+          dropDraft(cursorRow.def.id);
+          if (draft !== undefined) commit(cursorRow.def, draft);
+          setEditingId(null);
         } else if (cursorRow?.def.onSubmit) {
           cursorRow.def.onSubmit(String(get(cursorRow.def) ?? ""));
           setEditingId(null);
@@ -2117,14 +2247,6 @@ export function DesktopWorkspaceModal({
       if (key === "d" || key === "u") {
         event.preventDefault();
         moveCursor(cursorIndex + (key === "d" ? 8 : -8));
-      }
-      return;
-    }
-
-    if (helpOpen) {
-      if (key === "?" || key === "Escape") {
-        event.preventDefault();
-        setHelpOpen(false);
       }
       return;
     }
@@ -2153,7 +2275,11 @@ export function DesktopWorkspaceModal({
     if (openCard) {
       let consumed = true;
       const letter = key.toLowerCase();
-      if (key === "Escape" || key === "h" || key === "H" || key === "ArrowLeft") closeCard();
+      const steppable = def !== undefined && (def.kind === "toggle" || def.kind === "choice");
+      // h/←/H step a choice or toggle (L55); on other rows they close the card (L77).
+      if ((key === "h" || key === "H" || key === "ArrowLeft") && steppable) step(def, -1);
+      else if ((key === "l" || key === "L" || key === "ArrowRight") && steppable) step(def, 1);
+      else if (key === "Escape" || key === "h" || key === "H" || key === "ArrowLeft") closeCard();
       else if (key === "Backspace") {
         if (def && modified(def)) resetRow(def);
       } else if (/^[a-zA-Z]$/.test(key) && !CARD_RESERVED.has(letter)) {
@@ -2235,7 +2361,8 @@ export function DesktopWorkspaceModal({
       if (target) {
         moveCursor(flat.indexOf(target));
         // A panel's own letter toggles it: A opens, A again closes (L77).
-        if (target.def.kind === "panel" && !target.def.card) toggleExpanded(target.def.id);
+        // While searching, matches hold panels open; the letter only moves.
+        if (target.def.kind === "panel" && !target.def.card && !terms.length) toggleExpanded(target.def.id);
       } else handled = false;
     } else handled = false;
 
@@ -2253,7 +2380,8 @@ export function DesktopWorkspaceModal({
 
   // ---- rendering helpers ----------------------------------------------------
   /** The dialog's own keys are live (no field, menu or nested confirm owns them). */
-  const keysLive = !searchFocused && !editingId && !menuOpenId && !helpOpen && !pendingCache && !pendingConfirm;
+  const keysLive =
+    !searchFocused && !editingId && !menuOpenId && !helpOpen && !pendingCache && !pendingConfirm && !ownPickerSlot;
 
   function segmentsFit(def: SettingDef): boolean {
     const options = def.options ?? [];
@@ -2513,7 +2641,7 @@ export function DesktopWorkspaceModal({
                   }
                 />
               ) : null}
-              <Tooltip title={isModified ? "Modified · u resets" : ""} disableInteractive>
+              <Tooltip title={isModified ? (openCard ? "Modified · ⌫ resets" : "Modified · u resets") : ""} disableInteractive>
                 <Box
                   component="span"
                   aria-label={isModified ? "Modified" : undefined}
@@ -2565,7 +2693,8 @@ export function DesktopWorkspaceModal({
   };
 
   const renderEditor = (def: SettingDef, editing: boolean): React.JSX.Element => {
-    const value = String(get(def) ?? "");
+    const staged = def.staged ? drafts[def.id] : undefined;
+    const value = staged ?? String(get(def) ?? "");
     const error = def.validate?.(value);
     const fieldSx = {
       width: "100%",
@@ -2587,7 +2716,11 @@ export function DesktopWorkspaceModal({
       placeholder: def.placeholder,
       onFocus: () => setEditingId(def.id),
       onBlur: () => setEditingId((cur) => (cur === def.id ? null : cur)),
-      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(def, e.target.value),
+      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        const next = e.target.value;
+        if (def.staged) setDrafts((prev) => ({ ...prev, [def.id]: next }));
+        else set(def, next);
+      },
       "data-desktop-vim": "off",
       "aria-label": def.label,
     };
@@ -2618,12 +2751,23 @@ export function DesktopWorkspaceModal({
               {error}
             </Text>
           ) : null}
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), ml: "auto" }}>
-            <Keycap keys={editing ? "Esc" : "↵"} size="xs" />
-            <Text role="micro" tone="muted">
-              {editing ? (def.onSubmit ? "done · ↵ adds" : "done") : "edit"}
-            </Text>
-          </Box>
+          {/* While editing, the field owns Esc / ↵ (the dialog × shows inactive). */}
+          <KeyClaim keys={["Esc", "↵"]} active={editing}>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), ml: "auto" }}>
+              <Keycap keys={editing ? (def.staged ? "↵" : "Esc") : "↵"} size="xs" state={editing ? "active" : "available"} />
+              <Text role="micro" tone="muted">
+                {editing
+                  ? def.staged
+                    ? staged !== undefined
+                      ? "saves · Esc discards"
+                      : "saves"
+                    : def.onSubmit
+                      ? "done · ↵ adds"
+                      : "done"
+                  : "edit"}
+              </Text>
+            </Box>
+          </KeyClaim>
         </Box>
       </Box>
     );
@@ -2763,19 +2907,22 @@ export function DesktopWorkspaceModal({
 
   const enterLabel = cursorRow?.def.card && !terms.length
     ? "Open"
-    : { panel: "Expand", choice: "Pick", toggle: "Toggle", text: "Edit", info: "—", action: cursorRow?.def.status ? "Open" : "Run" }[
+    : { panel: cursorRow && expanded.has(cursorRow.def.id) && !terms.length ? "Collapse" : "Expand", choice: "Pick", toggle: "Toggle", text: "Edit", info: "—", action: cursorRow?.def.status ? "Open" : "Run" }[
         cursorRow?.def.kind ?? "info"
       ];
+  const escLabel = labelsArmed ? "Cancel labels" : query ? "Clear search" : cursorRow?.parentId ? "Back" : "Close";
+  const footerOwnsEsc = keysLive && (Boolean(openCard) || escLabel !== "Close");
+  const cursorSteps = cursorRow?.def.kind === "choice" || cursorRow?.def.kind === "toggle";
   const footerHints: { keys: string; label: string; priority: number }[] = openCard
     ? [
         // Level 2: the detail card's own grammar.
         { keys: "J K", label: "Action", priority: 0 },
         { keys: "A–Z", label: "Run action", priority: 0 },
         { keys: "↵", label: enterLabel, priority: 0 },
-        { keys: "L", label: "Change", priority: 1 },
+        ...(cursorSteps ? [{ keys: "H L", label: "Change", priority: 0 }] : []),
         { keys: "⌫", label: "Reset", priority: 1 },
         { keys: "?", label: "Keys", priority: 0 },
-        { keys: "H Esc", label: "Back to list", priority: 0 },
+        { keys: cursorSteps ? "Esc" : "H Esc", label: "Back to list", priority: 0 },
       ]
     : [
         { keys: "/", label: "Search", priority: 0 },
@@ -2789,7 +2936,9 @@ export function DesktopWorkspaceModal({
         { keys: "A–Z", label: "Jump", priority: 1 },
         { keys: "u", label: "Reset", priority: 1 },
         { keys: "?", label: "Keys", priority: 0 },
-        { keys: "Esc", label: labelsArmed ? "Cancel labels" : query ? "Clear search" : cursorRow?.parentId ? "Back" : "Close", priority: 0 },
+        // Plain Close is the header × (L79: one Esc); the footer names Esc only
+        // when it means something else, and then claims it from the ×.
+        ...(escLabel !== "Close" ? [{ keys: "Esc", label: escLabel, priority: 0 }] : []),
       ];
 
   return (
@@ -2879,10 +3028,10 @@ export function DesktopWorkspaceModal({
                   </Text>
                 </Box>
               ) : (
-                groups.map(({ section, rows }) => (
+                groups.map(({ section, rows }, groupIndex) => (
                   <Box key={section.id} component="section" aria-label={section.title}>
                     <Box
-                      ref={sectionHeaderRef}
+                      ref={groupIndex === 0 ? setSectionHeaderEl : undefined}
                       sx={{
                         position: "sticky",
                         top: 0,
@@ -2977,7 +3126,18 @@ export function DesktopWorkspaceModal({
                               >
                                 {renderRow(g.head)}
                               </Box>
-                              <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", pt: "2px" }}>
+                              {/* Own stacking context: child focus frames (z 4) paint under the stuck header. */}
+                              <Box
+                                sx={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: "2px",
+                                  pt: "2px",
+                                  position: "relative",
+                                  zIndex: 0,
+                                  isolation: "isolate",
+                                }}
+                              >
                                 {g.children.map(renderRow)}
                               </Box>
                             </Box>
@@ -3006,16 +3166,21 @@ export function DesktopWorkspaceModal({
             bgcolor: tokens.surface.subtle,
           }}
         >
-          {footerHints
-            .filter((h) => !compactFooter || h.priority === 0)
-            .map((hint) => (
-              <Box key={hint.keys} sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), flexShrink: 0 }}>
-                <Keycap keys={hint.keys} size="xs" />
-                <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
-                  {hint.label}
-                </Text>
-              </Box>
-            ))}
+          {/* Dim while a field, menu or nested modal owns the keys (L70/L74). */}
+          <KeyScope focused={keysLive}>
+            <KeyClaim keys={["Esc"]} active={footerOwnsEsc}>
+              {footerHints
+                .filter((h) => !compactFooter || h.priority === 0)
+                .map((hint) => (
+                  <Box key={hint.keys} sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), flexShrink: 0 }}>
+                    <Keycap keys={hint.keys} size="xs" />
+                    <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+                      {hint.label}
+                    </Text>
+                  </Box>
+                ))}
+            </KeyClaim>
+          </KeyScope>
           <Box sx={{ flex: 1 }} />
           {!compactFooter ? (
             <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
@@ -3024,6 +3189,8 @@ export function DesktopWorkspaceModal({
           ) : null}
         </Box>
 
+        {/* A nested modal's own × owns Esc; the Settings × shows inactive (L79). */}
+        <KeyClaim keys={["Esc"]} active={helpOpen || Boolean(pendingConfirm) || Boolean(pendingCache)}>
         {helpOpen ? <KeyHelp onClose={() => setHelpOpen(false)} /> : null}
         {pendingConfirm ? (
           <ModalScrim onDismiss={() => setPendingConfirm(null)}>
@@ -3053,6 +3220,7 @@ export function DesktopWorkspaceModal({
             />
           </ModalScrim>
         ) : null}
+        </KeyClaim>
       </Box>
     </Overlay>
     {/* Without a host picker (other stories), Settings opens the picker itself. */}
@@ -3065,27 +3233,12 @@ export function DesktopWorkspaceModal({
   );
 }
 
-/** In-dialog scrim for a nested confirm or help layer (centred, scrolls inside). */
+/** Nested confirms sit in the shared scrim (L8), above the Settings rows. */
 function ModalScrim({ onDismiss, children }: { onDismiss: () => void; children: ReactNode }): React.JSX.Element {
-  const tokens = useUiTokens();
   return (
-    <Box
-      onClick={onDismiss}
-      sx={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 6,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        p: uiSize(16),
-        bgcolor: tokens.surface.scrim,
-      }}
-    >
-      <Box onClick={(e) => e.stopPropagation()} sx={{ display: "flex", maxWidth: "100%", maxHeight: "100%", minHeight: 0 }}>
-        {children}
-      </Box>
-    </Box>
+    <ModalLayer onDismiss={onDismiss} zIndex={6}>
+      {children}
+    </ModalLayer>
   );
 }
 
@@ -3139,70 +3292,47 @@ const HELP_GROUPS: readonly { title: string; rows: readonly (readonly [string, s
 ];
 
 function KeyHelp({ onClose }: { onClose: () => void }): React.JSX.Element {
-  const tokens = useUiTokens();
   return (
-    <Box
-      onClick={onClose}
-      sx={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 5,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        p: uiSize(16),
-        bgcolor: tokens.surface.scrim,
-      }}
-    >
-      <Box
-        role="dialog"
-        aria-label="Settings keys"
-        onClick={(e) => e.stopPropagation()}
-        sx={{
-          maxWidth: "100%",
-          maxHeight: "100%",
-          overflow: "auto",
-          bgcolor: tokens.surface.elevated,
-          border: `1px solid ${tokens.border.strong}`,
-          borderRadius: `${String(UI_RADIUS.panel)}px`,
-          boxShadow: tokens.shadow.overlay,
-          p: uiSize(16),
-          display: "grid",
-          gridTemplateColumns: `repeat(auto-fit, minmax(${uiSize(220)}, 1fr))`,
-          width: uiSize(760),
-          gap: uiSize(16),
-        }}
+    <ModalLayer onDismiss={onClose} zIndex={5}>
+      <Overlay
+        intent="inspector"
+        size="wide"
+        title="Settings keys"
+        onClose={onClose}
+        shortcuts={[{ keys: "?", label: "also closes" }]}
       >
-        {HELP_GROUPS.map((group) => (
-          <Box key={group.title} sx={{ display: "flex", flexDirection: "column", gap: uiSize(6) }}>
-            <Text role="overline" tone="muted">
-              {group.title}
-            </Text>
-            {group.rows.map(([keys, label]) => (
-              <Box key={`${keys}${label}`} sx={{ display: "flex", alignItems: "center", gap: uiSize(8) }}>
-                <Box sx={{ display: "inline-flex", gap: uiSize(3), minWidth: uiSize(84), flexShrink: 0 }}>
-                  {keys.split("  ").map((k) => (
-                    <Keycap key={k} keys={k} size="xs" />
-                  ))}
+        <Box
+          role="document"
+          sx={{
+            display: "grid",
+            gridTemplateColumns: `repeat(auto-fit, minmax(${uiSize(220)}, 1fr))`,
+            gap: uiSize(16),
+          }}
+        >
+          {HELP_GROUPS.map((group) => (
+            <Box key={group.title} sx={{ display: "flex", flexDirection: "column", gap: uiSize(6) }}>
+              <Text role="overline" tone="muted">
+                {group.title}
+              </Text>
+              {group.rows.map(([keys, label]) => (
+                <Box key={`${keys}${label}`} sx={{ display: "flex", alignItems: "center", gap: uiSize(8) }}>
+                  <Box
+                    data-shortcut-reference=""
+                    sx={{ display: "inline-flex", gap: uiSize(3), minWidth: uiSize(84), flexShrink: 0 }}
+                  >
+                    {keys.split("  ").map((k) => (
+                      <Keycap key={k} keys={k} size="xs" />
+                    ))}
+                  </Box>
+                  <Text role="caption" tone="secondary">
+                    {label}
+                  </Text>
                 </Box>
-                <Text role="caption" tone="secondary">
-                  {label}
-                </Text>
-              </Box>
-            ))}
-          </Box>
-        ))}
-        <Box sx={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: uiSize(6), justifyContent: "flex-end" }}>
-          <Keycap keys="?" size="xs" />
-          <Text role="micro" tone="muted">
-            or
-          </Text>
-          <Keycap keys="Esc" size="xs" />
-          <Text role="micro" tone="muted">
-            closes this help
-          </Text>
+              ))}
+            </Box>
+          ))}
         </Box>
-      </Box>
-    </Box>
+      </Overlay>
+    </ModalLayer>
   );
 }

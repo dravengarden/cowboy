@@ -32,6 +32,7 @@ import {
   KeyClaim,
 } from "@cowboy/web/ui";
 import { desktopKeyIntent } from "@cowboy/web/desktop/commands/keyIntent";
+import { useHostAppearance } from "./CockpitThemeStage";
 
 /**
  * Theme picker (requirements L60, docs/design/color-system.md §7).
@@ -67,9 +68,6 @@ const MODES: readonly { id: ThemeMode; label: string }[] = [
   { id: "light", label: "Light" },
 ];
 
-function systemAppearance(): ThemeAppearance {
-  return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
 
 function lineage(def: ThemeDefinition): string {
   return def.source ? `${def.source.name} · ${def.source.license}` : "Cowboy original";
@@ -206,7 +204,8 @@ function ThemeRow({
         minHeight: uiSize(30),
         px: uiSize(10),
         py: uiSize(5),
-        borderRadius: `${String(UI_RADIUS.inset)}px`,
+        // Full selectable row: the control radius (FOCUS.md row geometry).
+        borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: bg,
         textAlign: "left",
         transition: `background-color ${UI_MOTION.instant}`,
@@ -227,7 +226,7 @@ function ThemeRow({
         <Text role="body" weight={cursor ? 600 : 500} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
           <Highlighted text={row.def.name} hits={row.hits} />
         </Text>
-        <Text role="caption" tone="muted" truncate sx={{ flex: "1 1 6rem", minWidth: 0, maxWidth: "100%" }}>
+        <Text role="caption" tone="muted" truncate sx={{ flex: `1 1 ${uiSize(96)}`, minWidth: 0, maxWidth: "100%" }}>
           {lineage(row.def)}
         </Text>
       </Box>
@@ -526,9 +525,11 @@ function DiffSpecimen(): React.JSX.Element {
                   pr: uiSize(6),
                   textAlign: "right",
                   color: tokens.editor.lineNumber,
-                  bgcolor: tokens.editor.gutter,
-                  // The gutter token is the change marker: an edge bar, not a fill.
-                  boxShadow: i === 0 && side ? `inset 3px 0 0 ${side.gutter}` : "none",
+                  // The gutter token marks the change as a tint of the number
+                  // cell (no edge stripe, L9/L43); the +/− sign carries it too.
+                  bgcolor: side
+                    ? `color-mix(in oklch, ${side.gutter} 32%, ${tokens.editor.gutter})`
+                    : tokens.editor.gutter,
                 }}
               >
                 {num ?? ""}
@@ -695,8 +696,14 @@ function StatusSpecimen(): React.JSX.Element {
 
 function ChromeSpecimen(): React.JSX.Element {
   const tokens = useUiTokens();
+  // Reference material (FOCUS.md: data-shortcut-reference): these chips only
+  // show the theme's colours; they are not live shortcuts or clickable.
   return (
-    <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: uiSize(8) }}>
+    <Box
+      data-shortcut-reference=""
+      aria-hidden
+      sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: uiSize(8), pointerEvents: "none" }}
+    >
       <Keycap keys="␣UT" />
       <Keycap keys="⌘↵" state="active" />
       <Keycap keys="Esc" state="inactive" />
@@ -718,7 +725,7 @@ function SelectionFocusSpecimen(): React.JSX.Element {
     { label: "Picker draft", bg: tokens.element.selectedHover, note: "open + cursor" },
   ];
   return (
-    <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))", gap: uiSize(10) }}>
+    <Box sx={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(min(${uiSize(224)}, 100%), 1fr))`, gap: uiSize(10) }}>
       <Box
         sx={{
           bgcolor: tokens.surface.panel,
@@ -866,9 +873,12 @@ function PickerBody({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const settings = useThemeSettings();
+  // "System" resolves against the host appearance (the OS in the app, the
+  // review toolbar in Storybook), the same source the stage paints from.
+  const host = useHostAppearance();
   // Snapshot at open: what Esc restores and which group comes first.
   const [opened] = useState(() => {
-    const inUse = settings.mode === "system" ? systemAppearance() : settings.mode;
+    const inUse = settings.mode === "system" ? host : settings.mode;
     const start = initialSlot ?? inUse;
     return {
       mode: settings.mode,
@@ -909,8 +919,12 @@ function PickerBody({
   }, [cursorId]);
 
   useEffect(() => {
-    if (filtering) inputRef.current?.focus();
-    else listRef.current?.focus({ preventScroll: true });
+    if (filtering) {
+      const input = inputRef.current;
+      input?.focus();
+      // Continue after the existing query, never select-and-replace it.
+      if (input) input.setSelectionRange(input.value.length, input.value.length);
+    } else listRef.current?.focus({ preventScroll: true });
   }, [filtering]);
 
   const keep = useCallback(
@@ -918,13 +932,17 @@ function PickerBody({
       if (!def) return;
       setThemeForAppearance(def.appearance, def.id);
       // Enter keeps what is on screen: a Mode fixed to the other appearance
-      // would hide the kept theme, so it follows the kept row. System stays.
-      if (settings.mode !== "system" && settings.mode !== def.appearance) {
+      // would hide the kept theme, so it follows the kept row — unless the
+      // picker was opened for that slot on purpose (Settings → Light theme
+      // while Mode is pinned Dark): then the slot changes and Mode stays.
+      // System always stays.
+      const slotIntent = initialSlot !== undefined && initialSlot === def.appearance;
+      if (settings.mode !== "system" && settings.mode !== def.appearance && !slotIntent) {
         setThemeMode(def.appearance);
       }
       onClose();
     },
-    [onClose, settings.mode],
+    [onClose, settings.mode, initialSlot],
   );
 
   const restore = useCallback(() => {
@@ -981,6 +999,8 @@ function PickerBody({
       if (key === "Enter") return handled(), keep(cursorDef);
 
       if (filtering) {
+        // The field owns its keys only while it has focus; a click elsewhere
+        // (Mode, specimen) already left filter mode through its blur.
         if (key === "Escape") return handled(), setFiltering(false);
         if (key === "Backspace" && query === "") return handled(), setFiltering(false);
         return; // the field owns every other key
@@ -1013,10 +1033,11 @@ function PickerBody({
       if (key === "k") return handled(), move(-1);
       if (key === "m" || key === "M") return handled(), cycleMode();
       if (key === "/") return handled(), setFiltering(true);
-      // Typing filters: any other printable character starts the query.
+      // Typing filters: any other printable character extends the query
+      // (re-entering never wipes what was already typed).
       if (event.key.length === 1 && event.key !== " ") {
         handled();
-        setQuery(event.key);
+        setQuery((prev) => prev + event.key);
         setFiltering(true);
       }
     };
@@ -1038,14 +1059,14 @@ function PickerBody({
         { keys: "/", label: "Filter" },
         { keys: "M", label: "Mode" },
         { keys: "↵", label: "Keep" },
-        { keys: "Esc", label: "Restore" },
+        // Esc (restore) is the header ×'s own key: one live Esc (L79).
       ];
 
   const slotName = (appearance: ThemeAppearance): string =>
     THEMES.find(
       (def) => def.id === (appearance === "dark" ? settings.darkThemeId : settings.lightThemeId),
     )?.name ?? "";
-  const effective = settings.mode === "system" ? systemAppearance() : settings.mode;
+  const effective = settings.mode === "system" ? host : settings.mode;
 
   return (
     <Overlay
@@ -1056,7 +1077,9 @@ function PickerBody({
       onClose={restore}
       shortcuts={shortcuts}
       bodyPadding={false}
-      sx={{ minWidth: "min(46rem, calc(100vw - 48px))" }}
+      // Scaled target width (list + specimen columns), clamped to the viewport
+      // minus the fixed margin (L50); the columns scroll sideways below that.
+      sx={{ minWidth: `min(${uiSize(736)}, calc(100vw - 48px))`, maxWidth: "calc(100vw - 48px)" }}
     >
       <Box
         data-desktop-modal-keys="own"
@@ -1141,6 +1164,9 @@ function PickerBody({
                   aria-label="Filter themes"
                   data-desktop-escape="normal"
                   onFocus={() => setFiltering(true)}
+                  // Clicking Mode or the specimen blurs the field: back to the
+                  // list so j/k/g/G/M/Esc work again (the query stays).
+                  onBlur={() => setFiltering(false)}
                   onChange={(event: React.ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)}
                   sx={{
                     flex: 1,
