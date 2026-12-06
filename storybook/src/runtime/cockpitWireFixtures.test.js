@@ -176,7 +176,11 @@ test("collector snapshots project real remaining percentages and reset windows",
           g.label === "Gemini" && g.windows.some((w) => w.resetIn === "53m" && w.remaining === 74),
       ),
   );
-  assert.equal(quotas.length, 4); // metered DeepSeek has a balance, not an invented rate-limit window
+  assert.equal(quotas.length, 5);
+  // Metered DeepSeek shows its balance, never an invented rate-limit window.
+  const deepseek = quotas.find((q) => q.id === DEMO_PROVIDERS["deepseek-harness"].account);
+  assert.equal(deepseek?.groups, undefined);
+  assert.match(deepseek?.balance ?? "", /18\.42/);
 });
 test("Story Bar settings and actions have declared bindings, validate patches, support actual presets", () => {
   const current = {
