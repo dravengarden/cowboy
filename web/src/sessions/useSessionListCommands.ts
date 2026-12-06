@@ -113,11 +113,14 @@ export interface SessionListCommandContext {
   byId: ReadonlyMap<string, SessionMeta>;
   sessionFolders: SessionFoldersValue;
   collapsed: ReadonlySet<string>;
+  expandedParentIds: ReadonlySet<string>;
   tree: SessionTree;
   trashTree: ReturnType<typeof useTrashTree>;
   handedOff: ReadonlySet<string>;
   listRef: React.RefObject<HTMLUListElement | null>;
   fold: ReturnType<typeof useSessionFoldControl>;
+  toggleChildExpanded: (parentId: string) => void;
+  toggleChildShowAll: (parentId: string) => void;
   toggleTrash: (key: string, expanded?: boolean) => void;
   setTrashMenu: (open: boolean) => void;
   setTrashRow: (row: TrashRow | null) => void;
@@ -141,6 +144,38 @@ export interface SessionListCommandContext {
   onRequestDelete: (s: SessionMeta) => void;
 }
 
+function executeSessionOpenOrLeft(
+  ctx: SessionListCommandContext,
+  command: "open" | "left",
+  session: SessionMeta,
+  detail: { toggle?: boolean },
+): void {
+  const parentSessionId = ctx.tree.parentOf.get(session.id);
+  const hasFoldedChildren = (ctx.tree.childrenByParent.get(session.id)?.length ?? 0) > 0;
+  const isParentExpanded =
+    hasFoldedChildren &&
+    (ctx.expandedParentIds.has(session.id) ||
+      (ctx.activeId !== null && ctx.tree.parentOf.get(ctx.activeId) === session.id));
+  if (command === "open") {
+    if (hasFoldedChildren && !isParentExpanded && !detail.toggle) {
+      ctx.toggleChildExpanded(session.id);
+      return;
+    }
+    ctx.setPinned(false);
+    ctx.onPick(session.id);
+    ctx.focusPrompt();
+    return;
+  }
+  if (parentSessionId) {
+    ctx.focusRow(parentSessionId);
+  } else if (hasFoldedChildren && ctx.expandedParentIds.has(session.id)) {
+    ctx.toggleChildExpanded(session.id);
+  } else {
+    const parent = ctx.tree.folderOf.get(session.id) ?? null;
+    if (parent) ctx.focusRow(`folder:${parent}`);
+  }
+}
+
 export function executeSessionRowCommand(
   ctx: SessionListCommandContext,
   command: SessionRowCommand,
@@ -148,6 +183,12 @@ export function executeSessionRowCommand(
   el: HTMLElement,
   detail: { toggle?: boolean } = {},
 ): void {
+  if (rowKey.startsWith("child-overflow:")) {
+    const parentId = rowKey.slice("child-overflow:".length);
+    if (command === "open") ctx.toggleChildShowAll(parentId);
+    else if (command === "left") ctx.focusRow(parentId);
+    return;
+  }
   if (rowKey.startsWith("trash:")) {
     const row = ctx.trashTree.rows.find((candidate) => candidate.key === rowKey);
     if (rowKey === TRASH_ROOT_KEY) {
@@ -190,9 +231,7 @@ export function executeSessionRowCommand(
         const isCollapsed = ctx.collapsed.has(folder.id);
         ctx.setFolderCollapsed([folder.id], detail.toggle ? !isCollapsed : false);
       } else if (session) {
-        ctx.setPinned(false);
-        ctx.onPick(session.id);
-        ctx.focusPrompt();
+        executeSessionOpenOrLeft(ctx, "open", session, detail);
       }
       return;
     case "left":
@@ -205,8 +244,7 @@ export function executeSessionRowCommand(
             true,
           );
       } else if (session) {
-        const parent = ctx.tree.folderOf.get(session.id) ?? null;
-        if (parent) ctx.focusRow(`folder:${parent}`);
+        executeSessionOpenOrLeft(ctx, "left", session, detail);
       }
       return;
     case "settings":
@@ -398,6 +436,13 @@ export function handleDesktopSessionListKeyDown({
   if (key === "p") {
     event.preventDefault();
     event.stopPropagation();
+    if (
+      !pinned &&
+      (row.hasAttribute("data-session-child-row") ||
+        row.hasAttribute("data-session-child-overflow"))
+    ) {
+      return;
+    }
     setPinned((value) => !value);
     row.focus({ preventScroll: true });
     return;
@@ -696,7 +741,14 @@ export function useSessionListDesktopEffects({
           : null;
       const id = item?.dataset.desktopItem;
       const delta = detail?.delta;
-      if (!id || (delta !== -1 && delta !== 1)) return;
+      if (
+        !id ||
+        (delta !== -1 && delta !== 1) ||
+        item?.hasAttribute("data-session-child-row") ||
+        item?.hasAttribute("data-session-child-overflow")
+      ) {
+        return;
+      }
       const current = sortableOrder.indexOf(id);
       const next = Math.max(0, Math.min(sortableOrder.length - 1, current + delta));
       if (current < 0 || current === next) return;

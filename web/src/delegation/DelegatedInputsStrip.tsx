@@ -2,7 +2,7 @@ import { alpha, Box, ButtonBase, Typography } from "@mui/material";
 import ChevronRight from "@mui/icons-material/ChevronRight";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { haptic } from "../haptic";
 import {
   mobileComposerPanelFrameSx,
@@ -100,7 +100,7 @@ export function DelegatedInputsStripView({
           sx={{
             borderTop: 1,
             borderColor: "divider",
-            maxHeight: desktop ? "min(40vh, 360px)" : "min(45vh, 420px)",
+            maxHeight: desktop ? "min(40vh, 360px)" : "min(42vh, 340px)",
             overflowY: "auto",
             overscrollBehavior: "contain",
           }}
@@ -112,6 +112,8 @@ export function DelegatedInputsStripView({
   );
 }
 
+export const REVEAL_DELEGATED_INPUTS_EVENT = "cowboy:reveal-delegated-inputs";
+
 export function DelegatedInputsStrip({
   sessionId,
   desktop,
@@ -120,16 +122,66 @@ export function DelegatedInputsStrip({
   desktop: boolean;
 }): React.JSX.Element | null {
   const inputs = useDelegatedInputs(sessionId);
-  // Per session: another session's strip opens collapsed.
-  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const [dismissedKeysBySession, setDismissedKeysBySession] = useState<
+    Record<string, ReadonlySet<string>>
+  >({});
+
+  useEffect(() => {
+    const onReveal = (event: Event): void => {
+      const target = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (!target) return;
+      setDismissedKeysBySession((prev) => {
+        if (!(target in prev)) return prev;
+        const next = { ...prev };
+        delete next[target];
+        return next;
+      });
+    };
+    globalThis.addEventListener(REVEAL_DELEGATED_INPUTS_EVENT, onReveal);
+    return () => globalThis.removeEventListener(REVEAL_DELEGATED_INPUTS_EVENT, onReveal);
+  }, []);
+
+  useEffect(() => {
+    setDismissedKeysBySession((prev) => {
+      const known = prev[sessionId];
+      if (!known) return prev;
+      if (inputs.length === 0) {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      }
+      const activeKeys = new Set(inputs.map((entry) => entry.key));
+      let pruned = false;
+      const retained = new Set<string>();
+      for (const key of known) {
+        if (activeKeys.has(key)) retained.add(key);
+        else pruned = true;
+      }
+      if (!pruned) return prev;
+      const next = { ...prev };
+      if (retained.size === 0) delete next[sessionId];
+      else next[sessionId] = retained;
+      return next;
+    });
+  }, [sessionId, inputs]);
+
   if (inputs.length === 0) return null;
-  const expanded = expandedFor === sessionId;
+  const dismissed = dismissedKeysBySession[sessionId];
+  const expanded = inputs.some((entry) => !dismissed?.has(entry.key));
+  const onToggle = (): void => {
+    setDismissedKeysBySession((prev) => {
+      const next = { ...prev };
+      if (expanded) next[sessionId] = new Set(inputs.map((entry) => entry.key));
+      else delete next[sessionId];
+      return next;
+    });
+  };
   return (
     <DelegatedInputsStripView
       inputs={inputs}
       desktop={desktop}
       expanded={expanded}
-      onToggle={(): void => setExpandedFor(expanded ? null : sessionId)}
+      onToggle={onToggle}
       rows={<DelegatedInputRows inputs={inputs} variant="flat" onOpenTask={openDelegatedTask} />}
     />
   );

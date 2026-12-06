@@ -35,6 +35,10 @@ export type DelegatedRowVariant = "card" | "flat";
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
+function relationGlyph(relation: DelegatedInput["relation"]): string {
+  return relation === "forked" ? "⑂" : "↳";
+}
+
 function accentOf(input: DelegatedInput["input"]): "warning" | "primary" {
   return input.kind === "permission" ? "warning" : "primary";
 }
@@ -67,6 +71,62 @@ function CallItems({ input }: { input: CallApprovalInput }): React.JSX.Element {
           +{more} more
         </Box>
       )}
+    </Stack>
+  );
+}
+
+function DelegatedInputHeader({
+  entry,
+  accent,
+  kindLabel,
+  onOpenTask,
+}: {
+  entry: DelegatedInput;
+  accent: "warning" | "primary";
+  kindLabel: string;
+  onOpenTask: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0, color: `${accent}.main` }}>
+      <KindIcon input={entry.input} />
+      <Typography variant="caption" noWrap sx={{ fontWeight: 700, flexShrink: 0 }}>
+        {kindLabel}
+      </Typography>
+      <Typography
+        variant="caption"
+        noWrap
+        color="text.secondary"
+        data-delegated-input-relation={entry.relation ?? "delegation"}
+        sx={{ minWidth: 0, flex: 1 }}
+      >
+        ·{" "}
+        <Box component="span" aria-hidden sx={{ fontFamily: MONO, fontWeight: 650, mr: "3px" }}>
+          {relationGlyph(entry.relation)}
+        </Box>
+        {entry.task}
+      </Typography>
+      <Button
+        size="small"
+        variant="text"
+        data-delegated-input-open
+        endIcon={<NorthEastRounded sx={{ fontSize: glyphSize(14) }} />}
+        onClick={onOpenTask}
+        sx={{
+          flexShrink: 0,
+          minWidth: 0,
+          minHeight: { xs: 36, sm: 28 },
+          my: { xs: -0.75, sm: -0.5 },
+          mr: -0.75,
+          px: 0.75,
+          textTransform: "none",
+          fontSize: "0.8125rem",
+          fontWeight: 600,
+          color: "text.secondary",
+          "& .MuiButton-endIcon": { ml: 0.25 },
+        }}
+      >
+        Open task
+      </Button>
     </Stack>
   );
 }
@@ -132,37 +192,7 @@ export function DelegatedInputRowView({
         }),
       })}
     >
-      <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0, color: `${accent}.main` }}>
-        <KindIcon input={input} />
-        <Typography variant="caption" noWrap sx={{ fontWeight: 700, flexShrink: 0 }}>
-          {kindLabel}
-        </Typography>
-        <Typography variant="caption" noWrap color="text.secondary" sx={{ minWidth: 0, flex: 1 }}>
-          · {entry.task}
-        </Typography>
-        <Button
-          size="small"
-          variant="text"
-          data-delegated-input-open
-          endIcon={<NorthEastRounded sx={{ fontSize: glyphSize(14) }} />}
-          onClick={onOpenTask}
-          sx={{
-            flexShrink: 0,
-            minWidth: 0,
-            minHeight: { xs: 36, sm: 28 },
-            my: { xs: -0.75, sm: -0.5 },
-            mr: -0.75,
-            px: 0.75,
-            textTransform: "none",
-            fontSize: "0.8125rem",
-            fontWeight: 600,
-            color: "text.secondary",
-            "& .MuiButton-endIcon": { ml: 0.25 },
-          }}
-        >
-          Open task
-        </Button>
-      </Stack>
+      <DelegatedInputHeader entry={entry} accent={accent} kindLabel={kindLabel} onOpenTask={onOpenTask} />
       <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
         {input.title}
       </Typography>
