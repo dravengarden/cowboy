@@ -173,7 +173,8 @@ export type MobileSettingsSection =
     | "info"
     | "logs"
     | "account"
-    | "experiments";
+    | "experiments"
+    | "integration";
 
 export const MOBILE_SETTINGS_HEAVY_CONTENT_DELAY_MS = 180;
 

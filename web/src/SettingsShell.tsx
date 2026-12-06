@@ -1,3 +1,4 @@
+import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -719,12 +720,12 @@ export function SettingsShell({
                                         />
                                     )}
                             </Stack>
-                        ) : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "account" ? <DesktopAccountTabContent /> : renderedTab === "experiments" ? <ExperimentsPanel /> : renderedTab === "info" ? (
+                        ) : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "account" ? <DesktopAccountTabContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel /> : renderedTab === "info" ? (
                             <InfoContent desktop />
                         ) : <UsageLogs />}
                     </Box>
                 <ScrollEdges /></Box>
-            ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
+            ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}

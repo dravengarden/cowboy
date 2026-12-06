@@ -1,3 +1,4 @@
+import { CowboyIntegrationSettings } from "../integration/CowboyIntegrationSettings";
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
   Box,
@@ -288,6 +289,9 @@ function MobileSettingsSecondaryRoutes({
 }): React.JSX.Element {
   return (
     <>
+      <MobileSettingsRoute id="integration" title="Cowboy Integration" description="Cowboy MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
+        <CowboyIntegrationSettings />
+      </MobileSettingsRoute>
       <MobileSettingsRoute
         id="code"
         title="Code & diff"
