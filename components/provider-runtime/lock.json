@@ -203,7 +203,7 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.57",
+      "version": "1.0.58",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
@@ -243,7 +243,8 @@
       "shared_files": [
         "execution-connection.mjs",
         "diagnostics-client.mjs",
-        "post-edit-notes.mjs"
+        "post-edit-notes.mjs",
+        "mcp-bindings.mjs"
       ],
       "component_modules": {
         "@cowboy/memory-client": "memory-client/index.mjs"
@@ -251,7 +252,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:27df26b2f4f21b8aa432382de92a8aacecfcf5aa752205ded1424dd18f5b5e00",
+      "integrity": "sha256:bfb16c9fa765ac8ef442e492422a299fe019af9dae47587e60bfacb736244ea8",
       "bundle_node": false
     }
   }

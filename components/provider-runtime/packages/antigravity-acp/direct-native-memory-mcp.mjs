@@ -44,7 +44,9 @@ export function memoryRelay(memory) {
   }
 }
 
-async function readJson(response) {
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+
+async function readText(response) {
   const chunks = [];
   let length = 0;
   for await (const chunk of response.body ?? []) {
@@ -52,7 +54,33 @@ async function readJson(response) {
     if (length > MAX_BODY) throw new Error("Memory MCP response exceeds limit");
     chunks.push(Buffer.from(chunk));
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseReply(text, contentType, expectedId) {
+  const isEventStream =
+    typeof contentType === "string" && contentType.toLowerCase().includes("text/event-stream");
+  if (!isEventStream) return JSON.parse(text);
+  let fallback;
+  for (const event of text.split(/\r?\n\r?\n/u)) {
+    const data = event
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n")
+      .trim();
+    if (!data) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      continue;
+    }
+    if (parsed?.id === expectedId) return parsed;
+    if (fallback === undefined) fallback = parsed;
+  }
+  if (fallback !== undefined) return fallback;
+  throw new Error("Memory MCP event stream contained no JSON-RPC reply");
 }
 
 function errorReply(id, code, message) {
@@ -69,7 +97,8 @@ export async function runMemoryMcp({
   const relay = memoryRelay(extensions?.memory);
   if (!relay || extensions.memory.enable_tools !== true || !relay.tools.length) return 1;
   const admitted = new Set(relay.tools);
-  let version;
+  let version = DEFAULT_PROTOCOL_VERSION;
+  let sessionId;
   const send = (message) => output.write(`${JSON.stringify(message)}\n`);
   for await (const line of createInterface({ input, crlfDelay: Infinity })) {
     let request;
@@ -99,18 +128,32 @@ export async function runMemoryMcp({
         headers: {
           Authorization: `Bearer ${relay.token}`,
           "Content-Type": "application/json",
-          Accept: "application/json",
+          Accept: "application/json, text/event-stream",
           "Mcp-Method": method,
-          ...(version ? { "Mcp-Protocol-Version": version } : {}),
+          "Mcp-Protocol-Version": version,
+          ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
           ...(method === "tools/call" ? { "Mcp-Name": request.params.name } : {}),
         },
         body: line,
       });
+      const returnedSession = response.headers?.get?.("mcp-session-id");
+      if (
+        typeof returnedSession === "string" &&
+        returnedSession &&
+        !/[\s\x00-\x1f\x7f]/u.test(returnedSession) &&
+        returnedSession.length <= 256
+      ) {
+        sessionId = returnedSession;
+      }
       if (id === undefined) {
         await response.body?.cancel();
         continue;
       }
-      const reply = await readJson(response);
+      const reply = parseReply(
+        await readText(response),
+        response.headers?.get?.("content-type"),
+        id,
+      );
       if (reply?.id !== id || (!response.ok && !reply.error))
         throw new Error("Memory MCP unavailable");
       if (

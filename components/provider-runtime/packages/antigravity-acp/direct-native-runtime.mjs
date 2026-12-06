@@ -1,5 +1,6 @@
 // A colocated session uses the Machine's real cwd and agy's own tools.
 // There is no keeper, execution connection, facade socket or remote projection.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
@@ -7,6 +8,7 @@ import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { callGuidance, MatrixClient, sessionExtensions } from "@cowboy/memory-client";
+import { prepareMcpBindings } from "../../mcp-bindings.mjs";
 import { validDirectNativeMcpServer } from "./direct-native-policy.mjs";
 import { memoryRelay } from "./direct-native-memory-mcp.mjs";
 import { AgyLog } from "./evidence.mjs";
@@ -286,21 +288,59 @@ async function nativeMemory(memory, relay, { home, cwd, extensionsPath }) {
   );
 }
 
+function probeNativeMcpBinding(argv) {
+  return new Promise((resolve) => {
+    execFile(
+      argv[0],
+      argv.slice(1),
+      { encoding: "utf8", timeout: 5000, maxBuffer: 4096 },
+      (error, stdout) => {
+        if (!error) {
+          resolve({ exitCode: 0, exited: true, output: stdout });
+          return;
+        }
+        const outputLimit = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        const exitCode = typeof error.code === "number" ? error.code : null;
+        resolve({
+          exitCode,
+          exited: exitCode !== null,
+          output: typeof stdout === "string" ? stdout : "",
+          ...(outputLimit ? { output_limit: true } : {}),
+        });
+      },
+    );
+  });
+}
+
 export async function prepareNativeExtensions({
   cwd,
   home,
   realHome,
   environment,
   nodeFlags = [],
+  probeMcp = probeNativeMcpBinding,
 }) {
   const extensionsPath = environment.COWBOY_SESSION_EXTENSIONS;
   const extensions = await sessionExtensions({ path: extensionsPath ?? "" });
   const servers = await nativeLocalMcpServers(realHome, cwd);
+  const bindings = await prepareMcpBindings(extensions, {
+    managed: false,
+    servers: [...servers.map(({ name }) => name), "cowboy", "matrix"],
+    probe: probeMcp,
+  });
+  for (const binding of bindings) {
+    servers.push({
+      name: binding.name,
+      command: binding.argv[0],
+      args: binding.argv.slice(1),
+      env: Object.entries(binding.env ?? {}).map(([name, value]) => ({ name, value })),
+    });
+  }
   let guidance = "";
   if (environment.COWBOY_CALL_CONTEXT) {
     servers.push({
       name: "cowboy",
-      command: environment.COWBOY_MCP_COMMAND || "cowboy",
+      command: environment.COWBOY_MCP_COMMAND || bindings[0]?.argv[0] || "cowboy",
       args: ["mcp"],
       env: ["COWBOY_CALL_CONTEXT", "COWBOY_SESSION_EXTENSIONS"].flatMap((name) =>
         typeof environment[name] === "string" ? [{ name, value: environment[name] }] : [],

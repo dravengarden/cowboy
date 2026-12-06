@@ -17,7 +17,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyEnvironment, runProxy } from "./launch.mjs";
-import { nativeLocalMcpServers } from "./direct-native-runtime.mjs";
+import { runMemoryMcp } from "./direct-native-memory-mcp.mjs";
+import { nativeLocalMcpServers, prepareNativeExtensions } from "./direct-native-runtime.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { runtime } = JSON.parse(
@@ -639,4 +640,137 @@ test("direct-native rejects a managed or remote binding and an invalid hook befo
     assert.equal(existsSync(f.marker), false);
     assert.equal(f.connected(), false);
   }
+});
+
+test("direct-native memory MCP bridge speaks Streamable HTTP SSE and preserves session headers", async (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/agy-mem-sse-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const message = JSON.parse(body);
+    seen.push({
+      method: message.method,
+      accept: req.headers.accept,
+      protocol: req.headers["mcp-protocol-version"],
+      session: req.headers["mcp-session-id"],
+    });
+    res.setHeader("content-type", "text/event-stream");
+    res.setHeader("mcp-session-id", "sess-stream-1");
+    if (message.method === "initialize") {
+      res.end(
+        `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } })}\n\n`,
+      );
+      return;
+    }
+    res.end(
+      `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "memory_search" }, { name: "unlisted_tool" }] } })}\n\n`,
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const extensionsPath = join(root, "extensions.json");
+  writeFileSync(
+    extensionsPath,
+    JSON.stringify({
+      schema: 1,
+      memory: {
+        plugin: { id: "matrix" },
+        protocol: "matrix_http_v1",
+        enable_tools: true,
+        tools: ["memory_search"],
+        relay: { endpoint: `http://127.0.0.1:${port}`, token: "test-relay-token" },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const lines = [];
+  output.on("data", (chunk) => {
+    for (const line of chunk.toString("utf8").split("\n")) {
+      if (line.trim()) lines.push(JSON.parse(line));
+    }
+  });
+  const done = runMemoryMcp({ input, output, extensionsPath });
+  input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
+  input.end();
+  assert.equal(await done, 0);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].accept, "application/json, text/event-stream");
+  assert.equal(seen[0].protocol, "2025-06-18");
+  assert.equal(seen[1].session, "sess-stream-1");
+  assert.deepEqual(
+    lines[1].result.tools.map((tool) => tool.name),
+    ["memory_search"],
+  );
+});
+
+test("direct-native mounts Cowboy-managed MCP server bindings via prepareMcpBindings", async (t) => {
+  const root = realpathSync(mkdtempSync("/tmp/agy-bindings-"));
+  const repo = join(root, "repo");
+  const home = join(root, "home");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const extensionsPath = join(root, "extensions.json");
+  writeFileSync(
+    extensionsPath,
+    JSON.stringify({
+      schema: 1,
+      mcp: {
+        schema: 1,
+        command: "/fixture/bin/cowboy",
+        bindings: [{ name: "suger", descriptor: "/fixture/bindings/suger.json" }],
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const probed = [];
+  const result = await prepareNativeExtensions({
+    cwd: repo,
+    home,
+    realHome: root,
+    environment: {
+      COWBOY_SESSION_EXTENSIONS: extensionsPath,
+      COWBOY_CALL_CONTEXT: "/fixture/call.json",
+    },
+    probeMcp: async (argv) => {
+      probed.push(argv);
+      return {
+        exitCode: 0,
+        exited: true,
+        output: JSON.stringify({
+          schema: 1,
+          descriptor_schema: 1,
+          relay_schema: 1,
+          grant_mcp: true,
+          transport: "stdio_tool_only_v1",
+        }),
+      };
+    },
+  });
+  assert.deepEqual(probed, [["/fixture/bin/cowboy", "mcp", "--binding-capabilities"]]);
+  assert.deepEqual(
+    result.servers.map((server) => ({
+      name: server.name,
+      command: server.command,
+      args: server.args,
+    })),
+    [
+      {
+        name: "cowboy_binding_suger",
+        command: "/fixture/bin/cowboy",
+        args: ["mcp", "--binding", "/fixture/bindings/suger.json"],
+      },
+      {
+        name: "cowboy",
+        command: "/fixture/bin/cowboy",
+        args: ["mcp"],
+      },
+    ],
+  );
 });
