@@ -28,10 +28,18 @@ const fixedAssets: Readonly<Record<string, string>> = {
   "web/src/lightboxStageBrowserChecks.tsx": "Lightbox sample SVG image",
 };
 
+const themeDefinitionsAndMath = new Set([
+  "web/src/ui/themes/dravenGarden.ts",
+  "web/src/ui/themes/color.ts",
+  "web/src/ui/themes/resolve.ts",
+  "web/src/ui/themes/variables.ts",
+]);
+
 function isProductPaintSource(file: string): boolean {
   return (
     file.startsWith("web/src/") &&
-    !file.startsWith("web/src/ui/themes/") &&
+    !themeDefinitionsAndMath.has(file) &&
+    !file.startsWith("web/src/ui/themes/community/") &&
     !file.endsWith(".svg") &&
     !Object.hasOwn(fixedAssets, file) &&
     isColorSourceFile(file)
@@ -66,6 +74,7 @@ test("semantic colour guard rejects literal paint, ad-hoc JS colour maths and mi
     'const sx = { bgcolor: "rgba(4, 3, 2, 0.5)" };',
     "const sx = { borderColor: alpha(theme.palette.primary.main, 0.2) };",
     'const sx = { color: "rebeccapurple" };',
+    "const sx = { color: dimHex(theme.palette.background.default, 0.4) };",
     'const sx = { backgroundImage: "linear-gradient(black, white)" };',
     'const sx = { color: "var(--cb-surface-canavs)" };',
     'const sx = { color: "color-mix(in oklch, #fff 20%, transparent)" };',

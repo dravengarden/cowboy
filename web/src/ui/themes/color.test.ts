@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import {
   composite,
+  compositeColor,
   contrastRatio,
   deltaE,
   ensureContrast,
@@ -46,6 +47,7 @@ test("alpha composition and WCAG contrast use the painted foreground", () => {
     b: 0,
     a: 1,
   });
+  expect(compositeColor("#000000", "#ffffff", 0.5)).toBe("#808080");
   expect(relativeLuminance(parseColor("#fff"))).toBeCloseTo(1);
   expect(contrastRatio("#fff", "#000")).toBeCloseTo(21);
   expect(contrastRatio("rgba(255,255,255,0.5)", "#000")).toBeCloseTo(5.28, 2);

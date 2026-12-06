@@ -146,6 +146,14 @@ export function composite(fg: Rgba, bg: Rgba): Rgba {
   return { r: blend(fg.r, bg.r), g: blend(fg.g, bg.g), b: blend(fg.b, bg.b), a };
 }
 
+/** Concrete paint for native theme-color metadata, which cannot consume
+ * document CSS variables. Source-over using the same shade as the UI. */
+export function compositeColor(foreground: string, background: string, opacity: number): string {
+  return formatColor(
+    composite({ ...parseColor(foreground), a: clamp(opacity) }, parseColor(background)),
+  );
+}
+
 export function relativeLuminance({ r, g, b }: Rgba): number {
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
 }

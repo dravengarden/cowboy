@@ -7,7 +7,7 @@ const palette = "(?:primary|secondary|error|warning|info|success|text|background
 const patterns: [string, RegExp][] = [
   ["hex", /#[\da-f]{8}\b|#[\da-f]{6}\b|#[\da-f]{4}\b|#[\da-f]{3}\b/gi],
   ["function", /\b(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|hwb|color)\(/g],
-  ["computed", /\b(?:color-mix|alpha|darken|lighten|mixColor|mixHex|rgbaHex|mix|readable|withAlpha|makeTone|emphasize)\(/g],
+  ["computed", /\b(?:color-mix|alpha|darken|lighten|mixColor|mixHex|dimHex|rgbaHex|mix|readable|withAlpha|makeTone|emphasize)\(/g],
   ["palette", /\b(?:\w+\.)?palette\.(?!mode\b)[\w.]+/g],
   ["palette", new RegExp(`["']${palette}\\.[\\w.]+["']|\\bcolor\\s*=\\s*["']${palette}["']`, "g")],
   ["token", /\b(?:tokens|uiTokens|ui|t)\.(?:surface|text|tones|accent|accentSecondary|border)\.[\w.]+/g],
