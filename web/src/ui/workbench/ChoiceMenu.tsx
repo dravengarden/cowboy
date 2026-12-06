@@ -321,7 +321,7 @@ export function ChoiceMenu<T extends string>({
                       {option.icon}
                     </FirstLineGlyph>
                     <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                      <Text role="body" weight={selected ? 640 : 520}>
+                      <Text role="caption" weight={selected ? 640 : 520}>
                         {option.title}
                       </Text>
                       {option.detail ? (
@@ -366,7 +366,7 @@ export function ChoiceMenu<T extends string>({
                       {action.icon}
                     </Box>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Text role="body" weight={520}>
+                      <Text role="caption" weight={520}>
                         {action.title}
                       </Text>
                     </Box>
