@@ -126,6 +126,13 @@ pub(super) fn command_unsupported_reason(
     {
         return Some(SUBSCRIPTION_UPGRADE_REASON);
     }
+    if command_start_session(command)
+        .is_some_and(|session| session.provider_credential_auth_generation.is_some())
+        && shared.machine_protocol
+            < crate::machine_protocol::NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION
+    {
+        return Some(SUBSCRIPTION_UPGRADE_REASON);
+    }
     let forking = match command {
         CoreCommand::EnsureSession { session } => session.native_fork.is_some(),
         CoreCommand::RecoverExecutionSession { session, .. } => session.native_fork.is_some(),

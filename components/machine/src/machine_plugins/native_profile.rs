@@ -3,10 +3,13 @@
 use super::*;
 use crate::provider_account::{NativeIdentity, NativeProfileReceipt, prepare_private_directory};
 use serde::{Deserialize, Serialize};
+mod donor;
 mod failed;
 mod logout;
 mod processes;
 pub(crate) mod purge;
+pub(in crate::machine_plugins) use donor::LaunchNativeEvidence;
+pub use donor::NativeDonorCarryEvidence;
 pub use logout::LogoutPreparation;
 
 pub struct PreparedNativeLogin {

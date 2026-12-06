@@ -146,6 +146,7 @@ async fn finish_binding(
     state
         .hub
         .announce_preferences(owner, "provider_accounts", registry.revision);
+    native::finalize_native_login_admission(state, owner, completion).await;
     store
         .provider_login_receipt(owner, &operation)
         .await

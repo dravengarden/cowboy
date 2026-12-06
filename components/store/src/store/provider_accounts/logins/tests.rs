@@ -1470,3 +1470,340 @@ fn never_dispatched_requires_explicit_pre_enqueue_refusal() {
     receipt.native_binding_revision = Some(1);
     assert!(!receipt.never_dispatched());
 }
+
+struct SqliteNativeDonorFixture {
+    _dir: tempfile::TempDir,
+    store: Store,
+    owner: &'static str,
+    machine_id: &'static str,
+    fingerprint: String,
+    input: Request,
+    comp1: NativeCompletion,
+    reg_rev: i64,
+    session: crate::model::SessionMeta,
+}
+
+fn build_native_completion(
+    machine_id: &str,
+    fingerprint: &str,
+    input: &Request,
+    request_id: &str,
+    generation: u64,
+    contract: &str,
+) -> NativeCompletion {
+    NativeCompletion {
+        machine_id: machine_id.into(),
+        recipient_fingerprint: fingerprint.into(),
+        profile: crate::provider_account::NativeProfileReceipt {
+            account_id: input.account_id.clone(),
+            provider_id: "claude-code".into(),
+            request_id: request_id.into(),
+            generation,
+            method: input.method.clone(),
+            provider_version: input.provider_version.clone(),
+            generation_digest: input.generation_digest.clone(),
+            auth_contract_fingerprint: contract.into(),
+            identity: crate::provider_account::NativeIdentity {
+                authority: "fixture".into(),
+                subject: "personal".into(),
+                tenant: None,
+            },
+        },
+    }
+}
+
+impl SqliteNativeDonorFixture {
+    fn completion(&self, request_id: &str, generation: u64, contract: &str) -> NativeCompletion {
+        build_native_completion(
+            self.machine_id,
+            &self.fingerprint,
+            &self.input,
+            request_id,
+            generation,
+            contract,
+        )
+    }
+}
+
+async fn setup_sqlite_native_donor_fixture() -> SqliteNativeDonorFixture {
+    use base64::Engine as _;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("donor.sqlite").display()
+    );
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let owner = "login-owner";
+    if let StorageBackend::Sqlite(db) = &store.backend {
+        sqlx::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
+            .bind(owner)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let created = create_account(&store).await;
+    let machine_id = "native-machine";
+    let key = base64::engine::general_purpose::STANDARD.encode(
+        x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([22; 32])).as_bytes(),
+    );
+    let token = store
+        .create_machine_enrollment(machine_id, "Native", 60)
+        .await
+        .unwrap();
+    store
+        .consume_machine_enrollment(&token, &format!("ssh-ed25519 {key}"), &key)
+        .await
+        .unwrap();
+    let fingerprint = crate::digest::hex_sha256(key.as_bytes());
+    let input = Request {
+        account_id: created.account_id.clone(),
+        machine_id: machine_id.into(),
+        provider_version: "1.0.0".into(),
+        generation_digest: "sha256:fixture".into(),
+        method: "native".into(),
+    };
+    let claim1 = store
+        .claim_native_provider_login(owner, "op-1", &input)
+        .await
+        .unwrap();
+    let comp1 = build_native_completion(
+        machine_id,
+        &fingerprint,
+        &input,
+        &claim1.receipt.request_id,
+        1,
+        "contract-v1",
+    );
+    store
+        .record_native_login_completion(owner, "op-1", &comp1)
+        .await
+        .unwrap();
+    let reg = store
+        .bind_native_login_identity(owner, "op-1", &comp1, created.registry.revision)
+        .await
+        .unwrap();
+    let session: crate::model::SessionMeta = serde_json::from_value(serde_json::json!({
+        "id": "sess-gen1",
+        "provider": "claude-code",
+        "provider_version": input.provider_version,
+        "provider_generation_digest": input.generation_digest,
+        "provider_account_id": input.account_id.as_str(),
+        "provider_auth_generation": 1,
+        "machine_id": machine_id,
+        "cwd": "/tmp",
+        "title": "gen1",
+        "origin": "web",
+        "status": "starting",
+        "owner_user_id": owner,
+    }))
+    .unwrap();
+    store
+        .insert_native_session(owner, "op-1", &comp1, &session)
+        .await
+        .unwrap();
+    SqliteNativeDonorFixture {
+        _dir: dir,
+        store,
+        owner,
+        machine_id,
+        fingerprint,
+        input,
+        comp1,
+        reg_rev: reg.revision,
+        session,
+    }
+}
+
+#[tokio::test]
+async fn sqlite_native_donor_admission_and_pending_deferral() {
+    let fx = setup_sqlite_native_donor_fixture().await;
+    let donor = fx
+        .store
+        .with_native_session_launch_binding(
+            fx.owner,
+            "op-1",
+            &fx.comp1,
+            &fx.session,
+            |d| async move { Ok(d) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(donor, None);
+
+    // Gen 2 claimed but not yet completed on Machine -> existing gen-1 session keeps working.
+    let claim2 = fx
+        .store
+        .claim_native_provider_login(fx.owner, "op-2", &fx.input)
+        .await
+        .unwrap();
+    let donor = fx
+        .store
+        .with_native_session_launch_binding(
+            fx.owner,
+            "op-1",
+            &fx.comp1,
+            &fx.session,
+            |d| async move { Ok(d) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(donor, None);
+
+    // Gen 2 completed on Machine but awaiting identity bind -> gen-1 launch defers with `native_login_pending`.
+    let comp2 = fx.completion(&claim2.receipt.request_id, 2, "contract-v1");
+    fx.store
+        .record_native_login_completion(fx.owner, "op-2", &comp2)
+        .await
+        .unwrap();
+    let pending_err = fx
+        .store
+        .with_native_session_launch_binding(
+            fx.owner,
+            "op-1",
+            &fx.comp1,
+            &fx.session,
+            |d| async move { Ok(d) },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(pending_err.to_string(), "native_login_pending");
+
+    // Gen 2 binds with compatible contract -> gen-1 session resolves donor = Some(2).
+    fx.store
+        .bind_native_login_identity(fx.owner, "op-2", &comp2, fx.reg_rev)
+        .await
+        .unwrap();
+    let donor = fx
+        .store
+        .with_native_session_launch_binding(
+            fx.owner,
+            "op-1",
+            &fx.comp1,
+            &fx.session,
+            |d| async move { Ok(d) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(donor, Some(2));
+    fx.store
+        .with_native_session_snapshot_binding(
+            fx.owner,
+            "op-1",
+            &fx.comp1,
+            &fx.session,
+            Some(2),
+            || async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    assert!(
+        fx.store
+            .with_native_session_snapshot_binding(
+                fx.owner,
+                "op-1",
+                &fx.comp1,
+                &fx.session,
+                Some(99),
+                || async { Ok(()) }
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_native_login_renewals_are_monotonic() {
+    let fx = setup_sqlite_native_donor_fixture().await;
+    let req1 = &fx.comp1.profile.request_id;
+    assert!(
+        fx.store
+            .record_native_login_renewal(
+                fx.owner,
+                &fx.input.account_id,
+                fx.machine_id,
+                1,
+                req1,
+                "native_usage_authentication_required",
+                1000
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fx.store
+            .clear_native_login_renewal(fx.owner, &fx.input.account_id, fx.machine_id, 1, 900)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fx.store
+            .native_login_renewal(fx.owner, &fx.input.account_id, fx.machine_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        fx.store
+            .clear_native_login_renewal(fx.owner, &fx.input.account_id, fx.machine_id, 1, 1001)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fx.store
+            .native_login_renewal(fx.owner, &fx.input.account_id, fx.machine_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fx.store
+            .record_native_login_renewal(
+                fx.owner,
+                &fx.input.account_id,
+                fx.machine_id,
+                1,
+                req1,
+                "native_usage_authentication_required",
+                2000
+            )
+            .await
+            .unwrap()
+    );
+    let claim2 = fx
+        .store
+        .claim_native_provider_login(fx.owner, "op-2", &fx.input)
+        .await
+        .unwrap();
+    let comp2 = fx.completion(&claim2.receipt.request_id, 2, "contract-v1");
+    fx.store
+        .record_native_login_completion(fx.owner, "op-2", &comp2)
+        .await
+        .unwrap();
+    fx.store
+        .bind_native_login_identity(fx.owner, "op-2", &comp2, fx.reg_rev)
+        .await
+        .unwrap();
+    assert!(
+        fx.store
+            .supersede_native_login_renewals(fx.owner, &fx.input.account_id, fx.machine_id, 2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fx.store
+            .record_native_login_renewal(
+                fx.owner,
+                &fx.input.account_id,
+                fx.machine_id,
+                1,
+                req1,
+                "native_usage_authentication_required",
+                3000
+            )
+            .await
+            .unwrap()
+    );
+}

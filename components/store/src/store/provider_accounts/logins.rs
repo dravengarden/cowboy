@@ -15,6 +15,8 @@ pub use dispatch::DispatchScope;
 pub(super) use native_selection::effective_generation;
 mod native_binding;
 pub mod native_logout;
+mod renewals;
+pub use renewals::NativeLoginRenewal;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

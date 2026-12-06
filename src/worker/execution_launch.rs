@@ -503,6 +503,7 @@ mod colocated_tests {
             provider_version: "1.0.0".into(),
             provider_generation_digest: "signed".into(),
             provider_auth_generation: Some(1),
+            provider_credential_auth_generation: None,
             provider_account_id: pending.account_id,
             cwd: binding.workspace.cwd.clone().into(),
             socket: "/run/test".into(),

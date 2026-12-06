@@ -79,6 +79,23 @@ pub struct WorkerBinding {
     pub(super) generation: u64,
 }
 
+/// Sibling rollback-safe sidecar recording the admitted native credential donor
+/// generation bound to one active worker launch. Stored outside `WorkerExit`
+/// (which has `deny_unknown_fields`) in `session-account-worker-donors/` so
+/// older `cowboy-machine` binaries never fail to scan or deserialize exit
+/// receipts on rollback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerDonorSidecar {
+    schema: u32,
+    session: String,
+    account: ProviderAccountId,
+    launch: uuid::Uuid,
+    provider: String,
+    generation: u64,
+    credential_generation: u64,
+}
+
 impl WorkerBinding {
     /// The bound Provider id and its generation digest.
     pub(crate) fn provider_generation(&self) -> (&str, &str) {
@@ -346,8 +363,98 @@ impl MachinePluginStore {
             }))
     }
 
-    pub(super) fn worker_exit_root(&self) -> PathBuf {
+    pub(in crate::machine_plugins) fn worker_exit_root(&self) -> PathBuf {
         self.auth_base.join("session-account-worker-exits")
+    }
+
+    fn worker_donor_root(&self) -> PathBuf {
+        self.auth_base.join("session-account-worker-donors")
+    }
+
+    fn account_worker_donor_sidecar(&self, session: &str) -> Result<Option<WorkerDonorSidecar>> {
+        let root = self.worker_donor_root();
+        match fs::symlink_metadata(&root) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => ensure!(result?.is_dir(), "invalid worker donor namespace"),
+        }
+        let name = marker_name(session);
+        match fs::symlink_metadata(root.join(&name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => ensure!(result?.is_file(), "invalid worker donor sidecar"),
+        }
+        let sidecar: WorkerDonorSidecar =
+            serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+        ensure!(
+            sidecar.schema == 1
+                && sidecar.session == session
+                && !sidecar.account.is_default()
+                && !sidecar.launch.is_nil()
+                && sidecar.generation > 0
+                && sidecar.credential_generation > sidecar.generation
+                && !sidecar.provider.is_empty()
+                && sidecar.provider.len() <= 512
+                && !sidecar.provider.contains('\0'),
+            "worker donor sidecar scope mismatch"
+        );
+        Ok(Some(sidecar))
+    }
+
+    fn persist_worker_donor_sidecar(&self, sidecar: &WorkerDonorSidecar) -> Result<()> {
+        let bytes = serde_json::to_vec(sidecar)?;
+        ensure!(
+            bytes.len() <= 4096,
+            "worker donor sidecar exceeds read limit"
+        );
+        let root = self.worker_donor_root();
+        prepare_private_directory(&root)?;
+        atomic_write(&root.join(marker_name(&sidecar.session)), &bytes, 0o600)?;
+        fs::File::open(&root)?.sync_all()?;
+        fs::File::open(&self.auth_base)?.sync_all()?;
+        Ok(())
+    }
+
+    fn remove_worker_donor_sidecar(&self, session: &str) {
+        let path = self.worker_donor_root().join(marker_name(session));
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(session, %error, "removing worker donor sidecar failed");
+            }
+        }
+    }
+
+    fn account_donor_admits(&self, launch: &crate::runtime_wire::StartSession) -> bool {
+        let Some(donor) = launch.provider_credential_auth_generation else {
+            return true;
+        };
+        let Ok(binding) = WorkerBinding::from_launch(launch) else {
+            return false;
+        };
+        if launch.provider_account_id.is_default() || donor <= binding.generation {
+            return false;
+        }
+        let Ok((package, _)) = self.package_for_generation(&binding.provider, &binding.digest)
+        else {
+            return false;
+        };
+        if package.manifest.id != binding.provider || package.manifest.version != binding.version {
+            return false;
+        }
+        let Ok(scoped) = self.for_account(&launch.provider_account_id) else {
+            return false;
+        };
+        scoped
+            .verify_native_donor_admitted_with(
+                &package,
+                binding.generation,
+                donor,
+                &|provider, digest| {
+                    self.package_for_generation(provider, digest)
+                        .map(|(package, _)| package)
+                },
+            )
+            .is_ok()
     }
 
     /// Absence is unknown; reading never creates an exit observation.
@@ -513,6 +620,7 @@ impl MachinePluginStore {
                     "portable Provider credentials changed before worker launch gate release"
                 );
             }
+            self.verify_native_launch_gate_locked(session, &receipt, binding)?;
         }
         let fd = input
             .into_owned_fd()
@@ -529,6 +637,70 @@ impl MachinePluginStore {
         self.launch_portable_carry
             .lock()
             .remove(&(session.to_owned(), launch));
+        self.launch_native_carry
+            .lock()
+            .remove(&(session.to_owned(), launch));
+        Ok(())
+    }
+
+    fn verify_native_launch_gate_locked(
+        &self,
+        session: &str,
+        receipt: &WorkerExit,
+        binding: &WorkerBinding,
+    ) -> Result<()> {
+        let expected_native = self
+            .launch_native_carry
+            .lock()
+            .get(&(session.to_owned(), receipt.launch))
+            .cloned();
+        let scoped = self.for_account(&receipt.account)?;
+        match expected_native {
+            Some(super::super::native_profile::LaunchNativeEvidence::Exact {
+                provider,
+                generation,
+            }) => {
+                ensure!(
+                    provider == binding.provider && generation == binding.generation,
+                    "native launch evidence scope mismatch before launch gate release"
+                );
+                ensure!(
+                    !scoped.has_newer_active_native_generation_locked(&provider, generation)?,
+                    "a newer native sign-in supersedes this worker before launch gate release"
+                );
+            }
+            Some(super::super::native_profile::LaunchNativeEvidence::Donor(expected)) => {
+                ensure!(
+                    expected.provider == binding.provider
+                        && expected.session_generation == binding.generation,
+                    "native donor launch evidence scope mismatch before launch gate release"
+                );
+                let sidecar = self.account_worker_donor_sidecar(session)?.ok_or_else(|| {
+                    anyhow::anyhow!("native donor sidecar missing before launch gate release")
+                })?;
+                ensure!(
+                    sidecar.account == receipt.account
+                        && sidecar.launch == receipt.launch
+                        && sidecar.provider == binding.provider
+                        && sidecar.generation == binding.generation
+                        && sidecar.credential_generation == expected.donor_generation,
+                    "native donor sidecar mismatch before launch gate release"
+                );
+                scoped.verify_native_donor_local_carry_evidence(&expected)?;
+            }
+            None if scoped.native_profile_bound(&binding.provider, binding.generation) => {
+                let effective = self
+                    .account_worker_donor_sidecar(session)?
+                    .filter(|sidecar| sidecar.launch == receipt.launch)
+                    .map_or(binding.generation, |sidecar| sidecar.credential_generation);
+                ensure!(
+                    !scoped
+                        .has_newer_active_native_generation_locked(&binding.provider, effective,)?,
+                    "a newer native sign-in supersedes this worker before launch gate release"
+                );
+            }
+            None => {}
+        }
         Ok(())
     }
 
@@ -576,17 +748,39 @@ impl MachinePluginStore {
     ) -> Result<bool> {
         let previous = self.account_worker_exit(&launch.session_id)?;
         if launch.provider_account_id.is_default() {
-            return Ok(previous.is_none());
+            return Ok(previous.is_none() && launch.provider_credential_auth_generation.is_none());
         }
         let incoming = WorkerBinding::from_launch(launch)?;
-        Ok(previous.is_none_or(|old| {
-            old.account == launch.provider_account_id
-                && old.binding.as_ref().is_some_and(|binding| {
-                    *binding == incoming
-                        || ((replacing || old.tree_exited)
-                            && self.account_release_carries(&old.account, binding, &incoming))
-                })
-        }))
+        if let Some(donor) = launch.provider_credential_auth_generation
+            && (donor <= incoming.generation || !self.account_donor_admits(launch))
+        {
+            return Ok(false);
+        }
+        let Some(old) = previous else {
+            return Ok(true);
+        };
+        let binding_ok = old.account == launch.provider_account_id
+            && old.binding.as_ref().is_some_and(|binding| {
+                *binding == incoming
+                    || ((replacing || old.tree_exited)
+                        && self.account_release_carries(&old.account, binding, &incoming))
+            });
+        if !binding_ok {
+            return Ok(false);
+        }
+        let old_donor = self
+            .account_worker_donor_sidecar(&launch.session_id)?
+            .filter(|sidecar| sidecar.launch == old.launch)
+            .map(|sidecar| sidecar.credential_generation);
+        if old_donor == launch.provider_credential_auth_generation {
+            return Ok(true);
+        }
+        let old_effective = old_donor
+            .unwrap_or_else(|| old.binding.as_ref().map_or(0, |binding| binding.generation));
+        let incoming_effective = launch
+            .provider_credential_auth_generation
+            .unwrap_or(incoming.generation);
+        Ok((replacing || old.tree_exited) && incoming_effective >= old_effective)
     }
 
     /// A named login carries one session's worker binding to another release
@@ -705,11 +899,25 @@ impl MachinePluginStore {
         incoming: &crate::runtime_wire::StartSession,
     ) -> bool {
         let account = &incoming.provider_account_id;
-        previous.provider_account_id == *account
-            && matches!(
-                (WorkerBinding::from_launch(previous), WorkerBinding::from_launch(incoming)),
-                (Ok(old), Ok(new)) if self.account_release_carries(account, &old, &new)
-            )
+        if previous.provider_account_id != *account {
+            return false;
+        }
+        let (Ok(old), Ok(new)) = (
+            WorkerBinding::from_launch(previous),
+            WorkerBinding::from_launch(incoming),
+        ) else {
+            return false;
+        };
+        if !self.account_release_carries(account, &old, &new) {
+            return false;
+        }
+        let old_effective = previous
+            .provider_credential_auth_generation
+            .unwrap_or(old.generation);
+        let new_effective = incoming
+            .provider_credential_auth_generation
+            .unwrap_or(new.generation);
+        new_effective >= old_effective && self.account_donor_admits(incoming)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -796,8 +1004,10 @@ impl MachinePluginStore {
             &launch.session_id,
             &launch.provider_account_id,
             Some(WorkerBinding::from_launch(launch)?),
+            launch.provider_credential_auth_generation,
             containment.cloned(),
             carry,
+            None,
             None,
             |_| Ok(()),
         )?;
@@ -805,15 +1015,17 @@ impl MachinePluginStore {
     }
 
     /// Atomically recheck named-account admission, carried/projected portable
-    /// replica evidence, journal the launch, and invoke synchronous `spawn_fn`
-    /// under `auth_candidates` so concurrent `apply_auth` publication cannot
-    /// rotate credentials between recheck and process spawn (R2-H4).
+    /// replica evidence, native donor evidence, journal the launch, and invoke
+    /// synchronous `spawn_fn` under `auth_candidates` so concurrent `apply_auth`
+    /// or native login completion cannot rotate credentials between recheck and
+    /// process spawn (R2-H4).
     pub fn begin_and_spawn_contained_account_worker<T, F>(
         &self,
         launch: &crate::runtime_wire::StartSession,
         containment: Option<&crate::cgroup::ContainmentIdentity>,
         carry: Option<&VerifiedReleaseCarry>,
         launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+        launch_native_donor: Option<&super::super::NativeDonorCarryEvidence>,
         spawn_fn: F,
     ) -> Result<(T, uuid::Uuid)>
     where
@@ -823,9 +1035,11 @@ impl MachinePluginStore {
             &launch.session_id,
             &launch.provider_account_id,
             Some(WorkerBinding::from_launch(launch)?),
+            launch.provider_credential_auth_generation,
             containment.cloned(),
             carry,
             launch_portable,
+            launch_native_donor,
             spawn_fn,
         )
     }
@@ -854,6 +1068,8 @@ impl MachinePluginStore {
             None,
             None,
             None,
+            None,
+            None,
             |_| Ok(()),
         )?;
         Ok(id)
@@ -864,6 +1080,7 @@ impl MachinePluginStore {
         session: &str,
         account: &ProviderAccountId,
         binding: Option<&WorkerBinding>,
+        credential_auth_generation: Option<u64>,
         carry: Option<&VerifiedReleaseCarry>,
     ) -> Result<()> {
         let Some(old) = self.account_worker_exit(session)? else {
@@ -903,6 +1120,131 @@ impl MachinePluginStore {
             old.binding.as_ref() == binding || carry_valid,
             "worker native binding changed without readmission"
         );
+        if let Some(previous_sidecar) = self
+            .account_worker_donor_sidecar(session)?
+            .filter(|sidecar| sidecar.launch == old.launch)
+        {
+            let incoming_effective = credential_auth_generation
+                .or_else(|| binding.map(|b| b.generation))
+                .unwrap_or(0);
+            ensure!(
+                incoming_effective >= previous_sidecar.credential_generation,
+                "worker native credential donor generation cannot decrease"
+            );
+        }
+        Ok(())
+    }
+
+    fn verify_native_launch_fence_locked(
+        &self,
+        account: &ProviderAccountId,
+        binding: Option<&WorkerBinding>,
+        credential_auth_generation: Option<u64>,
+        launch_native_donor: Option<&super::super::NativeDonorCarryEvidence>,
+    ) -> Result<Option<super::super::native_profile::LaunchNativeEvidence>> {
+        let Some(binding) = binding else {
+            ensure!(
+                credential_auth_generation.is_none() && launch_native_donor.is_none(),
+                "native credential donor requires a bound worker launch"
+            );
+            return Ok(None);
+        };
+        let scoped = self.for_account(account)?;
+        if let Some(donor_generation) = credential_auth_generation {
+            let expected = launch_native_donor.ok_or_else(|| {
+                anyhow::anyhow!("native credential donor evidence missing before worker spawn")
+            })?;
+            ensure!(
+                expected.provider == binding.provider
+                    && expected.session_generation == binding.generation
+                    && expected.donor_generation == donor_generation,
+                "native credential donor evidence scope mismatch before worker spawn"
+            );
+            scoped.verify_native_donor_local_carry_evidence(expected)?;
+            return Ok(Some(
+                super::super::native_profile::LaunchNativeEvidence::Donor(Box::new(
+                    expected.clone(),
+                )),
+            ));
+        }
+        ensure!(
+            launch_native_donor.is_none(),
+            "unexpected native credential donor evidence for exact-generation worker"
+        );
+        if scoped.native_profile_bound(&binding.provider, binding.generation) {
+            ensure!(
+                !scoped.has_newer_active_native_generation_locked(
+                    &binding.provider,
+                    binding.generation,
+                )?,
+                "a newer native sign-in supersedes this worker before spawn"
+            );
+            return Ok(Some(
+                super::super::native_profile::LaunchNativeEvidence::Exact {
+                    provider: binding.provider.clone(),
+                    generation: binding.generation,
+                },
+            ));
+        }
+        Ok(None)
+    }
+
+    fn verify_portable_launch_locked(
+        &self,
+        account: &ProviderAccountId,
+        binding: Option<&WorkerBinding>,
+        carry: Option<&VerifiedReleaseCarry>,
+        launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+    ) -> Result<()> {
+        let Some(binding) = binding else {
+            return Ok(());
+        };
+        self.ensure_named_account_not_fenced(account, &binding.provider)?;
+        if let Some(expected) = launch_portable {
+            let live = self
+                .for_account(account)?
+                .portable_replica_local_carry_evidence_for(
+                    &binding.provider,
+                    binding.generation,
+                    &expected.credential_relative_paths,
+                )?;
+            ensure!(
+                live == *expected,
+                "portable Provider credentials changed before worker spawn"
+            );
+            if let Some(proof) = carry
+                && let ReleaseCarryEvidence::Portable(proof_ev) = &proof.evidence
+            {
+                ensure!(
+                    proof_ev == expected,
+                    "portable carry proof does not match launch credentials"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_worker_donor_sidecar_for_launch(
+        &self,
+        session: &str,
+        account: &ProviderAccountId,
+        launch: uuid::Uuid,
+        binding: Option<&WorkerBinding>,
+        credential_auth_generation: Option<u64>,
+    ) -> Result<()> {
+        if let (Some(binding), Some(donor_generation)) = (binding, credential_auth_generation) {
+            self.persist_worker_donor_sidecar(&WorkerDonorSidecar {
+                schema: 1,
+                session: session.into(),
+                account: account.clone(),
+                launch,
+                provider: binding.provider.clone(),
+                generation: binding.generation,
+                credential_generation: donor_generation,
+            })?;
+        } else {
+            self.remove_worker_donor_sidecar(session);
+        }
         Ok(())
     }
 
@@ -912,9 +1254,11 @@ impl MachinePluginStore {
         session: &str,
         account: &ProviderAccountId,
         binding: Option<WorkerBinding>,
+        credential_auth_generation: Option<u64>,
         containment: Option<crate::cgroup::ContainmentIdentity>,
         carry: Option<&VerifiedReleaseCarry>,
         launch_portable: Option<&super::PortableReplicaCarryEvidence>,
+        launch_native_donor: Option<&super::super::NativeDonorCarryEvidence>,
         spawn_fn: F,
     ) -> Result<(T, uuid::Uuid)>
     where
@@ -941,31 +1285,20 @@ impl MachinePluginStore {
             !self.account_session_stopped(session)?,
             "account session is stopped"
         );
-        if let Some(binding) = &binding {
-            self.ensure_named_account_not_fenced(account, &binding.provider)?;
-            if let Some(expected) = launch_portable {
-                let live = self
-                    .for_account(account)?
-                    .portable_replica_local_carry_evidence_for(
-                        &binding.provider,
-                        binding.generation,
-                        &expected.credential_relative_paths,
-                    )?;
-                ensure!(
-                    live == *expected,
-                    "portable Provider credentials changed before worker spawn"
-                );
-                if let Some(proof) = carry
-                    && let ReleaseCarryEvidence::Portable(proof_ev) = &proof.evidence
-                {
-                    ensure!(
-                        proof_ev == expected,
-                        "portable carry proof does not match launch credentials"
-                    );
-                }
-            }
-        }
-        self.verify_previous_worker_exit_locked(session, account, binding.as_ref(), carry)?;
+        self.verify_portable_launch_locked(account, binding.as_ref(), carry, launch_portable)?;
+        let native_evidence = self.verify_native_launch_fence_locked(
+            account,
+            binding.as_ref(),
+            credential_auth_generation,
+            launch_native_donor,
+        )?;
+        self.verify_previous_worker_exit_locked(
+            session,
+            account,
+            binding.as_ref(),
+            credential_auth_generation,
+            carry,
+        )?;
         let launch = uuid::Uuid::new_v4();
         let mut receipt = WorkerExit {
             schema: 1,
@@ -983,6 +1316,13 @@ impl MachinePluginStore {
             unlaunched: false,
         };
         self.persist_worker_exit(&receipt)?;
+        self.persist_worker_donor_sidecar_for_launch(
+            session,
+            account,
+            launch,
+            receipt.binding.as_ref(),
+            credential_auth_generation,
+        )?;
         match spawn_fn(launch) {
             Ok(spawned) => {
                 let mut carry_map = self.launch_portable_carry.lock();
@@ -990,10 +1330,18 @@ impl MachinePluginStore {
                 if let Some(expected) = launch_portable {
                     carry_map.insert((session.to_owned(), launch), expected.clone());
                 }
+                let mut native_map = self.launch_native_carry.lock();
+                native_map.retain(|(sess, _), _| sess != session);
+                if let Some(evidence) = native_evidence {
+                    native_map.insert((session.to_owned(), launch), evidence);
+                }
                 Ok((spawned, launch))
             }
             Err(error) => {
                 self.launch_portable_carry
+                    .lock()
+                    .retain(|(sess, _), _| sess != session);
+                self.launch_native_carry
                     .lock()
                     .retain(|(sess, _), _| sess != session);
                 // Synchronous spawn failure did not start provider code; record
@@ -1006,6 +1354,7 @@ impl MachinePluginStore {
                         "spawn failed ({error:#}); recording non-start failed: {record_err:#}"
                     )
                 })?;
+                self.remove_worker_donor_sidecar(session);
                 Err(error)
             }
         }
@@ -1128,7 +1477,20 @@ impl MachinePluginStore {
         self.launch_portable_carry
             .lock()
             .remove(&(session.to_owned(), launch));
-        self.persist_worker_exit(&receipt)
+        self.launch_native_carry
+            .lock()
+            .remove(&(session.to_owned(), launch));
+        let persisted = self.persist_worker_exit(&receipt);
+        if persisted.is_ok()
+            && self
+                .account_worker_donor_sidecar(session)
+                .ok()
+                .flatten()
+                .is_some_and(|sidecar| sidecar.launch == launch)
+        {
+            self.remove_worker_donor_sidecar(session);
+        }
+        persisted
     }
 
     pub fn bind_account_worker_systemd(

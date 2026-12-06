@@ -46,6 +46,63 @@ fn adoption_changed(
         || launch.is_some_and(moved)
 }
 
+pub(super) async fn ensure_session_donor_worker_supported(
+    broker: &Broker,
+    session: &StartSession,
+) -> Result<()> {
+    if session.provider_credential_auth_generation.is_none() {
+        return Ok(());
+    }
+    let worker = broker
+        .generation_commands
+        .lock()
+        .get(&session.generation)
+        .cloned()
+        .with_context(|| {
+            format!(
+                "no worker executable registered for generation {}",
+                session.generation
+            )
+        })?;
+    ensure_worker_accepts_credential_auth_generation(&worker).await
+}
+
+/// Workers record `--provider-credential-auth-generation` in their CLI; probe
+/// each executable once and fail closed before stopping an incumbent or
+/// spawning a donor-backed native session on an older worker generation.
+pub(super) async fn ensure_worker_accepts_credential_auth_generation(
+    worker: &std::path::Path,
+) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .contains("--provider-credential-auth-generation");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support native credential donor generations"
+    );
+    Ok(())
+}
+
 /// Workers record `--mcp-plan` in their CLI; probe each executable once.
 pub(super) async fn ensure_worker_accepts_plan(worker: &std::path::Path) -> Result<()> {
     static ACCEPTED: std::sync::LazyLock<
@@ -428,7 +485,9 @@ pub(super) fn binding_matches(previous: &StartSession, incoming: &StartSession) 
             || (previous.provider == incoming.provider
                 && previous.provider_version == incoming.provider_version
                 && previous.provider_generation_digest == incoming.provider_generation_digest
-                && previous.provider_auth_generation == incoming.provider_auth_generation))
+                && previous.provider_auth_generation == incoming.provider_auth_generation
+                && previous.provider_credential_auth_generation
+                    == incoming.provider_credential_auth_generation))
 }
 
 #[cfg(test)]

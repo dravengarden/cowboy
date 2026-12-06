@@ -64,6 +64,42 @@ function useSubscriptionLoginPolling(
   }, [owner, view, requestMismatch]);
 }
 
+function useUsageInvalidationRefresh(
+  active: boolean,
+  ownerId: string,
+  setRevision: React.Dispatch<React.SetStateAction<number>>,
+): void {
+  useEffect(() => {
+    if (!active) return;
+    const onUsageChanged = (event: Event) => {
+      if (
+        (event as CustomEvent<string>).detail === ownerId &&
+        productSyncPrincipal() === ownerId &&
+        !productSessionSignal().aborted
+      ) {
+        setRevision((value) => value + 1);
+      }
+    };
+    window.addEventListener("cowboy:account-usage-changed", onUsageChanged);
+    return () => {
+      window.removeEventListener("cowboy:account-usage-changed", onUsageChanged);
+    };
+  }, [active, ownerId, setRevision]);
+}
+
+function useChallengeClock(expiresAtMs: number | undefined): number {
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!expiresAtMs || expiresAtMs <= Date.now()) return;
+    const timer = setTimeout(
+      () => setClock(Date.now()),
+      Math.min(expiresAtMs - Date.now(), 2_147_483_647),
+    );
+    return () => clearTimeout(timer);
+  }, [expiresAtMs]);
+  return clock;
+}
+
 export function useSubscriptionLoginFormController({
   scope,
   request,
@@ -79,12 +115,20 @@ export function useSubscriptionLoginFormController({
   const [error, setError] = useState("");
   const [newSignIn, setNewSignIn] = useState(false);
   const [readinessRevision, setReadinessRevision] = useState(0);
+  const [continueSavedMachine, setContinueSavedMachine] = useState(false);
   const reference = newSignIn ? undefined : request;
   const knownRequest = view.pending?.request ?? view.observation?.request_id;
   const requestMismatch = Boolean(
     reference &&
       view.pending &&
       (view.referenceMismatch || (knownRequest && knownRequest !== reference)),
+  );
+  const pendingMachineConflict = Boolean(
+    initialMachine &&
+      !reference &&
+      !continueSavedMachine &&
+      view.pending &&
+      view.pending.machine !== initialMachine,
   );
   const alive = useRef(false);
   const pollingUntil = useRef(Date.now() + 5 * 60_000);
@@ -116,11 +160,21 @@ export function useSubscriptionLoginFormController({
     owner.restore();
     if (request) void owner.resume(request);
     else if (owner.snapshot.pending) void owner.check();
-    if (owner.snapshot.pending) setMachine(owner.snapshot.pending.machine);
+    if (
+      owner.snapshot.pending &&
+      (!initialMachine || owner.snapshot.pending.machine === initialMachine)
+    ) {
+      setMachine(owner.snapshot.pending.machine);
+    }
     return () => {
       alive.current = false;
     };
-  }, [owner, request]);
+  }, [owner, request, initialMachine]);
+  useUsageInvalidationRefresh(
+    Boolean(machine && !reference && !view.pending),
+    scope.owner,
+    setReadinessRevision,
+  );
   useEffect(() => {
     setOptions(undefined);
     setMethod("");
@@ -162,15 +216,7 @@ export function useSubscriptionLoginFormController({
   };
   useSubscriptionLoginPolling(owner, view, requestMismatch, pollingUntil, setChecksPaused);
   const challenge = view.events.findLast((event) => event.event === "login_challenge");
-  const [clock, setClock] = useState(Date.now);
-  useEffect(() => {
-    if (!challenge || challenge.expires_at_ms <= Date.now()) return;
-    const timer = setTimeout(
-      () => setClock(Date.now()),
-      Math.min(challenge.expires_at_ms - Date.now(), 2_147_483_647),
-    );
-    return () => clearTimeout(timer);
-  }, [challenge]);
+  const clock = useChallengeClock(challenge?.expires_at_ms);
 
   return {
     machines,
@@ -189,6 +235,8 @@ export function useSubscriptionLoginFormController({
     reference,
     knownRequest,
     requestMismatch,
+    pendingMachineConflict,
+    setContinueSavedMachine,
     checksPaused,
     owner,
     resetChecks,

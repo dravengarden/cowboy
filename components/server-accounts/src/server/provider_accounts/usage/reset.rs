@@ -333,7 +333,50 @@ async fn consume(
             .await
         }
     };
+    let auth_error = match &reply {
+        Err(failure) if failure.code == "native_usage_authentication_required" => {
+            Some("native_usage_authentication_required")
+        }
+        Ok(value)
+            if value.pointer("/error/code").and_then(Value::as_str)
+                == Some("reset_authentication_required") =>
+        {
+            Some("reset_authentication_required")
+        }
+        _ => None,
+    };
     let (result, outcome) = settle(reply, expected_credit_id);
+    if let (RouteTarget::Native(target), Some(store)) = (&route.target, state.store.as_ref()) {
+        let profile = &target.completion.profile;
+        if let Some(reason) = auth_error {
+            if let Err(error) = store
+                .record_native_login_renewal(
+                    owner,
+                    id,
+                    &target.completion.machine_id,
+                    profile.generation,
+                    &profile.request_id,
+                    reason,
+                    admitted_at_ms,
+                )
+                .await
+            {
+                tracing::warn!(%error, account_id = id.as_str(), "recording native login renewal from reset failed");
+            }
+        } else if result.is_ok()
+            && let Err(error) = store
+                .clear_native_login_renewal(
+                    owner,
+                    id,
+                    &target.completion.machine_id,
+                    profile.generation,
+                    admitted_at_ms,
+                )
+                .await
+        {
+            tracing::warn!(%error, account_id = id.as_str(), "clearing native login renewal after reset failed");
+        }
+    }
     permit.finish(outcome, now_ms());
     drop(_serial);
     // Publish through the existing budgeted path; a reset just charged this

@@ -14,6 +14,7 @@ pub(super) fn rebind(previous: &mut StartSession, session: &StartSession) {
         .provider_generation_digest
         .clone_from(&session.provider_generation_digest);
     previous.provider_auth_generation = session.provider_auth_generation;
+    previous.provider_credential_auth_generation = session.provider_credential_auth_generation;
     previous
         .provider_behavior
         .clone_from(&session.provider_behavior);

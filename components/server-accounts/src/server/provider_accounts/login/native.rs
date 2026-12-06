@@ -199,5 +199,62 @@ pub async fn accept_native_completion(
         .await
         .map_err(|_| "native_binding_not_current")?;
     // Identity binding neither marks SignedIn nor issues a runtime grant.
+    finalize_native_login_admission(state, &executor.owner_user_id, &completion).await;
     Ok(())
+}
+
+/// Idempotent post-binding cleanup shared by live native login completion and
+/// crash-recovery binding (`native_recovery::finish_binding`):
+/// 1. Clears any older advisory renewal observation for `(owner, account, machine)`.
+/// 2. Releases usage authentication backoff (including across restarts).
+/// 3. Hibernates idle stale-lineage native workers without interrupting busy turns.
+/// 4. Broadcasts `ACCOUNT_USAGE_CHANGED` so open Settings / Usage views refresh.
+pub(super) async fn finalize_native_login_admission(
+    state: &AppState,
+    owner: &str,
+    completion: &NativeCompletion,
+) {
+    let profile = &completion.profile;
+    let superseded = if let Some(store) = state.store.as_ref() {
+        store
+            .supersede_native_login_renewals(
+                owner,
+                &profile.account_id,
+                &completion.machine_id,
+                profile.generation,
+            )
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let key = crate::usage::limiter::Limiter::account_key(owner, profile.account_id.as_str());
+    if state
+        .usage
+        .limiter
+        .release_native_login_backoff(&key, superseded)
+    {
+        tracing::info!(
+            account_id = profile.account_id.as_str(),
+            machine_id = completion.machine_id.as_str(),
+            generation = profile.generation,
+            "new native login released usage authentication backoff"
+        );
+    }
+    let hibernated = state.supervisor.hibernate_stale_native_workers(
+        owner,
+        &profile.account_id,
+        &completion.machine_id,
+        profile.generation,
+    );
+    if hibernated > 0 {
+        tracing::info!(
+            account_id = profile.account_id.as_str(),
+            machine_id = completion.machine_id.as_str(),
+            generation = profile.generation,
+            hibernated,
+            "hibernated idle stale-lineage native workers after login renewal"
+        );
+    }
+    state.hub.broadcast_account_usage_changed(owner);
 }

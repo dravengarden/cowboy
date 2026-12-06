@@ -143,6 +143,19 @@ impl Store {
             .collect())
     }
 
+    /// Look up one committed, bound native login completion by exact generation.
+    pub async fn native_login_for_generation(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        machine: &str,
+        generation: u64,
+    ) -> Result<Option<(String, NativeCompletion)>> {
+        ensure!(generation > 0, "invalid_native_generation");
+        self.select_native_login(owner, account, machine, Some(i64::try_from(generation)?))
+            .await
+    }
+
     /// Discovery for an existing durable session, never a fallback for creation.
     /// Callers must recheck the row under `with_native_session_binding`.
     pub async fn native_login_for_registered_session(

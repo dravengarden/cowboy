@@ -62,4 +62,56 @@ impl RemoteRuntime {
             .lock()
             .has_pending_hibernation(session_id)
     }
+
+    /// Hibernate idle native-only workers for `(owner, account_id)` whose
+    /// effective credential generation is strictly older than `new_generation`
+    /// without interrupting busy turns or eagerly relaunching them.
+    pub fn hibernate_stale_native_workers(
+        &self,
+        owner: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+        new_generation: u64,
+    ) -> usize {
+        if account_id.is_default() || new_generation == 0 {
+            return 0;
+        }
+        let targets: Vec<(String, String)> = {
+            let workers = self.shared.workers.lock();
+            workers
+                .values()
+                .filter_map(|worker| {
+                    if worker.state != crate::runtime_wire::WorkerState::Running
+                        || worker.current_turn_id.is_some()
+                        || !worker.pending_permissions.is_empty()
+                        || worker.has_worker_pins()
+                        || worker.worker_epoch.is_empty()
+                    {
+                        return None;
+                    }
+                    let launch = worker.launch.as_ref()?;
+                    if launch.provider_account_id != *account_id
+                        || !crate::provider_account::native_only(&launch.provider)
+                    {
+                        return None;
+                    }
+                    let effective = launch
+                        .provider_credential_auth_generation
+                        .or(launch.provider_auth_generation)?;
+                    if effective >= new_generation {
+                        return None;
+                    }
+                    let info = self.shared.hub.session_info(&worker.session_id)?;
+                    if info.meta.owner_user_id.as_deref() != Some(owner) {
+                        return None;
+                    }
+                    Some((worker.session_id.clone(), worker.worker_epoch.clone()))
+                })
+                .collect()
+        };
+        let count = targets.len();
+        for (session_id, worker_epoch) in targets {
+            self.hibernate_epoch(&session_id, Some(worker_epoch));
+        }
+        count
+    }
 }

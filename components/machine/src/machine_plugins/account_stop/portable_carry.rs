@@ -875,6 +875,7 @@ mod tests {
                 None,
                 None,
                 Some(&launch_ev_1),
+                None,
                 |_| {
                     spawn_called = true;
                     Ok(())
@@ -899,6 +900,7 @@ mod tests {
                 None,
                 None,
                 Some(&launch_ev_2),
+                None,
                 |_| {
                     spawn_called = true;
                     Ok(())
@@ -1069,10 +1071,17 @@ mod tests {
         .unwrap();
         let mut spawned = false;
         let err = store
-            .begin_and_spawn_contained_account_worker(&launch, None, None, Some(&evidence), |_| {
-                spawned = true;
-                Ok(())
-            })
+            .begin_and_spawn_contained_account_worker(
+                &launch,
+                None,
+                None,
+                Some(&evidence),
+                None,
+                |_| {
+                    spawned = true;
+                    Ok(())
+                },
+            )
             .unwrap_err();
         assert!(
             !spawned,

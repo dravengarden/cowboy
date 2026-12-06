@@ -102,6 +102,14 @@ export function SubscriptionLoginForm(props: LoginFormProps): React.JSX.Element 
   );
 }
 
+function machineDisplayName(
+  machines: readonly { id: string; display_name?: string | null }[],
+  machineId: string | undefined,
+): string {
+  if (!machineId) return "";
+  return machines.find((entry) => entry.id === machineId)?.display_name || machineId;
+}
+
 function ScopedSubscriptionLoginForm({
   scope,
   label,
@@ -126,6 +134,9 @@ function ScopedSubscriptionLoginForm({
     reference,
     knownRequest,
     requestMismatch,
+    pendingMachineConflict,
+    setContinueSavedMachine,
+    setMachine,
     owner,
     checkStatus,
     challenge,
@@ -141,40 +152,43 @@ function ScopedSubscriptionLoginForm({
         onClose={onClose}
       />
     );
-  if (requestMismatch)
+  if (requestMismatch) {
     return (
-      <Stack spacing={1.5}>
-        <Alert severity="warning">
-          Another sign-in is saved in this tab. Continue that attempt, or close this link. No new
-          login has been started.
-        </Alert>
-        <Button
-          variant="contained"
-          disabled={view.busy}
-          onClick={() => {
-            setNewSignIn(true);
-            checkStatus();
-          }}
-        >
-          Continue saved sign-in
-        </Button>
-        <Button onClick={onClose}>Back to Cowboy</Button>
-      </Stack>
+      <RequestMismatchView
+        busy={view.busy}
+        onContinue={() => {
+          setNewSignIn(true);
+          checkStatus();
+        }}
+        onClose={onClose}
+      />
     );
-  if (reference && view.pending && !knownRequest)
+  }
+  if (pendingMachineConflict && view.pending) {
     return (
-      <Stack spacing={1.5}>
-        {view.error ? (
-          <Alert severity="warning">{view.error}</Alert>
-        ) : (
-          <Typography role="status">Checking the original sign-in…</Typography>
-        )}
-        <Button disabled={view.busy} onClick={() => void owner.resume(reference)}>
-          Check status
-        </Button>
-        <Button onClick={onClose}>Back to Cowboy</Button>
-      </Stack>
+      <PendingMachineConflictView
+        savedMachine={machineDisplayName(machines, view.pending.machine)}
+        targetMachine={machineDisplayName(machines, initialMachine)}
+        busy={view.busy}
+        onContinue={() => {
+          setContinueSavedMachine(true);
+          if (view.pending) setMachine(view.pending.machine);
+          checkStatus();
+        }}
+        onClose={onClose}
+      />
     );
+  }
+  if (reference && view.pending && !knownRequest) {
+    return (
+      <UnknownReferenceView
+        error={view.error}
+        busy={view.busy}
+        onCheck={() => void owner.resume(reference)}
+        onClose={onClose}
+      />
+    );
+  }
   const failure = loginFailure(view);
   const link =
     !failure &&
@@ -187,7 +201,10 @@ function ScopedSubscriptionLoginForm({
       ? loginLink(challenge.verification_url)
       : undefined;
   const done = loginCompleted(view);
-  const alreadySignedIn = !reference && !view.pending && Boolean(options?.native_profile);
+  const renewalRequired =
+    !reference && !view.pending && Boolean(options?.native_profile?.renewal_required);
+  const alreadySignedIn =
+    !reference && !view.pending && Boolean(options?.native_profile) && !renewalRequired;
   const showLoginSetup = !alreadySignedIn || renewing;
   const cancelling = view.pending?.cancelling || view.observation?.cancel_requested;
   const cancellationAcknowledged = view.observation?.cancel_requested === true;
@@ -198,9 +215,7 @@ function ScopedSubscriptionLoginForm({
     !view.error &&
     (view.observation?.status === "binding_pending" ||
       (view.observation?.status === "active" && Boolean(codeState)));
-  const machineName =
-    machines.find((entry) => entry.id === view.pending?.machine)?.display_name ||
-    view.pending?.machine;
+  const machineName = machineDisplayName(machines, view.pending?.machine) || undefined;
   return (
     <Stack spacing={1.5}>
       <SubscriptionLoginSetupFields
@@ -212,6 +227,7 @@ function ScopedSubscriptionLoginForm({
         cancelling={cancelling}
         failure={failure}
         alreadySignedIn={alreadySignedIn}
+        renewalRequired={renewalRequired}
         showLoginSetup={showLoginSetup}
       />
       <SubscriptionLoginPendingStatus
@@ -242,6 +258,82 @@ function ScopedSubscriptionLoginForm({
 }
 
 type LoginController = ReturnType<typeof useSubscriptionLoginFormController>;
+
+function RequestMismatchView({
+  busy,
+  onContinue,
+  onClose,
+}: {
+  busy: boolean;
+  onContinue: () => void;
+  onClose: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={1.5}>
+      <Alert severity="warning">
+        Another sign-in is saved in this tab. Continue that attempt, or close this link. No new
+        login has been started.
+      </Alert>
+      <Button variant="contained" disabled={busy} onClick={onContinue}>
+        Continue saved sign-in
+      </Button>
+      <Button onClick={onClose}>Back to Cowboy</Button>
+    </Stack>
+  );
+}
+
+function UnknownReferenceView({
+  error,
+  busy,
+  onCheck,
+  onClose,
+}: {
+  error: string;
+  busy: boolean;
+  onCheck: () => void;
+  onClose: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={1.5}>
+      {error ? (
+        <Alert severity="warning">{error}</Alert>
+      ) : (
+        <Typography role="status">Checking the original sign-in…</Typography>
+      )}
+      <Button disabled={busy} onClick={onCheck}>
+        Check status
+      </Button>
+      <Button onClick={onClose}>Back to Cowboy</Button>
+    </Stack>
+  );
+}
+
+function PendingMachineConflictView({
+  savedMachine,
+  targetMachine,
+  busy,
+  onContinue,
+  onClose,
+}: {
+  savedMachine: string;
+  targetMachine: string;
+  busy: boolean;
+  onContinue: () => void;
+  onClose: () => void;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={1.5}>
+      <Alert severity="warning">
+        Another sign-in for {savedMachine} is already saved in this tab. Continue or cancel it
+        before starting a sign-in on {targetMachine}. No new login has been started.
+      </Alert>
+      <Button variant="contained" disabled={busy} onClick={onContinue}>
+        Continue saved sign-in
+      </Button>
+      <Button onClick={onClose}>Back to Cowboy</Button>
+    </Stack>
+  );
+}
 
 function SubscriptionLoginPendingStatus({
   c,
@@ -491,6 +583,7 @@ function SubscriptionLoginSetupFields({
   cancelling,
   failure,
   alreadySignedIn,
+  renewalRequired,
   showLoginSetup,
 }: {
   c: LoginController;
@@ -501,6 +594,7 @@ function SubscriptionLoginSetupFields({
   cancelling: boolean | undefined;
   failure: string | undefined;
   alreadySignedIn: boolean;
+  renewalRequired: boolean;
   showLoginSetup: boolean;
 }): React.JSX.Element {
   const {
@@ -569,6 +663,11 @@ function SubscriptionLoginSetupFields({
       {alreadySignedIn && (
         <Alert severity="success" role="status">
           Signed in on this Machine. No further action is needed.
+        </Alert>
+      )}
+      {renewalRequired && (
+        <Alert severity="warning" role="status">
+          This Machine’s sign-in expired or needs renewal. Sign in again with the same account.
         </Alert>
       )}
       {options && !options.available && !view.pending && (

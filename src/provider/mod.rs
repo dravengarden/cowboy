@@ -775,10 +775,18 @@ fn bound_credential_directories(
         let name = Path::new(&file.relative_path)
             .file_name()
             .context("declared Provider credential has no file name")?;
-        ensure!(
-            directory.join(name).symlink_metadata().is_ok(),
-            "Provider credential directory does not hold its credential file"
-        );
+        match directory.join(name).symlink_metadata() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(
+                    "{}: Provider credential directory does not hold its credential file",
+                    crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX
+                );
+            }
+            Err(error) => {
+                return Err(error).context("checking Provider credential file in bound directory");
+            }
+        }
         directories.insert(bundle_key, directory);
     }
     Ok(directories)

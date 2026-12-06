@@ -59,6 +59,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
         "2752cbdfe820c54bc8d0963c6229deb23ee292acb2dc4e22aeb77ac6966c2c4a",
     ),
     (
+        "0115_provider_native_login_renewals.sql",
+        "a4a64e90e4391407829dcb51104259aa4442cce07393726ed3dc6e6213ced6f5",
+    ),
+    (
         "0114_serialized_account_requirements.sql",
         "92e10d5a39453b3422bdfb38ac4bff56ac55469b8dedb2d209646cd34026af9d",
     ),
@@ -383,6 +387,10 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
         "0084_workflows.sql",
         "417f562e5ff894f4f8f45a472e0d8d62019a9edb759ef21a0f0abc3d76bd159d",
+    ),
+    (
+        "0090_provider_native_login_renewals.sql",
+        "1f18fc8b5533c8dbdd2c90c5f40b3fa9bafd61864c87047e9d0cee1c38e7f519",
     ),
     (
         "0089_serialized_account_requirements.sql",
