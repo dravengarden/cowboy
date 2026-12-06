@@ -11,7 +11,7 @@ installBrowserDevice();
 function Root(): React.JSX.Element {
   const { theme } = useThemeMode();
   return (
-    <ThemeProvider theme={theme}>
+    <ThemeProvider theme={theme} storageManager={null}>
       <CssBaseline enableColorScheme />
       <AppErrorBoundary>
         <AdminApp />

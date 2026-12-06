@@ -1,30 +1,21 @@
-// A fixed-mode Cowboy theme for surfaces that do not follow the persisted
-// appearance choice: scenes, fixtures and embedded previews. The product root
-// keeps `useThemeMode` (persistence, OS resolution, status-bar colour); both
-// build the same theme object through `createCowboyTheme`.
-
-import { type ReactNode, useMemo } from "react";
+// Fixed-mode theme for scenes, fixtures and embedded previews. Both this and
+// the production root use the same resolver and palette builder.
+import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { CssBaseline, ThemeProvider } from "@mui/material";
-import { DEFAULT_APP_ICON } from "./appIcons";
-import { appearancePalette } from "./appearanceThemes";
 import { createCowboyTheme } from "./theme";
+import { applyThemeToDocument } from "./ui/themes/runtime";
+import { resolvedTheme, themeById, themeForAppearance } from "./ui/themes/registry";
 
 export interface CowboyThemeProviderProps {
-  /** The resolved appearance; no system follow and no persistence. */
   mode: "light" | "dark";
-  /** Appearance style (app icon id); defaults to the product default. */
+  /** Theme id; old Curlseal ids fall back to Draven Garden. */
   appearance?: string | undefined;
-  /** Root font size in px; defaults to the OS UI size the product uses. */
   baseFontSize?: number | undefined;
   children: ReactNode;
 }
 
-/**
- * The real Cowboy MUI theme for one fixed appearance, with the product's
- * `CssBaseline`.
- * @ux-role provider
- * @ux-usage Wrap scenes and fixtures in it with the review theme; the product
- * root keeps useThemeMode.
+/** @ux-role provider
+ * @ux-usage Wrap scenes and fixtures in it with the review theme.
  * @ux-status stable
  */
 export function CowboyThemeProvider({
@@ -33,16 +24,12 @@ export function CowboyThemeProvider({
   baseFontSize,
   children,
 }: CowboyThemeProviderProps): React.JSX.Element {
-  const theme = useMemo(
-    () =>
-      createCowboyTheme(
-        appearancePalette(appearance ?? DEFAULT_APP_ICON, mode === "dark"),
-        ...(baseFontSize === undefined ? [] : [baseFontSize]),
-      ),
-    [appearance, baseFontSize, mode],
-  );
+  const definition = (appearance ? themeById(appearance) : undefined) ?? themeForAppearance(mode);
+  const resolved = resolvedTheme(definition);
+  const theme = useMemo(() => createCowboyTheme(resolved, baseFontSize), [resolved, baseFontSize]);
+  useLayoutEffect(() => applyThemeToDocument(resolved), [resolved]);
   return (
-    <ThemeProvider theme={theme}>
+    <ThemeProvider theme={theme} storageManager={null}>
       <CssBaseline enableColorScheme />
       {children}
     </ThemeProvider>

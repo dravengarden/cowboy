@@ -11,14 +11,15 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <meta name="theme-color" content="#15111d" />
+    <!-- Standalone passkey splash: Draven Garden dark canvas before any theme runtime. -->
+    <meta name="theme-color" content="#101014" />
     <title>Cowboy Passkey</title>
     <style>
       :root {
         color-scheme: dark;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        background: #15111d;
-        color: #f6f1ff;
+        background: #101014;
+        color: #ededf2;
         --cowboy-system-top-clearance: env(safe-area-inset-top, 0px);
       }
       @media (display-mode: standalone) and (any-pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
@@ -31,7 +32,7 @@
         margin: 0;
         display: grid;
         place-items: center;
-        background: #15111d;
+        background: #101014;
       }
       main {
         box-sizing: border-box;
@@ -40,7 +41,7 @@
           max(2rem, env(safe-area-inset-bottom));
       }
       .mark {
-        color: #9f86ff;
+        color: #b99af3;
         font-size: 0.8rem;
         letter-spacing: 0.08em;
         text-transform: uppercase;
@@ -51,7 +52,7 @@
       }
       p {
         margin: 0;
-        color: #b8abc9;
+        color: #bdbdc9;
         line-height: 1.55;
       }
       #error {
@@ -79,14 +80,14 @@
         border: 0;
         border-radius: 0.9rem;
         padding: 0.8rem 1rem;
-        color: #171220;
-        background: #9f86ff;
+        color: #101014;
+        background: #b99af3;
         font: inherit;
         font-weight: 750;
       }
       button.secondary {
         border: 1px solid #554963;
-        color: #f6f1ff;
+        color: #ededf2;
         background: transparent;
       }
       button:disabled {

@@ -22,11 +22,10 @@ import {
 import { ServicesProvider } from "@cowboy/web/services";
 import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
 import {
-  CURATED_ACCENT_THEMES,
-  DEFAULT_ACCENT_THEME_ID,
   buildUnifiedScrollbarStyles,
   useUiTokens,
 } from "@cowboy/web/ui";
+import { THEMES, themeById, defaultThemeId } from "@cowboy/web/ui/themes/registry";
 import { useThemeMode } from "@cowboy/web/theme";
 import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
 
@@ -149,7 +148,7 @@ function ReviewAppSettings({
     );
   }, [surfaceKind]);
   return (
-    <ThemeProvider theme={theme}>
+    <ThemeProvider theme={theme} storageManager={null}>
       <CssBaseline enableColorScheme />
       {children}
     </ThemeProvider>
@@ -218,16 +217,16 @@ const preview = definePreview({
         })),
       },
     },
-    cowboyAppearance: {
+    cowboyTheme: {
       name: "Theme",
-      description: "Cowboy curated accent colorway (12 community-benchmarked Curlseal presets; neutral surfaces & status colors stay invariant)",
+      description: "Complete Cowboy colour theme",
       toolbar: {
         icon: "paintbrush",
         dynamicTitle: true,
-        items: CURATED_ACCENT_THEMES.map((preset) => ({
-          value: preset.id,
-          title: preset.isDefault ? `${preset.name} (Default)` : preset.name,
-        })),
+        items: [
+          { value: "appearance-default", title: "Draven Garden (follow device appearance)" },
+          ...THEMES.map((theme) => ({ value: theme.id, title: theme.name })),
+        ],
       },
     },
   },
@@ -235,7 +234,7 @@ const preview = definePreview({
     cowboyFontScale: String(FONT_SCALE_DEFAULT),
     cowboyFontVariant: DEFAULT_FONT_ID,
     cowboyPadding: String(PADDING_DEFAULT),
-    cowboyAppearance: DEFAULT_ACCENT_THEME_ID,
+    cowboyTheme: "appearance-default",
   },
   parameters: {
     layout: "fullscreen",
@@ -271,10 +270,9 @@ const preview = definePreview({
         );
       }
       const mode = context.globals.appleDeviceAppearance === "light" ? "light" : "dark";
-      const appearance =
-        typeof context.globals.cowboyAppearance === "string"
-          ? context.globals.cowboyAppearance
-          : "curlseal-026";
+      const selected = typeof context.globals.cowboyTheme === "string"
+        ? themeById(context.globals.cowboyTheme) : undefined;
+      const appearance = selected?.id ?? defaultThemeId(mode);
       const parsedScale = Number(context.globals.cowboyFontScale);
       const fontScale =
         Number.isFinite(parsedScale) && parsedScale >= 0.5 && parsedScale <= 2
@@ -327,7 +325,7 @@ const preview = definePreview({
 });
 
 // Expose globalTypes and initialGlobals at module top level so Storybook 11's
-// composeConfigs registers all Cowboy reading-settings & Curlseal toolbar menus.
+// composeConfigs registers all Cowboy reading-settings & theme toolbar menus.
 export const { globalTypes, initialGlobals } = preview.composed;
 
 export default preview;
