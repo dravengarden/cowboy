@@ -116,7 +116,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
 | `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
 | `␣N` | Create (Session / Draft / Folder) |
-| `␣K` | Command Palette |
+| `␣K` | Command Palette & global fuzzy search (sessions, docs, commands, `:theme`) |
 | `␣P` | Focus the Prompt canvas as it was (active buffer, Vim mode, and caret kept) |
 | `␣I` | Return to New Prompt in Insert at its caret, ready to type (Vim's `i`; without Vim, focus) |
 | `␣C` | Focus Conversation |
@@ -134,7 +134,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣.` | Reconnect now (only while a Retry control is shown; `.` repeats) |
 | `⌘R` / `Ctrl+R` | Reload into a ready new version while the update bar offers it (also its Retry/Cancel); otherwise the browser reloads |
 | `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; see "Approvals") |
-| `␣U` + `E/W` | Interface group: Source / live preview, readable width (a Draft) |
+| `␣U` + `E/W/T/Z` | Interface group: Source / live preview, readable width (a Draft), Theme picker (`␣UT`), Stage Zen (`␣UZ`) |
 | `␣/` `␣F` | Slash, reference or attach a file in the Prompt canvas (one file picker) |
 | `␣H` `␣J` | Schedule, run next (Composer; on a Draft `␣H` is History) |
 | `␣M` | More formatting menu (Composer and Draft) |
@@ -673,10 +673,13 @@ as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
 **Sidebar views.** The sidebar has no separate activity row: its section
-title *is* the view switcher — a `ChoiceMenu` chip (`[📁 Workspace ⌄ ␣S]`)
-whose menu lists Workspace, Automations and Trash with digits `1`–`3`, so
-`␣S1`…`␣S3` stay one motion. Rejected: subscript digits, stacked keycaps, a
-row of boxed buttons, a segmented bar.
+title *is* the view switcher (`ChoiceMenu appearance="title"`) whose click
+menu lists Workspace, Automations and Trash with digits `1`–`3`. From the
+keyboard, `␣S` always opens the Sessions leader group (`␣S1`–`␣S3` switch
+views directly; `␣SS`/`␣SZ`/`␣SN`/`␣SM`/`␣SP`/`␣SU` run sidebar actions) so
+the title switcher never hijacks `␣S` away from the rest of the Sessions group.
+Rejected: subscript digits, stacked keycaps, a row of boxed buttons, a
+segmented bar.
 
 **Hit targets.** Desktop interactive rows and headers are at least 32px
 tall (MUI dense list) and the whole row is the target, not just its text;

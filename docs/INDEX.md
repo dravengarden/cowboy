@@ -24,6 +24,7 @@ primary phone/desktop product path.
 - [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md) — Target architecture: Cowboy microkernel vs bundled/installable extensions, `WorkspaceView` T1/T2 & Prompt binding, Side Session unification, `DocReviewSurface` (Plan/Reply/Lasso), 4-state fullscreen/capture, and shared `web/src/ui/` 24-primitive design system
 - [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Living requirements and decision log for the Desktop Cockpit v4 redesign reviewed in Storybook Canvas
 - [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md) — Desktop production capability and shortcut parity audit against v4
+- [`desktop-cockpit-v4-implementation-plan.md`](desktop-cockpit-v4-implementation-plan.md) — Approved wave-based implementation plan and orthogonal task contracts for shipping Desktop Cockpit v4 to production
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `cowboy config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
 - [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)

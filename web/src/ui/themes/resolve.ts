@@ -65,7 +65,7 @@ function chrome(
 > {
   const p = def.palette;
   const dark = def.appearance === "dark";
-  const subtle = surfaceSubtle(def);
+  const subtle = def.overrides?.["surface.subtle"] ?? surfaceSubtle(def);
   // Text holds the §4 matrix on every surface it can sit on. A palette that
   // already passes (Draven Garden) is unchanged; a community palette moves in
   // OKLCH lightness only, as little as needed, so its hue survives.
@@ -77,12 +77,22 @@ function chrome(
   const accent = (opacity: number) => withAlpha(p.accent, opacity);
   const focus = (weight: number) =>
     ensureContrastOn(mixOklch(p.canvas, p.accent, weight), [p.canvas, p.panel], 3);
-  // Accent text sits on panels and on its own tint (selected rows, active
-  // chips and keycaps), so it is measured on the composited tint too.
+  // Accent text sits on canvas, subtle, panels and on its own tint (selected
+  // rows, active chips and keycaps), so it is measured on all four surfaces
+  // and their composited tints (D-04).
   const accentBg = accent(dark ? 0.15 : 0.09);
   const accentFg = ensureContrastOn(
     p.accent,
-    [p.panel, p.elevated, onSurface(accentBg, p.panel), onSurface(accentBg, p.elevated)],
+    [
+      p.canvas,
+      subtle,
+      p.panel,
+      p.elevated,
+      onSurface(accentBg, p.canvas),
+      onSurface(accentBg, subtle),
+      onSurface(accentBg, p.panel),
+      onSurface(accentBg, p.elevated),
+    ],
     4.5,
   );
   const onSolid = bestText(p.accent, p.canvas);
@@ -389,11 +399,13 @@ export function checkContrast(theme: ResolvedTheme): Violation[] {
     check("text.secondary", `surface.${surface}`, 4.5);
     check("text.muted", `surface.${surface}`, 3);
   }
-  for (const surface of ["surface.panel", "surface.elevated"] as const) {
+  for (const surface of ["surface.canvas", "surface.subtle", "surface.panel", "surface.elevated"] as const) {
     check("accent.fg", surface, 4.5);
     check("accent.fg", "accent.bg", 4.5, surface);
     check("keycap.activeFg", "keycap.activeBg", 4.5, surface);
     check("text.link", surface, 4.5);
+  }
+  for (const surface of ["surface.panel", "surface.elevated"] as const) {
     for (const status of STATUS_KEYS) {
       check(`status.${status}.fg`, surface, 4.5);
       check(`status.${status}.fg`, `status.${status}.bg`, 4.5, surface);

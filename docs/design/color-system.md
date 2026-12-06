@@ -119,7 +119,8 @@ contrast matrix.
 | `text.primary` on canvas, subtle, panel, elevated, inset | 7:1 |
 | `text.secondary` on the same | 4.5:1 |
 | `text.muted` on the same | 3:1 (meta text only; never body copy) |
-| `accent.fg`, `status.*.fg`, `text.link` on panel and elevated | 4.5:1 |
+| `accent.fg`, `text.link` on canvas, subtle, panel and elevated | 4.5:1 |
+| `status.*.fg` on panel and elevated | 4.5:1 |
 | `status.*.fg` on its own `bg` | 4.5:1 |
 | `accent.onSolid` / `status.*.onSolid` on `solid` | 4.5:1 |
 | `focus.ring`, `border.focus` against canvas and panel | 3:1 |
@@ -128,7 +129,7 @@ contrast matrix.
 | `diff.*.fg` on `diff.*.bg` | 4.5:1 |
 | `terminal.ansi.*` (except black/bright black on dark, white on light) on `terminal.background` | 3:1 |
 | `selection.fg` on `selection.bg` | 4.5:1 |
-| `accent.fg` on `accent.bg` composited over panel and elevated | 4.5:1 |
+| `accent.fg` on `accent.bg` composited over canvas, subtle, panel and elevated | 4.5:1 |
 | `keycap.activeFg` on `keycap.activeBg` | 4.5:1 |
 
 Derivation guarantees the text, diff and selection rows: `text.*`, `diff.*.fg` and `selection.fg` move in OKLCH lightness only, as little as needed, until they hold on every listed surface. A palette that already passes is unchanged (Draven Garden resolves identically). Community overrides apply last and are validated like any token, so an upstream colour that fails a row is dropped in favour of the derived one rather than waived; the allowlist stays empty.
