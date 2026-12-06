@@ -1,13 +1,41 @@
+import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import {
   adjacentControlCenterTab,
   CONTROL_CENTER_TABS,
   controlCenterTabForShortcut,
+  SETTINGS_V4_SECTIONS,
+  settingsV4Section,
 } from "./controlCenterTabs.ts";
 import { readAppSource } from "../appSource.test.ts";
 
 const appSource = await readAppSource();
+const settingsCenterSource = await readFile(
+  new URL("../settings/v4/DesktopSettingsCenter.tsx", import.meta.url),
+  "utf8",
+);
+const settingsCardSource = await readFile(
+  new URL("../settings/v4/SettingsCard.tsx", import.meta.url),
+  "utf8",
+);
+const operationalSectionsSource = await readFile(
+  new URL("../settings/v4/OperationalSections.tsx", import.meta.url),
+  "utf8",
+);
+const section5Source = await readFile(
+  new URL("../settings/v4/Section5ProvidersAccounts.tsx", import.meta.url),
+  "utf8",
+);
+const section8Source = await readFile(
+  new URL("../settings/v4/Section8Account.tsx", import.meta.url),
+  "utf8",
+);
+const desktopAppSource = await readFile(new URL("./DesktopApp.tsx", import.meta.url), "utf8");
+const sessionGuardBridgeSource = await readFile(
+  new URL("./DesktopSessionGuardBridge.tsx", import.meta.url),
+  "utf8",
+);
 
 test("control center numeric shortcuts select one stable tab", () => {
   assertEquals(
@@ -40,61 +68,55 @@ test("control center bracket navigation wraps across tabs", () => {
   assertEquals(adjacentControlCenterTab("account", -1), "logs");
 });
 
-test("desktop control center keeps one stable semantic tab panel", () => {
-  assertEquals(appSource.includes("<SegmentedTabs"), true);
-  assertEquals(appSource.includes("onChange={changeTab}"), true);
+test("desktop settings center renders the v4 8-section workbench while keeping mobile routes", () => {
   assertEquals(
-    appSource.includes('aria-label="Control center sections"'),
-    true,
+    [...SETTINGS_V4_SECTIONS],
+    [
+      "Appearance & Reading",
+      "Editor & Keys",
+      "Notifications",
+      "Agents & Skills",
+      "Providers & Accounts",
+      "Machines & Placement",
+      "Usage & Quotas",
+      "Account, Security & Diagnostics",
+    ],
   );
-  assertEquals(appSource.includes("keyShortcuts: shortcut,"), true);
-  assertEquals(appSource.includes('role="tabpanel"'), true);
-  assertEquals(appSource.includes("controlCenterTabForShortcut(key)"), true);
-  assertEquals(appSource.includes("adjacentControlCenterTab(tab"), true);
-  assertEquals(appSource.includes("data-control-center-tab={tab}"), true);
-  assertEquals(
-    appSource.includes("data-control-center-panel-content"),
-    true,
-  );
-  assertEquals(
-    appSource.includes("data-control-center-rendered-tab={renderedTab}"),
-    true,
-  );
-  assertEquals(appSource.includes("aria-busy={!tabPanelVisible}"), true);
-  assertEquals(appSource.includes("startViewTransition.call("), true);
-  assertEquals(
-    appSource.includes("viewTransitionRef.current?.skipTransition()"),
-    true,
-  );
-  assertEquals(appSource.includes("transition.ready.catch("), true);
-  assertEquals(
-    appSource.includes("transition.updateCallbackDone.catch("),
-    true,
-  );
-  assertEquals(appSource.includes("flushSync(() =>"), true);
-  assertEquals(appSource.includes("{tabContentReady && ("), false);
+  assertEquals(settingsV4Section("settings", "agent"), 0);
+  assertEquals(settingsV4Section("settings", "code"), 1);
+  assertEquals(settingsV4Section("notifications", "agent"), 2);
+  assertEquals(settingsV4Section("integration", "agent"), 3);
+  assertEquals(settingsV4Section("providers", "agent"), 4);
+  assertEquals(settingsV4Section("machines", "agent"), 5);
+  assertEquals(settingsV4Section("info", "agent"), 6);
+  assertEquals(settingsV4Section("logs", "agent"), 6);
+  assertEquals(settingsV4Section("account", "agent"), 7);
+  assertEquals(settingsV4Section("experiments", "agent"), 7);
+
+  assertEquals(appSource.includes("<DesktopSettingsCenter"), true);
+  assertEquals(appSource.includes("<MobileSettingsRoutesView"), true);
+  assertEquals(settingsCenterSource.includes("data-desktop-settings-workbench"), true);
+  assertEquals(settingsCenterSource.includes('aria-label="Settings sections"'), true);
+  assertEquals(settingsCenterSource.includes('role="region"'), true);
+  assertEquals(settingsCenterSource.includes("data-settings-scroll"), true);
+  assertEquals(settingsCenterSource.includes('data-desktop-modal-keys="own"'), true);
+  assertEquals(settingsCenterSource.includes('"aria-label": "Search settings"'), true);
+  assertEquals(settingsCenterSource.includes("<CloseAction"), true);
 });
 
-test("control center tab bar stays sticky on desktop", () => {
-  assertEquals(
-    appSource.includes('position: desktop ? "sticky" : "static"'),
-    false,
-  );
-  assertEquals(appSource.includes('position: "sticky"'), true);
-  assertEquals(appSource.includes("top: -1"), true);
-  // The band still needs a fill so the sheet surface's scrolled content does
-  // not bleed through it, but it is the frosted modal material rather than an
-  // opaque paper fill, which printed a seam across the translucent dialog.
-  assertEquals(
-    appSource.includes(
-      "bgcolor: cssTint(tokenVar(\"surface.panel\"), 0.94)",
-    ),
-    true,
-  );
-  assertEquals(appSource.includes('backdropFilter: "blur(16px)"'), true);
-  assertEquals(appSource.includes("borderRadius: 0"), true);
-  assertEquals(appSource.includes("borderBottom: 0"), true);
-  assertEquals(appSource.includes('borderColor: "divider"'), true);
+test("desktop v4 settings center keeps two-level sticky section and card headers", () => {
+  assertEquals(settingsCenterSource.includes('position: "sticky"'), true);
+  assertEquals(settingsCenterSource.includes("top: 0"), true);
+  assertEquals(settingsCenterSource.includes("zIndex: 3"), true);
+  assertEquals(settingsCenterSource.includes("scrollPaddingTop: 85"), true);
+  assertEquals(settingsCenterSource.includes("` › ${breadcrumb}`"), true);
+
+  assertEquals(settingsCardSource.includes('position: "sticky"'), true);
+  assertEquals(settingsCardSource.includes("top: 42"), true);
+  assertEquals(settingsCardSource.includes("zIndex: 2"), true);
+  assertEquals(settingsCardSource.includes("data-settings-card={title}"), true);
+  assertEquals(settingsCardSource.includes("data-settings-card-toggle"), true);
+  assertEquals(settingsCardSource.includes("aria-expanded={open}"), true);
 });
 
 /** Panel components rendered between two markers, in source order. */
@@ -103,19 +125,12 @@ function panelSequence(start: string, end: string): string[] {
   assertEquals(from >= 0, true, `missing marker: ${start}`);
   const to = appSource.indexOf(end, from + start.length);
   assertEquals(to >= 0, true, `missing terminator for: ${start}`);
-  return [...appSource.slice(from, to).matchAll(/<(Product[A-Za-z]+)\b/g)]
-    .map((match) => match[1]);
+  return [...appSource.slice(from, to).matchAll(/<(Product[A-Za-z]+)\b/g)].map((match) => match[1]);
 }
 
 test("desktop Account tab renders the mobile account route's panels", () => {
-  const desktop = panelSequence(
-    "function DesktopAccountTabContent(): React.JSX.Element {",
-    "\n}",
-  );
-  const mobile = panelSequence(
-    "<Stack data-mobile-account-sections spacing={2}>",
-    "</Stack>",
-  );
+  const desktop = panelSequence("function DesktopAccountTabContent(): React.JSX.Element {", "\n}");
+  const mobile = panelSequence("<Stack data-mobile-account-sections spacing={2}>", "</Stack>");
   assertEquals(desktop, [
     "ProductSessionCapacityPanel",
     "ProductAccountSecurity",
@@ -125,11 +140,36 @@ test("desktop Account tab renders the mobile account route's panels", () => {
   assertEquals(desktop, mobile);
 });
 
-test("desktop control center routes the account tab to that content", () => {
+test("desktop v4 settings center routes Providers & Account sections and connects session guard", () => {
   assertEquals(
-    appSource.includes(
-      'renderedTab === "account" ? <DesktopAccountTabContent />',
+    settingsCenterSource.includes("<Section5ProvidersAccounts providerIntent={providerIntent} />"),
+    true,
+  );
+  assertEquals(
+    settingsCenterSource.includes(
+      '<AccountDiagnostics experiments={initialTab === "experiments"} />',
     ),
+    true,
+  );
+  assertEquals(operationalSectionsSource.includes("<Section8Account />"), true);
+
+  assertEquals(section5Source.includes("<SettingsCard"), true);
+  assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);
+  assertEquals(section5Source.includes("<MachineProviderManagement"), true);
+
+  assertEquals(section8Source.includes("<SettingsCard"), true);
+  assertEquals(section8Source.includes("<ProductAccountSecurity />"), true);
+  assertEquals(section8Source.includes("<ProductSessionCapacityPanel />"), true);
+  assertEquals(section8Source.includes("<ProductDevicesPanel />"), true);
+  assertEquals(section8Source.includes("<SessionPolicySummary"), true);
+  assertEquals(section8Source.includes("<ModalLayer"), true);
+  assertEquals(section8Source.includes('intent="confirm"'), true);
+
+  assertEquals(desktopAppSource.includes("<DesktopSessionGuardBridge />"), true);
+  assertEquals(desktopAppSource.includes("<DesktopThemeShortcutHost />"), true);
+  assertEquals(sessionGuardBridgeSource.includes('data-desktop-topbar-action="reauth"'), true);
+  assertEquals(
+    sessionGuardBridgeSource.includes('sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "A"]'),
     true,
   );
 });

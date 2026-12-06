@@ -1,20 +1,81 @@
-import { Box } from "@mui/material";
-import { useEffect, useMemo, useState } from "react";
-import { EditorExtensionsCommand } from "../editorExtensions/EditorExtensionsDialog";
+import { Box, Stack, Typography, useMediaQuery } from "@mui/material";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { App } from "../App";
-import { useProductAuth } from "../auth/ProductAuthGate";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
+import { useProductAuth } from "../auth/ProductAuthGate";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
+import { EditorExtensionsCommand } from "../editorExtensions/EditorExtensionsDialog";
+import { DesktopThemeShortcutHost } from "../settings/v4/DesktopThemeShortcutHost";
 import type { Mode as ThemeMode } from "../theme";
+import { Action, Notice } from "../ui/primitives";
+import { ModalLayer, Overlay } from "../ui/workbench";
 import {
   type DesktopCommand,
   DesktopCommandProvider,
   useDesktopCommand,
 } from "./commands/DesktopCommandProvider";
 import { DesktopModal } from "./DesktopModal";
+import { DesktopSessionGuardBridge } from "./DesktopSessionGuardBridge";
 import { DesktopWorkspaceProvider } from "./DesktopWorkspaceController";
 import { installDesktopNativeEscapeGuard } from "./desktopNativeEscapeGuard";
+import { useResilienceModalKeys } from "./shell/useResilienceModalKeys";
+
+export { DesktopSessionGuardBridge, DesktopSessionGuardTrigger } from "./DesktopSessionGuardBridge";
+
+function DesktopSignOutConfirmModal({
+  account,
+  busy,
+  error,
+  onDismiss,
+  onConfirm,
+}: {
+  account: string;
+  busy: boolean;
+  error: string | null;
+  onDismiss: () => void;
+  onConfirm: () => void;
+}): React.JSX.Element | null {
+  const keysRef = useResilienceModalKeys(onConfirm, undefined, !busy);
+  if (!globalThis.document?.body) return null;
+  return createPortal(
+    <Box sx={{ position: "fixed", inset: 0, zIndex: 1400 }}>
+      <ModalLayer onDismiss={busy ? () => {} : onDismiss} closeOnEscape={!busy}>
+        <Overlay
+          intent="confirm"
+          size="compact"
+          title="Sign out on this device?"
+          subtitle={`${account} · running agents keep working in the background`}
+          onClose={busy ? undefined : onDismiss}
+          footer={
+            <Action
+              variant="danger"
+              shortcut="⌘↵"
+              pending={busy}
+              disabled={busy}
+              onClick={onConfirm}
+            >
+              Sign out
+            </Action>
+          }
+        >
+          <Stack ref={keysRef} spacing={1.25}>
+            <Typography variant="body2" color="text.secondary">
+              Cowboy ends this browser&apos;s session. Other signed-in devices remain active.
+            </Typography>
+            {error && (
+              <Notice tone="error" compact>
+                {error}
+              </Notice>
+            )}
+          </Stack>
+        </Overlay>
+      </ModalLayer>
+    </Box>,
+    globalThis.document.body,
+  );
+}
 
 function DesktopAccountCommands(): React.JSX.Element {
   const { me, signOut } = useProductAuth();
@@ -25,49 +86,83 @@ function DesktopAccountCommands(): React.JSX.Element {
 function EnabledDesktopAccountCommands({
   me,
   signOut,
-}: Pick<
-  ReturnType<typeof useProductAuth>,
-  "me" | "signOut"
->): React.JSX.Element {
+}: Pick<ReturnType<typeof useProductAuth>, "me" | "signOut">): React.JSX.Element {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [passkeysOpen, setPasskeysOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
-  const signOutCommand = useMemo<DesktopCommand>(() => ({
-    id: "account.signOut",
-    title: "Sign out",
-    description: `Sign out ${me.account}`,
-    group: "Account",
-    run: () => {
-      void signOut();
-    },
-  }), [me.account, signOut]);
-  const devicesCommand = useMemo<DesktopCommand>(() => ({
-    id: "account.devices",
-    title: "CLI & ACP access",
-    description: "Review or revoke browser-approved client credentials",
-    group: "Account",
-    run: () => setDevicesOpen(true),
-  }), []);
-  const passkeysCommand = useMemo<DesktopCommand>(() => ({
-    id: "account.passkeys",
-    title: "Passkeys",
-    description: "Add a Passkey or configure periodic verification",
-    group: "Account",
-    run: () => setPasskeysOpen(true),
-  }), []);
-  const sessionsCommand = useMemo<DesktopCommand>(() => ({
-    id: "account.sessions",
-    title: "Sessions & capacity",
-    description: "Review active seats and signed-in browser sessions",
-    group: "Account",
-    run: () => setSessionsOpen(true),
-  }), []);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  const confirmSignOut = useCallback((): void => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
+    void signOut()
+      .catch((reason: unknown) => {
+        setSignOutError(reason instanceof Error ? reason.message : "Could not complete sign-out.");
+      })
+      .finally(() => setSigningOut(false));
+  }, [signOut, signingOut]);
+
+  const signOutCommand = useMemo<DesktopCommand>(
+    () => ({
+      id: "account.signOut",
+      title: "Sign out",
+      description: `Sign out ${me.account}`,
+      group: "Account",
+      run: () => {
+        setSignOutError(null);
+        setSignOutConfirmOpen(true);
+      },
+    }),
+    [me.account],
+  );
+  const devicesCommand = useMemo<DesktopCommand>(
+    () => ({
+      id: "account.devices",
+      title: "CLI & ACP access",
+      description: "Review or revoke browser-approved client credentials",
+      group: "Account",
+      run: () => setDevicesOpen(true),
+    }),
+    [],
+  );
+  const passkeysCommand = useMemo<DesktopCommand>(
+    () => ({
+      id: "account.passkeys",
+      title: "Passkeys",
+      description: "Add a Passkey or configure periodic verification",
+      group: "Account",
+      run: () => setPasskeysOpen(true),
+    }),
+    [],
+  );
+  const sessionsCommand = useMemo<DesktopCommand>(
+    () => ({
+      id: "account.sessions",
+      title: "Sessions & capacity",
+      description: "Review active seats and signed-in browser sessions",
+      group: "Account",
+      run: () => setSessionsOpen(true),
+    }),
+    [],
+  );
   useDesktopCommand(signOutCommand);
   useDesktopCommand(devicesCommand);
   useDesktopCommand(passkeysCommand);
   useDesktopCommand(sessionsCommand);
   return (
     <>
+      {signOutConfirmOpen && (
+        <DesktopSignOutConfirmModal
+          account={me.account}
+          busy={signingOut}
+          error={signOutError}
+          onDismiss={() => setSignOutConfirmOpen(false)}
+          onConfirm={confirmSignOut}
+        />
+      )}
       <DesktopModal
         open={sessionsOpen}
         onClose={() => setSessionsOpen(false)}
@@ -112,22 +207,26 @@ export function DesktopApp({
   themeMode: ThemeMode;
   onSetThemeMode: (mode: ThemeMode) => void;
 }): React.JSX.Element {
+  // SettingsShell mounts DesktopThemeShortcutHost when `(pointer: fine) and (hover: hover)`
+  // matches; mount it here whenever that media query does not match so `␣UT` stays active
+  // on every Desktop surface without opening two ThemePicker dialogs at once.
+  const settingsShellOwnsThemeHost = useMediaQuery("(pointer: fine) and (hover: hover)");
   useEffect(() => {
-    (globalThis as typeof globalThis & {
-      __cowboyDesktopBootReady?: () => void;
-    }).__cowboyDesktopBootReady?.();
+    (
+      globalThis as typeof globalThis & {
+        __cowboyDesktopBootReady?: () => void;
+      }
+    ).__cowboyDesktopBootReady?.();
   }, []);
   useEffect(() => installDesktopNativeEscapeGuard(), []);
   return (
     <DesktopWorkspaceProvider>
       <DesktopCommandProvider>
         <DesktopAccountCommands />
+        <DesktopSessionGuardBridge />
+        {!settingsShellOwnsThemeHost && <DesktopThemeShortcutHost />}
         <EditorExtensionsCommand />
-        <App
-          themeMode={themeMode}
-          onSetThemeMode={onSetThemeMode}
-          surface="desktop"
-        />
+        <App themeMode={themeMode} onSetThemeMode={onSetThemeMode} surface="desktop" />
       </DesktopCommandProvider>
     </DesktopWorkspaceProvider>
   );

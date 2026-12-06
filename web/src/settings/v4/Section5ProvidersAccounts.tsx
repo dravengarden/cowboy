@@ -1,11 +1,193 @@
-import { ProvidersContent } from "../SettingsMachinesPanel";
+import { RefreshRounded } from "@mui/icons-material";
+import { Box, Stack, Typography } from "@mui/material";
+import { useMemo } from "react";
+import { useMachineBrowserMachines } from "../../machineBrowser/useMachineBrowserMachines";
+import { latestProviderEntries, useProviderCatalog } from "../../providerCatalog";
+import {
+  MachineProviderManagement,
+  ProviderAuthenticationManagement,
+} from "../../ProviderManagement";
 import type { ProviderSettingsIntent } from "../../SettingsShell";
+import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
+import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { SettingsCard } from "./SettingsCard";
 
-// T4.2b can replace this mount with its two-level account cards.
+function ProviderCatalogSummary(): React.JSX.Element {
+  const { catalog, error, refresh } = useProviderCatalog();
+  const tokens = useUiTokens();
+  const entries = useMemo(() => latestProviderEntries(catalog?.providers ?? []), [catalog]);
+  return (
+    <Stack spacing={1.25} data-section-5-catalog>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+        <Typography variant="caption" color="text.secondary">
+          Signed Provider releases published by this Cowboy Service.
+        </Typography>
+        <Action
+          variant="subtle"
+          icon={<RefreshRounded fontSize="inherit" />}
+          onClick={() => void refresh()}
+        >
+          Refresh catalog
+        </Action>
+      </Stack>
+      {error && (
+        <Notice tone="error" compact>
+          {error}
+        </Notice>
+      )}
+      {!catalog && !error && (
+        <Typography variant="caption" color="text.secondary">
+          Loading Provider catalog…
+        </Typography>
+      )}
+      {entries.length > 0 && (
+        <Box
+          sx={{
+            display: "grid",
+            gap: uiSize(8),
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
+          }}
+        >
+          {entries.map((entry) => {
+            const ready = entry.release_state === "ready" && entry.artifact_digest !== null;
+            return (
+              <Box
+                key={`${entry.provider_id}:${entry.provider_version}`}
+                data-catalog-provider={entry.provider_id}
+                sx={{
+                  p: uiSize(10),
+                  borderRadius: `${String(UI_RADIUS.control)}px`,
+                  bgcolor: tokens.surface.subtle,
+                  border: `1px solid ${tokens.border.subtle}`,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: uiSize(4),
+                  minWidth: 0,
+                }}
+              >
+                <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+                  <Box
+                    sx={{
+                      fontSize: UI_TYPE.md,
+                      fontWeight: UI_WEIGHT.strong,
+                      color: tokens.text.primary,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {entry.manifest.display.name}
+                  </Box>
+                  <StatusBadge
+                    tone={ready ? "success" : "warning"}
+                    label={ready ? `v${entry.provider_version}` : entry.release_state}
+                  />
+                </Stack>
+                <Box
+                  sx={{
+                    fontSize: UI_TYPE.sm,
+                    color: tokens.text.secondary,
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {entry.manifest.display.summary}
+                </Box>
+                <Box sx={{ fontSize: UI_TYPE.xs, color: tokens.text.muted }}>
+                  {entry.manifest.authentication.required
+                    ? `Auth scope · ${entry.authentication_scope}`
+                    : "No sign-in required"}
+                </Box>
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+    </Stack>
+  );
+}
+
+function MachineProviderInstallations(): React.JSX.Element {
+  const machines = useMachineBrowserMachines();
+  const tokens = useUiTokens();
+  if (machines.length === 0) {
+    return (
+      <Notice tone="neutral" compact>
+        No enrolled Machines are connected. Connect a Machine to install, update, or remove Provider
+        plugins.
+      </Notice>
+    );
+  }
+  return (
+    <Stack spacing={1.5} data-section-5-installations>
+      <Typography variant="caption" color="text.secondary">
+        Install, upgrade, or uninstall signed Provider runtimes per Machine. Claude placement stays
+        enforced on its authorized host.
+      </Typography>
+      {machines.map((machine) => (
+        <Box
+          key={machine.id}
+          data-provider-machine-group={machine.id}
+          sx={{
+            p: uiSize(12),
+            borderRadius: `${String(UI_RADIUS.control)}px`,
+            bgcolor: tokens.surface.subtle,
+            border: `1px solid ${tokens.border.subtle}`,
+          }}
+        >
+          <Stack spacing={1}>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+              <Box sx={{ minWidth: 0 }}>
+                <Box
+                  sx={{
+                    fontSize: UI_TYPE.md,
+                    fontWeight: UI_WEIGHT.strong,
+                    color: tokens.text.primary,
+                  }}
+                >
+                  {machine.display_name}
+                </Box>
+                <Box sx={{ fontSize: UI_TYPE.xs, color: tokens.text.secondary }}>
+                  {machine.platform} · {machine.architecture}
+                </Box>
+              </Box>
+              <StatusBadge
+                tone={machine.plugin_lifecycle === "managed" ? "info" : "neutral"}
+                label={machine.plugin_lifecycle === "managed" ? "Service-managed" : "Manual"}
+              />
+            </Stack>
+            <MachineProviderManagement machine={machine} />
+          </Stack>
+        </Box>
+      ))}
+    </Stack>
+  );
+}
+
 export function Section5ProvidersAccounts({
   providerIntent,
 }: {
   providerIntent?: ProviderSettingsIntent | undefined;
-}) {
-  return <ProvidersContent providerIntent={providerIntent} />;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={1} data-section-5-providers-accounts>
+      <SettingsCard title="Accounts & sign-in" shortcut="A" initiallyOpen>
+        <Notice tone="neutral" compact>
+          Manage multi-account OAuth, device-code, and API key sign-in, shared browser groups,
+          admission controls, and two-phase revocation. Provider placement and account-browser
+          isolation rules are enforced by the Service.
+        </Notice>
+        <ProviderAuthenticationManagement
+          focusProviderId={providerIntent?.providerId}
+          autoBeginAuthentication={providerIntent?.autoBeginAuthentication}
+          authenticationRequestId={providerIntent?.requestId}
+        />
+      </SettingsCard>
+      <SettingsCard title="Provider catalog & releases" shortcut="C">
+        <ProviderCatalogSummary />
+      </SettingsCard>
+      <SettingsCard title="Machine plugin installations" shortcut="M">
+        <MachineProviderInstallations />
+      </SettingsCard>
+    </Stack>
+  );
 }
