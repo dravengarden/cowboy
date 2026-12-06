@@ -91,3 +91,13 @@ export {
   type MobileWorkbenchDockProps,
   type WorkbenchSlot,
 } from "./WorkbenchDock";
+export {
+  searchFuzzy,
+  createFuzzySearcher,
+  countByScope,
+  type FuzzySearchItem,
+  type FuzzySearchResult,
+  type FuzzySearchOptions,
+} from "./fuzzyScore";
+export { parseFuzzyQuery, type FuzzyQuery, type FuzzyTerm } from "./fuzzyQuery";
+export { recordUse, frecencyScore, type FrecencyStore } from "./fuzzyFrecency";
