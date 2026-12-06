@@ -757,15 +757,20 @@ async fn resolve_duplicate_workspace(
     if copy_workspace == Some(false) {
         return Ok((None, None));
     }
-    if info
+    let colocated = info
         .meta
         .execution_binding
         .as_ref()
-        .and_then(|binding| binding.colocated())
-        .is_some_and(|binding| {
-            binding.mode == crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit
-        })
-    {
+        .and_then(|binding| binding.colocated());
+    let in_place_shared_root = colocated.as_ref().is_some_and(|binding| {
+        binding.mode == crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit
+    }) || (colocated.is_none()
+        && info.meta.agent_session_id.is_some()
+        && !info.meta.awaits_workspace_preparation()
+        && !state.workspace_preparations.lock().contains(&info.meta.id)
+        && info.meta.status != Status::Starting
+        && info.meta.workspace_source_path.as_deref() == Some(info.meta.cwd.as_str()));
+    if in_place_shared_root {
         return if copy_workspace == Some(true) {
             Err("Cannot fork a worktree from an in-place non-Git workspace".into())
         } else {
@@ -1702,6 +1707,47 @@ mod tests {
             for copy in [None, Some(false)] {
                 assert_eq!(
                     resolve_duplicate_workspace(state, &info, &selection, copy, Some(true)).await,
+                    Ok((None, None))
+                );
+            }
+        }
+
+        // An ordinary (non-colocated) session that ran in a shared non-Git root
+        // (cwd == workspace_source_path) with a resumable conversation also has
+        // no isolated worktree to fork onto a colocated or ordinary target.
+        let mut ordinary_in_place = source(&state.hub);
+        ordinary_in_place.meta.machine_id = "hawk".into();
+        ordinary_in_place.meta.provider = "codex".into();
+        ordinary_in_place.meta.execution_binding = None;
+        ordinary_in_place.meta.status = Status::Exited;
+        ordinary_in_place.meta.agent_session_id = Some("ordinary-non-git-thread".into());
+        assert_eq!(
+            ordinary_in_place.meta.workspace_source_path.as_deref(),
+            Some(ordinary_in_place.meta.cwd.as_str())
+        );
+        for provider in ["antigravity", "codex"] {
+            selection.provider = provider.into();
+            assert_eq!(
+                resolve_duplicate_workspace(
+                    state,
+                    &ordinary_in_place,
+                    &selection,
+                    Some(true),
+                    Some(false),
+                )
+                .await,
+                Err("Cannot fork a worktree from an in-place non-Git workspace".into())
+            );
+            for copy in [None, Some(false)] {
+                assert_eq!(
+                    resolve_duplicate_workspace(
+                        state,
+                        &ordinary_in_place,
+                        &selection,
+                        copy,
+                        Some(true),
+                    )
+                    .await,
                     Ok((None, None))
                 );
             }

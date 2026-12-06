@@ -60916,7 +60916,7 @@
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:01364a347e3235d60235bc31d9a44eb878d65fcbe20d391b82da9e59ac0ce788",
+          "digest": "sha256:81cc534bf7b88829700558e5841db80ec45601e13f5ffb6d8c2ad91fe2489e78",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",
@@ -61036,7 +61036,7 @@
                 "version": "1.3.71"
               }
             ],
-            "source_digest": "sha256:26c326e18e6e1446d3c49e29fc9ddc1354a8b6f1c6a3872925de291436cb067e"
+            "source_digest": "sha256:6f9ea01b0a9f58198ac65bdad6bdc5efdd0d5c6f67713d4b470daa06a9efed42"
           },
           "claude-code": {
             "component_release": "3.199.0",

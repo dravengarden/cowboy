@@ -597,6 +597,32 @@ test("a synchronous steering write failure restores ownership to the original pr
   assert.equal(proxy.hasOpenPrompts(), false);
 });
 
+test("steering refuses slash commands so compaction and command handling stay on the prompt path", async () => {
+  const { proxy, agent, client, turn } = await steeringTurn();
+  for (const [id, prompt] of [
+    [2, [{ type: "text", text: "/compact" }]],
+    [3, [{ type: "text", text: "  /plan" }]],
+    [
+      4,
+      [
+        { type: "text", text: "/comp" },
+        { type: "text", text: "act" },
+      ],
+    ],
+  ]) {
+    await proxy.fromClient(
+      request(id, "_session/steering", {
+        sessionId: "s",
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired", priority: "now" } },
+      }),
+    );
+    assert.deepEqual(client.at(-1), steeringReply(id, "promptRequired"));
+  }
+  assert.equal(agent.length, 1);
+  assert.equal(turn.pendingSteer, undefined);
+});
+
 test("shutdown resolves pending steering once and accepts buffered native replies without double-ending", async () => {
   for (const bufferedReply of ["none", "old-first", "new-first", "handed-off"]) {
     const { proxy, agent, client, turn } = await steeringTurn();
@@ -605,23 +631,34 @@ test("shutdown resolves pending steering once and accepts buffered native replie
     const old = nativePromptReply(1, STEER_USAGE);
     if (bufferedReply === "handed-off") await proxy.fromAgent(old);
     proxy.beginShutdown();
-    assert.deepEqual(
-      client[0],
-      steeringReply(2, bufferedReply === "handed-off" ? "injected" : "promptRequired"),
-    );
-    assert.equal(turn.pendingSteer, undefined);
+    if (bufferedReply === "handed-off") {
+      assert.deepEqual(client[0], steeringReply(2, "injected"));
+      assert.equal(turn.pendingSteer, undefined);
+    } else {
+      assert.equal(client.length, 0);
+      assert.ok(turn.pendingSteer);
+    }
     if (bufferedReply === "old-first" || bufferedReply === "new-first") {
       await proxy.fromAgent(bufferedReply === "old-first" ? old : next);
+      assert.deepEqual(
+        client[0],
+        steeringReply(2, bufferedReply === "old-first" ? "injected" : "promptRequired"),
+      );
+      assert.equal(turn.pendingSteer, undefined);
       assert.equal(client.length, 1);
       await proxy.fromAgent(bufferedReply === "old-first" ? next : old);
       assert.equal(client[1].result.usage.totalTokens, bufferedReply === "old-first" ? 60 : 30);
     }
     proxy.settleExit({ force: true });
-    if (bufferedReply === "none" || bufferedReply === "handed-off") {
+    if (bufferedReply === "none") {
+      assert.equal(client[0].id, 2);
+      assert.equal(client[0].error.code, TURN_ERROR_CODE);
+      assert.equal(client[0].error.message, "antigravity_steering_uncertain");
+      assert.equal(turn.pendingSteer, undefined);
       assert.ok(client[1].error);
-      if (bufferedReply === "handed-off") {
-        assert.deepEqual(client[1].error.data.cowboy.partial_turn_usage, STEER_USAGE);
-      }
+    } else if (bufferedReply === "handed-off") {
+      assert.ok(client[1].error);
+      assert.deepEqual(client[1].error.data.cowboy.partial_turn_usage, STEER_USAGE);
     }
     assert.equal(client[1].id, 1);
     assert.equal(proxy.pending.size, 0);

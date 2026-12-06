@@ -721,6 +721,8 @@ fn workspace_base(
     if colocated
         .as_ref()
         .is_some_and(|binding| !binding.mode.is_worktree())
+        || (colocated.is_none()
+            && source.workspace_source_path.as_deref() == Some(source.cwd.as_str()))
     {
         return Ok(None);
     }
@@ -1331,7 +1333,7 @@ mod tests {
         other.runtime_machine_id = Some("ovh".into());
         assert_eq!(
             workspace_base(state, &ordinary, &other).unwrap(),
-            Some(ordinary.id)
+            Some(ordinary.id.clone())
         );
 
         // An in-place non-Git colocated session has no Git worktree to branch
@@ -1365,6 +1367,24 @@ mod tests {
             ));
         assert!(state.hub.project_persisted_session(in_place.clone()));
         assert_eq!(workspace_base(state, &in_place, &target).unwrap(), None);
+
+        // An ordinary (non-colocated) session that ran in a shared non-Git root
+        // (cwd == workspace_source_path) also has no isolated worktree to fork.
+        let mut ordinary_in_place = ordinary.clone();
+        ordinary_in_place.id = "ordinary-in-place".into();
+        ordinary_in_place.cwd = workspace.canonical_path.clone();
+        ordinary_in_place.workspace_source_path = Some(workspace.canonical_path.clone());
+        ordinary_in_place.execution_binding = None;
+        ordinary_in_place.agent_session_id = Some("ordinary-non-git-thread".into());
+        assert!(
+            state
+                .hub
+                .project_persisted_session(ordinary_in_place.clone())
+        );
+        assert_eq!(
+            workspace_base(state, &ordinary_in_place, &target).unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

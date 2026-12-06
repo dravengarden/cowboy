@@ -35,7 +35,7 @@ import {
   settleDirectNativeActivity,
   releaseDirectNativeActivity,
 } from "./direct-native-pins.mjs";
-import { Compaction, compactionStatus, isCompactionPrompt } from "./compaction.mjs";
+import { Compaction, compactionStatus, isCompactionPrompt, isSlashPrompt } from "./compaction.mjs";
 import { allowedTool, URL_DENIAL_REASON, webUrlArguments, WEB_TOOLS } from "./hook.mjs";
 import {
   hasManagedRound,
@@ -1910,7 +1910,9 @@ export class AcpProxy {
   beginShutdown() {
     if (this.closing) return;
     this.closing = true;
-    for (const turn of this.turns.values()) this.finishPendingSteer(turn, "promptRequired");
+    // Leave already-written `turn.pendingSteer` unsettled until buffered stdout
+    // drains (`handoffPromptReply`) or `settleExit` fails it as uncertain;
+    // answering `promptRequired` here would falsely promise `not_delivered`.
     if (this.directNative) syncDirectNativeMode(this);
     this.abortAllStepRetryWaiters();
     this.retirePermissions({ reason: "Antigravity proxy is shutting down.", notifyWorker: true });
@@ -2401,6 +2403,7 @@ export class AcpProxy {
       (priority !== undefined && priority !== "now") ||
       !Array.isArray(params?.prompt) ||
       params.prompt.length === 0 ||
+      isSlashPrompt(params.prompt) ||
       !turn ||
       turn.cancelled ||
       turn.compacting ||
@@ -2447,13 +2450,31 @@ export class AcpProxy {
   finishPendingSteer(turn, outcome) {
     const pending = turn?.pendingSteer;
     if (!pending) return;
-    // Stop/shutdown may settle the steering RPC before either native reply
-    // arrives. Keep the linked prompt records until the reply order decides
-    // who owns the original worker prompt; never treat both as its ending.
+    // Stop may settle the steering RPC before either native reply arrives.
+    // Keep the linked prompt records until the reply order decides who owns
+    // the original worker prompt; never treat both as its ending.
     turn.pendingSteer = undefined;
     const next = this.pending.get(pending.newAgyId);
     if (next) delete next.steerClientId;
     this.replySteering(pending.clientSteerId, outcome);
+  }
+
+  /** Fail an already-written steering RPC when agy exits before confirming handoff. */
+  failPendingSteer(turn, message) {
+    const pending = turn?.pendingSteer;
+    if (!pending) return;
+    turn.pendingSteer = undefined;
+    const next = this.pending.get(pending.newAgyId);
+    if (next) delete next.steerClientId;
+    this.client({
+      jsonrpc: "2.0",
+      id: pending.clientSteerId,
+      error: {
+        code: TURN_ERROR_CODE,
+        message: "antigravity_steering_uncertain",
+        data: { message },
+      },
+    });
   }
 
   /** Consume intermediate native replies before any ordinary turn cleanup. */
@@ -2476,7 +2497,7 @@ export class AcpProxy {
     turn.attemptUsage.push(message.result?.usage);
     turn.activeAgyId = record.supersededBy;
     delete next.steerFrom;
-    this.finishPendingSteer(turn, turn.cancelled || this.closing ? "promptRequired" : "injected");
+    this.finishPendingSteer(turn, turn.cancelled ? "promptRequired" : "injected");
     return true;
   }
 
@@ -3619,6 +3640,8 @@ export class AcpProxy {
   settleExit({ force = false } = {}) {
     this.beginShutdown();
     if (this.killed === undefined && !force) return;
+    const steerExitText = this.killed ?? "Antigravity ended before confirming steering delivery.";
+    for (const turn of this.turns.values()) this.failPendingSteer(turn, steerExitText);
     // Rows first: the worker must see every child end before the parent does.
     this.subagents.exited();
     const open = [
