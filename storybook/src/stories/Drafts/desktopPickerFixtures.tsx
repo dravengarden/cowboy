@@ -56,6 +56,12 @@ export function desktopPickerItems(snapshot: LiveScenarioState): FuzzyPickerItem
         title: meta?.label ?? s.title,
         subtitle: `${s.workspace_name} · ${s.machine_id} · ${sessionModel(snapshot, s)} · ${sessionAccount(s)}`,
         keywords: [s.provider, s.workspace_name ?? "", s.cwd],
+        facets: {
+          provider: s.provider,
+          machine: s.machine_id ?? "",
+          folder: s.workspace_name ?? "",
+          model: sessionModel(snapshot, s),
+        },
         lastUsedAt: DEMO_NOW - (index + 1) * 60_000,
         running,
         badge,
