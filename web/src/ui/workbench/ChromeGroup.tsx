@@ -39,6 +39,12 @@ export function ChromeGroup({ children, label, sx }: ChromeGroupProps): React.JS
             bgcolor: "transparent",
             boxShadow: "none",
           },
+          // Joined chips touch: hit slop grows only up and down (the group
+          // clips it to its frame), never into the neighbour (R2-18).
+          "&& > [data-ui-chrome-action]::after, && > [data-ui-choice-menu]::after": {
+            left: 0,
+            right: 0,
+          },
           "&&& > * + *": { borderLeft: `1px solid ${tokens.border.subtle}` },
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),

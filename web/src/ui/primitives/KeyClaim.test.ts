@@ -2,13 +2,37 @@ import { describe, expect, test } from "bun:test";
 import { type Claim, claimKeys, claimOwner, resolveClaim } from "./KeyClaim";
 import { restingKeycapState } from "./Keycap";
 
-const claim = (id: string, keys: string[], depth = 0): Claim => ({ id, keys, depth });
+const claim = (
+  id: string,
+  keys: string[],
+  depth = 0,
+  extra: Partial<Pick<Claim, "layer" | "layerId">> = {},
+): Claim => ({ id, keys, depth, ...extra });
 
 describe("claimKeys", () => {
   test("compound labels list every physical key", () => {
     expect(claimKeys("h/Esc")).toEqual(["h", "Esc"]);
     expect(claimKeys("l/↵")).toEqual(["l", "↵"]);
-    expect(claimKeys("J/K")).toEqual(["J", "K"]);
+    expect(claimKeys("J/K")).toEqual(["j", "k"]);
+  });
+  test("space-separated labels list alternatives too (R2-14)", () => {
+    expect(claimKeys("H Esc")).toEqual(["h", "Esc"]);
+    expect(claimKeys("L ↵")).toEqual(["l", "↵"]);
+    expect(claimKeys("J K")).toEqual(["j", "k"]);
+    expect(claimKeys("l / ↵")).toEqual(["l", "↵"]);
+    expect(claimKeys("Esc/Enter")).toEqual(["Esc", "↵"]);
+  });
+  test("a trailing slash key and leader sequences stay whole", () => {
+    expect(claimKeys("type /")).toEqual(["type", "/"]);
+    expect(claimKeys("␣G C")).toEqual(["␣GC"]);
+    expect(claimKeys("Space Y")).toEqual(["SpaceY"]);
+  });
+  test("letters fold case so `J` caps match a lowercase `j` claim", () => {
+    expect(claimKeys("J")).toEqual(["j"]);
+    expect(resolveClaim([claim("menu", ["j", "k"])], [], "J/K").claimed).toBe(true);
+    expect(resolveClaim([claim("menu", claimKeys("j/k") as string[])], [], "J K").claimed).toBe(
+      true,
+    );
   });
   test("slash keys and chords ending in a slash stay single", () => {
     expect(claimKeys("/")).toEqual(["/"]);
@@ -22,7 +46,7 @@ describe("claimKeys", () => {
 
 describe("resolveClaim (L74)", () => {
   test("no claims: nothing is claimed", () => {
-    expect(resolveClaim([], [], "Esc")).toEqual({ claimed: false, owned: false });
+    expect(resolveClaim([], [], "Esc")).toEqual({ claimed: false, owned: false, hinted: false });
   });
   test("a cap outside the claimer goes inactive; inside keeps its state", () => {
     const field = claim("field", ["Esc"]);
@@ -57,7 +81,7 @@ describe("restingKeycapState", () => {
     global: false,
     scopeFocused: null,
     claimed: false,
-    owned: false,
+    hinted: false,
     claimHint: false,
   };
   test("an active cap still dims outside its focused region (L70)", () => {
@@ -70,10 +94,41 @@ describe("restingKeycapState", () => {
   test("an active cap still yields to a foreign key claim (L74)", () => {
     expect(restingKeycapState({ ...base, state: "active", claimed: true })).toBe("inactive");
   });
-  test("a claim hint is live only while some claim owns its key", () => {
+  test("a claim hint is live only while a claim inside its layer owns its key", () => {
     expect(restingKeycapState({ ...base, claimHint: true })).toBe("inactive");
-    expect(restingKeycapState({ ...base, claimHint: true, owned: true, claimed: true })).toBe(
+    // The modal's own claim owns Esc: claimed, but not a hint owner.
+    expect(restingKeycapState({ ...base, claimHint: true, claimed: true })).toBe("inactive");
+    expect(restingKeycapState({ ...base, claimHint: true, hinted: true, claimed: true })).toBe(
       "available",
     );
+  });
+});
+
+describe("claim hints and modal layers (R2-05)", () => {
+  // A modal (layer claim) with a footer `Esc · stop filter` hint and a header ×.
+  const modal = claim("modal", ["Esc", "↵", "⌘↵"], 0, { layer: true, layerId: "modal" });
+  const field = claim("field", ["Esc"], 1, { layerId: "modal" });
+  const nested = claim("nested", ["Esc", "↵", "⌘↵"], 1, { layer: true, layerId: "nested" });
+  const footer = ["modal"];
+
+  test("no field claim: the hint is dead and the × alone is live", () => {
+    const hint = resolveClaim([modal], footer, "Esc", "modal");
+    expect(hint.hinted).toBe(false);
+    expect(resolveClaim([modal], footer, "Esc", "modal").claimed).toBe(false);
+  });
+  test("a focused field inside the modal: the hint is live, the × dims", () => {
+    expect(resolveClaim([field, modal], footer, "Esc", "modal").hinted).toBe(true);
+    expect(resolveClaim([field, modal], footer, "Esc", "modal").claimed).toBe(true);
+  });
+  test("a nested modal never lights the hint behind it", () => {
+    const hint = resolveClaim([nested, modal], footer, "Esc", "modal");
+    expect(hint.hinted).toBe(false);
+    expect(hint.claimed).toBe(true);
+    // Its own field's claim cannot either: it belongs to the nested layer.
+    const inner = claim("inner", ["Esc"], 2, { layerId: "nested" });
+    expect(resolveClaim([inner, nested, modal], footer, "Esc", "modal").hinted).toBe(false);
+  });
+  test("compound hints resolve through any key", () => {
+    expect(resolveClaim([field, modal], footer, "H Esc", "modal").hinted).toBe(true);
   });
 });

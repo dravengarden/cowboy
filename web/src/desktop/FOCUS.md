@@ -1260,8 +1260,7 @@ Pane headers use the room they have (space first, fold only when short). When a
 header runs out of room, whole controls fold into `⋯` (which keeps its own
 slot) and the remaining chips keep their full inline keycaps; the title keeps a
 minimum width and never disappears behind actions. Keycaps are never dropped
-from a visible chip and never become corner badges. (`shedKeycapsBelow` is
-legacy and must not be used in new chrome.)
+from a visible chip and never become corner badges. Keycaps are never shed.
 
 ### Key scope
 
@@ -1270,6 +1269,9 @@ A keycap whose key only fires while its region has focus (bare letters,
 inactive (disabled) style while that region is unfocused. Only leader slots
 (`␣…`) and the declared app-global chords never dim. `FocusFrame` provides the scope; other regions
 wrap their content in `KeyScope focused={…}`; `Keycap` applies it.
+Only the topmost modal is a focused region; everything in a modal underneath
+is inactive. Every popup or overlay marks its root `data-ui-exclusive-layer`,
+which the key routers treat as owning the keyboard.
 
 ### Dropdown caret
 

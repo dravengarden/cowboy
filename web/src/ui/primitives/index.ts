@@ -1,7 +1,15 @@
 export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { OpensChevron } from "./OpensChevron";
 export { DropdownCaret } from "./DropdownCaret";
-export { GLOBAL_CHORDS, isGlobalKey, KeyScope, type KeyScopeKind, useKeyScope } from "./KeyScope";
+export {
+  EXCLUSIVE_LAYER_ATTRIBUTE,
+  EXCLUSIVE_LAYER_SELECTOR,
+  GLOBAL_CHORDS,
+  isGlobalKey,
+  KeyScope,
+  type KeyScopeKind,
+  useKeyScope,
+} from "./KeyScope";
 export {
   claimKey,
   claimKeys,

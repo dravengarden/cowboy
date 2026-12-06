@@ -9,7 +9,7 @@ import {
   UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 // Render-time use only, so the StatusGlyph ↔ LoadingMark import cycle is inert.
-import { glyphStatusFromWord, StatusGlyph } from "./StatusGlyph";
+import { type GlyphStatus, glyphStatusFromWord, StatusGlyph } from "./StatusGlyph";
 
 const spinKeyframes = keyframes`
   from { transform: rotate(0deg); }
@@ -102,6 +102,12 @@ export function LoadingMark({
 
 export interface StatusBadgeProps {
   label: string;
+  /**
+   * The lifecycle glyph this badge stands for. Pass it whenever the label is
+   * a state, so glyph-vs-pill is the caller's explicit choice; a label that
+   * is a known lifecycle word is still drawn as its glyph as a guard (L20).
+   */
+  glyph?: GlyphStatus | undefined;
   tone?: UiTone | undefined;
   icon?: ReactNode | undefined;
   dot?: boolean | undefined;
@@ -122,6 +128,7 @@ export interface StatusBadgeProps {
  */
 export function StatusBadge({
   label,
+  glyph,
   tone = "neutral",
   icon,
   dot = false,
@@ -133,7 +140,7 @@ export function StatusBadge({
   const tokens = useUiTokens();
   const palette = tokens.tones[tone];
   if (label.trim() === "" && !icon && !dot && !loading) return null;
-  const lifecycle = glyphStatusFromWord(label);
+  const lifecycle = glyph ?? glyphStatusFromWord(label);
   if (lifecycle) {
     return (
       <Box

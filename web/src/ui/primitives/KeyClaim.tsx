@@ -31,6 +31,10 @@ export interface Claim {
   readonly keys: readonly string[];
   /** Nesting depth of the claimer (number of enclosing claims). */
   readonly depth: number;
+  /** A layer claim (a modal's own `Esc`/`↵`): claim hints never describe it. */
+  readonly layer?: boolean | undefined;
+  /** The innermost layer claim this claim sits in (itself for a layer); `null` outside any. */
+  readonly layerId?: string | null | undefined;
 }
 
 class ClaimStore {
@@ -57,34 +61,57 @@ class ClaimStore {
 const PAGE_STORE = new ClaimStore();
 const ClaimStoreContext = createContext<ClaimStore>(PAGE_STORE);
 const ClaimChainContext = createContext<readonly string[]>([]);
+/** The innermost layer claim (modal) around this point of the tree. */
+const ClaimLayerContext = createContext<string | null>(null);
 
 /** An isolated claim world: claims inside never affect keycaps outside. */
 export function KeyClaimRoot({ children }: { children: ReactNode }): React.JSX.Element {
   const [store] = useState(() => new ClaimStore());
   return (
     <ClaimStoreContext.Provider value={store}>
-      <ClaimChainContext.Provider value={[]}>{children}</ClaimChainContext.Provider>
+      <ClaimChainContext.Provider value={[]}>
+        <ClaimLayerContext.Provider value={null}>{children}</ClaimLayerContext.Provider>
+      </ClaimChainContext.Provider>
     </ClaimStoreContext.Provider>
   );
 }
 
-/** Normalises the spellings keycaps use for the same physical key. */
+/**
+ * Normalises the spellings keycaps use for the same physical key. Letters
+ * fold to lower case: a cap draws `J` for the key a handler reads as `j`.
+ */
 export function claimKey(keys: string): string {
   const k = keys.trim();
   if (/^(esc|escape)$/i.test(k)) return "Esc";
   if (/^(↵|⏎|enter|return)$/i.test(k)) return "↵";
+  if (/^\p{L}$/u.test(k)) return k.toLowerCase();
   return k;
 }
 
 /**
- * The physical keys one keycap label stands for: compound labels list
- * alternatives (`h/Esc`, `l/↵`, `J/K`); `/` alone and chords ending in `/`
- * (`⌘/`) are single keys.
+ * The physical keys one keycap label stands for. Compound labels list
+ * alternatives, split by `/` (`h/Esc`, `J/K`) or by spaces (`H Esc`, `L ↵`,
+ * `J K`, `l / ↵`). `/` alone, `type /`, and chords ending in `/` (`⌘/`) keep
+ * their slash key. A leader sequence (`␣G C`, `Space Y`) is one binding.
  */
 export function claimKeys(keys: string): readonly string[] {
-  const parts = keys.split("/").map((p) => p.trim());
-  if (parts.length > 1 && parts.every((p) => p.length > 0)) return parts.map(claimKey);
-  return [claimKey(keys)];
+  const label = keys.trim();
+  if (label.startsWith("␣") || /^space\b/i.test(label)) return [label.replace(/\s+/g, "")];
+  const tokens = label.split(/\s+/).filter((t) => t.length > 0);
+  const out: string[] = [];
+  tokens.forEach((token, i) => {
+    // A spaced `/` between two keys separates them; at an edge it is the key.
+    if (token === "/") {
+      if (i > 0 && i < tokens.length - 1) return;
+      out.push(token);
+      return;
+    }
+    const parts = token.split("/");
+    if (parts.length > 1 && parts.every((p) => p.length > 0)) out.push(...parts);
+    else out.push(token);
+  });
+  if (out.length === 0) return [claimKey(label)];
+  return [...new Set(out.map(claimKey))];
 }
 
 /** The claim that owns `key` right now: deepest first, then the latest. */
@@ -99,56 +126,77 @@ export function claimOwner(claims: readonly Claim[], key: string): Claim | undef
 
 /**
  * Pure resolution of one keycap label against the active claims, given the
- * claims it sits inside (`chain`).
+ * claims it sits inside (`chain`) and its innermost layer (`layerId`).
  * - `claimed`: some key of the label is owned by a claim the keycap is not in.
  * - `owned`: some key of the label is currently claimed at all.
+ * - `hinted`: some key of the label is owned by a focused element inside the
+ *   keycap's own layer — not the layer itself, not a nested or sibling layer.
+ *   A claim hint (a modal footer `Esc · stop filter`) is live only then.
  */
 export function resolveClaim(
   claims: readonly Claim[],
   chain: readonly string[],
   keys: string,
-): { claimed: boolean; owned: boolean } {
+  layerId: string | null = null,
+): { claimed: boolean; owned: boolean; hinted: boolean } {
   let claimed = false;
   let owned = false;
-  if (claims.length === 0) return { claimed, owned };
+  let hinted = false;
+  if (claims.length === 0) return { claimed, owned, hinted };
   for (const key of claimKeys(keys)) {
     const owner = claimOwner(claims, key);
     if (!owner) continue;
     owned = true;
-    if (!chain.includes(owner.id)) claimed = true;
+    if (chain.includes(owner.id)) continue;
+    claimed = true;
+    if (!owner.layer && (owner.layerId ?? null) === layerId) hinted = true;
   }
-  return { claimed, owned };
+  return { claimed, owned, hinted };
 }
 
 export function KeyClaim({
   keys,
   active,
+  layer = false,
   children,
 }: {
   keys: readonly string[];
   active: boolean;
+  /**
+   * A modal layer's own claim (`ModalLayer`). Keycaps inside see it as their
+   * layer: footer claim hints describe only claims inside it, never the layer
+   * itself or a layer opened above it.
+   */
+  layer?: boolean | undefined;
   children: ReactNode;
 }): React.JSX.Element {
   const id = useId();
   const store = useContext(ClaimStoreContext);
   const chain = useContext(ClaimChainContext);
+  const outerLayer = useContext(ClaimLayerContext);
+  const layerId = layer ? id : outerLayer;
   const joined = keys.flatMap(claimKeys).join("\u0000");
   const depth = chain.length;
   useEffect(() => {
     if (!active) return;
-    const claim: Claim = { id, keys: joined.split("\u0000"), depth };
+    const claim: Claim = { id, keys: joined.split("\u0000"), depth, layer, layerId };
     store.add(claim);
     return () => store.remove(claim);
-  }, [active, id, joined, depth, store]);
-  return <ClaimChainContext.Provider value={[...chain, id]}>{children}</ClaimChainContext.Provider>;
+  }, [active, id, joined, depth, layer, layerId, store]);
+  return (
+    <ClaimChainContext.Provider value={[...chain, id]}>
+      <ClaimLayerContext.Provider value={layerId}>{children}</ClaimLayerContext.Provider>
+    </ClaimChainContext.Provider>
+  );
 }
 
 /** Claim state of a keycap label in its current tree position. */
-export function useKeyClaim(keys: string): { claimed: boolean; owned: boolean } {
+export function useKeyClaim(keys: string): { claimed: boolean; owned: boolean; hinted: boolean } {
   const store = useContext(ClaimStoreContext);
   const all = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const chain = useContext(ClaimChainContext);
-  return resolveClaim(all, chain, keys);
+  const layerId = useContext(ClaimLayerContext);
+  return resolveClaim(all, chain, keys, layerId);
 }
 
 /** True when another (focused) owner has claimed this keycap's key. */

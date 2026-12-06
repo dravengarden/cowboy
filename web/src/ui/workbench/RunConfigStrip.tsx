@@ -145,6 +145,8 @@ function RunConfigCompact({
       ) : null}
       <span>{brief.map((i) => i.value).join(" · ")}</span>
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
+      {/* L68: it opens the Run Config modal, like the bar form. */}
+      <OpensChevron />
     </ButtonBase>
   );
 }

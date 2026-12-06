@@ -148,19 +148,3 @@ export function ChromeAction({
     </ButtonBase>
   );
 }
-
-/**
- * Spread into the `sx` of any toolbar or header that holds `ChromeAction`s:
- * below `designPx` (at the default font scale) of its own width, the chips
- * shed their keycaps — the shortcut stays in the tooltip and accessible name —
- * so the title keeps its room and keycaps never stack (FOCUS.md "Tight headers
- * shed keycaps").
- */
-export function shedKeycapsBelow(designPx: number): Record<string, unknown> {
-  return {
-    containerType: "inline-size",
-    [`@container (max-width: ${uiSize(designPx)})`]: {
-      "& [data-ui-chrome-action] [data-ui-keycap]": { display: "none" },
-    },
-  };
-}

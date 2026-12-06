@@ -1,7 +1,16 @@
 import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
 import { CheckRounded } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_CHIP_LABEL, UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import {
+  UI_CHIP_LABEL,
+  UI_FONT_FAMILY,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_VIEWPORT_MARGIN_PX,
+  UI_WEIGHT,
+  uiHitSlop,
+  uiSize,
+} from "../tokens/designTokens";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
@@ -85,6 +94,139 @@ export interface ChoiceMenuProps<T extends string> {
  * - Because digits pick directly, `chord + digit` (e.g. `␣WL3`) is the
  *   muscle-memory path that never needs to look at the menu.
  */
+/** How long the first `g` of `gg` waits for the second (Vim `timeoutlen`). */
+const G_TIMEOUT_MS = 1000;
+
+/** What one key does in an open `ChoiceMenu`. */
+export type ChoiceMenuIntent =
+  | { readonly kind: "choose"; readonly index: number }
+  | { readonly kind: "close" }
+  | { readonly kind: "move"; readonly to: "next" | "prev" | "first" | "last" }
+  | { readonly kind: "pending-g" }
+  | { readonly kind: "none" };
+
+/**
+ * The menu's key grammar (FOCUS.md list grammar plus row keys). A key an
+ * option or action shows on its row runs that row first — `H` Recovery
+ * history beats `h` close — so the key on a row is always the key that runs it.
+ */
+export function choiceMenuIntent(
+  key: string,
+  ctx: {
+    readonly optionKeys: readonly (string | undefined)[];
+    readonly actionKeys: readonly string[];
+    readonly cursor: number;
+    readonly gArmed: boolean;
+  },
+): ChoiceMenuIntent {
+  const lower = key.length === 1 ? key.toLowerCase() : key;
+  const mnemonics = ctx.optionKeys.some((k) => k);
+  const optionIndex = mnemonics ? ctx.optionKeys.findIndex((k) => k?.toLowerCase() === lower) : -1;
+  if (optionIndex >= 0) return { kind: "choose", index: optionIndex };
+  const actionIndex = ctx.actionKeys.findIndex((k) => k.toLowerCase() === lower);
+  if (actionIndex >= 0) return { kind: "choose", index: ctx.optionKeys.length + actionIndex };
+  if (!mnemonics && /^[1-9]$/.test(key) && Number(key) <= ctx.optionKeys.length)
+    return { kind: "choose", index: Number(key) - 1 };
+  if (key === "Escape" || key === "h") return { kind: "close" };
+  if (key === "j" || key === "ArrowDown") return { kind: "move", to: "next" };
+  if (key === "k" || key === "ArrowUp") return { kind: "move", to: "prev" };
+  if (key === "G" || key === "End") return { kind: "move", to: "last" };
+  if (key === "Home") return { kind: "move", to: "first" };
+  if (key === "g") return ctx.gArmed ? { kind: "move", to: "first" } : { kind: "pending-g" };
+  if (key === "Enter" || key === "l") return { kind: "choose", index: ctx.cursor };
+  return { kind: "none" };
+}
+
+/** The list-grammar letters the menu claims: those no row owns as its key. */
+function choiceMenuGrammarClaims(
+  options: readonly { readonly key?: string | undefined }[],
+  actions: readonly { readonly key: string }[],
+): string[] {
+  const owned = new Set(
+    [...options.map((o) => o.key ?? ""), ...actions.map((a) => a.key)]
+      .filter((k) => k.length > 0)
+      .map((k) => k.toLowerCase()),
+  );
+  return ["h", "l", "j", "k"].filter((k) => !owned.has(k));
+}
+
+/**
+ * While open, the menu owns every bare key (R2-04): nothing leaks to the page
+ * behind it (Space must not arm the leader, `x` must not trash a row). Moves
+ * repeat; picks and closing never fire twice from a held key; a lone `g`
+ * expires after `G_TIMEOUT_MS` and on close.
+ */
+function useChoiceMenuKeys<T extends string>({
+  open,
+  cursor,
+  setCursor,
+  options,
+  actions,
+  onChange,
+  onOpenChange,
+  onAction,
+}: {
+  open: boolean;
+  cursor: number;
+  setCursor: React.Dispatch<React.SetStateAction<number>>;
+  options: readonly ChoiceMenuOption<T>[];
+  actions: readonly ChoiceMenuAction[];
+  onChange: (next: T) => void;
+  onOpenChange: (open: boolean) => void;
+  onAction?: ((id: string) => void) | undefined;
+}): void {
+  /** Time of a pending first `g` of `gg`; `null` when none is pending. */
+  const pendingG = useRef<number | null>(null);
+  useEffect(() => {
+    if (open) setCursor(0);
+    pendingG.current = null;
+  }, [open, setCursor]);
+  useEffect(() => {
+    if (!open) return;
+    const rowCount = options.length + actions.length;
+    const choose = (index: number): void => {
+      const option = options[index];
+      const action = actions[index - options.length];
+      if (option) onChange(option.id);
+      else if (action) onAction?.(action.id);
+      else return;
+      onOpenChange(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Tab keeps moving focus; every other bare key belongs to the open menu.
+      if (event.key === "Tab") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const now = event.timeStamp || Date.now();
+      const gArmed = pendingG.current !== null && now - pendingG.current <= G_TIMEOUT_MS;
+      pendingG.current = null;
+      const intent = choiceMenuIntent(event.key, {
+        optionKeys: options.map((o) => o.key),
+        actionKeys: actions.map((a) => a.key),
+        cursor,
+        gArmed,
+      });
+      if (intent.kind === "pending-g") pendingG.current = now;
+      else if (intent.kind === "move") {
+        setCursor((c) =>
+          intent.to === "next"
+            ? Math.min(rowCount - 1, c + 1)
+            : intent.to === "prev"
+              ? Math.max(0, c - 1)
+              : intent.to === "first"
+                ? 0
+                : rowCount - 1,
+        );
+      } else if (event.repeat) return;
+      else if (intent.kind === "choose") choose(intent.index);
+      else if (intent.kind === "close") onOpenChange(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, cursor, setCursor, options, actions, onChange, onOpenChange, onAction]);
+}
+
 export function ChoiceMenu<T extends string>({
   label,
   options,
@@ -104,73 +246,14 @@ export function ChoiceMenu<T extends string>({
   const tokens = useUiTokens();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
   const [cursor, setCursor] = useState(0);
-  const pendingG = useRef(false);
-  const rowCount = options.length + actions.length;
   const current =
     value === undefined ? undefined : (options.find((option) => option.id === value) ?? options[0]);
-  const keyOf = (index: number): string => options[index]?.key ?? String(index + 1);
-
-  useEffect(() => {
-    if (open) setCursor(0);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const choose = (index: number): void => {
-      const option = options[index];
-      if (option) {
-        onChange(option.id);
-        onOpenChange(false);
-        return;
-      }
-      const action = actions[index - options.length];
-      if (action) {
-        onAction?.(action.id);
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
-      const key = event.key;
-      // An open menu owns the keyboard: Space must not arm the leader behind it.
-      if (key === " ") {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (key !== "g") pendingG.current = false;
-      let handled = true;
-      if (key === "Escape" || key === "h") onOpenChange(false);
-      else if (key === "j" || key === "ArrowDown") setCursor((c) => Math.min(rowCount - 1, c + 1));
-      else if (key === "k" || key === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
-      else if (key === "G" || key === "End") setCursor(rowCount - 1);
-      else if (key === "Home") setCursor(0);
-      else if (key === "g") {
-        if (pendingG.current) setCursor(0);
-        pendingG.current = !pendingG.current;
-      } else if (key === "Enter" || key === "l") choose(cursor);
-      else if (
-        options.some((o) => o.key) &&
-        options.findIndex((o) => o.key?.toLowerCase() === key.toLowerCase()) >= 0
-      )
-        choose(options.findIndex((o) => o.key?.toLowerCase() === key.toLowerCase()));
-      else if (!options.some((o) => o.key) && /^[1-9]$/.test(key) && Number(key) <= options.length)
-        choose(Number(key) - 1);
-      else {
-        const actionIndex = actions.findIndex(
-          (action) => action.key.toLowerCase() === key.toLowerCase(),
-        );
-        if (actionIndex >= 0) choose(options.length + actionIndex);
-        else handled = false;
-      }
-      if (handled) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, cursor, rowCount, options, actions, onChange, onOpenChange, onAction]);
+  // Ordered sets pick by position digit `1`–`9`; a 10th row has no key.
+  const keyOf = (index: number): string =>
+    options[index]?.key ?? (index < 9 ? String(index + 1) : "");
+  const mnemonics = options.some((o) => o.key);
+  const grammarClaims = choiceMenuGrammarClaims(options, actions);
+  useChoiceMenuKeys({ open, cursor, setCursor, options, actions, onChange, onOpenChange, onAction });
 
   const triggerBg =
     tone === "warning"
@@ -216,6 +299,8 @@ export function ChoiceMenu<T extends string>({
         data-ui-choice-appearance={appearance}
         sx={{
           height: uiSize(24),
+          // L36: hit as a 28px target without growing the 24px chip.
+          ...uiHitSlop(24),
           fontFamily: UI_FONT_FAMILY.ui,
           pl: appearance === "title" ? uiSize(4) : uiSize(6),
           pr: uiSize(3),
@@ -279,14 +364,27 @@ export function ChoiceMenu<T extends string>({
             onOpenChange(false);
           }}
         >
-          <Box role="menu" aria-label={label} sx={{ mt: uiSize(6) }}>
+          <Box
+            role="menu"
+            aria-label={label}
+            // The open menu owns the keyboard (R2-04): page key routing stands down.
+            data-ui-exclusive-layer=""
+            data-ui-choice-menu-popup={label}
+            sx={{ mt: uiSize(6) }}
+          >
             {/* The open menu is the focused region and owns its list keys. */}
             <KeyScope focused>
-              <KeyClaim keys={["Esc", "↵", "h", "l", "j", "k"]} active>
+              <KeyClaim keys={["Esc", "↵", ...grammarClaims]} active>
                 <Surface
                   variant="elevated"
                   radius="panel"
-                  sx={{ width: uiSize(300), p: uiSize(6), boxShadow: tokens.shadow.overlay }}
+                  sx={{
+                    width: uiSize(300),
+                    // The menu never runs off a narrow window (L50).
+                    maxWidth: `calc(100vw - ${String(UI_VIEWPORT_MARGIN_PX)}px)`,
+                    p: uiSize(6),
+                    boxShadow: tokens.shadow.overlay,
+                  }}
                 >
                   <Box
                     sx={{
@@ -301,7 +399,7 @@ export function ChoiceMenu<T extends string>({
                     <Text role="overline" tone="muted">
                       {label}
                     </Text>
-                    {options.some((o) => o.key) ? null : (
+                    {mnemonics ? null : (
                       <Keycap
                         keys={`1–${String(Math.min(9, options.length))}`}
                         size="xs"
@@ -344,11 +442,13 @@ export function ChoiceMenu<T extends string>({
                         {selected ? (
                           <CheckRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
                         ) : null}
-                        <Keycap
-                          keys={keyOf(index)}
-                          size="xs"
-                          state={focused ? "active" : "available"}
-                        />
+                        {keyOf(index) ? (
+                          <Keycap
+                            keys={keyOf(index)}
+                            size="xs"
+                            state={focused ? "active" : "available"}
+                          />
+                        ) : null}
                       </ButtonBase>
                     );
                   })}

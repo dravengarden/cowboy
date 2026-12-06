@@ -72,17 +72,24 @@ export const UI_HIT_TARGET = { icon: 28, row: 32 } as const;
 
 /**
  * Spread into a control's `sx`: an invisible frame that grows the hit area
- * of a `drawnPx`-tall control to `UI_HIT_TARGET.icon` on every side.
+ * of a `drawnPx`-tall control to `UI_HIT_TARGET.icon`. `both` grows every
+ * side; `block` grows only top and bottom — for a control packed beside
+ * another hit target in a tight row (a tab's close × next to its keycap),
+ * where sideways slop would steal the neighbour's clicks.
  */
-export function uiHitSlop(drawnPx: number): Record<string, unknown> {
+export function uiHitSlop(
+  drawnPx: number,
+  axis: "both" | "block" = "both",
+): Record<string, unknown> {
   const slop = Math.max(0, (UI_HIT_TARGET.icon - drawnPx) / 2);
   if (slop === 0) return {};
+  const grow = `-${uiSize(slop)}`;
   return {
     position: "relative",
     "&::after": {
       content: '""',
       position: "absolute",
-      inset: `-${uiSize(slop)}`,
+      ...(axis === "both" ? { inset: grow } : { top: grow, bottom: grow, left: 0, right: 0 }),
     },
   };
 }

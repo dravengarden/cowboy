@@ -6,6 +6,7 @@ import {
   ErrorOutlineRounded,
   GpsFixedOutlined,
   HourglassEmptyRounded,
+  LinkOffRounded,
   LockOutlined,
   PauseCircleOutlineRounded,
   SubdirectoryArrowRightRounded,
@@ -25,6 +26,7 @@ export type GlyphStatus =
   | "failed"
   | "waiting"
   | "interrupted"
+  | "detached"
   | "spawned"
   | "fork"
   | "target"
@@ -36,6 +38,7 @@ const GLYPH: Record<GlyphStatus, { tone: UiTone; word: string }> = {
   failed: { tone: "error", word: "Failed" },
   waiting: { tone: "neutral", word: "Waiting" },
   interrupted: { tone: "warning", word: "Interrupted" },
+  detached: { tone: "warning", word: "Detached" },
   spawned: { tone: "info", word: "Spawned worker" },
   fork: { tone: "warning", word: "Fork" },
   target: { tone: "accent", word: "Prompt target" },
@@ -53,6 +56,7 @@ export function glyphStatusFromWord(word: string | undefined): GlyphStatus | und
     case "done":
     case "completed":
     case "ready":
+    case "resolved":
       return "done";
     case "failed":
     case "error":
@@ -65,6 +69,8 @@ export function glyphStatusFromWord(word: string | undefined): GlyphStatus | und
     case "interrupted":
     case "paused":
       return "interrupted";
+    case "detached":
+      return "detached";
     case "spawned":
     case "worker":
       return "spawned";
@@ -100,6 +106,8 @@ export function StatusGlyph({ status, label, size = 13 }: StatusGlyphProps): Rea
       <HourglassEmptyRounded sx={iconSx} />
     ) : status === "interrupted" ? (
       <PauseCircleOutlineRounded sx={iconSx} />
+    ) : status === "detached" ? (
+      <LinkOffRounded sx={iconSx} />
     ) : status === "spawned" ? (
       <SubdirectoryArrowRightRounded sx={iconSx} />
     ) : status === "fork" ? (

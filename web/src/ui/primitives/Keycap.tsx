@@ -28,7 +28,9 @@ export interface KeycapProps {
   /**
    * The cap describes the binding of whichever focused element currently
    * claims its key (a footer `Esc · stop filter` hint, L74): it is live only
-   * while such a claim is active, and that claim never dims it.
+   * while such a claim is active inside the cap's own modal layer — never for
+   * the layer's own claim or a layer opened above it — so a modal shows
+   * exactly one live `Esc`.
    */
   claimHint?: boolean | undefined;
   sx?: SxProps<Theme> | undefined;
@@ -43,7 +45,7 @@ export function restingKeycapState({
   global,
   scopeFocused,
   claimed,
-  owned,
+  hinted,
   claimHint,
 }: {
   state: KeycapState;
@@ -51,11 +53,12 @@ export function restingKeycapState({
   /** `null` outside any `KeyScope`. */
   scopeFocused: boolean | null;
   claimed: boolean;
-  owned: boolean;
+  /** An element inside the cap's own layer owns one of its keys (see `resolveClaim`). */
+  hinted: boolean;
   claimHint: boolean;
 }): KeycapState {
   if (scopeFocused === false && !global) return "inactive";
-  if (claimHint ? !owned : claimed) return "inactive";
+  if (claimHint ? !hinted : claimed) return "inactive";
   return state;
 }
 
@@ -98,8 +101,13 @@ function KeyLabel({
   typedLength?: number;
 }): React.JSX.Element {
   if (typedLength > 0 && keys.startsWith("␣")) {
-    const done = keys.slice(1, 1 + typedLength);
-    const next = keys.slice(1 + typedLength);
+    // Count typed keys, not caption spaces: `␣G C` after `GC` mutes `G C`.
+    let end = 1;
+    for (let seen = 0; end < keys.length && seen < typedLength; end += 1) {
+      if (!/\s/.test(keys.charAt(end))) seen += 1;
+    }
+    const done = keys.slice(1, end);
+    const next = keys.slice(end);
     return (
       <>
         <span style={{ display: "contents" }}>
@@ -157,7 +165,7 @@ export function Keycap({
     global: isGlobalKey(keys, scopeKind),
     scopeFocused: scope === null ? null : scope.focused,
     claimed: claim.claimed,
-    owned: claim.owned,
+    hinted: claim.hinted,
     claimHint,
   });
   const effective: KeycapState =
@@ -175,8 +183,12 @@ export function Keycap({
       data-ui-keycap=""
       aria-label={keys.replaceAll("␣", "Space ")}
       data-shortcut-state={effective}
-      data-slot-reach={spot.reach ?? undefined}
-      data-slot-hit={spot.hit ? "true" : undefined}
+      // An inactive cap (disabled control, unfocused region, foreign claim)
+      // is never lit: the leader cannot run it, so it reads unreachable.
+      data-slot-reach={
+        spot.reach === null ? undefined : resting === "inactive" ? "unreachable" : spot.reach
+      }
+      data-slot-hit={spot.hit && resting !== "inactive" ? "true" : undefined}
       sx={[
         {
           display: "inline-flex",

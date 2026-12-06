@@ -10,7 +10,7 @@ export {
   type CacheImpactSession,
   type CacheImpactState,
 } from "./CacheImpact";
-export { ChromeAction, type ChromeActionProps, shedKeycapsBelow } from "./ChromeAction";
+export { ChromeAction, type ChromeActionProps } from "./ChromeAction";
 export {
   ChoiceMenu,
   type ChoiceMenuAction,

@@ -33,6 +33,17 @@ describe("slotSpotlight", () => {
     expect(slotSpotlight("␣AN", armed("A")).typedLength).toBe(1);
   });
 
+  test("caption spaces never break a match (R2-16: `␣G C`)", () => {
+    expect(slotSpotlight("␣G C", armed("G")).reach).toBe("reachable");
+    expect(slotSpotlight("␣G C", armed("GC"))).toEqual({
+      reach: "reachable",
+      typedLength: 2,
+      hit: false,
+    });
+    expect(slotSpotlight("␣G C", armed("GD")).reach).toBe("unreachable");
+    expect(slotSpotlight("␣G C", { armed: false, typed: "", hit: "␣GC" }).hit).toBe(true);
+  });
+
   test("the slot that ran is flagged for the hit flash", () => {
     expect(slotSpotlight("␣TR", { armed: false, typed: "", hit: "␣TR" }).hit).toBe(true);
     expect(slotSpotlight("␣TU", { armed: false, typed: "", hit: "␣TR" }).hit).toBe(false);

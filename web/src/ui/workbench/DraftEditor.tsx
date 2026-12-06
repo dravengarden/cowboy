@@ -257,7 +257,7 @@ export function DraftEditor({
                   role="row"
                   sx={{
                     display: "grid",
-                    gridTemplateColumns: "20px 104px 1fr",
+                    gridTemplateColumns: `${uiSize(20)} ${uiSize(104)} 1fr`,
                     alignItems: "center",
                     minHeight: uiSize(26),
                     color: tokens.text.muted,

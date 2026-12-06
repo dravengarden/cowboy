@@ -480,10 +480,10 @@ export function MobileWorkbenchDock({
           pt: uiSize(6),
           pb: "calc(var(--apple-safe-area-bottom, 10px) + 6px)",
           bgcolor: tokens.surface.canvas,
+          // Armed write turns the whole hairline error-toned; no 2px edge
+          // stripe (D-04: state is never an accent edge).
           borderTop: `1px solid ${armedWrite ? tokens.tones.error.solid : tokens.border.strong}`,
-          boxShadow: armedWrite
-            ? `inset 0 2px 0 ${tokens.tones.error.solid}`
-            : `0 -10px 24px ${tokens.surface.canvas}`,
+          boxShadow: `0 -10px 24px ${tokens.surface.canvas}`,
           flexShrink: 0,
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),

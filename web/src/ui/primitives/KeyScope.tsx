@@ -67,3 +67,14 @@ export function isGlobalKey(keys: string, scope?: KeyScopeKind): boolean {
   if (k.startsWith("␣")) return true;
   return GLOBAL_CHORDS.has(k.toUpperCase().replace("ESC", "Esc"));
 }
+
+/**
+ * The one marker every popup / overlay primitive sets on its root while open
+ * (`ModalLayer`, `Overlay` dialogs, `ChoiceMenu` popups, `TabStrip` menus): the
+ * layer owns the keyboard, so page-level key handlers must stand down for any
+ * key whose target is outside it (L72/L74, FOCUS.md "nothing leaking behind
+ * modals/popovers"). App key routing keys on this selector, never on a list
+ * of component names.
+ */
+export const EXCLUSIVE_LAYER_ATTRIBUTE = "data-ui-exclusive-layer";
+export const EXCLUSIVE_LAYER_SELECTOR = `[${EXCLUSIVE_LAYER_ATTRIBUTE}]`;

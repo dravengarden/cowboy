@@ -4,6 +4,7 @@ import { UI_FONT_FAMILY, UI_RADIUS, type UiDensity, uiSize, UI_TYPE } from "../t
 import { Action } from "../primitives/Action";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { StatusBadge } from "../primitives/StatusBadge";
+import { StatusGlyph } from "../primitives/StatusGlyph";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface DocAnnotation {
@@ -57,21 +58,23 @@ export function AnnotationCard({
         }}
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), minWidth: 0 }}>
-          <StatusBadge
-            size="xs"
+          {/* Every annotation state is a glyph (L20): never a word pill
+              beside a glyph for its sibling states. */}
+          <StatusGlyph
+            size={12}
+            status={
+              annotation.status === "resolved"
+                ? "done"
+                : annotation.status === "detached"
+                  ? "detached"
+                  : "waiting"
+            }
             label={
               annotation.status === "resolved"
                 ? "Resolved"
                 : annotation.status === "detached"
                   ? "Detached"
                   : "Pending"
-            }
-            tone={
-              annotation.status === "resolved"
-                ? "success"
-                : annotation.status === "detached"
-                  ? "warning"
-                  : "accent"
             }
           />
           <Text role="micro" tone="muted" truncate>

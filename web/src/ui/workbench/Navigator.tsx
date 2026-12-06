@@ -4,6 +4,7 @@ import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designToke
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
+import { KeyClaim } from "../primitives/KeyClaim";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { ChromeAction } from "./ChromeAction";
 import { ChromeGroup } from "./ChromeGroup";
@@ -52,7 +53,12 @@ export interface NavigatorProps {
 
 function DefaultSearchGlyph(): React.JSX.Element {
   return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      style={{ width: uiSize(13), height: uiSize(13), flexShrink: 0 }}
+    >
       <circle cx="7" cy="7" r="4.6" stroke="currentColor" strokeWidth="1.5" />
       <path
         d="M10.5 10.5L13.8 13.8"
@@ -102,63 +108,66 @@ function NavigatorHeaderRow({
 
   if (filterOpen && onFilterOpenChange) {
     return (
-      <Box
-        data-ui-navigator-filter="open"
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(6),
-          px: uiSize(8),
-          height: uiSize(32),
-          flexShrink: 0,
-          borderBottom: `1px solid ${tokens.accent.softBorder}`,
-          bgcolor: tokens.accent.focusFill,
-        }}
-      >
+      // The open filter consumes Esc itself (L74): its cap is the live one.
+      <KeyClaim keys={["Esc"]} active>
         <Box
-          component="span"
-          sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
-        >
-          {filterIcon ?? <DefaultSearchGlyph />}
-        </Box>
-        <input
-          ref={inputRef}
-          aria-label={filterPlaceholder}
-          value={filterQuery}
-          placeholder={filterPlaceholder}
-          onChange={(e) => onFilterQueryChange?.(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              closeFilter();
-            }
-          }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            border: 0,
-            outline: "none",
-            background: "transparent",
-            color: tokens.text.primary,
-            fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: UI_TYPE.sm,
-          }}
-        />
-        <ButtonBase
-          aria-label="Close list filter"
-          onClick={closeFilter}
+          data-ui-navigator-filter="open"
           sx={{
-            display: "inline-flex",
+            display: "flex",
             alignItems: "center",
-            borderRadius: `${String(UI_RADIUS.inset)}px`,
-            p: "1px",
+            gap: uiSize(6),
+            px: uiSize(8),
+            height: uiSize(32),
+            flexShrink: 0,
+            borderBottom: `1px solid ${tokens.accent.softBorder}`,
+            bgcolor: tokens.accent.focusFill,
           }}
         >
-          <Keycap keys="Esc" size="xs" />
-        </ButtonBase>
-      </Box>
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
+          >
+            {filterIcon ?? <DefaultSearchGlyph />}
+          </Box>
+          <input
+            ref={inputRef}
+            aria-label={filterPlaceholder}
+            value={filterQuery}
+            placeholder={filterPlaceholder}
+            onChange={(e) => onFilterQueryChange?.(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFilter();
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 0,
+              outline: "none",
+              background: "transparent",
+              color: tokens.text.primary,
+              fontFamily: UI_FONT_FAMILY.ui,
+              fontSize: UI_TYPE.sm,
+            }}
+          />
+          <ButtonBase
+            aria-label="Close list filter"
+            onClick={closeFilter}
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              p: "1px",
+            }}
+          >
+            <Keycap keys="Esc" size="xs" />
+          </ButtonBase>
+        </Box>
+      </KeyClaim>
     );
   }
 

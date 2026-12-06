@@ -39,21 +39,29 @@ export interface SlotSpotlight {
   readonly hit: boolean;
 }
 
+/** A slot label without the spacing some captions use (`␣G C` is `␣GC`). */
+export function compactSlot(keys: string): string {
+  return keys.replace(/\s+/g, "");
+}
+
 export function slotSpotlight(keys: string, state: LeaderSpotlightState): SlotSpotlight {
-  const hit = state.hit !== null && state.hit === keys;
+  const slot = compactSlot(keys);
+  const hit = state.hit !== null && compactSlot(state.hit) === slot;
   if (!state.armed) return { reach: null, typedLength: 0, hit };
-  if (!keys.startsWith("␣")) return { reach: "unreachable", typedLength: 0, hit };
-  const rest = keys.slice(1);
-  if (!rest.toUpperCase().startsWith(state.typed.toUpperCase())) {
+  if (!slot.startsWith("␣")) return { reach: "unreachable", typedLength: 0, hit };
+  const rest = slot.slice(1);
+  if (!rest.toUpperCase().startsWith(compactSlot(state.typed).toUpperCase())) {
     return { reach: "unreachable", typedLength: 0, hit };
   }
-  return { reach: "reachable", typedLength: state.typed.length, hit };
+  return { reach: "reachable", typedLength: compactSlot(state.typed).length, hit };
 }
 
 /** Every interactive control that can carry a keycap (L67). */
 export const SPOTLIGHT_TARGETS =
   ":is(button, a[href], .MuiButtonBase-root, [role='button'], [role='tab'], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [data-ui-chrome-action], [data-ui-choice-menu], [data-ui-slot-target], [data-ui-action])";
 const TARGETS = SPOTLIGHT_TARGETS;
+/** A disabled control is never lit, whatever its keycap says (FOCUS.md "disabled ⇒ inactive"). */
+const ENABLED = ":not(:disabled):not([aria-disabled='true']):not(.Mui-disabled)";
 
 /**
  * Provides the spotlight state and the one set of styles that turns it into
@@ -94,10 +102,10 @@ export function LeaderSpotlightProvider({
           // Emphasis grows as the choice narrows: right after ␣ many controls
           // are reachable, so they only take a faint wash; once a group key is
           // typed the few left also gain the accent hairline.
-          [`[data-ui-leader='armed'] ${TARGETS}:has([data-slot-reach='reachable'])`]: {
+          [`[data-ui-leader='armed'] ${TARGETS}${ENABLED}:has([data-slot-reach='reachable'])`]: {
             backgroundImage: wash(6),
           },
-          [`[data-ui-leader='armed'][data-ui-leader-depth='group'] ${TARGETS}:has([data-slot-reach='reachable'])`]:
+          [`[data-ui-leader='armed'][data-ui-leader-depth='group'] ${TARGETS}${ENABLED}:has([data-slot-reach='reachable'])`]:
             {
               boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
               backgroundImage: wash(9),

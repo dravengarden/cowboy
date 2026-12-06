@@ -281,8 +281,8 @@ function TabStripTab({
           sx={{
             width: uiSize(18),
             height: uiSize(18),
-            // L36: hit as ≥ 28px inside the 26px tab without growing it.
-            ...uiHitSlop(18),
+            // L36 hit without growing the tab; no sideways slop over the keycap.
+            ...uiHitSlop(18, "block"),
             mr: uiSize(3),
             borderRadius: "4px",
             color: tokens.text.muted,
@@ -323,6 +323,7 @@ function TabOverflowMenu({
       anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
       transformOrigin={{ vertical: "top", horizontal: "right" }}
       slotProps={{
+        root: { "data-ui-exclusive-layer": "" } as Record<string, unknown>,
         paper: {
           "data-ui-tab-overflow-menu": "true",
           sx: {
