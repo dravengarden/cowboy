@@ -15,6 +15,7 @@ impl Broker {
         // `Command::spawn` is synchronous, so this lock is not held across an
         // await point. Pre-verify any carried release off Tokio before taking locks.
         let launch_portable = provider.and_then(|p| p.portable_auth_evidence.as_ref());
+        let launch_native_donor = provider.and_then(|p| p.native_donor_auth_evidence.as_ref());
         let carry_proof = account_worker::prepare_carry_async(
             &self.args.provider_store,
             session,
@@ -72,6 +73,7 @@ impl Broker {
                 },
                 carry_proof.as_ref(),
                 launch_portable,
+                launch_native_donor,
             )
         };
         let (child, contained_launch) = if let Some(lease) = &lease {

@@ -1532,6 +1532,7 @@ mod tests {
                 provider_generation_digest: "sha256:abc".into(),
                 provider_account_id: Default::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".into(),
                 generation: "g1".into(),

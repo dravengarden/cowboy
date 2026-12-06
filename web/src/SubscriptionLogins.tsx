@@ -1,10 +1,14 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
+import { useState } from "react";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
-import { SubscriptionLogin } from "./SubscriptionLogin";
+import { ConfirmSheet } from "./Sheet";
+import { SubscriptionLogin, SubscriptionLoginForm } from "./SubscriptionLogin";
 import type { PortableCredential } from "./subscriptionAccounts";
 import type { LoginScope } from "./subscriptionLoginController";
 import {
   isSubscriptionLoginOutdated,
+  isSubscriptionLoginRenewalRequired,
+  needsSubscriptionReSignIn,
   subscriptionLoginsPage,
   useSubscriptionLoginsController,
 } from "./useSubscriptionLoginsController";
@@ -45,6 +49,12 @@ export function SubscriptionLogins({
 }): React.JSX.Element {
   const shared = vault?.authentication_state === "ready";
   const { machines, page, error, busy, load } = useSubscriptionLoginsController(scope);
+  const [renewalMachine, setRenewalMachine] = useState<string | undefined>(undefined);
+  const closeRenewal = () => {
+    setRenewalMachine(undefined);
+    void load();
+    onSignedIn?.();
+  };
   return (
     <Stack spacing={0.5}>
       {error && <Alert severity="warning">{error}</Alert>}
@@ -75,12 +85,12 @@ export function SubscriptionLogins({
         >
           <ProviderAccountStatus
             label={
-              isSubscriptionLoginOutdated(login)
+              needsSubscriptionReSignIn(login)
                 ? "Sign in again"
                 : (status[login.status] ?? "Sign-in needs attention")
             }
             tone={
-              login.status === "completed" && !isSubscriptionLoginOutdated(login)
+              login.status === "completed" && !needsSubscriptionReSignIn(login)
                 ? "success"
                 : "warning"
             }
@@ -89,22 +99,31 @@ export function SubscriptionLogins({
                 login.machine_id,
               login.outdated && isSubscriptionLoginOutdated(login)
                 ? `Provider updated ${login.outdated.signed_in_version} → ${login.outdated.installed_version}`
-                : undefined,
+                : isSubscriptionLoginRenewalRequired(login)
+                  ? "Sign-in expired"
+                  : undefined,
             ]
               .filter(Boolean)
               .join(" · ")}
           />
-          {expanded && (
-            <SubscriptionLogin
-              scope={scope}
-              label={label}
-              request={login.request_id}
-              status={login.status}
-              disabled={busy}
-              loginAllowed={!disabled}
-              onChange={() => void load()}
-            />
-          )}
+          <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+            {isSubscriptionLoginRenewalRequired(login) && (
+              <Button disabled={disabled || busy} onClick={() => setRenewalMachine(login.machine_id)}>
+                Sign in again…
+              </Button>
+            )}
+            {expanded && (
+              <SubscriptionLogin
+                scope={scope}
+                label={label}
+                request={login.request_id}
+                status={login.status}
+                disabled={busy}
+                loginAllowed={!disabled}
+                onChange={() => void load()}
+              />
+            )}
+          </Stack>
         </Stack>
       ))}
       {expanded && (
@@ -114,15 +133,15 @@ export function SubscriptionLogins({
             label={label}
             disabled={disabled || busy}
             loginAllowed={!disabled}
-            {...(page?.logins.find(isSubscriptionLoginOutdated)
-              ? { machine: page.logins.find(isSubscriptionLoginOutdated)!.machine_id }
+            {...(page?.logins.find(needsSubscriptionReSignIn)
+              ? { machine: page.logins.find(needsSubscriptionReSignIn)!.machine_id }
               : {})}
             startLabel={
               vault !== undefined
                 ? shared
                   ? "Sign in again…"
                   : "Sign in…"
-                : page?.logins.some(isSubscriptionLoginOutdated)
+                : page?.logins.some(needsSubscriptionReSignIn)
                   ? "Sign in again…"
                   : page?.logins.some((login) => login.status === "completed")
                     ? "Sign in on another Machine…"
@@ -143,6 +162,17 @@ export function SubscriptionLogins({
           )}
         </Stack>
       )}
+      <ConfirmSheet open={renewalMachine !== undefined} onClose={closeRenewal} title={label} wide>
+        {renewalMachine !== undefined && (
+          <SubscriptionLoginForm
+            scope={scope}
+            label={label}
+            machine={renewalMachine}
+            loginAllowed={!disabled}
+            onClose={closeRenewal}
+          />
+        )}
+      </ConfirmSheet>
     </Stack>
   );
 }

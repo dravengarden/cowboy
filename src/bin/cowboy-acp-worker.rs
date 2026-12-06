@@ -21,6 +21,8 @@ struct Args {
     provider_generation_digest: String,
     #[arg(long)]
     provider_auth_generation: Option<u64>,
+    #[arg(long)]
+    provider_credential_auth_generation: Option<u64>,
     #[arg(long, default_value = "default")]
     provider_account_id: cowboy::provider_account::ProviderAccountId,
     #[arg(long)]
@@ -161,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
             provider_generation_digest: args.provider_generation_digest,
             provider_account_id: args.provider_account_id.clone(),
             provider_auth_generation: args.provider_auth_generation,
+            provider_credential_auth_generation: args.provider_credential_auth_generation,
             cwd: args.cwd,
             resume: args.resume,
             native_fork: args

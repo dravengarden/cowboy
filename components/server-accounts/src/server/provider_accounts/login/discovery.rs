@@ -97,6 +97,23 @@ pub async fn logins_value(
                 "installed_version": installed.plugin_version,
             });
         }
+        if let Some(completion) = receipt.native_completion.as_ref()
+            && observation.get("outdated").is_none()
+            && receipt.native_binding_revision.is_some()
+            && receipt.native_logout.is_none()
+            && !receipt.cancel_requested
+            && receipt.dispatch_rejection.is_none()
+            && let Some(renewal) = store
+                .native_login_renewal(owner, account, &completion.machine_id)
+                .await
+                .map_err(|_| "unavailable")?
+            && renewal.generation == completion.profile.generation
+            && renewal.request_id == completion.profile.request_id
+        {
+            observation["renewal_required"] = json!({
+                "reason": renewal.reason,
+            });
+        }
         logins.push(observation);
     }
     Ok(

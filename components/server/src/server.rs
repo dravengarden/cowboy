@@ -322,6 +322,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         product_authentication,
         agent_api: Arc::new(agent_api::Bridge),
     });
+    crate::register_active_app_state(&state);
     let web_push_task = spawn_notifications(&state);
     let automations_task = automations::engine::spawn(&state);
     let dispatcher_task = spawn_dispatcher(&state, dispatch_rx);
