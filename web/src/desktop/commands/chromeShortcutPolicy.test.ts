@@ -13,34 +13,32 @@ import {
   desktopWorkspacePrefix,
 } from "./workspaceShortcuts.ts";
 
-const providerSource = await readDesktopCommandProviderSource();
+const providerSource =
+  (await readDesktopCommandProviderSource()) +
+  (await readFile(new URL("./useDesktopCommandRegistry.ts", import.meta.url), "utf8"));
 
 test("Chrome tab, window, address, and numbered-tab chords are rejected", () => {
-  for (
-    const shortcut of [
-      "Mod+N",
-      "Mod+T",
-      "Mod+W",
-      "Mod+L",
-      "Mod+E",
-      "Mod+,",
-      "Mod+[",
-      "Mod+]",
-      "Mod+0",
-      "Mod+1",
-      "Mod+5",
-      "Mod+9",
-      "Mod+Tab",
-      "Alt+ArrowLeft",
-      "Alt+ArrowRight",
-      "Alt+Mod+J",
-      "Shift+Escape",
-      "F12",
-    ]
-  ) {
-    assertThrows(() =>
-      assertChromeShortcutAllowed("test.command", shortcut, false)
-    );
+  for (const shortcut of [
+    "Mod+N",
+    "Mod+T",
+    "Mod+W",
+    "Mod+L",
+    "Mod+E",
+    "Mod+,",
+    "Mod+[",
+    "Mod+]",
+    "Mod+0",
+    "Mod+1",
+    "Mod+5",
+    "Mod+9",
+    "Mod+Tab",
+    "Alt+ArrowLeft",
+    "Alt+ArrowRight",
+    "Alt+Mod+J",
+    "Shift+Escape",
+    "F12",
+  ]) {
+    assertThrows(() => assertChromeShortcutAllowed("test.command", shortcut, false));
   }
 });
 
@@ -48,20 +46,12 @@ test("workspace prefix follows Chrome's platform-specific K behavior", () => {
   assertEquals(desktopWorkspacePrefix(true), "Mod+K");
   assertEquals(desktopWorkspacePrefix(false), "Alt+K");
   assertEquals(chromeShortcutConflict("workspace.prefix", "Mod+K", true), null);
-  assertThrows(() =>
-    assertChromeShortcutAllowed("workspace.prefix", "Mod+K", false)
-  );
-  assertEquals(
-    chromeShortcutConflict("workspace.prefix", "Alt+K", false),
-    null,
-  );
+  assertThrows(() => assertChromeShortcutAllowed("workspace.prefix", "Mod+K", false));
+  assertEquals(chromeShortcutConflict("workspace.prefix", "Alt+K", false), null);
 });
 
 test("native save and reload are the only semantic Chrome overrides", () => {
-  assertEquals(
-    chromeShortcutConflict("composer.saveDraft", "Mod+S", true),
-    null,
-  );
+  assertEquals(chromeShortcutConflict("composer.saveDraft", "Mod+S", true), null);
   // Reload into a ready version is Chrome's Reload, claimed only by it.
   assertEquals(chromeShortcutConflict("update.reload", "Mod+R", true), null);
   assertThrows(() => assertChromeShortcutAllowed("unrelated", "Mod+R", true));
@@ -112,10 +102,7 @@ test("workspace navigation has no global bare-letter shortcut", () => {
   ]);
   // Windows/Linux held-prefix tab stepping (`Alt+[` / `Alt+]`) is not a Chrome chord.
   for (const key of ["[", "]"]) {
-    assertEquals(
-      chromeShortcutConflict("test.command", `Alt+${key}`, false),
-      null,
-    );
+    assertEquals(chromeShortcutConflict("test.command", `Alt+${key}`, false), null);
   }
   for (const shortcut of Object.values(DESKTOP_SHORTCUTS)) {
     assert(!/^[a-z]$/i.test(shortcut));
@@ -124,9 +111,7 @@ test("workspace navigation has no global bare-letter shortcut", () => {
 
 test("every registered Desktop command passes browser and product policy", () => {
   assert(
-    providerSource.includes(
-      "assertChromeShortcutAllowed(command.id, command.shortcut, isMac)",
-    ),
+    providerSource.includes("assertChromeShortcutAllowed(command.id, command.shortcut, isMac)"),
   );
   assert(providerSource.includes("assertShortcutRegistrationAllowed(command"));
   assert(providerSource.includes("matchesDesktopWorkspacePrefix(event)"));
@@ -146,12 +131,7 @@ test("intentional Chrome overrides are limited to reader Vim motions", () => {
 });
 
 test("unified Prompt and independent documents own native Save", () => {
-  for (
-    const id of [
-      "composer.saveDraft",
-      "document.save",
-    ]
-  ) {
+  for (const id of ["composer.saveDraft", "document.save"]) {
     assertEquals(chromeShortcutConflict(id, "Mod+S", true), null);
   }
 });

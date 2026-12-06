@@ -1,3 +1,4 @@
+import { exclusiveLayers } from "./desktopKeyOwnership";
 import { DESKTOP_JUMP_LABELS } from "./workspaceShortcuts";
 
 /**
@@ -45,13 +46,18 @@ export function isClippedOutsideScrollContainer(
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return true;
   if (
-    typeof globalThis.innerWidth === "number" && globalThis.innerWidth > 0 &&
-    typeof globalThis.innerHeight === "number" && globalThis.innerHeight > 0
+    typeof globalThis.innerWidth === "number" &&
+    globalThis.innerWidth > 0 &&
+    typeof globalThis.innerHeight === "number" &&
+    globalThis.innerHeight > 0
   ) {
     if (
-      rect.bottom <= 0 || rect.top >= globalThis.innerHeight ||
-      rect.right <= 0 || rect.left >= globalThis.innerWidth
-    ) return true;
+      rect.bottom <= 0 ||
+      rect.top >= globalThis.innerHeight ||
+      rect.right <= 0 ||
+      rect.left >= globalThis.innerWidth
+    )
+      return true;
   }
   let ancestor = element.parentElement;
   while (ancestor) {
@@ -76,27 +82,36 @@ export function isClippedOutsideScrollContainer(
 }
 
 function disabled(element: HTMLElement): boolean {
-  return element.matches(":disabled, [aria-disabled='true']") ||
-    element.closest("[aria-hidden='true'], [inert], [data-leader-ignore]") !==
-      null;
+  return (
+    element.matches(":disabled, [aria-disabled='true']") ||
+    element.closest("[aria-hidden='true'], [inert], [data-leader-ignore]") !== null
+  );
 }
 
 /** Accessible name used both for the which-key entry and its mnemonic. */
 export function hintName(element: HTMLElement): string {
   const labelled = element.getAttribute("aria-labelledby");
   const fromLabelledBy = labelled
-    ? labelled.split(/\s+/).map((id) =>
-      document.getElementById(id)?.textContent ?? ""
-    ).join(" ")
+    ? labelled
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" ")
     : "";
-  const fieldLabel = element instanceof HTMLInputElement ||
-      element instanceof HTMLTextAreaElement
-    ? [...(element.labels ?? [])].map((label) => label.textContent ?? "")
-      .join(" ") || element.placeholder
-    : "";
-  return (element.getAttribute("aria-label") || fromLabelledBy ||
-    fieldLabel || visibleText(element) || element.title || "")
-    .replace(/\s+/g, " ").trim();
+  const fieldLabel =
+    element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+      ? [...(element.labels ?? [])].map((label) => label.textContent ?? "").join(" ") ||
+        element.placeholder
+      : "";
+  return (
+    element.getAttribute("aria-label") ||
+    fromLabelledBy ||
+    fieldLabel ||
+    visibleText(element) ||
+    element.title ||
+    ""
+  )
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Text a reader would hear: keycaps and other aria-hidden decoration (the
@@ -167,10 +182,13 @@ export function modalHints(root: HTMLElement): DesktopHint[] {
         if (compositeRegions.has(region)) return [];
         compositeRegions.add(region);
         const entry = region.querySelector<HTMLElement>("[tabindex='0']");
-        const pick = entry && visible(entry) && !disabled(entry) &&
-            !isClippedOutsideScrollContainer(entry, root)
-          ? entry
-          : element;
+        const pick =
+          entry &&
+          visible(entry) &&
+          !disabled(entry) &&
+          !isClippedOutsideScrollContainer(entry, root)
+            ? entry
+            : element;
         if (seen.has(pick)) return [];
         seen.add(pick);
         return [pick];
@@ -189,17 +207,17 @@ export function modalHints(root: HTMLElement): DesktopHint[] {
       const b = right.getBoundingClientRect();
       return a.top - b.top || a.left - b.left;
     });
-  const named = controls.map((element) => ({
-    element,
-    name: hintName(element),
-    preferred: element.dataset.leaderKey ?? null,
-  })).filter((entry) => entry.name.length > 0);
+  const named = controls
+    .map((element) => ({
+      element,
+      name: hintName(element),
+      preferred: element.dataset.leaderKey ?? null,
+    }))
+    .filter((entry) => entry.name.length > 0);
   const keys = assignMnemonics(named);
   return named.flatMap((entry, index) => {
     const label = keys[index];
-    return label
-      ? [{ label, element: entry.element, name: entry.name, placement: "control" }]
-      : [];
+    return label ? [{ label, element: entry.element, name: entry.name, placement: "control" }] : [];
   });
 }
 
@@ -219,10 +237,7 @@ export function listHints(items: readonly HTMLElement[]): DesktopHint[] {
 /** True when a previously labelled hint target is still connected, visible,
  *  enabled, unclipped in its scroll chain, and owned by the current topmost
  *  modal (with no popup above it). */
-export function isHintActionable(
-  element: HTMLElement,
-  modal?: HTMLElement | null,
-): boolean {
+export function isHintActionable(element: HTMLElement, modal?: HTMLElement | null): boolean {
   if (!element.isConnected || !visible(element) || disabled(element)) return false;
   if (modal !== undefined) {
     if (!modal || popupOwnsKeys() || topmostModal() !== modal || !modal.contains(element)) {
@@ -239,7 +254,8 @@ export function activateHint(element: HTMLElement): void {
     element.matches(
       "input:not([type='checkbox']):not([type='radio']), textarea, [contenteditable='true']",
     )
-  ) return;
+  )
+    return;
   if (element.matches("[role='combobox']:not(input)")) {
     // MUI Select opens from a primary mousedown, not click.
     element.dispatchEvent(
@@ -250,22 +266,27 @@ export function activateHint(element: HTMLElement): void {
   element.click();
 }
 
-/** The topmost open modal dialog, if any (menus/popovers are not modals). */
+/** Only the legacy modal grammar is supplied by the hub. A v4 exclusive
+ * layer already owns its local keys (including its nested claims); never
+ * label or navigate an underlying dialog while such a layer is open. */
 export function topmostModal(): HTMLElement | null {
-  const dialogs = [
-    ...document.querySelectorAll<HTMLElement>(
-      "[role='dialog'][aria-modal='true'], [data-desktop-shortcut-scope='exclusive']",
-    ),
-  ].filter(visible);
-  return dialogs.at(-1) ?? null;
+  const top = exclusiveLayers().at(-1);
+  if (!(top instanceof HTMLElement) || top.closest("[data-ui-exclusive-layer]")) return null;
+  return top.matches(
+    "[role='dialog'][aria-modal='true'], [data-desktop-shortcut-scope='exclusive']",
+  ) && visible(top)
+    ? top
+    : null;
 }
 
-/** A menu, listbox or popover owns its own keys (type-ahead, arrows). */
+/** The topmost layer is a popup or a v4 local keyboard scope, not the legacy
+ * modal on which the hub can act. Inline listboxes aren't popup layers. */
 export function popupOwnsKeys(): boolean {
-  return document.querySelector(
-    // Inline lists (Recent, directory defaults) are regions of the dialog.
-    // Their native keys are scoped by modalNavigation to focus inside the list;
-    // they must not disable Insert/Normal handling in the adjacent search.
-    ".MuiPopover-root, .MuiAutocomplete-popper, [role='menu']:not([role='dialog'] [role='menu']), [role='listbox']:not([role='dialog'] [role='listbox'])",
-  ) !== null;
+  const top = exclusiveLayers().at(-1);
+  return (
+    !!top &&
+    top.closest(
+      "[data-ui-exclusive-layer], .MuiPopover-root, .MuiAutocomplete-popper, [role='menu']",
+    ) !== null
+  );
 }

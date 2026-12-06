@@ -11,19 +11,29 @@ import {
 } from "react";
 import { handleDeliveryPickerKey } from "../../deliveryPickerCommands";
 import { isMac } from "../../platform";
+import { DesktopExclusiveLayerContext, useDesktopExclusiveLayer } from "./desktopLayerState";
+import { KeyClaimRoot } from "../../ui/primitives/KeyClaim";
+import { LeaderSpotlightProvider } from "../../ui/primitives/LeaderSpotlight";
+import {
+  exclusiveLayers,
+  isBrowserChord,
+  isEditableTarget,
+  LEADER_DISARM_EVENT,
+  regionClaimsKey,
+} from "./desktopKeyOwnership";
+import { useDesktopCommandRegistry } from "./useDesktopCommandRegistry";
+import { useLeaderSpotlightState } from "./useLeaderSpotlightState";
+import { handleDirectCommandKeyDown } from "./desktopSurfaceKeydown";
 import {
   desktopShouldBlockStaleVimSink,
   desktopVimSinkShouldHandleKeys,
 } from "../desktopComposerOwnership";
+import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
-import { isImeComposing } from "../vim/imeStatusStore";
 import { handleInputVimKey, installInputVim, isInputVimNormal } from "../vim/inputVim";
-import { assertChromeShortcutAllowed } from "./chromeShortcutPolicy";
 import {
-  createCommandRegistryStore,
   DESKTOP_FIELD_CURSOR_STYLES,
   DesktopCommandContext,
-  type DesktopCommandInternalContextValue,
   useDesktopCommand,
   useDesktopCommandActions,
   useDesktopCommands,
@@ -36,6 +46,7 @@ import {
   desktopLeaderGroupAvailable,
   desktopLeaderGroupCommands,
   desktopRegionInDirection,
+  desktopRegionTargetInDirection,
   desktopSurfaceCommandOwnsKey,
   interceptImeEscape,
   type PendingJumpChord,
@@ -44,13 +55,16 @@ import {
 import { dispatchDesktopCommandPostIme } from "./desktopLeaderKeydown";
 import {
   codeMirrorOwnsPrintableKey,
-  desktopOverlayOwnsShortcuts,
   remoteViewerOwnsKey,
   swallowLeaderSpaceKeyUp,
 } from "./desktopShortcutScope";
 import { type DesktopHint, listHints, popupOwnsKeys, topmostModal } from "./hintTargets";
 import { desktopImeOwnsKey } from "./imeShortcut";
-import { desktopKeyIntent, installNativeCompositionTracker } from "./keyIntent";
+import {
+  desktopCompositionActive,
+  desktopKeyIntent,
+  installNativeCompositionTracker,
+} from "./keyIntent";
 import {
   DesktopHintContext,
   DesktopLeaderContext,
@@ -58,12 +72,9 @@ import {
   type DesktopLeaderState,
 } from "./leaderContext";
 import { lockEditableForLeader, unlockEditableForLeader } from "./leaderInputLock";
-import { assertMacShortcutAllowed } from "./macShortcutPolicy";
 import { desktopMenuNavigationKey } from "./menuNavigation";
 import { handleDesktopModalKey } from "./modalNavigation";
 import { regionMotionKey } from "./regionNavigation";
-import { isTextEditingTarget } from "./shortcut";
-import { assertShortcutRegistrationAllowed } from "./shortcutRegistrationPolicy";
 import { desktopWorkspaceSequenceOwnsKey } from "./workspaceShortcuts";
 
 export {
@@ -97,8 +108,25 @@ interface DesktopCommandKeydownBridgeArgs {
     armWorkspaceCommand: (layer?: DesktopLeaderLayer) => void;
     clearPendingJumpChord: () => void;
     clearWorkspaceCommand: () => void;
+    hitLeaderCommand: (path: string) => void;
     setHints: (next: readonly DesktopHint[]) => void;
   }>;
+}
+
+function focusedKeyOwner(event: KeyboardEvent) {
+  const eventElement = event.target instanceof Element ? event.target : null;
+  const normalCommandSink = eventElement?.matches("[data-vim-command-sink]") ?? false;
+  const vimSinkRegionFocused = normalCommandSink
+    ? eventElement?.closest<HTMLElement>("[data-desktop-region]")?.dataset.desktopFocused === "true"
+    : false;
+  const textEditorOwnsKey =
+    isEditableTarget(event.target) ||
+    (normalCommandSink &&
+      desktopVimSinkShouldHandleKeys({
+        targetIsVimSink: normalCommandSink,
+        targetRegionFocused: vimSinkRegionFocused,
+      }));
+  return { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey };
 }
 
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
@@ -114,18 +142,68 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (remoteViewerOwnsKey(event)) return;
+      if (event.defaultPrevented) return;
       const workspace = workspaceRef.current;
       const { clearPendingJumpChord, clearWorkspaceCommand } = handlersRef.current;
+      const { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey } =
+        focusedKeyOwner(event);
+      const workspaceSequenceOwnsKey = desktopWorkspaceSequenceOwnsKey(
+        event,
+        leaderArmed.current,
+        desktopCompositionActive(),
+      );
       if (
         interceptImeEscape(event, leaderArmed.current, clearWorkspaceCommand, clearPendingJumpChord)
-      ) {
+      )
+        return;
+      if (desktopImeOwnsKey(event) && !workspaceSequenceOwnsKey) {
+        if (
+          desktopShouldBlockStaleVimSink({
+            targetIsVimSink: normalCommandSink,
+            targetRegionFocused: vimSinkRegionFocused,
+          })
+        )
+          event.stopPropagation();
+        if (leaderArmed.current) clearWorkspaceCommand();
+        if (itemChord.current !== null) globalThis.clearTimeout(itemChord.current);
+        itemChord.current = null;
+        clearPendingJumpChord();
         return;
       }
-      if (
-        !leaderArmed.current &&
-        desktopKeyIntent(event).owner !== "ime" &&
-        handleInputVimKey(event)
-      ) {
+
+      const layers = exclusiveLayers();
+      const top = layers.at(-1);
+      const overlayOwnsKeys = top !== undefined;
+      // Browser/OS chords are never translated into modal motions or label
+      // continuations. Only registered matching workspace semantics (Save,
+      // Reload etc.) may take one, and never behind a layer.
+      const normal = !textEditorOwnsKey || normalCommandSink || isInputVimNormal(event.target);
+      if (isBrowserChord(event, { normal })) {
+        if (leaderArmed.current) clearWorkspaceCommand();
+        clearPendingJumpChord();
+        if (!overlayOwnsKeys)
+          handleDirectCommandKeyDown({
+            event,
+            workspace,
+            commands,
+            textEditorOwnsKey,
+            normalCommandSink,
+          });
+        return;
+      }
+      if (top && (!eventElement || !top.contains(eventElement))) {
+        if (leaderArmed.current) clearWorkspaceCommand();
+        clearPendingJumpChord();
+        return;
+      }
+      // v4 primitives route their local claims and modes themselves. The
+      // legacy modal grammar below remains only for old MUI dialogs.
+      if (top?.closest("[data-ui-exclusive-layer]")) {
+        if (leaderArmed.current) clearWorkspaceCommand();
+        clearPendingJumpChord();
+        return;
+      }
+      if (!leaderArmed.current && handleInputVimKey(event)) {
         clearPendingJumpChord();
         return;
       }
@@ -134,10 +212,10 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         motion &&
         !leaderArmed.current &&
         !event.repeat &&
-        desktopKeyIntent(event).owner !== "ime" &&
-        !desktopOverlayOwnsShortcuts(document) &&
+        !overlayOwnsKeys &&
         workspace.selectedSplitter === null &&
-        regionMotionAllowed(event.target)
+        regionMotionAllowed(event.target) &&
+        !regionClaimsKey(event.target, motion)
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -146,36 +224,15 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
           workspace.focusAdjacentRegion(1);
           return;
         }
-        const next = desktopRegionInDirection(workspace.focusedRegion, motion);
-        if (next) workspace.focusRegion(next);
+        const next = desktopRegionTargetInDirection(workspace.focusedRegion, motion);
+        if (next) workspace.focusRegion(next.region, next.paneId);
         return;
       }
-      const eventElement = event.target instanceof Element ? event.target : null;
-      const normalCommandSink = eventElement?.matches("[data-vim-command-sink]") ?? false;
-      const vimSinkRegionFocused = normalCommandSink
-        ? eventElement?.closest<HTMLElement>("[data-desktop-region]")?.dataset.desktopFocused ===
-          "true"
-        : false;
-      const textEditorOwnsKey =
-        isTextEditingTarget(event.target) &&
-        !isInputVimNormal(event.target) &&
-        !(
-          normalCommandSink &&
-          !desktopVimSinkShouldHandleKeys({
-            targetIsVimSink: normalCommandSink,
-            targetRegionFocused: vimSinkRegionFocused,
-          })
-        );
-      const workspaceSequenceOwnsKey = desktopWorkspaceSequenceOwnsKey(
-        event,
-        leaderArmed.current,
-        isImeComposing(),
-      );
       if (!leaderArmed.current && desktopMenuNavigationKey(event)) {
         clearPendingJumpChord();
         return;
       }
-      if (desktopKeyIntent(event).owner !== "ime" && handleDeliveryPickerKey(event)) {
+      if (handleDeliveryPickerKey(event)) {
         clearPendingJumpChord();
         return;
       }
@@ -186,33 +243,14 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         workspace.selectedSplitter === null &&
         desktopKeyIntent(event).owner === "text" &&
         codeMirrorOwnsPrintableKey(event, commands.current.values(), isMac)
-      ) {
+      )
         return;
-      }
-      const overlayOwnsKeys = desktopOverlayOwnsShortcuts(document);
-      if (!leaderArmed.current && overlayOwnsKeys && desktopKeyIntent(event).owner !== "ime") {
+      if (!leaderArmed.current && overlayOwnsKeys) {
         const modal = popupOwnsKeys() ? null : topmostModal();
         if (modal && handleDesktopModalKey(event, modal)) {
           clearPendingJumpChord();
           return;
         }
-      }
-      if (desktopImeOwnsKey(event) && !workspaceSequenceOwnsKey) {
-        if (
-          desktopShouldBlockStaleVimSink({
-            targetIsVimSink: normalCommandSink,
-            targetRegionFocused: vimSinkRegionFocused,
-          })
-        ) {
-          event.stopPropagation();
-        }
-        if (leaderArmed.current) clearWorkspaceCommand();
-        if (itemChord.current !== null) {
-          globalThis.clearTimeout(itemChord.current);
-          itemChord.current = null;
-        }
-        clearPendingJumpChord();
-        return;
       }
 
       dispatchDesktopCommandPostIme({
@@ -240,17 +278,51 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
   }, []);
 }
 
+function useDesktopLeaderDismissal(
+  leaderArmed: React.MutableRefObject<boolean>,
+  swallowSpaceKeyUp: React.MutableRefObject<boolean>,
+  clearPendingJumpChord: () => void,
+  clearWorkspaceCommand: () => void,
+): void {
+  useEffect(() => installInputVim(), []);
+  useEffect(() => {
+    installNativeCompositionTracker();
+    const dismiss = (event: Event): void => {
+      if (event.target instanceof Element && event.target.closest("[data-desktop-leader-menu]")) {
+        return;
+      }
+      if (
+        event.type === "pointerdown" &&
+        event.target instanceof Element &&
+        event.target.closest(
+          "[data-desktop-tab], [data-desktop-region='sessions.list'], [data-desktop-pane='sessions']",
+        )
+      )
+        captureLegacyJumpPosition();
+      if (leaderArmed.current) clearWorkspaceCommand();
+      clearPendingJumpChord();
+      if (event.type === "blur") swallowSpaceKeyUp.current = false;
+    };
+    globalThis.addEventListener("pointerdown", dismiss, true);
+    globalThis.addEventListener("compositionstart", dismiss, true);
+    globalThis.addEventListener("blur", dismiss);
+    globalThis.addEventListener(LEADER_DISARM_EVENT, dismiss);
+    return () => {
+      globalThis.removeEventListener("pointerdown", dismiss, true);
+      globalThis.removeEventListener("compositionstart", dismiss, true);
+      globalThis.removeEventListener("blur", dismiss);
+      globalThis.removeEventListener(LEADER_DISARM_EVENT, dismiss);
+      unlockEditableForLeader();
+      delete document.documentElement.dataset.desktopLeader;
+    };
+  }, [clearPendingJumpChord, clearWorkspaceCommand]);
+}
+
 export function DesktopCommandProvider({
   children,
 }: {
   children: React.ReactNode;
 }): React.JSX.Element {
-  const storeRef = useRef<ReturnType<typeof createCommandRegistryStore<DesktopCommand>> | null>(
-    null,
-  );
-  if (storeRef.current === null) storeRef.current = createCommandRegistryStore<DesktopCommand>();
-  const store = storeRef.current;
-  const commands = useRef(store.map);
   const itemChord = useRef<number | null>(null);
   const viewChord = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingJumpChord = useRef<PendingJumpChord | null>(null);
@@ -267,25 +339,33 @@ export function DesktopCommandProvider({
     setHintsState(next);
   }, []);
   const workspace = useDesktopWorkspace();
+  const topLayer = useDesktopExclusiveLayer();
+  const spotlight = useLeaderSpotlightState();
+  const { arm: armSpotlight, clear: clearSpotlight, hit: hitLeaderCommand } = spotlight;
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
+  const { commands, value } = useDesktopCommandRegistry(workspaceRef);
   const clearWorkspaceCommand = useCallback((): void => {
     unlockEditableForLeader();
     leaderArmed.current = false;
+    document.documentElement.dataset.desktopLeader = "idle";
+    clearSpotlight();
     leaderLayerRef.current = "root";
     setLeaderLayer("root");
     if (pendingJumpChord.current === null) setHints([]);
     workspace.setMode("normal");
-  }, [setHints, workspace.setMode]);
+  }, [clearSpotlight, setHints, workspace.setMode]);
   const armWorkspaceCommand = useCallback(
     (layer: DesktopLeaderLayer = "root"): void => {
       lockEditableForLeader();
       leaderArmed.current = true;
+      document.documentElement.dataset.desktopLeader = "armed";
+      armSpotlight(layer);
       leaderLayerRef.current = layer;
       setLeaderLayer(layer);
       workspace.setMode("command");
     },
-    [workspace.setMode],
+    [armSpotlight, workspace.setMode],
   );
   const clearPendingJumpChord = useCallback((): void => {
     if (pendingJumpChord.current === null) return;
@@ -301,75 +381,13 @@ export function DesktopCommandProvider({
     },
     [setHints],
   );
-  const register = useCallback(
-    (command: DesktopCommand): (() => void) => {
-      assertMacShortcutAllowed(command.id, command.shortcut);
-      assertChromeShortcutAllowed(command.id, command.shortcut, isMac);
-      const prefixStroke = command.sequence?.[0];
-      if (prefixStroke) {
-        assertMacShortcutAllowed("workspace.prefix", prefixStroke);
-        assertChromeShortcutAllowed("workspace.prefix", prefixStroke, isMac);
-      }
-      assertShortcutRegistrationAllowed(command, store.map.values());
-      store.map.set(command.id, command);
-      store.notify();
-      return () => {
-        if (store.map.get(command.id) === command) {
-          store.map.delete(command.id);
-          store.notify();
-        }
-      };
-    },
-    [store],
-  );
-  const execute = useCallback(
-    (id: string, { anyScope = false }: { anyScope?: boolean } = {}): boolean => {
-      const command = store.map.get(id);
-      if (!command || command.when?.() === false) return false;
-      if (
-        !anyScope &&
-        !desktopCommandInScope(
-          command,
-          workspaceRef.current.focusedPane,
-          workspaceRef.current.focusedRegion,
-        )
-      ) {
-        return false;
-      }
-      command.run();
-      return true;
-    },
-    [store],
-  );
-  const value = useMemo<DesktopCommandInternalContextValue>(
-    () => ({
-      register,
-      execute,
-      list: store.list,
-      subscribe: store.subscribe,
-      getSnapshot: store.getSnapshot,
-    }),
-    [execute, register, store],
-  );
 
-  useEffect(() => installInputVim(), []);
-  useEffect(() => {
-    installNativeCompositionTracker();
-    const dismiss = (event: Event): void => {
-      if (event.target instanceof Element && event.target.closest("[data-desktop-leader-menu]")) {
-        return;
-      }
-      if (leaderArmed.current) clearWorkspaceCommand();
-      clearPendingJumpChord();
-      if (event.type === "blur") swallowSpaceKeyUp.current = false;
-    };
-    globalThis.addEventListener("pointerdown", dismiss, true);
-    globalThis.addEventListener("blur", dismiss);
-    return () => {
-      globalThis.removeEventListener("pointerdown", dismiss, true);
-      globalThis.removeEventListener("blur", dismiss);
-    };
-  }, [clearPendingJumpChord, clearWorkspaceCommand]);
+  useDesktopLeaderDismissal(
+    leaderArmed,
+    swallowSpaceKeyUp,
+    clearPendingJumpChord,
+    clearWorkspaceCommand,
+  );
 
   useEffect(() => {
     const chord = pendingJumpChord.current;
@@ -378,11 +396,28 @@ export function DesktopCommandProvider({
     }
   }, [clearPendingJumpChord, workspace.focusedRegion, workspace.mode]);
 
+  const leaderModalRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (workspace.mode !== "command") {
+      leaderModalRef.current = null;
+      return;
+    }
+    if (leaderLayer === "modal" && leaderModalRef.current === null)
+      leaderModalRef.current = topmostModal();
+    if (
+      leaderArmed.current &&
+      ((topLayer && leaderLayer !== "modal") ||
+        (leaderLayer === "modal" && leaderModalRef.current !== topmostModal()))
+    )
+      clearWorkspaceCommand();
+  }, [workspace.mode, leaderLayer, topLayer, clearWorkspaceCommand]);
+
   const handlersRef = useRef({
     armPendingJumpChord,
     armWorkspaceCommand,
     clearPendingJumpChord,
     clearWorkspaceCommand,
+    hitLeaderCommand,
     setHints,
   });
   handlersRef.current = {
@@ -390,6 +425,7 @@ export function DesktopCommandProvider({
     armWorkspaceCommand,
     clearPendingJumpChord,
     clearWorkspaceCommand,
+    hitLeaderCommand,
     setHints,
   };
 
@@ -412,8 +448,9 @@ export function DesktopCommandProvider({
       layer: leaderLayer,
       open: (layer = "root") => armWorkspaceCommand(layer),
       close: clearWorkspaceCommand,
+      hit: hitLeaderCommand,
     }),
-    [armWorkspaceCommand, clearWorkspaceCommand, leaderLayer, workspace.mode],
+    [armWorkspaceCommand, clearWorkspaceCommand, hitLeaderCommand, leaderLayer, workspace.mode],
   );
 
   return (
@@ -422,7 +459,13 @@ export function DesktopCommandProvider({
         <DesktopHintContext.Provider value={hints}>
           <DesktopListJumpContext.Provider value={pendingJumpRegion}>
             <GlobalStyles styles={DESKTOP_FIELD_CURSOR_STYLES} />
-            {children}
+            <KeyClaimRoot>
+              <DesktopExclusiveLayerContext.Provider value={topLayer}>
+                <LeaderSpotlightProvider state={spotlight.state}>
+                  {children}
+                </LeaderSpotlightProvider>
+              </DesktopExclusiveLayerContext.Provider>
+            </KeyClaimRoot>
           </DesktopListJumpContext.Provider>
         </DesktopHintContext.Provider>
       </DesktopLeaderContext.Provider>

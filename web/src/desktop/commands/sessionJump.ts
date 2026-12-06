@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isHintActionable } from "./hintTargets";
 import { DESKTOP_JUMP_LABELS } from "./workspaceShortcuts";
 
 /** Dispatched on the Sessions list with `{ label }`; the list cancels it once
@@ -46,19 +47,32 @@ export function sessionJumpLabels<T>(items: readonly T[]): Map<T, string> {
 let targets: readonly SessionJumpTarget[] = [];
 const listeners = new Set<() => void>();
 
-export function publishSessionJumpTargets(
-  next: readonly SessionJumpTarget[],
-): void {
-  const same = next.length === targets.length &&
+export function publishSessionJumpTargets(next: readonly SessionJumpTarget[]): void {
+  const same =
+    next.length === targets.length &&
     next.every((target, index) => {
       const previous = targets[index]!;
-      return previous.id === target.id && previous.label === target.label &&
-        previous.title === target.title && previous.detail === target.detail &&
-        previous.current === target.current;
+      return (
+        previous.id === target.id &&
+        previous.label === target.label &&
+        previous.title === target.title &&
+        previous.detail === target.detail &&
+        previous.current === target.current
+      );
     });
   if (same) return;
   targets = next;
   for (const listener of listeners) listener();
+}
+
+export function currentSessionJumpTargets(): readonly SessionJumpTarget[] {
+  if (typeof document === "undefined") return [];
+  const list = document.querySelector("[data-desktop-region='sessions.list']");
+  if (!list) return [];
+  return targets.filter((target) => {
+    const row = list.querySelector<HTMLElement>(`[data-desktop-item="${CSS.escape(target.id)}"]`);
+    return row !== null && isHintActionable(row);
+  });
 }
 
 export function useSessionJumpTargets(): readonly SessionJumpTarget[] {

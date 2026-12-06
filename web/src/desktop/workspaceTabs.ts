@@ -11,6 +11,7 @@ import { useSyncExternalStore } from "react";
 
 const STORAGE_KEY = "cowboy.desktop.tabs.v1";
 export const DESKTOP_TAB_LIMIT = 40;
+export const DESKTOP_TAB_SHORTCUT_SLOTS = 10;
 const CLOSED_LIMIT = 20;
 
 export interface DesktopTab {
@@ -38,16 +39,11 @@ function inserted(
   after: string | null,
 ): DesktopTab[] {
   const anchor = tabs.findIndex((candidate) => candidate.key === after);
-  const at = Math.max(
-    pinnedCount(tabs),
-    anchor === -1 ? tabs.length : anchor + 1,
-  );
+  const at = Math.max(pinnedCount(tabs), anchor === -1 ? tabs.length : anchor + 1);
   const next = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
   // Past the limit the leftmost unpinned tab makes room.
   while (next.length > DESKTOP_TAB_LIMIT) {
-    const drop = next.findIndex((candidate) =>
-      !candidate.pinned && candidate.key !== tab.key
-    );
+    const drop = next.findIndex((candidate) => !candidate.pinned && candidate.key !== tab.key);
     if (drop === -1) break;
     next.splice(drop, 1);
   }
@@ -67,7 +63,7 @@ export function withDesktopTab(
   if (preview !== -1) {
     return {
       ...state,
-      tabs: state.tabs.map((tab, index) => index === preview ? opened : tab),
+      tabs: state.tabs.map((tab, index) => (index === preview ? opened : tab)),
     };
   }
   return { ...state, tabs: inserted(state.tabs, opened, after) };
@@ -77,17 +73,12 @@ export function keepDesktopTab(state: DesktopTabs, key: string): DesktopTabs {
   if (!state.tabs.some((tab) => tab.key === key && tab.preview)) return state;
   return {
     ...state,
-    tabs: state.tabs.map((tab) =>
-      tab.key === key ? { ...tab, preview: false } : tab
-    ),
+    tabs: state.tabs.map((tab) => (tab.key === key ? { ...tab, preview: false } : tab)),
   };
 }
 
 /** Pin to the end of the pinned group, or unpin to the start of the rest. */
-export function toggleDesktopTabPin(
-  state: DesktopTabs,
-  key: string,
-): DesktopTabs {
+export function toggleDesktopTabPin(state: DesktopTabs, key: string): DesktopTabs {
   const tab = state.tabs.find((candidate) => candidate.key === key);
   if (!tab) return state;
   const rest = state.tabs.filter((candidate) => candidate.key !== key);
@@ -97,11 +88,7 @@ export function toggleDesktopTabPin(
 }
 
 /** Move within the tab's own group: pinned tabs never mix with the rest. */
-export function moveDesktopTab(
-  state: DesktopTabs,
-  key: string,
-  to: number,
-): DesktopTabs {
+export function moveDesktopTab(state: DesktopTabs, key: string, to: number): DesktopTabs {
   const from = state.tabs.findIndex((tab) => tab.key === key);
   if (from === -1) return state;
   const tab = state.tabs[from]!;
@@ -125,19 +112,18 @@ export function desktopTabsToClose(
 ): string[] {
   const at = tabs.findIndex((tab) => tab.key === key);
   if (scope === "one") return at === -1 ? [] : [key];
-  return tabs.filter((tab, index) => {
-    if (tab.pinned) return false;
-    if (scope === "all") return true;
-    if (at === -1) return false;
-    if (scope === "others") return index !== at;
-    return scope === "left" ? index < at : index > at;
-  }).map((tab) => tab.key);
+  return tabs
+    .filter((tab, index) => {
+      if (tab.pinned) return false;
+      if (scope === "all") return true;
+      if (at === -1) return false;
+      if (scope === "others") return index !== at;
+      return scope === "left" ? index < at : index > at;
+    })
+    .map((tab) => tab.key);
 }
 
-export function withoutDesktopTabs(
-  state: DesktopTabs,
-  keys: readonly string[],
-): DesktopTabs {
+export function withoutDesktopTabs(state: DesktopTabs, keys: readonly string[]): DesktopTabs {
   const gone = new Set(keys);
   const removed = state.tabs.filter((tab) => gone.has(tab.key));
   if (removed.length === 0) return state;
@@ -162,9 +148,7 @@ export function desktopTabAfterClose(
   if (!gone.has(current)) return current;
   const remaining = tabs.filter((tab) => !gone.has(tab.key));
   if (remaining.length === 0) return null;
-  const visited = visits.find((key) =>
-    remaining.some((tab) => tab.key === key)
-  );
+  const visited = visits.find((key) => remaining.some((tab) => tab.key === key));
   if (visited) return visited;
   const at = tabs.findIndex((tab) => tab.key === current);
   for (let distance = 1; distance < tabs.length; distance++) {
@@ -193,6 +177,15 @@ export function reopenDesktopTab(
   return { state: { ...state, closed }, key: null };
 }
 
+/** Tab digits never answer approvals. 0 is the tenth visible slot. */
+export function desktopTabAtLeaderSlot(
+  tabs: readonly DesktopTab[],
+  key: string,
+): DesktopTab | null {
+  if (!/^[0-9]$/.test(key)) return null;
+  return tabs[(Number(key) + DESKTOP_TAB_SHORTCUT_SLOTS - 1) % DESKTOP_TAB_SHORTCUT_SLOTS] ?? null;
+}
+
 /** The tab `delta` steps from `current`, wrapping at the ends. */
 export function desktopTabStep(
   tabs: readonly DesktopTab[],
@@ -219,25 +212,29 @@ function parse(raw: string | null): DesktopTabs {
     const value = JSON.parse(raw ?? "null") as Partial<DesktopTabs> | null;
     if (!value || !Array.isArray(value.tabs)) return NO_DESKTOP_TABS;
     const seen = new Set<string>();
-    const tabs = value.tabs.filter((tab): tab is DesktopTab =>
-      typeof tab === "object" && tab !== null &&
-      typeof tab.key === "string" && typeof tab.pinned === "boolean" &&
-      typeof tab.preview === "boolean" && !seen.has(tab.key) &&
-      seen.add(tab.key) !== undefined
-    ).slice(0, DESKTOP_TAB_LIMIT);
+    const tabs = value.tabs
+      .filter(
+        (tab): tab is DesktopTab =>
+          typeof tab === "object" &&
+          tab !== null &&
+          typeof tab.key === "string" &&
+          typeof tab.pinned === "boolean" &&
+          typeof tab.preview === "boolean" &&
+          !seen.has(tab.key) &&
+          seen.add(tab.key) !== undefined,
+      )
+      .slice(0, DESKTOP_TAB_LIMIT);
     // Enforce the invariants a hand-edited store could break.
     let preview = false;
-    const ordered = [
-      ...tabs.filter((tab) => tab.pinned),
-      ...tabs.filter((tab) => !tab.pinned),
-    ].map((tab) => {
-      const keep = tab.preview && !tab.pinned && !preview;
-      preview ||= keep;
-      return { key: tab.key, pinned: tab.pinned, preview: keep };
-    });
+    const ordered = [...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)].map(
+      (tab) => {
+        const keep = tab.preview && !tab.pinned && !preview;
+        preview ||= keep;
+        return { key: tab.key, pinned: tab.pinned, preview: keep };
+      },
+    );
     const closed = Array.isArray(value.closed)
-      ? value.closed.filter((key): key is string => typeof key === "string")
-        .slice(-CLOSED_LIMIT)
+      ? value.closed.filter((key): key is string => typeof key === "string").slice(-CLOSED_LIMIT)
       : [];
     return { tabs: ordered, closed };
   } catch {
@@ -260,9 +257,7 @@ export function desktopTabs(): DesktopTabs {
   return current;
 }
 
-export function updateDesktopTabs(
-  update: (state: DesktopTabs) => DesktopTabs,
-): void {
+export function updateDesktopTabs(update: (state: DesktopTabs) => DesktopTabs): void {
   const next = update(current);
   if (next === current) return;
   current = next;

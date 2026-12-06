@@ -79,8 +79,7 @@ const VISIBLE_UNFOCUSED_REGION =
   "[data-desktop-region]:not([data-desktop-focused='true']):not([hidden]):not([hidden] *):not(:empty)";
 export const PROMOTABLE_DESKTOP_PANE_SELECTOR =
   "& [data-desktop-pane]:not([data-desktop-region]):has(> [data-desktop-pane-header], > [data-desktop-sessions-rail-head])";
-export const PROMOTED_DESKTOP_PANE_SELECTOR =
-  `${PROMOTABLE_DESKTOP_PANE_SELECTOR}[data-desktop-pane-focused='true']:has(${VISIBLE_FOCUSED_REGION}):not(:has(${VISIBLE_UNFOCUSED_REGION}))`;
+export const PROMOTED_DESKTOP_PANE_SELECTOR = `${PROMOTABLE_DESKTOP_PANE_SELECTOR}[data-desktop-pane-focused='true']:has(${VISIBLE_FOCUSED_REGION}):not(:has(${VISIBLE_UNFOCUSED_REGION}))`;
 
 const PERIMETER_AFTER_BASE = {
   content: '""',
@@ -130,23 +129,26 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       "&::after": PERIMETER_AFTER_BASE,
     },
     [`${PROMOTED_DESKTOP_PANE_SELECTOR}::after`]: PERIMETER_AFTER_FOCUSED,
-    [`${PROMOTED_DESKTOP_PANE_SELECTOR} [data-desktop-region][data-desktop-focused='true']::after`]: {
-      borderColor: "transparent",
-      boxShadow: "none",
-      "@media (forced-colors: active)": {
-        border: "1px solid transparent",
+    [`${PROMOTED_DESKTOP_PANE_SELECTOR} [data-desktop-region][data-desktop-focused='true']::after`]:
+      {
+        borderColor: "transparent",
         boxShadow: "none",
+        "@media (forced-colors: active)": {
+          border: "1px solid transparent",
+          boxShadow: "none",
+        },
       },
-    },
     // Bounded Prompt auxiliary docks add a calm surface lift beneath the
     // shared perimeter frame so they separate softly inside stacked/companion
     // columns without altering layout.
-    "& [data-desktop-region='prompt.queued'][data-desktop-focused='true'], & [data-desktop-region='prompt.draft'][data-desktop-focused='true']": {
-      bgcolor: desktopAuxRegionFocusBg,
-    },
-    "& [data-desktop-region='prompt.plan'][data-desktop-focused='true'] > [data-desktop-plan-surface]": {
-      bgcolor: desktopAuxRegionFocusBg,
-    },
+    "& [data-desktop-region='prompt.queued'][data-desktop-focused='true'], & [data-desktop-region='prompt.draft'][data-desktop-focused='true']":
+      {
+        bgcolor: desktopAuxRegionFocusBg,
+      },
+    "& [data-desktop-region='prompt.plan'][data-desktop-focused='true'] > [data-desktop-plan-surface]":
+      {
+        bgcolor: desktopAuxRegionFocusBg,
+      },
     // The full-height Composer delegates its perimeter focus cue to the shared
     // region `::after` overlay; suppress native browser focus rings.
     "& [data-desktop-region='prompt.composer']:focus-visible": {
@@ -167,27 +169,34 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: "background.default",
       boxShadow: "none",
     },
-    "& [data-desktop-pane][data-desktop-pane-focused='true'] > [data-desktop-pane-header] [data-desktop-pane-dot]": {
-      opacity: 1,
-    },
+    "& [data-desktop-pane][data-desktop-pane-focused='true'] > [data-desktop-pane-header] [data-desktop-pane-dot]":
+      {
+        opacity: 1,
+      },
     // Top Bar combines the shared perimeter frame with a quiet fill while
     // keeping `color="inherit"` children neutral until individually focused.
     "& [data-desktop-region='topbar.controls'][data-desktop-focused='true']": {
       bgcolor: desktopFocusFill,
       boxShadow: "none",
     },
-    "& [data-desktop-region='topbar.controls'][data-desktop-focused='true'] [data-desktop-item]:focus": {
-      outline: "none",
-      borderColor: (t: Theme) => desktopFocusEdgeColor(t),
-      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
-      boxShadow: "none",
-    },
+    "& [data-desktop-region='topbar.controls'][data-desktop-focused='true'] [data-desktop-item]:focus":
+      {
+        outline: "none",
+        borderColor: (t: Theme) => desktopFocusEdgeColor(t),
+        bgcolor: (t: Theme) =>
+          cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
+        boxShadow: "none",
+      },
     // Tier 3: Unified item-level keyboard cursor inside focused regions.
     // Paint-only 1px perimeter border follows rounded and flush edges alike
     // with zero layout shift.
+    "& [data-desktop-item]:focus-visible:has([data-slot-reach='reachable'])": {
+      boxShadow: desktopItemFocusBoxShadow,
+    },
     "& [data-desktop-item]:focus-visible": {
       outline: "none",
-      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
+      bgcolor: (t: Theme) =>
+        cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
       boxShadow: desktopItemFocusBoxShadow,
       "@media (forced-colors: active)": {
         outline: "2px solid Highlight",
@@ -199,29 +208,33 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     // MUI's :focus-visible is not retained reliably across programmatic
     // focus() on macOS, so draw the cursor from real DOM :focus while Sessions
     // owns focus.
-    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus": {
-      outline: "none",
-      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.08 : 0.05),
-      boxShadow: desktopItemFocusBoxShadow,
-      "@media (forced-colors: active)": {
-        outline: "2px solid Highlight",
-        outlineOffset: "-2px",
+    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus":
+      {
+        outline: "none",
+        bgcolor: (t: Theme) =>
+          cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.08 : 0.05),
+        boxShadow: desktopItemFocusBoxShadow,
+        "@media (forced-colors: active)": {
+          outline: "2px solid Highlight",
+          outlineOffset: "-2px",
+        },
+        "& .cowboy-session-grip": {
+          color: "primary.main",
+        },
+        "& .cowboy-session-shortcut": {
+          opacity: "1 !important",
+        },
       },
-      "& .cowboy-session-grip": {
-        color: "primary.main",
+    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus":
+      {
+        bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), currentRowFill + 0.04),
+        boxShadow: desktopItemFocusBoxShadow,
       },
-      "& .cowboy-session-shortcut": {
-        opacity: "1 !important",
+    "& [data-desktop-region='sessions.list'][data-desktop-pinned='true'] [data-desktop-item][data-desktop-pin-active='true']:focus":
+      {
+        bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.105),
+        boxShadow: (t: Theme) =>
+          `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${cssTint(tokenVar("accent.solid"), 0.09)}`,
       },
-    },
-    "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus": {
-      bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), currentRowFill + 0.04),
-      boxShadow: desktopItemFocusBoxShadow,
-    },
-    "& [data-desktop-region='sessions.list'][data-desktop-pinned='true'] [data-desktop-item][data-desktop-pin-active='true']:focus": {
-      bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.105),
-      boxShadow: (t: Theme) =>
-        `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${cssTint(tokenVar("accent.solid"), 0.09)}`,
-    },
   };
 }

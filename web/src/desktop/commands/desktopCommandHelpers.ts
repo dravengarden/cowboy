@@ -1,3 +1,5 @@
+import { stagePaneId } from "../desktopFocusResolution";
+import type { PaneSlotId } from "../stage/tilingStore";
 import type { DesktopPane } from "../DesktopWorkspaceController";
 import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
 import { desktopKeyIntent } from "./keyIntent";
@@ -27,8 +29,8 @@ export interface DesktopCommand {
   surface?: "session" | "document";
   /** which-key lists the current item's own actions first, under "Here". */
   contextual?: boolean;
-  /** The key's resting meaning (`␣1` opens tab 1). Another command may claim
-   *  the same sequence and wins whenever it can run (a pending approval). */
+  /** A compatibility fallback between disjoint command surfaces. Tab digits
+   *  are never approval answers. */
   fallback?: boolean;
   /** Reserve a shortcut even while its target is temporarily unavailable. */
   consumeWhenDisabled?: boolean;
@@ -67,9 +69,13 @@ export function desktopLeaderGroupAvailable(
   focusedPane: DesktopPane,
   focusedRegion: string | null,
 ): boolean {
-  return desktopLeaderGroupCommands(commands, group, focusedPane, focusedRegion).some(
-    (command) => command.when?.() !== false,
-  );
+  for (const command of commands) {
+    const path = desktopLeaderGroupKey(command);
+    if (!path || !path.group.startsWith(group) || command.when?.() === false) continue;
+    if (desktopLeaderGroupCommands([command], path.group, focusedPane, focusedRegion).length > 0)
+      return true;
+  }
+  return false;
 }
 
 /** A page's own root command (`␣R` Title on a Draft) takes its key over a
@@ -127,37 +133,50 @@ export function visibleRegions(): HTMLElement[] {
 }
 
 /** The region nearest the current one in a direction, by on-screen geometry. */
-export function desktopRegionInDirection(
+export interface DesktopRegionTarget {
+  readonly region: string;
+  readonly paneId?: PaneSlotId;
+}
+
+function focusTarget(element: HTMLElement | undefined | null): DesktopRegionTarget | null {
+  const region = element?.dataset.desktopRegion;
+  if (!region) return null;
+  const paneId = stagePaneId(element!);
+  return { region, ...(paneId === undefined ? {} : { paneId }) };
+}
+
+export function desktopRegionTargetInDirection(
   focusedRegion: string | null,
   direction: RegionDirection,
-): string | null {
+): DesktopRegionTarget | null {
   const regions = visibleRegions();
   const active = document.activeElement;
   const current =
     (active instanceof Element ? active.closest<HTMLElement>("[data-desktop-region]") : null) ??
+    regions.find((element) => element.dataset.desktopFocused === "true") ??
     regions.find((element) => element.dataset.desktopRegion === focusedRegion) ??
     null;
   if (!current) {
-    return (
-      regions.find((element) => element.dataset.desktopRegion === "prompt.composer")?.dataset
-        .desktopRegion ??
-      regions[0]?.dataset.desktopRegion ??
-      null
+    return focusTarget(
+      regions.find((element) => element.dataset.desktopRegion === "prompt.composer") ?? regions[0],
     );
   }
   const candidates = regions.filter(
-    (element) =>
-      element !== current &&
-      !element.contains(current) &&
-      !current.contains(element) &&
-      element.dataset.desktopRegion !== current.dataset.desktopRegion,
+    (element) => element !== current && !element.contains(current) && !current.contains(element),
   );
   const index = regionInDirection(
     current.getBoundingClientRect(),
     candidates.map((element) => element.getBoundingClientRect()),
     direction,
   );
-  return index === null ? null : (candidates[index]!.dataset.desktopRegion ?? null);
+  return index === null ? null : focusTarget(candidates[index]);
+}
+
+export function desktopRegionInDirection(
+  focusedRegion: string | null,
+  direction: RegionDirection,
+): string | null {
+  return desktopRegionTargetInDirection(focusedRegion, direction)?.region ?? null;
 }
 
 /** The scope test shared by dispatch, which-key and live keycaps. */
