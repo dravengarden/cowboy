@@ -143,6 +143,9 @@ function RowFacts({ state }: { state: QueueRowState }): React.JSX.Element | null
 }
 
 /** Ghost action with its key, shown on the cursor row only (FOCUS row actions). */
+/** Dispatched by the hub for `␣TP`. */
+export const QUEUE_TOGGLE_DRAIN_EVENT = "cowboy:queue-toggle-drain";
+
 function RowAction({
   icon,
   label,
@@ -276,6 +279,14 @@ export function DesktopQueueList({
   onBack,
 }: DesktopQueueListProps): React.JSX.Element {
   const tokens = useUiTokens();
+  // `␣TP` (hub leader) pauses / resumes auto-drain from any focus.
+  const toggleDrainRef = useRef(onToggleAutoDrain);
+  toggleDrainRef.current = onToggleAutoDrain;
+  useEffect(() => {
+    const on = () => toggleDrainRef.current();
+    window.addEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
+    return () => window.removeEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
+  }, []);
   const [focused, setFocused] = useState(false);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const pendingG = useRef(false);
@@ -319,7 +330,7 @@ export function DesktopQueueList({
     } else if ((k === "x" || k === "X") && cursor) {
       // L65: the owner opens the confirm modal; `X` again confirms there.
       onRemove(cursor);
-    } else if (k === "a" || k === "A") onToggleAutoDrain();
+    }
     else if (k === "Escape" || k === "h" || k === "H") onBack();
     else handled = false;
     if (handled) {
@@ -370,7 +381,8 @@ export function DesktopQueueList({
         <RowAction
           icon={autoDrain ? <PauseRounded /> : <PlayArrowRounded />}
           label={autoDrain ? "Pause" : "Resume"}
-          keys="A"
+          // Never a bare letter in a pane with a text field (owner): a leader chord.
+          keys="␣TP"
           tone={autoDrain ? undefined : "accent"}
           onClick={onToggleAutoDrain}
         />

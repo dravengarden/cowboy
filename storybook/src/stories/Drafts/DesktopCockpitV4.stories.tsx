@@ -142,6 +142,7 @@ import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSid
 import { useDesktopSidebarFlows } from "./useDesktopSidebarFlows";
 import { useLeaderSpotlightState } from "./useLeaderSpotlightState";
 import { CockpitThemeStage } from "./CockpitThemeStage";
+import { QUEUE_TOGGLE_DRAIN_EVENT } from "./DesktopQueueList";
 import { DesktopThemePicker } from "./DesktopThemePicker";
 import { OpenDraftContext, type OpenDraftDoc } from "./draftDocContext";
 import {
@@ -1628,6 +1629,7 @@ function DesktopCockpitInner({
           else if (k === "l") runLeaderAction("reload");
           else if (k === "n") runLeaderAction("updates");
           else if (k === "t") runLeaderAction("topbar");
+          else if (k === "p") window.dispatchEvent(new Event(QUEUE_TOGGLE_DRAIN_EVENT));
           return;
         }
         if (pendingChordRef.current === "s") {

@@ -2,6 +2,7 @@ import { Box, type SxProps, type Theme } from "@mui/material";
 import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { isGlobalKey, useKeyScope } from "./KeyScope";
 import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
+import { useKeyClaimed } from "./KeyClaim";
 import { useUiTokens } from "./useUiTokens";
 
 export type KeycapState = "available" | "active" | "inactive";
@@ -110,7 +111,9 @@ export function Keycap({
   // L70: a region's own key is unusable while the region lacks focus.
   const scope = useKeyScope();
   const scoped = scope !== null && !scope.focused && !isGlobalKey(keys) && state !== "active";
-  const resting: KeycapState = scoped ? "inactive" : state;
+  // L74: a focused inner owner of this key (a field's Esc) disables outer caps.
+  const claimed = useKeyClaimed(keys);
+  const resting: KeycapState = scoped || claimed ? "inactive" : state;
   const effective: KeycapState =
     spot.reach === null || resting === "inactive"
       ? resting

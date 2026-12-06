@@ -2,6 +2,7 @@ export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { OpensChevron } from "./OpensChevron";
 export { DropdownCaret } from "./DropdownCaret";
 export { isGlobalKey, KeyScope, useKeyScope } from "./KeyScope";
+export { claimKey, KeyClaim, useKeyClaimed } from "./KeyClaim";
 export {
   LeaderSpotlightProvider,
   slotSpotlight,

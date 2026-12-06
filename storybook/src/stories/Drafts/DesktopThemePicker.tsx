@@ -29,6 +29,7 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
   type ThemeMode,
+  KeyClaim,
 } from "@cowboy/web/ui";
 import { desktopKeyIntent } from "@cowboy/web/desktop/commands/keyIntent";
 
@@ -1114,6 +1115,8 @@ function PickerBody({
               borderRight: `1px solid ${tokens.border.subtle}`,
             }}
           >
+            {/* L74: in filter mode the field's Esc (back to the list) owns the key. */}
+            <KeyClaim keys={["Esc"]} active={filtering}>
             <Box sx={{ px: uiSize(10), pt: uiSize(10), pb: uiSize(6) }}>
               <Box
                 onClick={() => setFiltering(true)}
@@ -1156,6 +1159,7 @@ function PickerBody({
                 </KeyScope>
               </Box>
             </Box>
+            </KeyClaim>
             <FocusFrame focused={!filtering} sx={{ flex: 1, minHeight: 0, display: "flex" }}>
               <Box
                 ref={listRef}

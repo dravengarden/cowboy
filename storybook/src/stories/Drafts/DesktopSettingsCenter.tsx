@@ -156,8 +156,17 @@ import {
   type CacheImpactChange,
   type CacheImpactState,
   type UiTone,
+  KeyClaim,
 } from "@cowboy/web/ui";
 import { useTheme } from "@mui/material";
+import { DesktopThemePicker } from "./DesktopThemePicker";
+import {
+  getLeaderPanelPlacement,
+  LEADER_PANEL_PLACEMENTS,
+  setLeaderPanelPlacement,
+  useLeaderPanelPlacement,
+  type LeaderPanelPlacement,
+} from "./leaderPanelPlacement";
 import {
   DEMO_PROVIDERS,
   DEMO_PROVIDER_IDS,
@@ -620,6 +629,8 @@ export function DesktopWorkspaceModal({
   onNotify,
 }: DesktopWorkspaceModalProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const [ownPickerSlot, setOwnPickerSlot] = useState<"dark" | "light" | null>(null);
+  useLeaderPanelPlacement();
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
   const { snapshot } = useDesktopCockpitData();
@@ -778,7 +789,7 @@ export function DesktopWorkspaceModal({
         `Used when Mode resolves to ${slot}${isDark === (slot === "dark") ? " · active now" : ""}`,
         slot === "dark" ? <DarkModeOutlined sx={g14} /> : <LightModeOutlined sx={g14} />,
         "Choose",
-        () => (onOpenThemePicker ? onOpenThemePicker(slot) : onNotify(`Theme picker (${slot}) · ␣UT`)),
+        () => (onOpenThemePicker ? onOpenThemePicker(slot) : setOwnPickerSlot(slot)),
         {
           opens: true,
           keywords: `theme colour color scheme ${name} picker swatch ␣UT`,
@@ -842,6 +853,14 @@ export function DesktopWorkspaceModal({
           { id: "automatic", label: "Automatically after countdown", short: "Automatic" },
           { id: "manual", label: "When I click Update", short: "Manual" },
         ], "automatic", { keywords: "client update web reload" }),
+      choice("appearance.leaderPanel", "Leader panel", "Where the which-key panel opens after ␣", <KeyboardOutlined sx={g14} />,
+        LEADER_PANEL_PLACEMENTS.map((p) => ({ id: p.id, label: p.label })),
+        "bottom-right",
+        {
+          keywords: "which-key leader space panel position corner",
+          read: () => getLeaderPanelPlacement(),
+          write: (v) => setLeaderPanelPlacement(String(v) as LeaderPanelPlacement),
+        }),
       choice("appearance.countdown", "Update countdown", "0 applies immediately after download", <TimerOutlined sx={g14} />,
         ["0", "3", "5", "10", "30", "60"].map((s) => ({ id: s, label: `${s} s` })),
         "3",
@@ -2617,7 +2636,10 @@ export function DesktopWorkspaceModal({
     .map((s) => ({ section: s, rows: flat.filter((r) => r.sectionId === s.id) }))
     .filter((g) => g.rows.length > 0);
 
+  // L74: while the field is focused its Esc (clear / leave search) owns the
+  // key, so the dialog's Close `Esc` shows inactive.
   const searchField = (
+    <KeyClaim keys={["Esc"]} active={searchFocused}>
     <Box
       onClick={() => searchRef.current?.focus()}
       sx={{
@@ -2670,6 +2692,7 @@ export function DesktopWorkspaceModal({
       ) : null}
       <Keycap keys={searchFocused ? "Esc" : "/"} size="xs" state={searchFocused ? "active" : "available"} />
     </Box>
+    </KeyClaim>
   );
 
   const enterLabel = cursorRow?.def.card && !terms.length
@@ -2704,6 +2727,7 @@ export function DesktopWorkspaceModal({
       ];
 
   return (
+    <>
     <Overlay
       intent="inspector"
       size="workspace"
@@ -2931,6 +2955,13 @@ export function DesktopWorkspaceModal({
         ) : null}
       </Box>
     </Overlay>
+    {/* Without a host picker (other stories), Settings opens the picker itself. */}
+    <DesktopThemePicker
+      open={ownPickerSlot !== null}
+      initialSlot={ownPickerSlot ?? undefined}
+      onClose={() => setOwnPickerSlot(null)}
+    />
+    </>
   );
 }
 

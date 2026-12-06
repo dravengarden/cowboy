@@ -12,7 +12,9 @@ import {
   UI_RADIUS,
   useUiTokens,
   uiSize,
+  CloseAction,
 } from "@cowboy/web/ui";
+import { useLeaderPanelPlacement } from "./leaderPanelPlacement";
 import type { ApprovalWaiting } from "./DesktopApprovalDockDraft";
 
 export type DesktopModalKind =
@@ -126,6 +128,7 @@ const ROOT_ENTRIES: readonly LeaderEntry[] = [
   { keys: "TL", label: "Reload Runtime", action: "reload" },
   { keys: "TN", label: "Provider Updates", action: "updates" },
   { keys: "TT", label: "Top bar", action: "topbar" },
+  { keys: "TP", label: "Pause / resume queue" },
   { keys: "F", label: "Files (reference · attach)" },
   { keys: "H", label: "Schedule Send", action: "schedule" },
   { keys: "N", label: "New…", action: "create" },
@@ -156,6 +159,17 @@ export function DesktopLeaderHud({
   onAnswer?: ((letter: string) => void) | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  // Configurable in Settings → Appearance (default bottom right, owner).
+  const placement = useLeaderPanelPlacement();
+  const edge = uiSize(12);
+  const place =
+    placement === "bottom-left"
+      ? { bottom: uiSize(36), left: edge }
+      : placement === "bottom-center"
+        ? { bottom: uiSize(36), left: "50%", transform: "translateX(-50%)" }
+        : placement === "top-right"
+          ? { top: uiSize(44), right: edge }
+          : { bottom: uiSize(36), right: edge };
   const inApprovalGroup = approvalGroupOpen && Boolean(approval);
   const entries: readonly (LeaderEntry & { run?: (() => void) | undefined; attention?: boolean })[] =
     inApprovalGroup && approval
@@ -185,10 +199,8 @@ export function DesktopLeaderHud({
       padding="sm"
       sx={{
         position: "absolute",
-        bottom: uiSize(36),
-        left: uiSize(12),
-        right: uiSize(12),
-        maxWidth: uiSize(740),
+        ...place,
+        width: `min(${uiSize(740)}, calc(100% - ${uiSize(24)}))`,
         zIndex: 35,
         borderColor: tokens.accent.softBorder,
         boxShadow: tokens.shadow.overlay,
@@ -205,9 +217,7 @@ export function DesktopLeaderHud({
                 : "Press a chord key or click an entry"}
             </Text>
           </Stack>
-          <Action variant="ghost" shortcut="Esc" onClick={onClose}>
-            Dismiss
-          </Action>
+          <CloseAction subject="leader" onClick={onClose} />
         </Stack>
         <Box
           data-desktop-leader-layer={inApprovalGroup ? "a" : "root"}
