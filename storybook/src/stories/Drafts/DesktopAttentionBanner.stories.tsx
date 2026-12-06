@@ -15,11 +15,11 @@ import { OTHER_SESSION_REQUESTS, type AttentionRequest } from "./desktopAttentio
  * wait outside the session on screen (Main · cardea-v3-cutover): a Grok
  * child's delegation, a test run in apns-retry-jitter and a production deploy
  * in the garden typography session. Live behaviour (`␣A` Peek, `␣AG` go and
- * return, `⌃O`/`⌃I`) is in Drafts/Desktop Cockpit v4 → Interactive Cockpit.
+ * return, `⌃-`/`⌃⇧-`) is in Drafts/Desktop Cockpit v4 → Interactive Cockpit.
  */
 
 const mark = (provider: string): React.ReactNode =>
-  isDemoProvider(provider) ? <ProviderMark manifest={DEMO_PROVIDERS[provider].manifest} size={14} /> : undefined;
+  isDemoProvider(provider) ? <ProviderMark manifest={DEMO_PROVIDERS[provider].manifest} size={14} scaleWithFont="ui" /> : undefined;
 
 const REQUESTS: readonly AttentionRequest[] = [
   {
@@ -171,8 +171,8 @@ function Board({ peek }: { peek: boolean }): React.JSX.Element {
           <AttentionKeyHint keys="␣AJ" label="Next" />
           <AttentionKeyHint keys="␣AK" label="Previous" />
           <AttentionKeyHint keys="␣AZ" label="Snooze 10 min" />
-          <AttentionKeyHint keys="⌃O" label="Back" />
-          <AttentionKeyHint keys="⌃I" label="Forward" />
+          <AttentionKeyHint keys="⌃-" label="Back" />
+          <AttentionKeyHint keys="⌃⇧-" label="Forward" />
         </Box>
       </Box>
       <LiveBanner initialPeek={peek} width={uiSize(980)} />

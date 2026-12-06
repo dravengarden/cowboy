@@ -13,6 +13,7 @@ import {
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
+import { KeyScope } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { RowLeadingGlyph, RowTrailingBadge } from "../primitives/RowBadge";
@@ -256,6 +257,7 @@ function FuzzyPickerPreview({
   onSelect,
   onSelectSplit,
   onInspectItem,
+  normalKeysLive,
 }: {
   result: PickerResult | undefined;
   tokens: CowboyUiTokens;
@@ -263,6 +265,7 @@ function FuzzyPickerPreview({
   onSelect: (item: FuzzyPickerItem) => void;
   onSelectSplit: ((item: FuzzyPickerItem) => void) | undefined;
   onInspectItem: ((item: FuzzyPickerItem) => void) | undefined;
+  normalKeysLive: boolean;
 }): React.JSX.Element {
   if (!result) {
     return (
@@ -417,9 +420,11 @@ function FuzzyPickerPreview({
           </Action>
         ) : null}
         {onInspectItem ? (
-          <Action variant="secondary" shortcut="S" onClick={() => onInspectItem(item)}>
-            Settings
-          </Action>
+          <KeyScope focused={normalKeysLive}>
+            <Action variant="secondary" shortcut="S" onClick={() => onInspectItem(item)}>
+              Settings
+            </Action>
+          </KeyScope>
         ) : null}
       </Box>
     </Box>
@@ -495,6 +500,7 @@ function ResultRow({
   tokens,
   onHover,
   onSelect,
+  normalKeysLive = true,
 }: {
   result: PickerResult;
   idx: number;
@@ -504,6 +510,8 @@ function ResultRow({
   tokens: CowboyUiTokens;
   onHover: (idx: number) => void;
   onSelect: (item: FuzzyPickerItem) => void;
+  /** Bare digit caps only fire in Normal mode (L70/L74). */
+  normalKeysLive?: boolean;
 }): React.JSX.Element {
   const item = result.item.payload;
   const titleHit = matchesFor(result, "title");
@@ -613,7 +621,11 @@ function ResultRow({
           </Text>
         ) : null}
         {idx < 9 ? (
-          <Keycap keys={String(idx + 1)} size="xs" state={selected ? "active" : "available"} />
+          <Keycap
+            keys={String(idx + 1)}
+            size="xs"
+            state={!normalKeysLive ? "inactive" : selected ? "active" : "available"}
+          />
         ) : null}
       </Box>
     </ButtonBase>
@@ -629,6 +641,7 @@ function FuzzyPickerResultsList({
   tokens,
   onHover,
   onSelect,
+  normalKeysLive,
 }: {
   results: readonly PickerResult[];
   activeIndex: number;
@@ -638,6 +651,7 @@ function FuzzyPickerResultsList({
   tokens: CowboyUiTokens;
   onHover: (idx: number) => void;
   onSelect: (item: FuzzyPickerItem) => void;
+  normalKeysLive: boolean;
 }): React.JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -690,6 +704,7 @@ function FuzzyPickerResultsList({
             tokens={tokens}
             onHover={onHover}
             onSelect={onSelect}
+            normalKeysLive={normalKeysLive}
           />
         ))
       )}
@@ -736,11 +751,15 @@ function FuzzyPickerHeader({
           flexShrink: 0,
         }}
       >
-        <Keycap
-          keys={vimMode === "insert" ? "INSERT" : "NORMAL"}
-          size="xs"
-          state={vimMode === "insert" ? "active" : "available"}
-        />
+        {/* The Vim mode is a label, not a key: no keycap (it is never pressed). */}
+        <Text
+          role="micro"
+          tone={vimMode === "insert" ? "accent" : "muted"}
+          data-ui-fuzzy-mode-badge={vimMode}
+          sx={{ fontFamily: UI_FONT_FAMILY.mono, flexShrink: 0, letterSpacing: "0.04em" }}
+        >
+          {vimMode === "insert" ? "INSERT" : "NORMAL"}
+        </Text>
         <input
           ref={inputRef}
           type="text"
@@ -852,6 +871,8 @@ function handleFuzzyPickerKeyDown(
     results: readonly PickerResult[];
     activeIndex: number;
     inputRef: React.RefObject<HTMLInputElement | null>;
+    rootRef: React.RefObject<HTMLDivElement | null>;
+    pendingG: React.MutableRefObject<number>;
     cycleScope: (dir: 1 | -1) => void;
     setQuery: (q: string) => void;
     setVimMode: (m: "insert" | "normal") => void;
@@ -875,7 +896,8 @@ function handleFuzzyPickerKeyDown(
     event.preventDefault();
     if (ctx.vimMode === "insert") {
       ctx.setVimMode("normal");
-      ctx.inputRef.current?.blur();
+      // Keep focus inside the picker (K-01): its root owns Normal-mode keys.
+      ctx.rootRef.current?.focus({ preventScroll: true });
     } else {
       ctx.onClose();
     }
@@ -889,8 +911,10 @@ function handleFuzzyPickerKeyDown(
   }
   if (event.ctrlKey && !event.metaKey && !event.altKey) {
     const key = event.key.toLowerCase();
-    if (key === "j" || key === "n") return void (event.preventDefault(), move(1));
-    if (key === "k" || key === "p") return void (event.preventDefault(), move(-1));
+    // `⌃J/⌃K` are the intentional Vim overrides; `⌃N` (New Window) and `⌃P`
+    // (Print) stay with Chrome (chromeShortcutPolicy).
+    if (key === "j") return void (event.preventDefault(), move(1));
+    if (key === "k") return void (event.preventDefault(), move(-1));
     if (key === "d") return void (event.preventDefault(), move(8));
     if (key === "u" && ctx.vimMode === "insert")
       return void (event.preventDefault(), ctx.setQuery(""));
@@ -899,10 +923,25 @@ function handleFuzzyPickerKeyDown(
   if (event.key === "ArrowDown") return void (event.preventDefault(), move(1));
   if (event.key === "ArrowUp") return void (event.preventDefault(), move(-1));
   if (ctx.vimMode !== "normal") return;
+  // Bare Normal-mode keys never claim a modified chord (⌘S, ⌘D, ⌘L…).
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
   const key = event.key;
+  const gArmed = ctx.pendingG.current > 0 && Date.now() - ctx.pendingG.current < 1000;
+  ctx.pendingG.current = 0;
+  if (gArmed) {
+    // `gg` jumps to the top; any other continuation is consumed (FOCUS.md
+    // "Sequential chords").
+    event.preventDefault();
+    if (key === "g") ctx.setActiveIndex(0);
+    return;
+  }
   if (key === "j" || key === "J") return void (event.preventDefault(), move(1));
   if (key === "k" || key === "K") return void (event.preventDefault(), move(-1));
-  if (key === "g") return void (event.preventDefault(), ctx.setActiveIndex(0));
+  if (key === "g") {
+    event.preventDefault();
+    if (!event.repeat) ctx.pendingG.current = Date.now();
+    return;
+  }
   if (key === "G") return void (event.preventDefault(), ctx.setActiveIndex(last));
   if (key === "/" || key === "i" || key === "a") {
     event.preventDefault();
@@ -933,15 +972,17 @@ function handleFuzzyPickerKeyDown(
  * echoed as chips, each tab counts its matches, and a row that matched in a
  * non-title field says where (`↳ Branch feat/…`).
  */
+const DEFAULT_SCOPES: readonly FuzzyPickerScope[] = [
+  { id: "all", label: "All" },
+  { id: "sessions", label: "Sessions" },
+  { id: "docs", label: "Docs" },
+  { id: "surfaces", label: "Surfaces" },
+  { id: "commands", label: "Commands" },
+];
+
 export function FuzzyPicker({
   items,
-  scopes = [
-    { id: "all", label: "All" },
-    { id: "sessions", label: "Sessions" },
-    { id: "docs", label: "Docs" },
-    { id: "surfaces", label: "Surfaces" },
-    { id: "commands", label: "Commands" },
-  ],
+  scopes = DEFAULT_SCOPES,
   initialScope = "all",
   placeholder = "Search sessions, docs, commands and settings…",
   now = Date.now(),
@@ -953,6 +994,8 @@ export function FuzzyPicker({
 }: FuzzyPickerProps): React.JSX.Element {
   const tokens = useUiTokens();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pendingG = useRef(0);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState(initialScope);
   const [vimMode, setVimMode] = useState<"insert" | "normal">("insert");
@@ -974,10 +1017,7 @@ export function FuzzyPicker({
   }, [vimMode]);
 
   const cycleScope = (dir: 1 | -1): void => {
-    const idx = Math.max(
-      0,
-      scopes.findIndex((s) => s.id === scope),
-    );
+    const idx = Math.max(0, scopes.findIndex((s) => s.id === scope));
     const next = scopes[(idx + dir + scopes.length) % scopes.length];
     if (next) setScope(next.id);
   };
@@ -995,6 +1035,8 @@ export function FuzzyPicker({
       results: state.results,
       activeIndex,
       inputRef,
+      rootRef,
+      pendingG,
       cycleScope,
       setQuery,
       setVimMode,
@@ -1007,6 +1049,7 @@ export function FuzzyPicker({
 
   return (
     <Box
+      ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label="Search"
@@ -1055,6 +1098,7 @@ export function FuzzyPicker({
           tokens={tokens}
           onHover={setActiveIndex}
           onSelect={(item) => select(item)}
+          normalKeysLive={vimMode === "normal"}
         />
 
         <FuzzyPickerPreview
@@ -1064,6 +1108,7 @@ export function FuzzyPicker({
           onSelect={(item) => select(item)}
           onSelectSplit={onSelectSplit ? (item) => select(item, true) : undefined}
           onInspectItem={onInspectItem}
+          normalKeysLive={vimMode === "normal"}
         />
       </Box>
 

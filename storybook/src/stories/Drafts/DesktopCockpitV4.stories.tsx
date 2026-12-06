@@ -59,7 +59,6 @@ import {
   LeaderSpotlightProvider,
 } from "@cowboy/web/ui";
 import {
-  INITIAL_DELIVERY_BY_TARGET,
   INITIAL_PLAN_ANNOTATIONS,
   isWritableSurface,
   type AttachedChildSession,
@@ -119,8 +118,18 @@ import {
   DesktopConfirmModal,
   DesktopLeaderHud,
   DesktopWorkspaceModal,
+  type ConfirmSpec,
   type DesktopModalKind,
 } from "./DesktopKeyboardModals";
+import {
+  dispatchStageLeader,
+  exclusiveLayerOpen,
+  imeOwnsKey,
+  isBareKey,
+  isEditableTarget,
+  physicalKey,
+} from "./desktopKeyOwnership";
+import { isMac } from "@cowboy/web/platform";
 import {
   DesktopPromptPane,
   type PromptRequestAction,
@@ -162,7 +171,8 @@ function InnerScrollbarSync(): React.JSX.Element {
 type FocusTargetId = "nav" | "prompt" | WorkPaneSlot["id"];
 type CockpitSplitterId = "sidebar-prompt" | "prompt-work" | "work-col" | "work-row";
 
-const DEFAULT_SIDEBAR_WIDTH = 260;
+// V-03: 272 so the "Workspace" title never truncates beside Create + filter at 65%.
+const DEFAULT_SIDEBAR_WIDTH = 272;
 const DEFAULT_PROMPT_WIDTH = 360;
 const SIDEBAR_MIN_WIDTH = 240;
 const PROMPT_MIN_WIDTH = 340;
@@ -496,7 +506,7 @@ function DesktopCockpitInner({
   };
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | "a" | null>(null);
+  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | "a" | "z" | null>(null);
 
   const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
     projectWorkspaces(snapshot),
@@ -509,6 +519,8 @@ function DesktopCockpitInner({
   const [navCursorId, setNavCursorId] = useState<string>(COCKPIT_IDS.main);
   const [closedT1Ids, setClosedT1Ids] = useState<string[]>([]);
   const [replyDocOpen, setReplyDocOpen] = useState(false);
+  // The message a reader opened as a Doc (null = latest reply).
+  const [replyDocKey, setReplyDocKey] = useState<string | null>(null);
 
   const [promptTarget, setPromptTarget] = useState<PromptTarget>("conv");
   const [promptPinned, setPromptPinned] = useState(false);
@@ -528,9 +540,6 @@ function DesktopCockpitInner({
         ?.status === "busy",
     ]),
   ) as Record<PromptTarget, boolean>;
-  const [deliveryByTarget, setDeliveryByTarget] = useState<Record<PromptTarget, "Steer" | "Queue">>(
-    () => ({ ...INITIAL_DELIVERY_BY_TARGET }),
-  );
   const [runConfigEdits, setRunConfigEdits] = useState<Record<string, SessionRunConfigState>>({});
   const runConfigs = Object.fromEntries(
     targetIds.map((target) => {
@@ -632,6 +641,19 @@ function DesktopCockpitInner({
   const notifyWithUndo = (msg: string, undo?: () => void) => {
     setToast(msg);
     setUndoHandler(() => undo ?? null);
+  };
+
+  // L65: one hub-level confirm for interrupting actions that have no Prompt
+  // to own their confirm (zoomed `⌘.`, `␣TL` reload). Undo toasts follow, they
+  // never replace it.
+  const [hubConfirm, setHubConfirm] = useState<{ spec: ConfirmSpec; run: () => void } | null>(null);
+  const runConfigCloseRef = useRef<(() => void) | null>(null);
+  const [closedWorkTabs, setClosedWorkTabs] = useState<string[]>([]);
+  const askConfirm = (spec: ConfirmSpec, run: () => void) => {
+    pendingChordRef.current = null;
+    setLeaderOpen(false);
+    setHubConfirm({ spec, run });
+    setActiveModal("confirm");
   };
 
   const handleMoveOrReorderItem = (
@@ -871,9 +893,12 @@ function DesktopCockpitInner({
     Math.round(SIDEBAR_MIN_WIDTH * sidebarFontScale),
     Math.min(Math.round(sidebarWidth * sidebarFontScale), Math.round(viewportW * 0.34)),
   );
+  // The Prompt is authored at the default scale too and grows with it (S-02):
+  // at 100% its target selector, companion bar and queue header keep the
+  // room they have at 65% instead of being crushed into a frozen 360px.
   const effectivePromptW = Math.max(
-    PROMPT_MIN_WIDTH,
-    Math.min(promptWidth, Math.round(viewportW * 0.44)),
+    Math.round(PROMPT_MIN_WIDTH * sidebarFontScale),
+    Math.min(Math.round(promptWidth * sidebarFontScale), Math.round(viewportW * 0.44)),
   );
 
   const visibleSplitters: CockpitSplitterId[] = [
@@ -1004,6 +1029,7 @@ function DesktopCockpitInner({
     surface: DesktopSurfaceId,
     preserveFocus = false,
   ) => {
+    setClosedWorkTabs((prev) => (prev.includes(surface) ? prev.filter((id) => id !== surface) : prev));
     setPanes((prev) => prev.map((p) => (p.id === paneId ? { ...p, surface } : p)));
     if (!preserveFocus) setFocusedPaneId(paneId);
     if (isWritableSurface(surface) && !promptPinned) {
@@ -1012,6 +1038,7 @@ function DesktopCockpitInner({
   };
 
   const openSurfaceSmart = (surface: DesktopSurfaceId, preserveFocus = false) => {
+    setClosedWorkTabs((prev) => (prev.includes(surface) ? prev.filter((id) => id !== surface) : prev));
     const visibleMatch = panes
       .slice(0, visiblePaneCountForLayout(workLayout))
       .find((p) => p.surface === surface);
@@ -1277,16 +1304,6 @@ function DesktopCockpitInner({
     notifyWithUndo("Promoted ephemeral BTW → Attached Fork #1 (Pane [2] · Prompt bound)");
   };
 
-  const handleSend = () => {
-    const text = [stagedCitation, drafts[promptTarget].trim()].filter(Boolean).join("\n\n");
-    if (!text) return;
-    const meta = metas[promptTarget];
-    mock.submitPreviewPrompt(sessionId, text, deliveryByTarget[promptTarget] === "Queue");
-    setDrafts((prev) => ({ ...prev, [promptTarget]: "" }));
-    setStagedCitation(null);
-    setToast(`Delivered atomically → ${meta.label}`);
-  };
-
   const handleStopTurn = () => {
     if (!runningByTarget[promptTarget]) return;
     const meta = metas[promptTarget];
@@ -1350,6 +1367,43 @@ function DesktopCockpitInner({
     const meta = metas[promptTarget];
     notifyWithUndo(
       `Reloaded ${meta.provider} runtime for ${meta.shortLabel} (transcript preserved)`,
+    );
+  };
+  /** `␣TL` (L65/L56): reloading a runtime always confirms, with its cache facts. */
+  const confirmReloadSession = () => {
+    const meta = metas[promptTarget];
+    const running = Boolean(runningByTarget[promptTarget]);
+    askConfirm(
+      {
+        title: `Reload the ${meta.provider} runtime?`,
+        subtitle: meta.label,
+        facts: [
+          { label: "Stops", value: running ? "The running turn" : "Nothing is running" },
+          { label: "Prompt cache", value: "Rebuilt on the next turn", tone: "warning" },
+          { label: "Keeps", value: "Transcript, queue and drafts" },
+        ],
+        confirmLabel: "Reload",
+      },
+      handleReloadSession,
+    );
+  };
+  /** `⌘.` with no Prompt on screen (zoomed or standalone): same L65 confirm. */
+  const confirmStopTurn = () => {
+    if (!runningByTarget[promptTarget]) return;
+    const meta = metas[promptTarget];
+    askConfirm(
+      {
+        title: "Stop the running turn?",
+        subtitle: meta.label,
+        facts: [
+          { label: "Stops", value: "The current turn and its tool calls" },
+          { label: "Keeps", value: "Transcript, queue and drafts" },
+        ],
+        confirmLabel: "Stop",
+        againLabel: "⌘.",
+        matchAgain: (e) => (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === ".",
+      },
+      handleStopTurn,
     );
   };
 
@@ -1419,13 +1473,29 @@ function DesktopCockpitInner({
     else if (action === "topbar") setShowTopBar((v) => !v);
     else if (action === "statusbar") setShowBottomBar((v) => !v);
     else if (action === "zen") setZenMode((v) => !v);
+    else if (action === "expand-all") {
+      setShowSidebar(true);
+      setZoomedSlotId(null);
+      setPromptZoomed(false);
+      setZenMode(false);
+    } else if (action === "palette") setActiveModal("palette");
+    else if (action === "fork") notifyWithUndo(`Forked session → Fork #2`);
+    else if (action === "agents") dispatchStageLeader("g");
+    else if (action === "work-overflow") dispatchStageLeader("wo");
+    else if (action === "detach") dispatchStageLeader("wd");
+    else if (action === "review") openSurfaceSmart("review");
+    else if (action === "files") {
+      if (hasPrompt) requestPrompt("reference");
+    } else if (action === "queue-pause") window.dispatchEvent(new Event(QUEUE_TOGGLE_DRAIN_EVENT));
+    else if (action === "tabs-group") sidebarFlows.openTabsGroup();
+    else if (action === "tabs-overflow") sidebarFlows.openTabsOverflow();
     else if (action === "theme") setThemePicker({ slot: undefined });
     else if (action === "approval") {
       applyReviewAction("approval");
     } else if (action === "workspace") setActiveModal("workspace");
     else if (action === "usage") setActiveModal("usage");
     else if (action === "updates") setActiveModal("providers");
-    else if (action === "reload") handleReloadSession();
+    else if (action === "reload") confirmReloadSession();
     else if (action === "schedule") handleSchedule();
     else if (action === "runconfig") setActiveModal("runconfig");
     else if (action === "pin") setPromptPinned((v) => !v);
@@ -1450,53 +1520,68 @@ function DesktopCockpitInner({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      // C-02: one ownership rule for the hub, the one leader dispatcher.
+      // IME composition, an inner owner that already used the key, and every
+      // exclusive layer (any ModalLayer, MUI menu, the theme picker, BTW, the
+      // inspector) win before any global chord runs (C-03: modal guard first).
+      if (event.isComposing || imeOwnsKey(event) || event.defaultPrevented) return;
+      if (
+        activeModal !== "none" ||
+        btwOpen ||
+        inspectorPayload !== null ||
+        themePicker !== null ||
+        exclusiveLayerOpen()
+      )
+        return;
+      const inText = isEditableTarget(event.target);
+      // Workspace prefix (FOCUS.md collision policy): `⌘K` on macOS, `Alt+K`
+      // elsewhere (Chrome owns Ctrl+K there). Works from fields too.
+      if (
+        event.code === "KeyK" &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        (isMac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey)
+      ) {
+        event.preventDefault();
+        pendingChordRef.current = null;
+        setLeaderOpen((v) => !v);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.code === "KeyP") {
         event.preventDefault();
         setLeaderOpen(false);
         pendingChordRef.current = null;
-        setActiveModal((m) => (m === "picker" ? "none" : "picker"));
+        setActiveModal("palette");
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "p") {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {
         event.preventDefault();
         setLeaderOpen(false);
         pendingChordRef.current = null;
-        setActiveModal((m) => (m === "palette" ? "none" : "palette"));
+        setActiveModal("workspace");
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ".") {
+        // `Mod+.` stops from anywhere; L65: always through a confirm.
         event.preventDefault();
-        setLeaderOpen(false);
-        pendingChordRef.current = null;
-        setActiveModal((m) => (m === "workspace" ? "none" : "workspace"));
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === ".") {
-        event.preventDefault();
-        // L65: stopping a turn always confirms; the Prompt owns the confirm.
+        if (event.repeat) return;
         if (hasPrompt) requestPrompt("stop");
-        else handleStopTurn();
+        else confirmStopTurn();
         return;
       }
+      // `Mod+Shift+.` Compact and `Mod+Shift+L` Clear belong to the Prompt
+      // (FOCUS.md: only while it owns focus); with no Prompt they do nothing.
       if (
         (event.metaKey || event.ctrlKey) &&
         event.shiftKey &&
-        (event.key === "." || event.key === ">")
+        !event.altKey &&
+        (event.key === "." || event.key === ">" || event.code === "KeyL")
       ) {
+        if (!hasPrompt || focusedPaneId !== "prompt" || event.repeat) return;
         event.preventDefault();
-        if (hasPrompt) requestPrompt("compact");
-        else handleCompact();
+        requestPrompt(event.code === "KeyL" ? "clear" : "compact");
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") {
-        event.preventDefault();
-        if (hasPrompt) requestPrompt("clear");
-        else handleClearConversation();
-        return;
-      }
-      if (activeModal !== "none" || btwOpen || inspectorPayload !== null) return;
-
       // Exclusive Keyboard Resize Mode (`␣WR`): h/l/j/k/Arrows resize, Shift fast, 0/= reset, Tab cycles borders, Enter/Esc exits
       if (activeSplitter !== null) {
         if (!visibleSplitters.includes(activeSplitter)) {
@@ -1542,9 +1627,10 @@ function DesktopCockpitInner({
         return;
       }
 
-      // Direct global Quick-Resize (`Alt+Shift+H/L/J/K`) — works even while typing inside Prompt!
-      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey) {
-        const lk = event.key.toLowerCase();
+      // Quick-Resize (`Alt+Shift+H/L/J/K`) from Normal; a field keeps its
+      // own Option/Alt characters.
+      if (!inText && event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey) {
+        const lk = physicalKey(event).toLowerCase();
         if (lk === "h" || lk === "l") {
           const targetId = resolvePreferredSplitter("vertical");
           if (targetId) {
@@ -1563,9 +1649,10 @@ function DesktopCockpitInner({
         }
       }
 
-      // Global 2D spatial focus (works even while editing inside Prompt textarea)
-      if (event.ctrlKey && !event.metaKey && !event.altKey) {
-        const lk = event.key.toLowerCase();
+      // Window motion `Ctrl-H/J/K/L` (INTENTIONAL_CHROME_VIM_OVERRIDES) from
+      // Normal only: inside a field Ctrl-H/K keep their editing meaning.
+      if (!inText && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        const lk = physicalKey(event).toLowerCase();
         if (lk === "h" || lk === "j" || lk === "k" || lk === "l") {
           event.preventDefault();
           const next = resolveSpatialNext(
@@ -1585,8 +1672,23 @@ function DesktopCockpitInner({
         }
       }
 
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      // K-03: native fields AND contenteditable (CodeMirror Drafts) own their keys.
+      if (inText) return;
+      // C-03: past this point only bare keys (and Shift) are the hub's; every
+      // ⌘/⌃/⌥ chord stays with Chrome/macOS unless claimed above.
+      if (!isBareKey(event)) {
+        if (
+          toast &&
+          undoHandler &&
+          (event.metaKey || event.ctrlKey) &&
+          !event.shiftKey &&
+          event.code === "KeyZ"
+        ) {
+          event.preventDefault();
+          undoHandler();
+        }
+        return;
+      }
       // A focused region with its own keymap (FOCUS.md `data-desktop-keys="own"`:
       // doc review, lists) keeps its keys; only the leader passes through.
       if (
@@ -1608,8 +1710,16 @@ function DesktopCockpitInner({
       }
       if (leaderOpen) {
         event.preventDefault();
-        const k = event.key.toLowerCase();
-        if (pendingChordRef.current === "w") {
+        if (event.repeat) return; // a held key never completes a chord
+        // Physical letters/digits (non-Latin layouts keep the map, K-07).
+        const k = physicalKey(event).toLowerCase();
+        const group = pendingChordRef.current;
+        if (group !== null && group !== "a" && event.key === "Backspace") {
+          // `Backspace` returns from a group to the root layer.
+          pendingChordRef.current = null;
+          return;
+        }
+        if (group === "w") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "l") setLayoutMenuOpen(true);
@@ -1624,10 +1734,12 @@ function DesktopCockpitInner({
           else if (k === "m") runLeaderAction("swap-master");
           else if (k === "p") openSurfaceSmart("plan");
           else if (k === "b") openSurfaceSmart("fork1");
+          else if (k === "o") dispatchStageLeader("wo");
+          else if (k === "d") dispatchStageLeader("wd");
           else if (k >= "1" && k <= "4") jumpToSlot(Number(k) as 1 | 2 | 3 | 4);
           return;
         }
-        if (pendingChordRef.current === "t") {
+        if (group === "t") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "r") runLeaderAction("runconfig");
@@ -1639,7 +1751,17 @@ function DesktopCockpitInner({
           else if (k === "p") window.dispatchEvent(new Event(QUEUE_TOGGLE_DRAIN_EVENT));
           return;
         }
-        if (pendingChordRef.current === "s") {
+        if (group === "z") {
+          // Fold group (FOCUS.md `␣Z` + S/Z/A). `␣ZP`/`␣ZC` have no fold in
+          // this prototype yet, so they are not listed and do nothing.
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          if (k === "s") setShowSidebar((v) => !v);
+          else if (k === "z") runLeaderAction("zoom");
+          else if (k === "a") runLeaderAction("expand-all");
+          return;
+        }
+        if (group === "s") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
           const views: Record<string, SidebarView> = {
@@ -1658,7 +1780,7 @@ function DesktopCockpitInner({
           }
           return;
         }
-        if (pendingChordRef.current === "v") {
+        if (group === "v") {
           // ␣V group while Review is shown: Review owns the second key.
           pendingChordRef.current = null;
           setLeaderOpen(false);
@@ -1666,7 +1788,7 @@ function DesktopCockpitInner({
           window.dispatchEvent(new CustomEvent(REVIEW_LEADER_EVENT, { detail: { key: event.key } }));
           return;
         }
-        if (pendingChordRef.current === "a") {
+        if (group === "a") {
           // ␣AY ␣AA ␣AN ␣AC ␣AX answer the oldest waiting approval by semantic letter
           // (L64, never digits); the letter comes from the physical key.
           if (event.key === "Backspace") {
@@ -1681,25 +1803,16 @@ function DesktopCockpitInner({
             window.dispatchEvent(new CustomEvent(APPROVAL_ANSWER_EVENT, { detail: { letter } }));
           return;
         }
-        if (pendingChordRef.current === "u") {
+        if (group === "u") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
           if (k === "z") runLeaderAction("zen");
           else if (k === "b") runLeaderAction("statusbar");
-          else if (k === "u") runLeaderAction("usage");
           else if (k === "t") runLeaderAction("theme");
           return;
         }
-        if (k === "w") {
-          pendingChordRef.current = "w";
-          return;
-        }
-        if (k === "t") {
-          pendingChordRef.current = "t";
-          return;
-        }
-        if (k === "u") {
-          pendingChordRef.current = "u";
+        if (k === "w" || k === "t" || k === "u" || k === "s" || k === "z") {
+          pendingChordRef.current = k;
           return;
         }
         if (k === "a" && approvalWaiting) {
@@ -1707,14 +1820,24 @@ function DesktopCockpitInner({
           openApprovalGroup();
           return;
         }
-        if (k === "s") {
-          pendingChordRef.current = "s";
+        if (k === "a" && promptTarget === "conv") {
+          // L64: with no approval waiting, `␣A` answers delegated questions in
+          // Run Config (the Prompt's Answer chip shows `␣A`).
+          setLeaderOpen(false);
+          setActiveModal("runconfig");
           return;
         }
         if (event.key === "?") runLeaderAction("btw");
         else if (k === " ") runLeaderAction("picker");
-        else if (k === "b") runLeaderAction("sidebar");
-        else if (k === "h") {
+        else if (k === "k") {
+          // ␣K = Command Palette (FOCUS.md "Leader").
+          setLeaderOpen(false);
+          setActiveModal("palette");
+        } else if (k === "g") {
+          // ␣G = Agents flyout; the stage owns it (its `P` is `␣GP`).
+          setLeaderOpen(false);
+          dispatchStageLeader("g");
+        } else if (k === "h") {
           if (hasPrompt) requestPrompt("schedule");
           else runLeaderAction("schedule");
         } else if (hasPrompt && (event.key === "/" || k === "f" || k === "j" || k === "m" || k === "e"))
@@ -1722,7 +1845,7 @@ function DesktopCockpitInner({
             event.key === "/" ? "slash" : k === "f" ? "reference" : k === "j" ? "run-next" : k === "m" ? "format" : "more",
           );
         else if (k === "r") runLeaderAction("runconfig");
-        else if (k === "p") runLeaderAction("prompt");
+        else if (k === "p" || k === "i") runLeaderAction("prompt");
         else if (k === "n") {
           // ␣N = Create (FOCUS.md): opens the menu; S/D/F/B pick directly.
           setLeaderOpen(false);
@@ -1757,32 +1880,28 @@ function DesktopCockpitInner({
           // After the surface switch commits, so a newly mounted reader takes focus.
           requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(CONVERSATION_FOCUS_EVENT)));
         } else if (k === ",") runLeaderAction("workspace");
-        else if (k === "z") runLeaderAction("zen");
         else setLeaderOpen(false);
         return;
       }
 
+      const key = physicalKey(event);
       if (pendingChordRef.current === "g") {
+        // A sequence consumes any continuation (FOCUS.md "Sequential chords").
         pendingChordRef.current = null;
-        if (focusedPaneId === "nav" && event.key === "g") {
-          event.preventDefault();
+        event.preventDefault();
+        if (focusedPaneId === "nav" && key === "g") {
           const first = filteredNavItems[0];
           if (first) setNavCursorId(first.id);
-          return;
-        }
-        if (event.key >= "1" && event.key <= "4") {
-          event.preventDefault();
-          jumpToSlot(Number(event.key) as 1 | 2 | 3 | 4);
-          return;
-        }
+        } else if (key >= "1" && key <= "4") jumpToSlot(Number(key) as 1 | 2 | 3 | 4);
+        return;
       }
 
-      if (event.key === "g") {
+      if (key === "g" && !event.repeat) {
         event.preventDefault();
         pendingChordRef.current = "g";
         return;
       }
-      if (focusedPaneId === "nav" && (event.key === "G" || event.key === "End")) {
+      if (focusedPaneId === "nav" && (key === "G" || event.key === "End")) {
         event.preventDefault();
         const last = filteredNavItems[filteredNavItems.length - 1];
         if (last) setNavCursorId(last.id);
@@ -1794,7 +1913,7 @@ function DesktopCockpitInner({
         if (first) setNavCursorId(first.id);
         return;
       }
-      if (focusedPaneId === "nav" && (event.key === "Enter" || event.key === "o")) {
+      if (focusedPaneId === "nav" && event.key === "Enter") {
         event.preventDefault();
         const cursorItem = filteredNavItems.find((item) => item.id === navCursorId);
         if (cursorItem) {
@@ -1802,13 +1921,12 @@ function DesktopCockpitInner({
         }
         return;
       }
-      if (event.key === "i") {
+      if (key === "i" && isWorkPaneId(focusedPaneId)) {
+        // Region-scoped: `i` in a focused work pane writes to that pane.
         event.preventDefault();
-        if (isWorkPaneId(focusedPaneId)) {
-          const slot = panes.find((p) => p.id === focusedPaneId);
-          if (slot && isWritableSurface(slot.surface) && !promptPinned) {
-            setPromptTarget(slot.surface);
-          }
+        const slot = panes.find((p) => p.id === focusedPaneId);
+        if (slot && isWritableSurface(slot.surface) && !promptPinned) {
+          setPromptTarget(slot.surface);
         }
         setZoomedSlotId(null);
         setFocusedPaneId("prompt");
@@ -1816,41 +1934,21 @@ function DesktopCockpitInner({
         requestAnimationFrame(() => promptEditorRef.current?.focus());
         return;
       }
-      if (
-        toast &&
-        undoHandler &&
-        (event.metaKey || event.ctrlKey) &&
-        event.key.toLowerCase() === "z"
-      ) {
-        event.preventDefault();
-        undoHandler();
-      } else if (event.key === " ") {
+      // Global bare product letters are forbidden (FOCUS.md; audit C-02): no
+      // `s` Settings, `d` Trash, `:` palette, `/` picker or `[`/`]` resize —
+      // those live under the leader (`␣,` `␣K` `␣WN` `␣WR`).
+      if (event.key === " ") {
+        if (event.repeat) return;
         event.preventDefault();
         pendingChordRef.current = null;
         setLeaderOpen(true);
-      } else if (event.key === "/") {
+      } else if (event.key === "/" && focusedPaneId === "nav") {
         event.preventDefault();
-        if (focusedPaneId === "nav") setNavFilterOpen(true);
-        else setActiveModal("picker");
-      } else if (event.key === ":") {
-        event.preventDefault();
-        setActiveModal("palette");
-      } else if (event.key === "s") {
-        event.preventDefault();
-        setActiveModal("workspace");
-      } else if (event.key === "d") {
-        event.preventDefault();
-        setActiveModal("confirm");
-      } else if (event.key === "[" || event.key === "]") {
-        const targetId = resolvePreferredSplitter("vertical");
-        if (targetId) {
-          event.preventDefault();
-          adjustSplitter(targetId, event.key === "[" ? -1 : 1, false);
-        }
+        setNavFilterOpen(true);
       } else if (
         focusedPaneId === "nav" &&
-        (event.key === "j" ||
-          event.key === "k" ||
+        (key === "j" ||
+          key === "k" ||
           event.key === "ArrowDown" ||
           event.key === "ArrowUp")
       ) {
@@ -1860,17 +1958,17 @@ function DesktopCockpitInner({
           0,
           filteredNavItems.findIndex((item) => item.id === navCursorId),
         );
-        const down = event.key === "j" || event.key === "ArrowDown";
+        const down = key === "j" || event.key === "ArrowDown";
         const nextIdx = down
           ? Math.min(filteredNavItems.length - 1, idx + 1)
           : Math.max(0, idx - 1);
         const nextItem = filteredNavItems[nextIdx];
         if (nextItem) setNavCursorId(nextItem.id);
-      } else if (event.key === "h" || event.key === "j" || event.key === "k" || event.key === "l") {
+      } else if (key === "h" || key === "j" || key === "k" || key === "l") {
         event.preventDefault();
         const next = resolveSpatialNext(
           focusedPaneId,
-          event.key,
+          key,
           workLayout,
           effectiveSidebar,
           hasPrompt,
@@ -1912,7 +2010,7 @@ function DesktopCockpitInner({
 
   const activeCall =
     snapshot.managedCalls?.find((c) => c.call_id === selectedCallId) ?? snapshot.managedCalls?.[0];
-  const t2Items: TabStripItem[] = [
+  const t2ItemsAll: TabStripItem[] = [
     ...(standaloneSurface === "draft" && activeWorkspaceItem
       ? [
           {
@@ -2011,7 +2109,7 @@ function DesktopCockpitInner({
       ? [
           {
             id: "reply-doc",
-            label: `Doc · Reply #${latestAssistantReply(snapshot, rootId)?.key ?? "—"}`,
+            label: `Doc · Reply #${replyDocKey ?? latestAssistantReply(snapshot, rootId)?.key ?? "—"}`,
             icon: <DescriptionOutlined sx={{ fontSize: uiSize(13.5) }} />,
             preview: true,
             closable: true,
@@ -2019,6 +2117,8 @@ function DesktopCockpitInner({
         ]
       : []),
   ];
+  // Closed work-pane tabs leave the strip until reopened (L-15: `×` is never a no-op).
+  const t2Items = t2ItemsAll.filter((t) => !closedWorkTabs.includes(t.id));
 
   const handlePickerSelect = (item: FuzzyPickerItem, openInSplit = false) => {
     setActiveModal("none");
@@ -2122,10 +2222,25 @@ function DesktopCockpitInner({
     leaderOpen,
     setLeaderOpen,
     pendingChordRef,
-    blocked: activeModal !== "none" || btwOpen || inspectorPayload !== null || activeSplitter !== null,
+    blocked:
+      activeModal !== "none" ||
+      btwOpen ||
+      inspectorPayload !== null ||
+      themePicker !== null ||
+      activeSplitter !== null,
     createMenuOpen,
     notifyWithUndo,
     onRestoreTrashItem: handleRestoreTrashItem,
+    automationsCount: DESKTOP_AUTOMATIONS.length,
+    onOpenAutomation: (i) => {
+      const rule = DESKTOP_AUTOMATIONS[i];
+      if (rule) setToast(`Opened Automation "${rule.title}" (${rule.workspaceName})`);
+    },
+    onOpenPicker: () => {
+      pendingChordRef.current = null;
+      setLeaderOpen(false);
+      setActiveModal("picker");
+    },
   });
 
   const t1Items: TabStripItem[] = allWorkspaceItems
@@ -2353,7 +2468,9 @@ function DesktopCockpitInner({
                   label="Resize Sidebar"
                   active={activeSplitter === "sidebar-prompt"}
                   valueLabel={`${String(Math.round(effectiveSidebarW))}px`}
-                  onDelta={(dx) => setSidebarWidth((w) => clampNum(w + dx, SIDEBAR_MIN_WIDTH, 420))}
+                  onDelta={(dx) =>
+                    setSidebarWidth((w) => clampNum(w + dx / sidebarFontScale, SIDEBAR_MIN_WIDTH, 420))
+                  }
                   onReset={() => resetSplitter("sidebar-prompt")}
                 />
               ) : null}
@@ -2391,10 +2508,6 @@ function DesktopCockpitInner({
                   stagedCitation={stagedCitation}
                   contextPct={contextPct}
                   isRunning={runningByTarget[promptTarget]}
-                  deliveryMode={deliveryByTarget[promptTarget]}
-                  onChangeDeliveryMode={(next) =>
-                    setDeliveryByTarget((prev) => ({ ...prev, [promptTarget]: next }))
-                  }
                   onVimModeChange={setPromptVimMode}
                   onActivate={() => setFocusedPaneId("prompt")}
                   onTogglePinned={() => setPromptPinned((v) => !v)}
@@ -2406,7 +2519,6 @@ function DesktopCockpitInner({
                     setDrafts((prev) => ({ ...prev, [promptTarget]: val }))
                   }
                   onClearCitation={() => setStagedCitation(null)}
-                  onSend={handleSend}
                   onStopTurn={handleStopTurn}
                   onCompact={handleCompact}
                   onClearConversation={handleClearConversation}
@@ -2426,7 +2538,9 @@ function DesktopCockpitInner({
                 label="Resize Prompt"
                 active={activeSplitter === "prompt-work"}
                 valueLabel={`${String(Math.round(effectivePromptW))}px`}
-                onDelta={(dx) => setPromptWidth((w) => clampNum(w + dx, PROMPT_MIN_WIDTH, 620))}
+                onDelta={(dx) =>
+                  setPromptWidth((w) => clampNum(w + dx / sidebarFontScale, PROMPT_MIN_WIDTH, 620))
+                }
                 onReset={() => resetSplitter("prompt-work")}
               />
             ) : null}
@@ -2474,14 +2588,14 @@ function DesktopCockpitInner({
                   onFocusPane={(paneId) => focusWorkPane(paneId)}
                   onSelectPaneSurface={selectPaneSurface}
                   onCloseTab={(id) => {
-                    if (id === "reply-doc") {
-                      setReplyDocOpen(false);
-                      setPanes((prev) =>
-                        prev.map((p) =>
-                          p.surface === "reply-doc" ? { ...p, surface: "conv" } : p,
-                        ),
-                      );
-                    }
+                    // Every closable work tab closes (L-15); panes showing it fall
+                    // back to Main. Closing a tab never stops or deletes anything.
+                    if (id === "conv") return;
+                    if (id === "reply-doc") setReplyDocOpen(false);
+                    else setClosedWorkTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
+                    setPanes((prev) =>
+                      prev.map((p) => (p.surface === id ? { ...p, surface: "conv" } : p)),
+                    );
                   }}
                   onAddSurface={standaloneSurface ? undefined : () => setActiveModal("picker")}
                   onToggleZoomPane={(paneId) => {
@@ -2504,7 +2618,8 @@ function DesktopCockpitInner({
                   onToggleCapture={() => setBrowserCaptured((v) => !v)}
                   onToggleZen={() => setZenMode((v) => !v)}
                   onInspect={(payload) => setInspectorPayload(payload)}
-                  onOpenReplyDoc={() => {
+                  onOpenReplyDoc={(key) => {
+                    setReplyDocKey(key ?? null);
                     setReplyDocOpen(true);
                     openSurfaceSmart("reply-doc");
                   }}
@@ -2535,6 +2650,11 @@ function DesktopCockpitInner({
                   onNotify={(msg) => notifyWithUndo(msg)}
                   onNotifyWithUndo={notifyWithUndo}
                   onApprovalWaitingChange={setApprovalWaiting}
+                  activeItemId={activeT1}
+                  onOpenItem={(itemId) => {
+                    const found = allWorkspaceItems.find((i) => i.id === itemId);
+                    if (found) handleSelectWorkspaceItem(found);
+                  }}
                   onOpenSession={(sessionId) => {
                     // Attention banner `␣AG` and the jumplist (L78): the session
                     // becomes the root; the stage restores the pane and scroll.
@@ -2651,7 +2771,7 @@ function DesktopCockpitInner({
           />
         ) : !zenMode ? (
           <Box sx={{ position: "absolute", bottom: uiSize(8), right: uiSize(10), zIndex: 20 }}>
-            <Action variant="secondary" shortcut="␣S" onClick={() => setShowBottomBar(true)}>
+            <Action variant="secondary" shortcut="␣UB" onClick={() => setShowBottomBar(true)}>
               Show Status Bar
             </Action>
           </Box>
@@ -2685,7 +2805,15 @@ function DesktopCockpitInner({
         {activeModal !== "none" ? (
           <ModalLayer
             zIndex={40}
-            onDismiss={() => setActiveModal("none")}
+            onDismiss={() => {
+              // Run Config owns its close path (unsaved edits warn first, L72).
+              if (activeModal === "runconfig" && runConfigCloseRef.current) {
+                runConfigCloseRef.current();
+                return;
+              }
+              setHubConfirm(null);
+              setActiveModal("none");
+            }}
           >
             <Box
               sx={{
@@ -2701,6 +2829,7 @@ function DesktopCockpitInner({
                   sessionId={sessionId}
                   savedConfig={runConfigs[promptTarget]}
                   initialFocusFork={initialFocusFork}
+                  requestCloseRef={runConfigCloseRef}
                   onApply={(next) => {
                     mock.setPreviewConfig(
                       sessionId,
@@ -2753,10 +2882,17 @@ function DesktopCockpitInner({
                 />
               ) : activeModal === "confirm" ? (
                 <DesktopConfirmModal
-                  onCancel={() => setActiveModal("none")}
-                  onConfirm={() => {
+                  spec={hubConfirm?.spec}
+                  onCancel={() => {
+                    setHubConfirm(null);
                     setActiveModal("none");
-                    setToast("Moved session to Trash (30-day atomic retention)");
+                  }}
+                  onConfirm={() => {
+                    const pending = hubConfirm;
+                    setHubConfirm(null);
+                    setActiveModal("none");
+                    if (pending) pending.run();
+                    else setToast("Moved session to Trash (30-day atomic retention)");
                   }}
                 />
               ) : (
@@ -2864,7 +3000,6 @@ function DesktopCockpitInner({
                       group: "Modals",
                       title: "Open Keyboard Confirm Dialog (Trash)",
                       icon: <DeleteOutlineOutlined sx={{ fontSize: uiSize(15) }} />,
-                      shortcut: "X",
                     },
                   ]}
                   onClose={() => setActiveModal("none")}
@@ -2886,6 +3021,7 @@ function DesktopCockpitInner({
                       return;
                     }
                     if (item.id === "confirm") {
+                      setHubConfirm(null);
                       setActiveModal("confirm");
                       return;
                     }

@@ -266,6 +266,8 @@ export function projectAgentChildren(
       shortTitle: short,
       ...facts,
       state: running ? "running" : "done",
+      // Every running child can be stopped from the flyout (L-15, L65 confirm).
+      cancellable: running,
       startedAtMs: startedFromId(id),
       finishedAtMs: running ? undefined : DEMO_NOW - 40_000,
       surface: target,
@@ -284,6 +286,7 @@ export function projectAgentChildren(
       shortTitle: "Fork d1-audit",
       ...facts,
       state: running ? "running" : "done",
+      cancellable: running,
       startedAtMs: startedFromId(COCKPIT_IDS.fork),
       finishedAtMs: running ? undefined : DEMO_NOW - 6 * 60_000,
       summary: "Forked from Main at turn 14 · idle, ready for a prompt",
@@ -370,6 +373,7 @@ export function applyAgentsUi(children: readonly AgentChild[], ui: AgentsUiState
             model: c.rerun.changes.find((x) => x.label === "Model")?.to ?? c.model,
             account: "Pika",
             state: "running" as const,
+            cancellable: true,
             startedAtMs: DEMO_NOW,
             finishedAtMs: undefined,
             summary: "Forked child session · the original session's cache is kept",
@@ -388,6 +392,7 @@ export function applyAgentsUi(children: readonly AgentChild[], ui: AgentsUiState
         return {
           ...c,
           state: "running" as const,
+          cancellable: true,
           startedAtMs: DEMO_NOW,
           finishedAtMs: undefined,
           summary: `Re-running on ${c.rerun.target}${c.rerun.changes.length ? " · rebuilding the prompt cache" : ""}`,
@@ -856,8 +861,8 @@ export function AgentsFlyout({
             <FooterKey k="J K" word="move" />
             <FooterKey k="↵" word="open" />
             <FooterKey k="'" word="jump" />
+            <FooterKey k="P" word="pin / return (␣GP)" />
             <FooterKey k="X" word="clear done" />
-            <FooterKey k="[g ]g" word="step" />
           </Box>
         </Box>
       </ClickAwayListener>
@@ -879,6 +884,11 @@ export interface InterruptFacts {
   readonly confirmLabel: string;
   /** The key that asked for it; pressing it again also confirms (`C` `C`). */
   readonly triggerKey: string;
+  /**
+   * The prompt cache this also throws away (L56), merged into this one
+   * confirm instead of a second modal (L-23). `⇧↵` then forks instead.
+   */
+  readonly cacheNote?: string | undefined;
 }
 
 /** Facts for cancelling a running call / review / delegation / subagent. */
@@ -917,15 +927,21 @@ export function InterruptConfirm({
   facts,
   onConfirm,
   onCancel,
+  onFork,
 }: {
   facts: InterruptFacts;
   onConfirm: () => void;
   onCancel: () => void;
+  /** With `facts.cacheNote`: keep this cache and re-run in a fork (`⇧↵`). */
+  onFork?: (() => void) | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const rows: readonly [string, string, string][] = [
     ["Stops", facts.stops, tokens.tones.error.fg],
     ["Lost", facts.lost, tokens.tones.warning.fg],
+    ...(facts.cacheNote
+      ? [["Prompt cache", facts.cacheNote, tokens.tones.warning.fg] as [string, string, string]]
+      : []),
     ["Keeps running", facts.keeps, tokens.tones.success.fg],
   ];
   return (
@@ -940,6 +956,11 @@ export function InterruptConfirm({
       ]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
+          {facts.cacheNote && onFork ? (
+            <Action variant="secondary" shortcut="⇧↵" onClick={onFork}>
+              Fork instead
+            </Action>
+          ) : null}
           <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
             {facts.confirmLabel}
           </Action>

@@ -180,6 +180,10 @@ export function useKeyForm(opts: KeyFormOptions) {
       return false;
     }
 
+    // C-03: past the field and ⌘↵, every ⌘/⌃/⌥ chord stays with the browser
+    // (⌘R, ⌘W, ⌘L…); the filter's own ⌃J/⌃K are handled below.
+    if ((e.metaKey || e.ctrlKey || e.altKey) && !s.picker?.filtering) return false;
+
     // An open picker runs the Vim list grammar.
     if (s.picker) {
       const row = o.rows.find((r) => r.id === s.picker!.rowId);
@@ -248,8 +252,17 @@ export function useKeyForm(opts: KeyFormOptions) {
       else set({ pendingG: true });
       return true;
     }
-    if (s.pendingG) set({ pendingG: false });
+    if (s.pendingG) {
+      // FOCUS.md "Sequential chords": an unrelated continuation is consumed.
+      set({ pendingG: false });
+      return true;
+    }
     if (k === "G") return set({ cursor: lastRow }), true;
+    if (k === "Tab") {
+      // K-09: `Tab` down, `⇧Tab` up, as in every dialog.
+      set({ cursor: e.shiftKey ? Math.max(firstRow, s.cursor - 1) : Math.min(lastRow, s.cursor + 1) });
+      return true;
+    }
     if (lk === "j" || k === "ArrowDown") {
       set({ cursor: Math.min(lastRow, s.cursor + 1) });
       return true;

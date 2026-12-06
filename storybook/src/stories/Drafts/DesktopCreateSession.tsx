@@ -148,17 +148,29 @@ export function DesktopCreateDialog({
       : providerChanged
         ? defaultPresetId(provider)
         : resolved.values.preset;
-  const account =
+  const agentAccount =
     chosen.account && SIDEBAR_ACCOUNTS.some((a) => a.id === chosen.account && a.provider === provider)
       ? chosen.account
       : providerChanged
         ? accountForProvider(provider)
         : resolved.values.account;
+  // L-12: a remote browser signs in with a browser-enabled profile of any
+  // Provider; never fall back to a raw id that is not one.
+  const browserAccounts = SIDEBAR_ACCOUNTS.filter((a) => a.browserEnabled);
+  const browserAccount =
+    [chosen.account, agentAccount].find((id) => browserAccounts.some((a) => a.id === id)) ??
+    browserAccounts[0]?.id ??
+    agentAccount;
+  const account = kind === "browser" ? browserAccount : agentAccount;
   const project = chosen.project ?? resolved.values.project;
   const projectInfo = SIDEBAR_PROJECTS.find((p) => p.id === project);
   const machineRaw = (chosen.machine ?? resolved.values.machine) as SidebarMachineId;
+  // Only a Session works in a project: the project clamps its machine; a
+  // remote browser runs on any machine (L-12).
   const machine =
-    projectInfo && !projectInfo.machines.includes(machineRaw) ? projectInfo.machines[0]! : machineRaw;
+    kind === "session" && projectInfo && !projectInfo.machines.includes(machineRaw)
+      ? projectInfo.machines[0]!
+      : machineRaw;
 
   const src = (key: "project" | "machine" | "provider" | "preset" | "account"): DefaultSource => {
     if (chosen[key] !== undefined) return { kind: "chosen" };
@@ -299,10 +311,18 @@ export function DesktopCreateDialog({
     else onCreate({ kind, title: title.trim(), folderId: fid, machine, account, url });
   };
 
+  /** L-12: "Top level" exists only for a folder; other kinds fall back to a real folder. */
+  const changeKind = (next: CreateKind) => {
+    setKind(next);
+    if (next !== "folder" && folderId === TOP_LEVEL) {
+      const fallback = initialFolder !== TOP_LEVEL && initialFolder ? initialFolder : (tree[0]?.folder.id ?? "");
+      setFolderId(fallback);
+    }
+  };
   const stepKind = (dir: -1 | 1) => {
     const idx = CREATE_KINDS.findIndex((c) => c.id === kind);
     const next = CREATE_KINDS[(idx + dir + CREATE_KINDS.length) % CREATE_KINDS.length];
-    if (next) setKind(next.id);
+    if (next) changeKind(next.id);
   };
 
   const form = useKeyForm({
@@ -332,9 +352,17 @@ export function DesktopCreateDialog({
     onTabStep: stepKind,
     onTabDigit: (d) => {
       const k = CREATE_KINDS.find((c) => c.digit === d);
-      if (k) setKind(k.id);
+      if (k) changeKind(k.id);
     },
   });
+  // L-12: switching kind changes the row count; the cursor stays on a real row.
+  const lastCursor = rows.length + buttons.length - 1;
+  useEffect(() => {
+    form.setState((prev) =>
+      prev.cursor > lastCursor ? { ...prev, cursor: lastCursor, picker: null, editing: null } : prev,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastCursor]);
   keyRef.current = form.handleKey;
   useEffect(() => () => {
     keyRef.current = null;
@@ -422,7 +450,7 @@ export function DesktopCreateDialog({
                 key={c.id}
                 role="tab"
                 aria-selected={active}
-                onClick={() => setKind(c.id)}
+                onClick={() => changeKind(c.id)}
                 sx={{
                   display: "inline-flex",
                   alignItems: "center",

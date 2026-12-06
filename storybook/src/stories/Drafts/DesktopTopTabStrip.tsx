@@ -76,6 +76,9 @@ const TAB_MENU: readonly {
   { id: "rename", label: () => "Rename…", key: "I", slot: "␣R" },
 ];
 
+/** List motions inside the tab menus; they never double as row letters. */
+const MOTION_KEYS: ReadonlySet<string> = new Set(["h", "j", "k", "l", "g"]);
+
 /** Design widths (px at the default scale) — a tab never shrinks into a stub. */
 const TAB_MIN = 150;
 const TAB_MAX = 228;
@@ -124,7 +127,13 @@ export interface DesktopTopTabStripProps {
   onVisibleChange: (visibleIds: readonly string[]) => void;
   /** Move pick: letters for gaps, keyed by full-list gap index. */
   pick?:
-    | { gapLabels: ReadonlyMap<number, string>; typed: string; movingId?: string | undefined }
+    | {
+        gapLabels: ReadonlyMap<number, string>;
+        typed: string;
+        movingId?: string | undefined;
+        /** Clicking a lettered gap files the tab there (L-14). */
+        onPickGap?: ((gap: number) => void) | undefined;
+      }
     | undefined;
   overflowOpen: boolean;
   onOverflowOpenChange: (open: boolean) => void;
@@ -178,7 +187,13 @@ export function DesktopTopTabStrip({
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    // S-02: the global font scale lives on <html>; re-measure when it changes.
+    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(measure);
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-font-scale"] });
+    return () => {
+      ro.disconnect();
+      mo?.disconnect();
+    };
   }, []);
 
   // Capacity from the real width and the current font scale (L50).
@@ -212,19 +227,42 @@ export function DesktopTopTabStrip({
     : [];
 
   // Menus own the keys while open (Vim list grammar + each row's letter).
+  // Vim motions (h/j/k/l, gg/G) win over row letters, so `l` activates and
+  // `k` moves up; rows whose ␣B letter is a motion show no row letter (C-07).
+  const pendingMenuG = useRef(0);
   useEffect(() => {
+    const listKeys = (
+      e: KeyboardEvent,
+      count: number,
+      setIndex: (fn: (i: number) => number) => void,
+    ): boolean | null => {
+      const k = e.key;
+      const gArmed = pendingMenuG.current > 0 && Date.now() - pendingMenuG.current < 1000;
+      pendingMenuG.current = 0;
+      if (gArmed) {
+        if (k === "g") setIndex(() => 0);
+        return true; // any other continuation is consumed
+      }
+      if (k === "g") {
+        if (!e.repeat) pendingMenuG.current = Date.now();
+        return true;
+      }
+      if (k === "G" || k === "End") return (setIndex(() => Math.max(0, count - 1)), true);
+      if (k === "Home") return (setIndex(() => 0), true);
+      if (k === "j" || k === "ArrowDown") return (setIndex((i) => Math.min(count - 1, i + 1)), true);
+      if (k === "k" || k === "ArrowUp") return (setIndex((i) => Math.max(0, i - 1)), true);
+      return null;
+    };
     if (menu) {
       menuKeyRef.current = (e) => {
+        // C-03: browser/OS chords are never the menu's.
+        if (e.metaKey || e.ctrlKey || e.altKey) return false;
         const k = e.key;
-        const lk = k.toLowerCase();
         if (k === "Escape" || k === "h") return (setMenu(null), true);
-        if (k === "j" || k === "ArrowDown")
-          return (
-            setMenu((m) => (m ? { ...m, index: Math.min(menuItems.length - 1, m.index + 1) } : m)),
-            true
-          );
-        if (k === "k" || k === "ArrowUp")
-          return (setMenu((m) => (m ? { ...m, index: Math.max(0, m.index - 1) } : m)), true);
+        const moved = listKeys(e, menuItems.length, (fn) =>
+          setMenu((m) => (m ? { ...m, index: fn(m.index) } : m)),
+        );
+        if (moved !== null) return moved;
         const run = (i: number) => {
           const item = menuItems[i];
           if (item && !item.disabled) {
@@ -233,7 +271,8 @@ export function DesktopTopTabStrip({
           }
         };
         if (k === "Enter" || k === "l") return (run(menu.index), true);
-        const byKey = menuItems.findIndex((m) => m.key.toLowerCase() === lk);
+        const lk = k.toLowerCase();
+        const byKey = MOTION_KEYS.has(lk) ? -1 : menuItems.findIndex((m) => m.key.toLowerCase() === lk);
         if (byKey >= 0) return (run(byKey), true);
         return true;
       };
@@ -243,12 +282,11 @@ export function DesktopTopTabStrip({
     }
     if (overflowOpen) {
       menuKeyRef.current = (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return false;
         const k = e.key;
         if (k === "Escape" || k === "h") return (onOverflowOpenChange(false), true);
-        if (k === "j" || k === "ArrowDown")
-          return (setOverflowIndex((i) => Math.min(overflow.length - 1, i + 1)), true);
-        if (k === "k" || k === "ArrowUp")
-          return (setOverflowIndex((i) => Math.max(0, i - 1)), true);
+        const moved = listKeys(e, overflow.length, (fn) => setOverflowIndex(fn));
+        if (moved !== null) return moved;
         if (k === "Enter" || k === "l") {
           const t = overflow[overflowIndex];
           if (t) onSelect(t.id);
@@ -267,7 +305,7 @@ export function DesktopTopTabStrip({
       };
     }
     return undefined;
-  });
+  }, [menu, overflowOpen, overflowIndex, menuItems, overflow, menuKeyRef, onMenuAction, onSelect, onClose, onOverflowOpenChange]);
 
   const fullIndex = (id: string) => tabs.findIndex((t) => t.id === id);
   const gapNode = (gap: number) => {
@@ -278,7 +316,11 @@ export function DesktopTopTabStrip({
         <Box
           key={`gap-${String(gap)}`}
           data-ui-tab-gap={gap}
+          role="button"
+          tabIndex={-1}
+          onClick={() => pick?.onPickGap?.(gap)}
           sx={{
+            cursor: pick?.onPickGap ? "pointer" : undefined,
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "center",
@@ -680,7 +722,7 @@ export function DesktopTopTabStrip({
                 }}
               >
                 <Text role="micro" weight={UI_WEIGHT.heading} tone="muted" sx={{ fontFamily: "inherit" }}>
-                  {m.key}
+                  {MOTION_KEYS.has(m.key.toLowerCase()) ? "" : m.key}
                 </Text>
                 <Text role="caption">{menuTab ? m.label(menuTab) : ""}</Text>
                 {/* The ␣B slots show only when the menu acts on the current tab. */}

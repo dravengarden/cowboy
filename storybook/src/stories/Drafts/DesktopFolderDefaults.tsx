@@ -24,6 +24,7 @@ import {
 import type { WorkspaceGroup } from "./cockpitFixtures";
 import { resolveCreateDefaults } from "./DesktopCreateSession";
 import { folderPath, sourceLabel, type FolderParents } from "./desktopSidebarModel";
+import { DesktopConfirmModal } from "./DesktopKeyboardModals";
 import {
   KeyFormRow,
   keyFormLegendItems,
@@ -54,6 +55,8 @@ export interface DesktopFolderDefaultsProps {
   keyRef: KeyHandlerRef;
   onSave: (folderId: string, next: SidebarFolderDefaults) => void;
   onClose: () => void;
+  /** Filled with the guarded close path; the host's backdrop calls it (L-12). */
+  requestCloseRef?: React.MutableRefObject<(() => void) | null> | undefined;
 }
 
 /**
@@ -69,10 +72,17 @@ export function DesktopFolderDefaults({
   defaults,
   keyRef,
   onSave,
-  onClose,
+  onClose: closeNow,
+  requestCloseRef,
 }: DesktopFolderDefaultsProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [draft, setDraft] = useState<SidebarFolderDefaults>(() => ({ ...defaults[folderId] }));
+  // L-12/L65: unsaved edits are never dropped silently by Esc or the backdrop.
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const saved = defaults[folderId] ?? {};
+  const dirty = ORDER.some((k) => (draft[k] ?? undefined) !== (saved[k] ?? undefined));
+  const onClose = () => (dirty ? setDiscardOpen(true) : closeNow());
+  if (requestCloseRef) requestCloseRef.current = onClose;
   const folderName = (id: string) => folders.find((f) => f.id === id)?.name ?? id;
   const parentId = parents[folderId];
 
@@ -98,7 +108,12 @@ export function DesktopFolderDefaults({
     if (key === "project") return SIDEBAR_PROJECTS.find((p) => p.id === v)?.label ?? v;
     if (key === "provider") return isDemoProvider(v) ? providerName(v) : v;
     if (key === "preset")
-      return DEMO_PROVIDER_IDS.flatMap((p) => providerPresets(p)).find((p) => p.id === v)?.name ?? v;
+      // This folder's Agent first: preset ids repeat across Providers (L-12).
+      return (
+        providerPresets(provider).find((p) => p.id === v)?.name ??
+        DEMO_PROVIDER_IDS.flatMap((p) => providerPresets(p)).find((p) => p.id === v)?.name ??
+        v
+      );
     if (key === "account") return SIDEBAR_ACCOUNTS.find((a) => a.id === v)?.name ?? v;
     if (key === "language_servers") return v === "off" ? "Off" : "On";
     return v;
@@ -109,12 +124,22 @@ export function DesktopFolderDefaults({
       key === "project"
         ? SIDEBAR_PROJECTS.map((p) => ({ value: p.id, label: p.label, detail: p.path, glyph: <WorkspacesOutlined /> }))
         : key === "machine"
-          ? SIDEBAR_MACHINES.map((m) => ({
-              value: m.id,
-              label: m.id,
-              detail: m.online ? m.detail : `Offline — ${m.detail}`,
-              glyph: <StatusDot tone={m.online ? "success" : "error"} size={7} />,
-            }))
+          ? SIDEBAR_MACHINES.map((m) => {
+              // L-12: only machines that hold the folder's project are choosable.
+              const project = SIDEBAR_PROJECTS.find((p) => p.id === effective.values.project);
+              const hosts = !project || project.machines.includes(m.id);
+              return {
+                value: m.id,
+                label: m.id,
+                detail: hosts
+                  ? m.online
+                    ? m.detail
+                    : `Offline — ${m.detail}`
+                  : `${project?.label ?? "Project"} is not on ${m.id}`,
+                glyph: <StatusDot tone={m.online ? "success" : "error"} size={7} />,
+                disabled: !hosts,
+              };
+            })
           : key === "provider"
             ? DEMO_PROVIDER_IDS.map((p) => ({ value: p, label: providerName(p), glyph: <AutoAwesomeOutlined /> }))
             : key === "preset"
@@ -171,10 +196,31 @@ export function DesktopFolderDefaults({
     onSubmit: () => onSave(folderId, draft),
     onClose,
   });
-  keyRef.current = form.handleKey;
+  // While the discard confirm is up it owns the keys (it sets keyRef itself).
+  if (!discardOpen) keyRef.current = form.handleKey;
   useEffect(() => () => {
     keyRef.current = null;
   }, [keyRef]);
+  const cursorRow = rows[form.state.cursor];
+
+  if (discardOpen) {
+    return (
+      <DesktopConfirmModal
+        keyRef={keyRef}
+        spec={{
+          title: "Discard unsaved folder defaults?",
+          subtitle: folderPath(folderId, folders, parents),
+          facts: [
+            { label: "Lost", value: "The changes made in this dialog", tone: "warning" },
+            { label: "Keeps", value: "The saved defaults" },
+          ],
+          confirmLabel: "Discard",
+        }}
+        onCancel={() => setDiscardOpen(false)}
+        onConfirm={closeNow}
+      />
+    );
+  }
 
   const ev = effective.values;
   const evProvider = ev.provider as DemoProviderId;
@@ -186,7 +232,11 @@ export function DesktopFolderDefaults({
       subtitle={folderPath(folderId, folders, parents)}
       onClose={onClose}
       bodyPadding={false}
-      shortcuts={keyFormLegendItems(form, [{ keys: "U", label: "inherit" }])}
+      // `U inherit` only where it does something (K-10).
+      shortcuts={keyFormLegendItems(
+        form,
+        cursorRow?.kind === "choice" && cursorRow.resettable ? [{ keys: "U", label: "inherit" }] : [],
+      )}
       footer={
         <Box sx={{ display: "flex", gap: uiSize(8) }}>
           {buttons.map((b, i) => (

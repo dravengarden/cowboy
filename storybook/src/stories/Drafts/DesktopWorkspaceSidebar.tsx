@@ -11,7 +11,6 @@ import {
   DeleteForeverOutlined,
   DeleteOutlineOutlined,
   DescriptionOutlined,
-  DragIndicatorRounded,
   DriveFileMoveOutlined,
   EditNoteOutlined,
   ExpandLessOutlined,
@@ -46,6 +45,7 @@ import {
   LoadingMark,
   MicroBadge,
   MicroBadgeLine,
+  MICRO_BADGE_MAX,
   Navigator,
   StatusBadge,
   StatusDot,
@@ -192,7 +192,9 @@ function GhostAction({
       />
     );
   }
-  if (!visible && !active) return null;
+  // Hidden ghosts stay in the DOM and appear on row hover (L40/L41, L-14):
+  // the row's `&:hover [data-folder-action]` rule reveals them.
+  const hidden = !visible && !active;
   return (
     <Tooltip title={`${label} (${keyHint})`} placement="bottom" disableInteractive>
       <ButtonBase
@@ -209,7 +211,7 @@ function GhostAction({
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           color: active ? tokens.accent.main : tokens.text.muted,
           bgcolor: active ? tokens.accent.softBg : "transparent",
-          display: "inline-flex",
+          display: hidden ? "none" : "inline-flex",
           alignItems: "center",
           justifyContent: "center",
           "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
@@ -299,6 +301,8 @@ export interface DesktopWorkspaceSidebarProps {
   revealId?: string | null | undefined;
   trashCursor?: number | undefined;
   onTrashCursor?: ((i: number) => void) | undefined;
+  automationsCursor?: number | undefined;
+  onAutomationsCursor?: ((i: number) => void) | undefined;
   onSelectFolder?: ((id: string) => void) | undefined;
   onPickTarget?: ((ref: string) => void) | undefined;
   onCreateIn?: ((kind: CreateKind, folderId?: string) => void) | undefined;
@@ -644,7 +648,8 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                 </GhostAction>
                 <GhostAction
                   label={focusOn ? "Show all folders" : `Focus ${f.name}`}
-                  keyHint="Z"
+                  // `⇧Z`: lowercase `z` is the fold prefix (`za` `zM` `zR`, C-07).
+                  keyHint="⇧Z"
                   showKey={isCursor}
                   visible={isCursor}
                   active={focusOn}
@@ -662,18 +667,38 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                   <SettingsOutlined />
                 </GhostAction>
               </ChromeGroup>
-            ) : focusOn ? (
-              <GhostAction
-                label="Show all folders"
-                keyHint="Z"
-                showKey={false}
-                visible
-                active
-                onClick={() => props.onFocusFolder?.(null)}
-              >
-                <FullscreenExitOutlined />
-              </GhostAction>
-            ) : null}
+            ) : (
+              <>
+                <GhostAction
+                  label={`New session in ${f.name}`}
+                  keyHint="A"
+                  showKey={false}
+                  visible={false}
+                  onClick={() => props.onCreateIn?.("session", f.id)}
+                >
+                  <AddRounded />
+                </GhostAction>
+                <GhostAction
+                  label={focusOn ? "Show all folders" : `Focus ${f.name}`}
+                  keyHint="⇧Z"
+                  showKey={false}
+                  visible={focusOn}
+                  active={focusOn}
+                  onClick={() => props.onFocusFolder?.(focusOn ? null : f.id)}
+                >
+                  {focusOn ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                </GhostAction>
+                <GhostAction
+                  label={`Folder defaults for ${f.name}`}
+                  keyHint="S"
+                  showKey={false}
+                  visible={false}
+                  onClick={() => props.onOpenFolderDefaults?.(f.id)}
+                >
+                  <SettingsOutlined />
+                </GhostAction>
+              </>
+            )}
           </>
         )}
       </Box>
@@ -803,18 +828,13 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                   // Drag affordance (no extra column): on hover the type glyph
                   // becomes a grip; the whole row stays draggable. Keyboard: ⇧J/⇧K, M.
                   cursor: pick ? undefined : "grab",
-                  "& [data-row-grip]": { display: "none" },
-                  "[data-ui-workspace-item]:hover > * &": pick || isRenaming
-                    ? {}
-                    : { "& [data-row-glyph]": { display: "none" }, "& [data-row-grip]": { display: "inline-flex" } },
+                  // V-03: the live status/kind glyph never hides on hover; the whole
+                  // row is the drag handle (cursor: grab), so no grip swap.
                 }}
                 title={pick ? undefined : "Drag to reorder, into a folder or onto the tab bar · ⇧J/⇧K reorder · M move"}
               >
                 <Box component="span" data-row-glyph="" sx={{ display: "inline-flex" }}>
                   {leadingGlyph(item, tokens)}
-                </Box>
-                <Box component="span" data-row-grip="" sx={{ color: tokens.text.muted, lineHeight: 0 }}>
-                  <DragIndicatorRounded sx={{ fontSize: uiSize(13) }} />
                 </Box>
               </Box>
             )}
@@ -894,7 +914,7 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
               }}
             >
               <MicroBadgeLine
-                max={8}
+                max={MICRO_BADGE_MAX}
                 badges={badges.map((b) => ({
                   ...b,
                   icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
@@ -905,11 +925,18 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                 <Box
                   component="span"
                   role="button"
-                  tabIndex={-1}
+                  tabIndex={0}
                   data-ui-attached-toggle={item.id}
                   aria-label={`${String(workers)} workers, ${String(forks)} forks`}
                   aria-expanded={Boolean(expandedParents[item.id])}
                   onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedParents((p) => ({ ...p, [item.id]: !p[item.id] }));
+                  }}
+                  // K-11: reachable by Tab and operable by Enter/Space.
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
                     e.stopPropagation();
                     setExpandedParents((p) => ({ ...p, [item.id]: !p[item.id] }));
                   }}
@@ -1136,10 +1163,14 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           sx={{ display: "flex", flexDirection: "column", gap: "1px", pt: uiSize(4) }}
           data-ui-sidebar-view="automations"
         >
-          {automations.map((rule) => (
+          {automations.map((rule, i) => (
             <ButtonBase
               key={rule.id}
-              onClick={() => onNotify(`Opened Automation "${rule.title}" (${rule.workspaceName})`)}
+              data-ui-cursor={focused && i === (props.automationsCursor ?? 0) ? "true" : undefined}
+              onClick={() => {
+                props.onAutomationsCursor?.(i);
+                onNotify(`Opened Automation "${rule.title}" (${rule.workspaceName})`);
+              }}
               title={`${rule.title} — ${rule.workspaceName} · ${rule.schedule} · ${rule.status}`}
               sx={{
                 width: "100%",
@@ -1150,6 +1181,8 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                 minHeight: uiSize(32),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 textAlign: "left",
+                bgcolor:
+                  focused && i === (props.automationsCursor ?? 0) ? tokens.surface.selected : "transparent",
                 "&:hover": { bgcolor: tokens.surface.hover },
               }}
             >
@@ -1239,8 +1272,11 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                   >
                     {`${item.originalWorkspaceName} · ${item.meta.replace(/^\w+ · /, "")}`}
                   </Text>
-                  {isCursor ? (
-                    <ChromeGroup label={`${item.title} actions`}>
+                  {(() => {
+                    // Non-cursor rows keep hover-revealed ghosts (L-14); the cursor
+                    // row frames them as a group with their keys.
+                    const ghosts = (
+                      <>
                       <GhostAction
                         label={`Restore to ${item.originalWorkspaceName}`}
                         keyHint="R"
@@ -1259,8 +1295,14 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                       >
                         <DeleteForeverOutlined />
                       </GhostAction>
-                    </ChromeGroup>
-                  ) : null}
+                      </>
+                    );
+                    return isCursor ? (
+                      <ChromeGroup label={`${item.title} actions`}>{ghosts}</ChromeGroup>
+                    ) : (
+                      ghosts
+                    );
+                  })()}
                 </Box>
               );
             })

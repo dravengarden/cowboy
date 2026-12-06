@@ -108,6 +108,8 @@ export interface JumpLocation {
   readonly scroll: readonly number[];
   /** Human name for snackbars (`back in …`). */
   readonly label: string;
+  /** The open top-tab item (a standalone Draft/Doc is not a session root). */
+  readonly itemId?: string | undefined;
 }
 
 export interface AttentionState {
@@ -172,7 +174,7 @@ export function pushJump(origin: JumpLocation): void {
 }
 
 /**
- * `⌃O`: step back. At the tip the current place is appended first so `⌃I`
+ * `⌃-`: step back. At the tip the current place is appended first so `⌃⇧-`
  * can come back to it. Returns the location to restore, or null.
  */
 export function jumpBack(current: JumpLocation): JumpLocation | null {
@@ -184,7 +186,7 @@ export function jumpBack(current: JumpLocation): JumpLocation | null {
   return jumps[jumpIndex] ?? null;
 }
 
-/** `⌃I`: step forward. */
+/** `⌃⇧-`: step forward. */
 export function jumpForward(): JumpLocation | null {
   const prev = state;
   if (prev.jumpIndex + 1 >= prev.jumps.length) return null;

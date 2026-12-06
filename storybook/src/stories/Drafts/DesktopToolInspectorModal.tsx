@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   CheckCircleOutlineOutlined,
@@ -79,7 +79,8 @@ function summarizeToolCitation(item: ToolRenderItem): string {
  * - Replaces inline Transcript expansion (eliminating virtualizer height jumps
  *   and narrow-pane cramping in 1+2 / 2×2 tiling layouts).
  * - Navigate all tools in the turn via `j`/`k` (or `[`/`]`) without closing.
- * - Press `q` to quote the command/output directly into the active Prompt.
+ * - Press `>` to quote the command/output directly into the active Prompt
+ *   (bare `Q` is reserved: it becomes `⌘Q` while Command is released).
  */
 export function DesktopToolInspectorModal({
   payload,
@@ -120,38 +121,58 @@ export function DesktopToolInspectorModal({
     }
   };
 
+  // K-06: the inspector takes DOM focus on open (nothing types into the
+  // Prompt behind it) and hands it back on close.
+  const rootRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing) return;
-      if (event.key === "Escape") {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rootRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  const keysRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  keysRef.current = (event: KeyboardEvent): void => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    // C-03: browser/OS chords (⌘Q, ⌘W, ⌘R…) are never the inspector's.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const el = event.target as HTMLElement | null;
+    if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+
+    if (payload.kind === "tool" && payload.tools.length > 1) {
+      if (event.key === "j" || event.key === "ArrowDown" || event.key === "]") {
         event.preventDefault();
-        event.stopPropagation();
-        onClose();
+        setToolIdx((prev) => (prev + 1) % payload.tools.length);
         return;
       }
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-
-      if (payload.kind === "tool" && payload.tools.length > 1) {
-        if (event.key === "j" || event.key === "ArrowDown" || event.key === "]") {
-          event.preventDefault();
-          setToolIdx((prev) => (prev + 1) % payload.tools.length);
-          return;
-        }
-        if (event.key === "k" || event.key === "ArrowUp" || event.key === "[") {
-          event.preventDefault();
-          setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length);
-          return;
-        }
-      }
-      if (event.key.toLowerCase() === "q" && onQuoteToPrompt) {
+      if (event.key === "k" || event.key === "ArrowUp" || event.key === "[") {
         event.preventDefault();
-        quoteActive();
+        setToolIdx((prev) => (prev - 1 + payload.tools.length) % payload.tools.length);
+        return;
       }
-    };
+    }
+    if (payload.kind === "widget" && (event.code === "KeyV" || event.key.toLowerCase() === "v")) {
+      event.preventDefault();
+      setWidgetView((v) => (v === "formatted" ? "raw" : "formatted"));
+      return;
+    }
+    if (event.key === ">" && onQuoteToPrompt) {
+      event.preventDefault();
+      quoteActive();
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => keysRef.current(event);
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  });
+  }, []);
 
   const modalTitle =
     payload.kind === "tool"
@@ -167,9 +188,11 @@ export function DesktopToolInspectorModal({
 
   return (
     <Box
+      ref={rootRef}
+      tabIndex={-1}
       data-ui-tool-inspector="open"
       data-ui-inspector-kind={payload.kind}
-      sx={{ display: "flex", flexDirection: "column", maxWidth: "100%", maxHeight: "100%" }}
+      sx={{ display: "flex", flexDirection: "column", maxWidth: "100%", maxHeight: "100%", outline: "none" }}
     >
       <Overlay
         intent="inspector"
@@ -177,18 +200,8 @@ export function DesktopToolInspectorModal({
         title={modalTitle}
         subtitle={modalSubtitle}
         onClose={onClose}
-        shortcuts={
-          payload.kind === "tool"
-            ? [
-                { keys: "j / k", label: "Prev / Next tool" },
-                ...(onQuoteToPrompt ? [{ keys: "q", label: "Quote to Prompt" }] : []),
-                { keys: "Esc", label: "Close" },
-              ]
-            : [
-                ...(onQuoteToPrompt ? [{ keys: "q", label: "Quote to Prompt" }] : []),
-                { keys: "Esc", label: "Close" },
-              ]
-        }
+        // The footer buttons carry j/k/> once each (C-07); no duplicate legend.
+        shortcuts={[]}
         footer={
           <Box
             sx={{
@@ -230,7 +243,7 @@ export function DesktopToolInspectorModal({
               {onQuoteToPrompt ? (
                 <Action
                   variant="secondary"
-                  shortcut="q"
+                  shortcut=">"
                   icon={<FormatQuoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
                   onClick={quoteActive}
                 >
@@ -406,6 +419,8 @@ export function DesktopToolInspectorModal({
                     {m === "formatted" ? "Formatted" : "Raw JSON"}
                   </ButtonBase>
                 ))}
+                {/* K-11: `V` switches the view from the keyboard. */}
+                <Keycap keys="V" size="xs" sx={{ alignSelf: "center", mx: uiSize(4) }} />
               </Box>
             </Box>
 
@@ -495,7 +510,6 @@ export function DesktopToolInspectorModal({
                     {payload.detailNote}
                   </Text>
                 </Stack>
-                <Keycap keys="q" size="xs" />
               </Box>
             ) : null}
           </Box>

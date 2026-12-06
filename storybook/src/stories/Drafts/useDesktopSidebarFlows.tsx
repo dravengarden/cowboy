@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, ButtonBase } from "@mui/material";
 import {
   ArticleOutlined,
   EditNoteOutlined,
-  KeyboardReturnOutlined,
   LanguageOutlined,
   StorageOutlined,
 } from "@mui/icons-material";
-import { Action, Keycap, ModalLayer, Overlay, StatusDot, Text, UI_RADIUS, uiSize, useUiTokens } from "@cowboy/web/ui";
+import { ModalLayer, StatusDot, useUiTokens } from "@cowboy/web/ui";
 import {
   SIDEBAR_ACCOUNTS,
   SIDEBAR_DEMO_NOW,
@@ -43,6 +41,8 @@ import { GroupKeyPanel, PickScrim } from "./DesktopMovePick";
 import { DesktopRecent, type RecentEntry } from "./DesktopRecent";
 import { DesktopTopTabStrip, type TabMenuAction, type TopTabView } from "./DesktopTopTabStrip";
 import type { DesktopKeyHandler } from "./desktopFormRows";
+import { DesktopConfirmModal } from "./DesktopKeyboardModals";
+import { exclusiveLayerOpen, imeOwnsKey, isEditableTarget, physicalKey } from "./desktopKeyOwnership";
 import type { SidebarView } from "./DesktopWorkspaceSidebar";
 
 export type PickMode = "move" | "jump" | "mark";
@@ -86,6 +86,11 @@ export interface SidebarFlowsInput {
   createMenuOpen: boolean;
   notifyWithUndo: (msg: string, undo?: () => void) => void;
   onRestoreTrashItem: (item: TrashItemFixture) => void;
+  /** `␣␣` with nothing to label (empty or no-match filter) opens the global picker (N3). */
+  onOpenPicker?: (() => void) | undefined;
+  /** Automations view (`␣S2`): its rows get a cursor and keys (L-14). */
+  automationsCount?: number | undefined;
+  onOpenAutomation?: ((index: number) => void) | undefined;
 }
 
 type Dialog =
@@ -93,6 +98,7 @@ type Dialog =
   | { kind: "defaults"; folderId: string }
   | { kind: "recent" }
   | { kind: "purge"; item: TrashItemFixture }
+  | { kind: "trash"; id: string }
   | null;
 
 const KIND_LABEL: Record<WorkspaceItem["kind"], RecentEntry["kindLabel"]> = {
@@ -111,11 +117,10 @@ function itemGlyph(item: WorkspaceItem): React.ReactNode {
   return <StatusDot tone={item.running ? "accent" : (item.tone ?? "neutral")} size={7} />;
 }
 
-function isTypingTarget(t: EventTarget | null): boolean {
-  const el = t as HTMLElement | null;
-  if (!el) return false;
-  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable;
-}
+const isTypingTarget = isEditableTarget;
+
+/** Vim's `timeoutlen` for the sidebar's `g`/`z` sequences. */
+const SEQUENCE_TIMEOUT_MS = 1000;
 
 /**
  * The controller for every sidebar / top-tab / Create flow of the v4 draft.
@@ -288,6 +293,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
   // ── Dialogs & menus ──────────────────────────────────────────────────────
   const [dialog, setDialog] = useState<Dialog>(null);
   const dialogKeyRef = useRef<DesktopKeyHandler | null>(null);
+  const defaultsCloseRef = useRef<(() => void) | null>(null);
   const menuKeyRef = useRef<DesktopKeyHandler | null>(null);
 
   // ── Rename ───────────────────────────────────────────────────────────────
@@ -333,6 +339,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
 
   // ── Trash ────────────────────────────────────────────────────────────────
   const [trashCursor, setTrashCursor] = useState(0);
+  const [automationsCursor, setAutomationsCursor] = useState(0);
   const trashItem = (id: string) => {
     const found = findItem(folders, id);
     if (!found) return;
@@ -372,6 +379,10 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
         setTabs(beforeTabs);
       },
     );
+  };
+  /** L65/L81: every delete confirms first — idle or running; the Undo toast follows. */
+  const requestTrash = (id: string) => {
+    if (findItem(folders, id)) setDialog({ kind: "trash", id });
   };
   const restore = (t: TrashItemFixture) => {
     input.onRestoreTrashItem(t);
@@ -436,18 +447,34 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       input.setNavCursorId(id);
       input.setFocusedPaneId(r.kind === "session" ? "prompt" : "pane-1");
     }, 0);
+    const beforeTabs = tabs;
+    const beforeActive = input.activeItemId;
+    const beforeCursor = input.navCursorId;
     input.notifyWithUndo(
       r.kind === "session"
         ? `Starting "${item.title}" in ${folderPath(r.folderId, folders, parents)} on ${r.machine}`
         : `Created ${r.kind === "draft" ? "draft" : "remote browser"} "${item.title}" in ${folderName(r.folderId)}`,
-      () => input.setWorkspaces([...beforeWs]),
+      () => {
+        // Undo leaves no orphan tab, selection or cursor on the removed id (L-14).
+        input.setWorkspaces([...beforeWs]);
+        setTabs(beforeTabs);
+        input.setNavCursorId(beforeCursor);
+        open(beforeActive);
+      },
     );
   };
 
   // ── Rows & pick modes ────────────────────────────────────────────────────
   const [pick, setPick] = useState<PickState | null>(null);
-  const [pendingZ, setPendingZ] = useState(false);
-  const [pendingG, setPendingG] = useState(false);
+  const pickFocusRestore = useRef<string | null>(null);
+  const cancelPick = () => {
+    if (pick?.mode === "move" && pickFocusRestore.current) setFocusFolderId(pickFocusRestore.current);
+    pickFocusRestore.current = null;
+    setPick(null);
+  };
+  // `g`/`z` sequences: armed-at timestamps (0 = idle), Vim timeoutlen.
+  const pendingZ = useRef(0);
+  const pendingG = useRef(0);
   const query = input.navFilterQuery.trim().toLowerCase();
   const scoped = focusFolderId
     ? folders.filter((f) => f.id === focusFolderId || folderAncestors(f.id, parents).includes(focusFolderId))
@@ -486,6 +513,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     const folder = folders.find((f) => f.id === subjectId);
     const found = findItem(folders, subjectId);
     if (!folder && !found) return;
+    // Move pick widens to every folder; cancelling restores the focus (L-14).
+    pickFocusRestore.current = focusFolderId;
     setFocusFolderId(null);
     input.setShowSidebar(true);
     input.setSidebarView("workspaces");
@@ -516,9 +545,16 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     });
   };
   const startJump = () => {
+    const rows = sidebarRows(scoped, parents, collapsed, { expandAll: true }).filter(
+      (r) => r.kind === "item" && (!query || treeRows.some((t) => t.id === r.id)),
+    );
+    if (rows.length === 0 && input.onOpenPicker) {
+      // Nothing to label: fall back to the global fuzzy search (N3).
+      input.onOpenPicker();
+      return;
+    }
     input.setShowSidebar(true);
     input.setSidebarView("workspaces");
-    const rows = sidebarRows(scoped, parents, collapsed, { expandAll: true }).filter((r) => r.kind === "item");
     const labels = sidebarPickLabels(rows.length);
     setPick({ mode: "jump", typed: "", targets: rows.map((r, i) => ({ kind: "row", ref: r.id, label: labels[i]! })) });
   };
@@ -558,8 +594,11 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     const beforeTabs = tabs;
     if (target.kind === "gap") {
       const gap = Number(target.ref);
-      setTabs((prev) => placeTabAtGap(prev.filter((t) => allItems.some((i) => i.id === t.id)), subject.id, gap));
-      input.notifyWithUndo(`Kept "${subject.title}" as tab ${String(gap + 1)}`, () => setTabs(beforeTabs));
+      const placed = placeTabAtGap(tabs.filter((t) => allItems.some((i) => i.id === t.id)), subject.id, gap);
+      setTabs(placed);
+      // The slot it actually lands in (a rightward move shifts by one, L-14).
+      const slot = placed.findIndex((t) => t.id === subject.id) + 1;
+      input.notifyWithUndo(`Kept "${subject.title}" as tab ${String(slot)}`, () => setTabs(beforeTabs));
       return;
     }
     if (subject.kind === "folder") {
@@ -591,7 +630,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
 
   const handlePickKey = (e: KeyboardEvent, state: PickState) => {
     const k = e.key;
-    if (k === "Escape") return setPick(null);
+    if (k === "Escape") return cancelPick();
     if (k === "Backspace") return setPick({ ...state, typed: "" });
     if (k.length !== 1 || !/[a-z]/i.test(k) || e.metaKey || e.ctrlKey || e.altKey) return; // ignored
     const typed = state.typed + k.toLowerCase();
@@ -631,7 +670,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
   };
 
   const treeKey = (e: KeyboardEvent): boolean => {
-    const k = e.key;
+    const k = physicalKey(e);
     const rows = treeRows;
     const idx = Math.max(0, rows.findIndex((r) => r.id === input.navCursorId));
     const row = rows[idx];
@@ -639,8 +678,11 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       const r = rows[Math.max(0, Math.min(rows.length - 1, i))];
       if (r) input.setNavCursorId(r.id);
     };
-    if (pendingZ) {
-      setPendingZ(false);
+    const armed = (at: number) => at > 0 && Date.now() - at < SEQUENCE_TIMEOUT_MS;
+    // FOCUS.md "Sequential chords": a valid continuation runs; any other
+    // unmodified key is consumed so `g` then `x` never trashes.
+    if (armed(pendingZ.current)) {
+      pendingZ.current = 0;
       if (k === "a" && row) {
         const fid = row.kind === "folder" ? row.id : row.folderId;
         setCollapsed((c) => ({ ...c, [fid]: !c[fid] }));
@@ -649,22 +691,32 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       else if (k === "R") setCollapsed({});
       return true;
     }
-    if (pendingG) {
-      setPendingG(false);
-      if (k === "g") {
-        moveTo(0);
-        return true;
-      }
+    pendingZ.current = 0;
+    if (armed(pendingG.current)) {
+      pendingG.current = 0;
+      if (k === "g") moveTo(0);
+      return true;
     }
+    pendingG.current = 0;
     if (k === "j" || k === "ArrowDown") return moveTo(idx + 1), true;
     if (k === "k" || k === "ArrowUp") return moveTo(idx - 1), true;
     if (k === "G" || k === "End") return moveTo(rows.length - 1), true;
     if (k === "Home") return moveTo(0), true;
-    if (k === "g") return setPendingG(true), true;
-    if (k === "z") return setPendingZ(true), true;
+    if (k === "g") {
+      if (!e.repeat) pendingG.current = Date.now();
+      return true;
+    }
+    if (k === "z") {
+      if (!e.repeat) pendingZ.current = Date.now();
+      return true;
+    }
     if (!row) return false;
-    if (k === "Enter" || k === "l" || k === "o") {
-      if (row.kind === "item") open(row.id, true);
+    if (k === "Enter" || k === "l") {
+      if (row.kind === "item") {
+        // FOCUS.md: `l`/Enter open the session and land in its Prompt.
+        open(row.id);
+        input.setFocusedPaneId(row.item.kind === "session" ? "prompt" : "pane-1");
+      } else if (k === "Enter") setCollapsed((c) => ({ ...c, [row.id]: !c[row.id] }));
       else if (collapsed[row.id]) setCollapsed((c) => ({ ...c, [row.id]: false }));
       else moveTo(idx + 1);
       return true;
@@ -673,6 +725,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       if (row.kind === "item") input.setNavCursorId(row.folderId);
       else if (!collapsed[row.id]) setCollapsed((c) => ({ ...c, [row.id]: true }));
       else if (parents[row.id]) input.setNavCursorId(parents[row.id]!);
+      // A collapsed top-level folder: `h` collapses every folder.
+      else setCollapsed(Object.fromEntries(folders.map((f) => [f.id, true])));
       return true;
     }
     if (k === "'") return startMark(), true;
@@ -680,8 +734,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     if ((k === "J" || k === "K") && row.kind === "item") return reorderItem(row.id, k === "J" ? 1 : -1), true;
     const lk = k.toLowerCase();
     if (lk === "m") return startMovePick(row.id), true;
-    if (lk === "i") return startRename(row.id), true;
-    if (lk === "x" && row.kind === "item") return trashItem(row.id), true;
+    if (lk === "i" || lk === "r") return startRename(row.id), true;
+    if (lk === "x" && row.kind === "item") return requestTrash(row.id), true;
     if (lk === "a") return createIn("session", row.kind === "folder" ? row.id : row.folderId), true;
     if (k === "Z" && row.kind === "folder") {
       setFocusFolderId((f) => (f === row.id ? null : row.id));
@@ -695,12 +749,23 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
   };
 
   const trashKey = (e: KeyboardEvent): boolean => {
-    const k = e.key;
+    const k = physicalKey(e);
     const list = input.trashItems;
     const clamp = (i: number) => Math.max(0, Math.min(list.length - 1, i));
+    const gArmed = pendingG.current > 0 && Date.now() - pendingG.current < SEQUENCE_TIMEOUT_MS;
+    pendingG.current = 0;
+    if (gArmed) {
+      if (k === "g") setTrashCursor(0);
+      return true;
+    }
     if (k === "j" || k === "ArrowDown") return setTrashCursor((c) => clamp(c + 1)), true;
     if (k === "k" || k === "ArrowUp") return setTrashCursor((c) => clamp(c - 1)), true;
-    if (k === "G") return setTrashCursor(clamp(list.length - 1)), true;
+    if (k === "G" || k === "End") return setTrashCursor(clamp(list.length - 1)), true;
+    if (k === "Home") return setTrashCursor(0), true;
+    if (k === "g") {
+      if (!e.repeat) pendingG.current = Date.now();
+      return true;
+    }
     const item = list[clamp(trashCursor)];
     if (!item) return false;
     const lk = k.toLowerCase();
@@ -709,8 +774,34 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     return false;
   };
 
+  const automationsKey = (e: KeyboardEvent): boolean => {
+    const k = physicalKey(e);
+    const count = input.automationsCount ?? 0;
+    const clamp = (i: number) => Math.max(0, Math.min(count - 1, i));
+    const gArmed = pendingG.current > 0 && Date.now() - pendingG.current < SEQUENCE_TIMEOUT_MS;
+    pendingG.current = 0;
+    if (gArmed) {
+      if (k === "g") setAutomationsCursor(0);
+      return true;
+    }
+    if (k === "j" || k === "ArrowDown") return setAutomationsCursor((c) => clamp(c + 1)), true;
+    if (k === "k" || k === "ArrowUp") return setAutomationsCursor((c) => clamp(c - 1)), true;
+    if (k === "G" || k === "End") return setAutomationsCursor(clamp(count - 1)), true;
+    if (k === "Home") return setAutomationsCursor(0), true;
+    if (k === "g") {
+      if (!e.repeat) pendingG.current = Date.now();
+      return true;
+    }
+    if (k === "Enter" || k === "l") {
+      input.onOpenAutomation?.(clamp(automationsCursor));
+      return true;
+    }
+    return false;
+  };
+
   const handler = (e: KeyboardEvent) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    // K-07: the shared IME classifier, never a raw 229 check on chrome.
+    if (e.isComposing || imeOwnsKey(e)) return;
     if (menuKeyRef.current) {
       if (menuKeyRef.current(e)) consume(e);
       return;
@@ -722,6 +813,9 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       return;
     }
     if (input.blocked || input.createMenuOpen) return;
+    // C-02: nothing in the sidebar acts behind any other exclusive layer
+    // (theme picker, a hub modal, a Prompt popover, an MUI menu).
+    if (exclusiveLayerOpen()) return;
     if (renaming) {
       if (e.key === "Enter") {
         commitRename();
@@ -789,8 +883,18 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       return;
     }
     if (input.focusedPaneId !== "nav" || !input.showSidebar) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const handled = input.sidebarView === "trash" ? trashKey(e) : input.sidebarView === "workspaces" ? treeKey(e) : false;
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      // A modified chord cancels a pending sequence and passes through.
+      pendingG.current = 0;
+      pendingZ.current = 0;
+      return;
+    }
+    const handled =
+      input.sidebarView === "trash"
+        ? trashKey(e)
+        : input.sidebarView === "workspaces"
+          ? treeKey(e)
+          : automationsKey(e);
     if (handled) consume(e);
   };
   const handlerRef = useRef(handler);
@@ -859,7 +963,19 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       }}
       onOpenGroup={() => setTabsGroupOpen((v) => !v)}
       onVisibleChange={setVisibleTabIds}
-      pick={pick?.mode === "move" ? { gapLabels, typed: pick.typed, movingId: pick.subject?.id } : undefined}
+      pick={
+        pick?.mode === "move"
+          ? {
+              gapLabels,
+              typed: pick.typed,
+              movingId: pick.subject?.id,
+              onPickGap: (gap: number) => {
+                const t = pick.targets.find((x) => x.kind === "gap" && x.ref === String(gap));
+                if (t) commitPick(pick, t);
+              },
+            }
+          : undefined
+      }
       overflowOpen={overflowOpen}
       onOverflowOpenChange={setOverflowOpen}
       menuKeyRef={menuKeyRef}
@@ -903,13 +1019,20 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
   const overlays = (
     <>
       {pick?.mode === "move" ? (
-        <PickScrim holeSelectors={["[data-ui-sidebar-pane]", "[data-ui-top-tabs]"]} onCancel={() => setPick(null)} />
+        <PickScrim holeSelectors={["[data-ui-sidebar-pane]", "[data-ui-top-tabs]"]} onCancel={cancelPick} />
       ) : null}
       {tabsGroupOpen ? (
         <GroupKeyPanel chord="␣B" title="Tabs" entries={groupEntries} onRun={(id) => runTabsGroup(id)} onClose={() => setTabsGroupOpen(false)} />
       ) : null}
       {dialog ? (
-        <ModalLayer zIndex={42} onDismiss={() => setDialog(null)}>
+        <ModalLayer
+          zIndex={42}
+          onDismiss={() => {
+            // Folder defaults guards unsaved edits; its close path decides (L-12).
+            if (dialog.kind === "defaults" && defaultsCloseRef.current) defaultsCloseRef.current();
+            else setDialog(null);
+          }}
+        >
           {dialog.kind === "create" ? (
             <DesktopCreateDialog
               initialKind={dialog.createKind}
@@ -928,6 +1051,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
               parents={parents}
               defaults={folderDefaults}
               keyRef={dialogKeyRef}
+              requestCloseRef={defaultsCloseRef}
               onSave={(fid, next) => {
                 const before = folderDefaults;
                 setFolderDefaults((d) => ({ ...d, [fid]: next }));
@@ -950,6 +1074,37 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
               }}
               onClose={() => setDialog(null)}
             />
+          ) : dialog.kind === "trash" ? (
+            (() => {
+              const found = findItem(folders, dialog.id);
+              const title = found?.item.title ?? dialog.id;
+              const running = Boolean(found?.item.running);
+              return (
+                <DesktopConfirmModal
+                  keyRef={dialogKeyRef}
+                  spec={{
+                    title: `Move "${title}" to Trash?`,
+                    subtitle: found ? folderPath(found.folderId, folders, parents) : undefined,
+                    facts: [
+                      {
+                        label: "Stops",
+                        value: running ? "Its running runtime and turn" : "Nothing is running",
+                        tone: running ? "warning" : undefined,
+                      },
+                      { label: "Retention", value: "30 days · restorable (␣S3)", tone: "info" },
+                    ],
+                    confirmLabel: "Move to Trash",
+                    againLabel: "X",
+                    matchAgain: (e) => !e.metaKey && !e.ctrlKey && !e.altKey && e.code === "KeyX",
+                  }}
+                  onCancel={() => setDialog(null)}
+                  onConfirm={() => {
+                    setDialog(null);
+                    trashItem(dialog.id);
+                  }}
+                />
+              );
+            })()
           ) : (
             <PurgeConfirm
               item={dialog.item}
@@ -994,6 +1149,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     revealId,
     trashCursor,
     onTrashCursor: setTrashCursor,
+    automationsCursor,
+    onAutomationsCursor: setAutomationsCursor,
     onSelectItem: (item: WorkspaceItem) => {
       input.setNavCursorId(item.id);
       input.openItem(item);
@@ -1003,7 +1160,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       input.setFocusedPaneId("nav");
     },
     onPickTarget: (ref: string) => {
-      if (ref === "__cancel__") return setPick(null);
+      if (ref === "__cancel__") return cancelPick();
       const t = pick?.targets.find((x) => x.ref === ref);
       if (pick && t) commitPick(pick, t);
     },
@@ -1011,7 +1168,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     onOpenFolderDefaults: (id: string) => setDialog({ kind: "defaults", folderId: id }),
     onRename: startRename,
     onMove: startMovePick,
-    onTrash: trashItem,
+    onTrash: requestTrash,
     onRestoreTrashItem: restore,
     onPurgeTrashItem: (item: TrashItemFixture) => setDialog({ kind: "purge", item }),
     folderBindings: Object.fromEntries(
@@ -1019,7 +1176,15 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     ) as Record<string, string | undefined>,
   };
 
-  return { tabStrip, overlays, sidebarProps, tokens };
+  return {
+    tabStrip,
+    overlays,
+    sidebarProps,
+    tokens,
+    // Which-key clicks for the sidebar-owned groups (`␣B`, `␣BB`).
+    openTabsGroup: () => setTabsGroupOpen(true),
+    openTabsOverflow: () => setOverflowOpen(true),
+  };
 }
 
 function PurgeConfirm({
@@ -1033,34 +1198,22 @@ function PurgeConfirm({
   onCancel: () => void;
   onConfirm: () => void;
 }): React.JSX.Element {
-  const tokens = useUiTokens();
-  keyRef.current = (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") onConfirm();
-    else if (e.key === "Escape") onCancel();
-    return true;
-  };
-  useEffect(() => () => {
-    keyRef.current = null;
-  }, [keyRef]);
   return (
-    <Overlay
-      intent="confirm"
-      title="Delete permanently?"
-      subtitle={item.title}
-      onClose={onCancel}
-      shortcuts={[]}
-      footer={
-        <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
-          Delete
-        </Action>
-      }
-    >
-      <Box sx={{ display: "flex", gap: uiSize(8), alignItems: "flex-start" }}>
-        <KeyboardReturnOutlined sx={{ fontSize: uiSize(15), color: tokens.tones.error.fg, transform: "scaleX(-1)" }} />
-        <Text role="caption" tone="secondary">
-          {`Removed from ${item.originalWorkspaceName}. Its transcript and files cannot be restored after this.`}
-        </Text>
-      </Box>
-    </Overlay>
+    <DesktopConfirmModal
+      keyRef={keyRef}
+      spec={{
+        title: "Delete permanently?",
+        subtitle: item.title,
+        facts: [
+          { label: "Removed from", value: item.originalWorkspaceName },
+          { label: "Transcript and files", value: "Cannot be restored", tone: "error" },
+        ],
+        confirmLabel: "Delete",
+        againLabel: "X",
+        matchAgain: (e) => !e.metaKey && !e.ctrlKey && !e.altKey && e.code === "KeyX",
+      }}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
   );
 }

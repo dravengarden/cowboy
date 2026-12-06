@@ -1,6 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  STAGE_LEADER_EVENT,
+  isEditableTarget,
+  isKeyOwnedElsewhere,
+  jumplistDirection,
+  physicalKey,
+  type StageLeaderChord,
+} from "./desktopKeyOwnership";
 import { Box } from "@mui/material";
 import {
+  AddOutlined,
   CloseOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
@@ -11,6 +20,7 @@ import { ProviderMark, type ConversationEmptyKind } from "@cowboy/web/components
 import {
   Action,
   CacheImpactConfirm,
+  ChromeAction,
   ModalLayer,
   needsCacheConfirm,
   Notice,
@@ -20,6 +30,7 @@ import {
   StatusBadge,
   StatusGlyph,
   SurfaceHost,
+  Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
   useUiTokens,
@@ -27,6 +38,7 @@ import {
   type TabStripItem,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 import {
   isWritableSurface,
@@ -154,7 +166,8 @@ export interface DesktopTilingWorkStageProps {
   onToggleCapture: () => void;
   onToggleZen: () => void;
   onInspect?: ((payload: InspectorPayload) => void) | undefined;
-  onOpenReplyDoc: () => void;
+  /** `key`: the selected message (reader), else the latest reply. */
+  onOpenReplyDoc: (key?: string) => void;
   onOpenRunConfig: () => void;
   onStageCitation: (c: string) => void;
   onDismissApproval: (optionId: "allow_once" | "reject_once") => void;
@@ -166,6 +179,10 @@ export interface DesktopTilingWorkStageProps {
   onApprovalWaitingChange?: ((waiting: ApprovalWaiting | null) => void) | undefined;
   /** Opens another session as the root (attention banner `␣AG`, jumplist, L78). */
   onOpenSession?: ((sessionId: string) => void) | undefined;
+  /** The open top-tab item, so the jumplist returns to a standalone Draft/Doc (L-09). */
+  activeItemId?: string | undefined;
+  /** Reopens a non-session top-tab item from the jumplist. */
+  onOpenItem?: ((itemId: string) => void) | undefined;
 }
 
 /**
@@ -226,6 +243,8 @@ export function DesktopTilingWorkStage({
   onNotifyWithUndo,
   onApprovalWaitingChange,
   onOpenSession,
+  activeItemId,
+  onOpenItem,
 }: DesktopTilingWorkStageProps): React.JSX.Element {
   const tokens = useUiTokens();
   const { metas, snapshot, rootId, mock, selectedCallId, selectCall } = useDesktopCockpitData();
@@ -435,21 +454,39 @@ export function DesktopTilingWorkStage({
     } else applyRerun(childId, "apply");
   };
   const cacheConfirmChild = children.find((c) => c.id === cacheConfirmId) ?? null;
+  /** The cache a re-run throws away, folded into the stop confirm (L56 + L65). */
+  const rerunCacheNote = (child: AgentChild): string | undefined => {
+    const rerun = child.rerun;
+    if (!rerun || !needsCacheConfirm(rerun.changes, rerun.cache)) return undefined;
+    const what = rerun.changes.map((c) => `${c.label} ${c.from} → ${c.to}`).join(", ");
+    const size = rerun.cache.cachedTokens ? `${String(Math.round(rerun.cache.cachedTokens / 1000))}k tokens` : "the cached prefix";
+    const cost = rerun.cache.rewriteCost ? ` · re-write ${rerun.cache.rewriteCost}` : "";
+    return `${what} discards ${size}${cost}`;
+  };
 
   const interruptChild = interrupt ? (children.find((c) => c.id === interrupt.childId) ?? null) : null;
   const interruptFacts =
     interrupt && interruptChild
       ? interrupt.kind === "cancel"
         ? cancelFacts(interruptChild)
-        : rerunStopFacts(interruptChild, interruptChild.rerun?.target ?? "its new target")
+        : {
+            ...rerunStopFacts(interruptChild, interruptChild.rerun?.target ?? "its new target"),
+            cacheNote: rerunCacheNote(interruptChild),
+          }
       : null;
   const confirmInterrupt = () => {
     if (!interrupt) return;
     if (interrupt.kind === "cancel") cancelChild(interrupt.childId);
     else {
+      // One confirm carried both the stop and the cache facts (L-23): apply.
       setInterrupt(null);
-      requestRerun(interrupt.childId, true);
+      applyRerun(interrupt.childId, "apply");
     }
+  };
+  const forkInterrupt = () => {
+    if (interrupt?.kind !== "rerun") return;
+    setInterrupt(null);
+    applyRerun(interrupt.childId, "fork");
   };
 
   const stepChild = (dir: -1 | 1) => {
@@ -481,16 +518,19 @@ export function DesktopTilingWorkStage({
       : Object.entries(DEMO_PROVIDERS).find(
           ([, p]) => p.manifest.display.name.toLowerCase() === providerIdOrName.toLowerCase(),
         )?.[0];
-    return id && isDemoProvider(id) ? <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} /> : undefined;
+    return id && isDemoProvider(id) ? <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} scaleWithFont="ui" /> : undefined;
   };
   const attention = useAttentionState();
-  const [, setSnoozeTick] = useState(0);
+  // The clock the banner filters snoozes with: state, not `Date.now()` in
+  // render (L-23). It advances when a snooze ends or the snooze set changes.
+  const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     // Snoozed requests come back to the banner when their snooze ends.
     const now = Date.now();
+    setNowMs(now);
     const ends = Object.values(attention.snoozed).filter((t) => t > now);
     if (ends.length === 0) return undefined;
-    const timer = window.setTimeout(() => setSnoozeTick((n) => n + 1), Math.min(...ends) - now + 50);
+    const timer = window.setTimeout(() => setNowMs(Date.now()), Math.min(...ends) - now + 50);
     return () => window.clearTimeout(timer);
   }, [attention.snoozed]);
 
@@ -583,7 +623,6 @@ export function DesktopTilingWorkStage({
   const dockOf = (pane: WorkPaneSlot): AttentionRequest[] =>
     allRequests.filter((r) => requestVisibleIn(pane, r));
   const onScreen = new Set(visiblePanes.flatMap((p) => dockOf(p).map((r) => r.key)));
-  const nowMs = Date.now();
   const elsewhereAll = allRequests.filter((r) => !onScreen.has(r.key));
   const bannerQueue = elsewhereAll.filter((r) => !isSnoozed(attention, r.key, nowMs));
   const [bannerKey, setBannerKey] = useState<string | null>(null);
@@ -606,8 +645,11 @@ export function DesktopTilingWorkStage({
   const dockTarget = dockPane ? shownDockOf(dockPane) : null;
   const oldestSnoozed = elsewhereAll.find((r) => isSnoozed(attention, r.key, nowMs)) ?? null;
   /** `␣A` lands here: an open Peek, else the oldest of dock and banner. */
+  // L78: after `␣AJ`/`␣AK` (bannerKey set by cycling) `␣A` answers the
+  // banner's current item — what you see is what answers — Peek open or not.
+  const bannerCycled = bannerKey !== null && bannerRequest?.key === bannerKey;
   const answerTarget: { where: "dock" | "banner"; request: AttentionRequest } | null =
-    peek && bannerRequest
+    (peek || bannerCycled) && bannerRequest
       ? { where: "banner", request: bannerRequest }
       : dockTarget && (!bannerRequest || dockTarget.sinceMs <= bannerRequest.sinceMs)
         ? { where: "dock", request: dockTarget }
@@ -652,7 +694,7 @@ export function DesktopTilingWorkStage({
     [],
   );
 
-  // ── Jumplist (`␣AG`, `⌃O` / `⌃I`) ──────────────────────────────────────
+  // ── Jumplist (`␣AG`, `⌃-` / `⌃⇧-`) ──────────────────────────────────────
   const scrollersIn = (paneId: string): HTMLElement[] => {
     const root = stageRef.current?.querySelector(`[data-ui-work-pane="${paneId}"]`);
     if (!root) return [];
@@ -671,6 +713,7 @@ export function DesktopTilingWorkStage({
       childId: viewed?.id ?? null,
       scroll: scrollersIn(paneId).map((el) => el.scrollTop),
       label: viewed ? viewed.shortTitle : sessionTitle(rootId),
+      itemId: activeItemId,
     };
   };
   const restoreScroll = (paneId: string, scroll: readonly number[]) => {
@@ -697,6 +740,11 @@ export function DesktopTilingWorkStage({
   /** Another session first switches the root; the pane follows on the next render. */
   const [pendingNav, setPendingNav] = useState<JumpLocation | null>(null);
   const navigateTo = (loc: JumpLocation) => {
+    // A standalone item (Draft/Doc/Browser) is its own top tab, not a root.
+    if (loc.itemId && loc.itemId !== loc.rootId && loc.itemId !== activeItemId && onOpenItem) {
+      onOpenItem(loc.itemId);
+      return;
+    }
     if (loc.rootId !== rootId) {
       if (!onOpenSession) return;
       onOpenSession(loc.rootId);
@@ -716,7 +764,7 @@ export function DesktopTilingWorkStage({
     updateAttention((s) => (s.pendingReturn ? { ...s, pendingReturn: null } : s));
     const loc = dir < 0 ? jumpBack(here()) : jumpForward();
     if (loc) navigateTo(loc);
-    else onNotify(dir < 0 ? "Jumplist: nothing earlier (⌃O)" : "Jumplist: nothing later (⌃I)");
+    else onNotify(dir < 0 ? "Jumplist: nothing earlier (⌃-)" : "Jumplist: nothing later (⌃⇧-)");
   };
 
   /** `␣AG`: remember where you are, open the request's session, focus its dock. */
@@ -753,7 +801,7 @@ export function DesktopTilingWorkStage({
       updateAttention((s) => ({ ...s, pendingReturn: null }));
   });
   /** After the answer is confirmed where `␣AG` went: return (setting) with a snackbar. */
-  const finishReturn = (request: AttentionRequest) => {
+  const finishReturn = (request: AttentionRequest, undo?: () => void) => {
     if (getAttentionState().pendingReturn?.key !== request.key) return;
     updateAttention((s) => ({ ...s, pendingReturn: null }));
     if (getAttentionReturn() === "stay") return;
@@ -762,9 +810,10 @@ export function DesktopTilingWorkStage({
     const back = jumpBack(nav.here());
     if (!back) return;
     nav.navigateTo(back);
-    const msg = `Answered · back in ${back.label}`;
+    const msg = `Answered · back in ${back.label} · ⌃⇧- to go forward again`;
     setJumpToast(msg);
-    onNotify(msg);
+    // Keep the answer's Undo (L-09): the return snackbar must not wipe it.
+    notifyUndo(msg, undo);
   };
 
   const snoozeRequest = (request: AttentionRequest) => {
@@ -822,6 +871,7 @@ export function DesktopTilingWorkStage({
       setTaken(null);
       setDockFocusKey(null);
       const src = request.source;
+      let undo: (() => void) | undefined;
       if (src.type === "perm") {
         if (src.sessionId === rootId && (choiceId === "allow_once" || choiceId === "reject_once"))
           onDismissApproval(choiceId);
@@ -835,19 +885,19 @@ export function DesktopTilingWorkStage({
         const childId = src.childId;
         const answer = choiceId as "once" | "session" | "decline";
         setAgentsUi((prev) => ({ ...prev, answers: { ...prev.answers, [childId]: answer } }));
-        notifyUndo(`${choice.label} · delegation`, () =>
+        undo = () =>
           setAgentsUi((prev) => {
             const answers = { ...prev.answers };
             delete answers[childId];
             return { ...prev, answers };
-          }),
-        );
+          });
+        notifyUndo(`${choice.label} · delegation`, undo);
       } else {
         updateAttention((s) => ({ ...s, answered: [...s.answered, request.key] }));
         onNotify(course ? `Declined · told the agent: “${course}”` : `${choice.label} · ${request.sessionLabel}`);
       }
       if (fromBanner) setPeekOpen(false);
-      finishReturn(request);
+      finishReturn(request, undo);
     }, 650);
   };
 
@@ -885,6 +935,7 @@ export function DesktopTilingWorkStage({
 
   // ── Key layer: ␣G, [g ]g, ␣BP, ␣WO, flyout and +N menu ─────────────────
   // `␣AY` `␣AA` `␣AN` `␣AC` `␣AX` (answers) arrive from the hub's leader as APPROVAL_ANSWER_EVENT.
+  const listG = useRef(0);
   const latest = useRef<{
     flyoutOpen: boolean;
     overflowOpen: boolean;
@@ -896,9 +947,7 @@ export function DesktopTilingWorkStage({
     overflowKey: (e: KeyboardEvent) => void;
     openFlyoutKeyboard: () => void;
     openOverflowKeyboard: () => boolean;
-    pinnedActiveChildId: string | null;
-    focusedHasOverflow: boolean;
-    unpin: (id: string) => void;
+    detachFocused: () => void;
     step: (dir: -1 | 1) => void;
     hasChildren: boolean;
     answerLetter: (letter: string) => void;
@@ -932,6 +981,17 @@ export function DesktopTilingWorkStage({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const idx = Math.max(0, ordered.findIndex((c) => c.id === cursorId));
       const cursor = ordered[idx];
+      // `gg` (K-09): a pending `g` consumes its continuation.
+      const gArmed = listG.current > 0 && Date.now() - listG.current < 1000;
+      listG.current = 0;
+      if (gArmed) {
+        if (k === "g") setCursorId(ordered[0]?.id ?? null);
+        return;
+      }
+      if (k === "g") {
+        if (!e.repeat) listG.current = Date.now();
+        return;
+      }
       if (lk === "j" || k === "ArrowDown") setCursorId(ordered[Math.min(ordered.length - 1, idx + 1)]?.id ?? null);
       else if (lk === "k" || k === "ArrowUp") setCursorId(ordered[Math.max(0, idx - 1)]?.id ?? null);
       else if (k === "G" || k === "End") setCursorId(ordered[ordered.length - 1]?.id ?? null);
@@ -954,8 +1014,10 @@ export function DesktopTilingWorkStage({
     interruptKey: (e) => {
       if (!interruptFacts) return;
       const mods = e.metaKey || e.ctrlKey || e.altKey;
+      if (e.repeat) return;
       if (e.key === "Escape") setInterrupt(null);
-      else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) confirmInterrupt();
+      else if (e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey && interruptFacts.cacheNote) forkInterrupt();
+      else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey) confirmInterrupt();
       else if (!mods && !e.repeat && e.key.toLowerCase() === interruptFacts.triggerKey.toLowerCase())
         confirmInterrupt();
     },
@@ -971,7 +1033,18 @@ export function DesktopTilingWorkStage({
       const hidden = overflowHidden.current.get(overflow.paneId) ?? [];
       const k = e.key;
       const lk = k.length === 1 ? k.toLowerCase() : k;
-      if (lk === "j" || k === "ArrowDown")
+      const gArmed = listG.current > 0 && Date.now() - listG.current < 1000;
+      listG.current = 0;
+      if (gArmed) {
+        if (k === "g") setOverflow({ ...overflow, cursor: 0 });
+        return;
+      }
+      if (k === "g") {
+        if (!e.repeat) listG.current = Date.now();
+        return;
+      }
+      if (k === "G" || k === "End") setOverflow({ ...overflow, cursor: Math.max(0, hidden.length - 1) });
+      else if (lk === "j" || k === "ArrowDown")
         setOverflow({ ...overflow, cursor: Math.min(hidden.length - 1, overflow.cursor + 1) });
       else if (lk === "k" || k === "ArrowUp")
         setOverflow({ ...overflow, cursor: Math.max(0, overflow.cursor - 1) });
@@ -984,8 +1057,17 @@ export function DesktopTilingWorkStage({
     },
     openFlyoutKeyboard: () => {
       if (!agentPaneId) return;
-      const anchor = agentsAnchors.current.get(agentPaneId);
+      // A narrow pane folds Agents into `+N`: anchor on the overflow instead,
+      // so `␣G` never fails silently (L-15).
+      const anchor =
+        agentsAnchors.current.get(agentPaneId) ?? overflowAnchors.current.get(agentPaneId);
       if (anchor) openFlyout(agentPaneId, anchor);
+    },
+    detachFocused: () => {
+      const pane = visiblePanes.find((p) => p.id === focusedPaneId);
+      if (!pane || paneOverride[pane.id] || !isWritableSurface(pane.surface)) return;
+      const meta = metas[pane.surface];
+      if (meta.relation !== "root" && !detachedIds.includes(meta.id)) onDetachSession(meta.id);
     },
     openOverflowKeyboard: () => {
       if (!agentPaneId) return false;
@@ -995,12 +1077,9 @@ export function DesktopTilingWorkStage({
       setOverflow({ paneId: agentPaneId, anchor, cursor: 0 });
       return true;
     },
-    pinnedActiveChildId:
-      focusedViewed && agentsUi.pinned.includes(focusedViewed.id) ? focusedViewed.id : null,
-    focusedHasOverflow: (overflowHidden.current.get(agentPaneId ?? "")?.length ?? 0) > 0,
-    unpin: (id) => setAgentsUi((prev) => ({ ...prev, pinned: prev.pinned.filter((x) => x !== id) })),
     step: stepChild,
-    hasChildren: ordered.length > 0,
+    // A standalone Draft/Doc/Browser has no Agents: `[g`/`]g` never replace it (L-15).
+    hasChildren: ordered.length > 0 && t2Items.some((t) => t.id === "conv"),
     answerLetter: (letter) => {
       const upper = letter.toUpperCase();
       // Banner navigation inside the `␣A` layer (L78).
@@ -1068,42 +1147,41 @@ export function DesktopTilingWorkStage({
   }, []);
 
   useEffect(() => {
-    let leaderArmed = false;
-    let pendingB = false;
-    let pendingW = false;
+    // The hub is the one leader dispatcher (C-02): leader continuations the
+    // stage runs arrive as STAGE_LEADER_EVENT; the stage never shadows `Space`.
+    const onLeader = (e: Event) => {
+      const chord = (e as CustomEvent<{ chord?: StageLeaderChord }>).detail?.chord;
+      const L = latest.current;
+      if (!L || !chord) return;
+      if (chord === "g") L.openFlyoutKeyboard();
+      else if (chord === "wo") L.openOverflowKeyboard();
+      else if (chord === "wd") L.detachFocused();
+    };
     let pendingBracket: { key: string; timer: number; target: EventTarget | null } | null = null;
     let replaying = false;
-    /** Re-dispatches a held key; a bracket goes back to the element it was aimed at. */
-    const replay = (key: string, target?: EventTarget | null) => {
+    /** Hands a held bracket back to the element it was aimed at (never to `window`). */
+    const replay = (key: string, target: EventTarget | null) => {
+      if (!(target instanceof Element) || !target.isConnected) return;
       replaying = true;
       try {
-        const init = { key, bubbles: true, cancelable: true, composed: true };
-        const el = target instanceof Element && target.isConnected ? target : null;
-        if (el) el.dispatchEvent(new KeyboardEvent("keydown", init));
-        else window.dispatchEvent(new KeyboardEvent("keydown", init));
+        target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, composed: true }));
       } finally {
         replaying = false;
       }
     };
-    /** A region with its own keymap (Code Review, lists) keeps bare keys. */
-    const inOwnKeys = (t: EventTarget | null) =>
-      t instanceof Element && t.closest("[data-desktop-keys='own']") !== null;
     const swallow = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
-    const inField = (t: EventTarget | null) => {
-      const el = t as HTMLElement | null;
-      return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable));
+    const clearBracket = () => {
+      if (pendingBracket) window.clearTimeout(pendingBracket.timer);
+      pendingBracket = null;
     };
-    const exclusiveOpen = () => Boolean(document.querySelector(".MuiModal-root"));
     const onKey = (e: KeyboardEvent) => {
-      if (replaying || e.isComposing) return;
+      if (replaying) return;
       const L = latest.current;
       if (!L) return;
-      const k = e.key;
-      const lk = k.length === 1 ? k.toLowerCase() : k;
-      const mods = e.metaKey || e.ctrlKey || e.altKey;
+      // The stage's own confirms and menus are exclusive and come first.
       if (L.interruptOpen) {
         swallow(e);
         L.interruptKey(e);
@@ -1115,105 +1193,59 @@ export function DesktopTilingWorkStage({
         return;
       }
       if (L.flyoutOpen) {
+        if (e.isComposing) return;
+        // Browser/OS chords pass through; the flyout owns the rest.
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() !== "z") return;
         swallow(e);
         L.flyoutKey(e);
         return;
       }
       if (L.overflowOpen) {
+        if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
         swallow(e);
         L.overflowKey(e);
         return;
       }
-      if (inField(e.target)) {
-        leaderArmed = false;
+      // C-02: one ownership rule — IME, any other exclusive layer, a focused
+      // field (bare keys), an own-keys region — before anything below.
+      if (isKeyOwnedElsewhere(e)) {
+        clearBracket();
         return;
       }
-      // Jumplist (L78, Vim): from any focus but a text field in Insert.
-      if (
-        e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (lk === "o" || lk === "i") &&
-        !exclusiveOpen()
-      ) {
+      // Jumplist (L78/L81): `⌃-` back, `⌃⇧-` forward, from any non-field focus.
+      const dir = jumplistDirection(e);
+      if (dir !== null) {
+        if (isEditableTarget(e.target)) return;
         swallow(e);
-        leaderArmed = false;
-        L.jump(lk === "o" ? -1 : 1);
+        L.jump(dir);
         return;
       }
+      const mods = e.metaKey || e.ctrlKey || e.altKey;
+      const k = e.key;
       // An open Peek owns Esc (KeyClaim, L74) once the leader is closed.
       if (
         k === "Escape" &&
         L.peekOpen &&
         !mods &&
-        !exclusiveOpen() &&
         document.documentElement.dataset.desktopLeader !== "armed"
       ) {
         swallow(e);
         L.closePeek();
         return;
       }
-      if (pendingB) {
-        // Inside the Tabs group (`␣B`) on a pinned child: P returns it to Agents.
-        pendingB = false;
-        swallow(e);
-        if (lk === "p" && L.pinnedActiveChildId) {
-          L.unpin(L.pinnedActiveChildId);
-          replay("Escape");
-        } else if (k === "Escape") replay("Escape");
-        else {
-          // Hand `␣B` and this key back to the hub's own meaning.
-          replay("b");
-          replay(k);
-        }
-        return;
-      }
-      if (pendingW) {
-        // `␣WO`: the hub's Window group leaves O unbound and closes its leader.
-        pendingW = false;
-        if (lk === "o" && !mods && L.focusedHasOverflow) L.openOverflowKeyboard();
-        return;
-      }
-      if (leaderArmed) {
-        leaderArmed = false;
-        if (mods) return;
-        if (lk === "g") {
-          // The hub has no root `G`, so it closes its leader on this key.
-          L.openFlyoutKeyboard();
-          return;
-        }
-        if (lk === "b" && L.pinnedActiveChildId) {
-          swallow(e);
-          pendingB = true;
-        } else if (lk === "w") pendingW = true;
-        return;
-      }
-      if (k === " " && !mods && !e.repeat && !exclusiveOpen()) {
-        leaderArmed = true;
-        return;
-      }
+      if (document.documentElement.dataset.desktopLeader === "armed") return;
       if (pendingBracket) {
         const br = pendingBracket;
-        pendingBracket = null;
-        window.clearTimeout(br.timer);
-        if (lk === "g" && !mods) {
-          swallow(e);
+        clearBracket();
+        swallow(e);
+        if (physicalKey(e) === "g" && !mods) {
           L.step(br.key === "[" ? -1 : 1);
           return;
         }
-        // Not `[g`/`]g`: hand the bracket back to its target, then let this key run.
-        replay(br.key, br.target);
+        // Not `[g`/`]g`: the sequence is consumed (FOCUS.md "Sequential chords").
         return;
       }
-      if (
-        (k === "[" || k === "]") &&
-        !mods &&
-        L.hasChildren &&
-        !exclusiveOpen() &&
-        !inOwnKeys(e.target) &&
-        !inOwnKeys(document.activeElement)
-      ) {
+      if ((k === "[" || k === "]") && !mods && !e.repeat && L.hasChildren) {
         swallow(e);
         const key = k;
         const target = e.target;
@@ -1223,23 +1255,19 @@ export function DesktopTilingWorkStage({
           timer: window.setTimeout(() => {
             if (pendingBracket?.key === key) {
               pendingBracket = null;
+              // Timed out: the bracket goes back to the focused element only.
               replay(key, target);
             }
           }, 1000), // Vim's default timeoutlen
         };
       }
     };
-    const onPointer = () => {
-      leaderArmed = false;
-      pendingB = false;
-      pendingW = false;
-    };
+    window.addEventListener(STAGE_LEADER_EVENT, onLeader);
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("pointerdown", onPointer, true);
     return () => {
+      window.removeEventListener(STAGE_LEADER_EVENT, onLeader);
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("pointerdown", onPointer, true);
-      if (pendingBracket) window.clearTimeout(pendingBracket.timer);
+      clearBracket();
     };
   }, []);
 
@@ -1255,7 +1283,8 @@ export function DesktopTilingWorkStage({
   ): React.JSX.Element | null => {
     if (!pane) return null;
     const isFocused = focusedPaneId === pane.id;
-    const isPromptTarget = pane.surface === promptTarget;
+    // A child override shows another session; the target mark stays off it (L-15).
+    const isPromptTarget = pane.surface === promptTarget && !paneOverride[pane.id];
     const viewed = viewedChildOf(pane);
     const writableMeta = isWritableSurface(pane.surface) && !paneOverride[pane.id] ? metas[pane.surface] : null;
     const canDetach =
@@ -1388,6 +1417,12 @@ export function DesktopTilingWorkStage({
                       {String(pane.slotNumber)}
                     </Box>
                   ) : null}
+                  {!mainItem ? (
+                    // Standalone item (L38/L44): its own header names it; no work-tab strip.
+                    <Text role="caption" weight={UI_WEIGHT.strong} truncate sx={{ minWidth: 0 }}>
+                      {artifactItems[0]?.label ?? ""}
+                    </Text>
+                  ) : (
                   <WorkTabStrip
                     paneId={pane.id}
                     main={mainItem}
@@ -1454,6 +1489,16 @@ export function DesktopTilingWorkStage({
                     }}
                     onCloseOverflow={() => setOverflow(null)}
                   />
+                  )}
+                  {mainItem && onAddSurface ? (
+                    // L33: the new work-pane tab control `[+ ␣WN]`.
+                    <ChromeAction
+                      label="New work-pane tab"
+                      icon={<AddOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                      shortcut="␣WN"
+                      onClick={onAddSurface}
+                    />
+                  ) : null}
                   {isPromptTarget && isMultiPane ? (
                     <StatusGlyph
                       status={promptPinned ? "target-pinned" : "target"}
@@ -1617,8 +1662,8 @@ export function DesktopTilingWorkStage({
                     action={
                       <Stack direction="row" gap="xs">
                         {jumpToast !== null && jumpToast === toast ? (
-                          <Action variant="subtle" shortcut="⌃I" onClick={() => jump(1)}>
-                            Back again
+                          <Action variant="subtle" shortcut="⌃⇧-" onClick={() => jump(1)}>
+                            Forward again
                           </Action>
                         ) : null}
                         {undoHandler ? (
@@ -1790,7 +1835,12 @@ export function DesktopTilingWorkStage({
       />
       {interruptFacts ? (
         <ModalLayer zIndex={45} onDismiss={() => setInterrupt(null)}>
-          <InterruptConfirm facts={interruptFacts} onConfirm={confirmInterrupt} onCancel={() => setInterrupt(null)} />
+          <InterruptConfirm
+            facts={interruptFacts}
+            onConfirm={confirmInterrupt}
+            onFork={forkInterrupt}
+            onCancel={() => setInterrupt(null)}
+          />
         </ModalLayer>
       ) : null}
       {cacheConfirmChild?.rerun ? (

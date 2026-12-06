@@ -66,6 +66,10 @@ export function DesktopRecent({
   const list = filterRecent(entries, query);
   const pickLabels = sidebarPickLabels(list.length);
   const clamp = (i: number) => Math.max(0, Math.min(list.length - 1, i));
+  // L-12: the cursor never points past a shrunken (filtered) list.
+  useEffect(() => {
+    setCursor((c) => (list.length === 0 ? 0 : Math.min(c, list.length - 1)));
+  }, [list.length]);
 
   useEffect(() => {
     if (filtering) inputRef.current?.focus();
@@ -84,6 +88,8 @@ export function DesktopRecent({
 
   keyRef.current = (e) => {
     const k = e.key;
+    // K-07: a composing IME owns every key.
+    if (e.isComposing) return false;
     if (filtering) {
       if (k === "Escape") {
         setFiltering(false);
@@ -111,6 +117,8 @@ export function DesktopRecent({
       }
       return true;
     }
+    // C-03: ⌘/⌃/⌥ chords stay with the browser (⌘R, ⌘W, ⌘L…).
+    if (e.metaKey || e.ctrlKey || e.altKey) return false;
     if (k === "Escape" || k === "h") return onClose(), true;
     if (k === "j" || k === "ArrowDown" || (k === "Tab" && !e.shiftKey)) return setCursor((c) => clamp(c + 1)), true;
     if (k === "k" || k === "ArrowUp" || (k === "Tab" && e.shiftKey)) return setCursor((c) => clamp(c - 1)), true;
@@ -122,13 +130,21 @@ export function DesktopRecent({
       } else setPendingG(true);
       return true;
     }
-    setPendingG(false);
+    if (pendingG) {
+      // FOCUS.md "Sequential chords": an unrelated continuation is consumed.
+      setPendingG(false);
+      return true;
+    }
     if (k === "l" || k === "Enter") return open(cursor), true;
     const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
     if (digit) return open(Number(digit[1]) - 1), true;
     if (k === "'") return setLabels({ typed: "" }), true;
     if (k === "/" || k === "i") return setFiltering(true), true;
-    if (k === "Backspace" && query) return setQuery((q) => q.slice(0, -1)), true;
+    if (k === "Backspace" && query) {
+      setQuery((q) => q.slice(0, -1));
+      setCursor(0);
+      return true;
+    }
     if (k.length === 1 && !RESERVED.has(k) && !e.metaKey && !e.ctrlKey && !e.altKey && k !== " ") {
       setQuery((q) => q + k);
       setCursor(0);
@@ -194,6 +210,8 @@ export function DesktopRecent({
             value={query}
             readOnly={!filtering}
             onFocus={() => setFiltering(true)}
+            // L-12: leaving the field (click elsewhere) ends filtering.
+            onBlur={() => setFiltering(false)}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
               setQuery(e.target.value);
               setCursor(0);
@@ -250,7 +268,12 @@ export function DesktopRecent({
                     {labels ? (
                       <PickLabel label={pickLabels[i] ?? ""} typed={labels.typed} />
                     ) : i < 9 ? (
-                      <Keycap keys={String(i + 1)} size="xs" state={active ? "active" : "available"} />
+                      // C-06: list digits are inactive while the filter field types.
+                      <Keycap
+                        keys={String(i + 1)}
+                        size="xs"
+                        state={filtering ? "inactive" : active ? "active" : "available"}
+                      />
                     ) : null}
                   </Box>
                   <Box sx={{ display: "inline-flex", justifyContent: "center", color: tokens.text.secondary, "& svg": { fontSize: uiSize(13.5) } }}>

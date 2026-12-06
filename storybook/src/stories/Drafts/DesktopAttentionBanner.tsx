@@ -171,7 +171,14 @@ export function DesktopAttentionBanner({
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    // The global font scale lives on <html>: a scale change re-measures even
+    // when the banner's pixel width stays the same (L-09).
+    const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(measure);
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-font-scale"] });
+    return () => {
+      ro.disconnect();
+      mo?.disconnect();
+    };
   }, []);
 
   const oneLine = request.subject
@@ -274,12 +281,14 @@ export function DesktopAttentionBanner({
                 data="go"
                 label={`Go to ${request.sessionLabel} · returns after you answer`}
                 icon={<ArrowForwardRounded sx={g14} />}
-                text={fold >= 3 ? undefined : "Go"}
+                // Labels shed first (L63/L81): `Go` text goes before anything folds.
+                text={fold >= 1 ? undefined : "Go"}
                 shortcut="␣AG"
                 opens
                 onClick={onGo}
               />
-              {fold >= 1 ? null : (
+              {/* `⋯ ␣AM` stays at every fold level: it holds "Open in new pane" (L51/L63). */}
+              {(
                 <ChoiceMenu<"snooze" | "pane">
                   label="More for this request"
                   chord="␣AM"

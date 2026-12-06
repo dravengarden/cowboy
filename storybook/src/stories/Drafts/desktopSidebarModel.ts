@@ -160,7 +160,8 @@ export function normalizeTabs(tabs: readonly TopTab[]): TopTab[] {
 
 /**
  * Close per FOCUS.md "Tabs": pinned tabs survive every bulk close; `all`
- * keeps the current item; the last tab never closes.
+ * closes the current item too unless it is the last tab; the last tab
+ * never closes.
  */
 export function closeTabs(
   tabs: readonly TopTab[],
@@ -168,16 +169,30 @@ export function closeTabs(
   scope: TabCloseScope,
 ): { next: TopTab[]; closed: TopTab[] } {
   const idx = tabs.findIndex((t) => t.id === currentId);
+  // Right/left of a tab that is not in the strip: nothing to close (L-14).
+  if (idx < 0 && (scope === "right" || scope === "left" || scope === "one")) {
+    return { next: [...tabs], closed: [] };
+  }
   const keep = (t: TopTab, i: number): boolean => {
     if (scope === "one") return t.id !== currentId;
-    if (t.pinned || t.id === currentId) return true;
-    if (scope === "others" || scope === "all") return false;
+    if (t.pinned) return true;
+    // `␣BA` closes all of them, the current one too (FOCUS.md "Tabs");
+    // `␣BO` keeps the current one.
+    if (scope === "all") return false;
+    if (t.id === currentId) return true;
+    if (scope === "others") return false;
     if (scope === "right") return i < idx;
     return i > idx;
   };
-  const next = tabs.filter(keep);
+  let next = tabs.filter(keep);
+  // The last tab never closes: `all` with nothing pinned keeps the current one.
+  if (next.length === 0 && scope === "all") {
+    const current = tabs[idx];
+    next = current ? [current] : [];
+  }
   if (next.length === 0) return { next: [...tabs], closed: [] };
-  return { next, closed: tabs.filter((t, i) => !keep(t, i)) };
+  const kept = new Set(next.map((t) => t.id));
+  return { next, closed: tabs.filter((t) => !kept.has(t.id)) };
 }
 
 export function moveTab(tabs: readonly TopTab[], id: string, dir: -1 | 1): TopTab[] {

@@ -108,25 +108,24 @@ export function CommandMenu({
       return;
     }
     if (filtered.length === 0) return;
-    const emptyQuery = query.length === 0 && !event.metaKey && !event.altKey;
-    if (
-      event.key === "ArrowDown" ||
-      (event.ctrlKey && event.key === "j") ||
-      (emptyQuery && event.key === "j")
-    ) {
+    // The palette search owns every printable key (L74, FOCUS.md "Modals":
+    // arrows move the highlight, Enter runs, one Esc closes). Only the
+    // intentional Vim overrides `⌃J`/`⌃K` step as well; bare j/k/l/G type.
+    const ctrlOnly = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    const lk = event.key.toLowerCase();
+    if (event.key === "ArrowDown" || (ctrlOnly && lk === "j")) {
       event.preventDefault();
       setActiveIndex((prev) => Math.min(filtered.length - 1, prev + 1));
-    } else if (
-      event.key === "ArrowUp" ||
-      (event.ctrlKey && event.key === "k") ||
-      (emptyQuery && event.key === "k")
-    ) {
+    } else if (event.key === "ArrowUp" || (ctrlOnly && lk === "k")) {
       event.preventDefault();
       setActiveIndex((prev) => Math.max(0, prev - 1));
-    } else if (emptyQuery && event.key === "G") {
-      event.preventDefault();
-      setActiveIndex(filtered.length - 1);
-    } else if (event.key === "Enter" || (emptyQuery && event.key === "l")) {
+    } else if (
+      event.key === "Enter" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
       const target = filtered[activeIndex];
       if (target && !target.disabledReason) {
         event.preventDefault();

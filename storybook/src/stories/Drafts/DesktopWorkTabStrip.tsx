@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Box, ButtonBase, ClickAwayListener, Popper, Tooltip } from "@mui/material";
 import { FrontHandOutlined, MoreHorizOutlined, PushPinOutlined } from "@mui/icons-material";
 import {
@@ -1192,8 +1192,45 @@ export function PaneHeaderActions({
   const tokens = useUiTokens();
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const moreRef = useRef<HTMLSpanElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuCursor, setMenuCursor] = useState(0);
+  const menuG = useRef(0);
   const folded =
     fold === "none" ? [] : fold === "all" ? actions : actions.filter((a) => a.secondary);
+  // K-11: the `⋯ ␣W` menu takes focus and runs the list grammar.
+  useEffect(() => {
+    if (!moreAnchor) return;
+    setMenuCursor(0);
+    requestAnimationFrame(() => menuRef.current?.focus({ preventScroll: true }));
+  }, [moreAnchor]);
+  const closeMenu = () => {
+    setMoreAnchor(null);
+    moreRef.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  };
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+    const last = Math.max(0, folded.length - 1);
+    const gArmed = menuG.current > 0 && Date.now() - menuG.current < 1000;
+    menuG.current = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    if (gArmed) {
+      if (k === "g") setMenuCursor(0);
+      return;
+    }
+    if (k === "g") {
+      if (!e.repeat) menuG.current = Date.now();
+    } else if (k === "G" || k === "End") setMenuCursor(last);
+    else if (k === "Home") setMenuCursor(0);
+    else if (k === "j" || k === "ArrowDown") setMenuCursor((c) => Math.min(last, c + 1));
+    else if (k === "k" || k === "ArrowUp") setMenuCursor((c) => Math.max(0, c - 1));
+    else if (k === "Enter" || k === "l") {
+      const a = folded[menuCursor];
+      closeMenu();
+      a?.onClick();
+    } else if (k === "Escape" || k === "h") closeMenu();
+  };
   const inline = actions.filter((a) => !folded.includes(a));
   return (
     <Box
@@ -1240,9 +1277,14 @@ export function PaneHeaderActions({
       >
         <ClickAwayListener onClickAway={() => setMoreAnchor(null)}>
           <Box
+            ref={menuRef}
             role="menu"
+            tabIndex={-1}
             data-ui-pane-actions-menu=""
+            data-desktop-exclusive=""
+            onKeyDown={onMenuKey}
             sx={{
+              outline: "none",
               mt: uiSize(4),
               minWidth: uiSize(200),
               p: uiSize(4),
@@ -1253,10 +1295,12 @@ export function PaneHeaderActions({
               fontFamily: UI_FONT_FAMILY.ui,
             }}
           >
-            {folded.map((a) => (
+            {folded.map((a, i) => (
               <ButtonBase
                 key={a.id}
                 role="menuitem"
+                tabIndex={-1}
+                onMouseMove={() => setMenuCursor(i)}
                 onClick={() => {
                   setMoreAnchor(null);
                   a.onClick();
@@ -1272,6 +1316,7 @@ export function PaneHeaderActions({
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   color: tokens.text.primary,
                   fontFamily: UI_FONT_FAMILY.ui,
+                  bgcolor: i === menuCursor ? tokens.surface.selected : "transparent",
                   "&:hover": { bgcolor: tokens.surface.hover },
                 }}
               >
