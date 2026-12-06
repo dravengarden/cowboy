@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.76",
+  "version": "0.2.77",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.8.0",
   "display": {
@@ -312,9 +312,9 @@
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.58",
+        "version": "1.0.59",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:bfb16c9fa765ac8ef442e492422a299fe019af9dae47587e60bfacb736244ea8",
+        "integrity": "sha256:a753857cae4a6231eb74c9e1ceeb655589e6755e07790e242dfe21323394c725",
         "private": true
       },
       {
