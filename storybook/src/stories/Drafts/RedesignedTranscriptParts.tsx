@@ -6,8 +6,7 @@ import {
   CleaningServicesOutlined,
   ContentCopyOutlined,
   ErrorOutlineOutlined,
-  ExpandLessOutlined,
-  ExpandMoreOutlined,
+  ChevronRightRounded,
   ExtensionOutlined,
   MemoryOutlined,
   OpenInFullRounded,
@@ -44,6 +43,27 @@ import {
 } from "@cowboy/web/ui";
 import { toolResult } from "@cowboy/web/tools/result";
 import { DEFAULT_HOST_CONTEXT } from "../../fixtures/providers";
+
+/**
+ * The one in-place disclosure chevron of the Drafts (D-06): `›` that turns
+ * down while its section is open. Dropdown lists use `DropdownCaret`; controls
+ * that open a layer use `OpensChevron`.
+ */
+export function DisclosureChevron({ open }: { open: boolean }): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <ChevronRightRounded
+      aria-hidden
+      sx={{
+        fontSize: uiSize(14),
+        color: tokens.text.muted,
+        flexShrink: 0,
+        transform: open ? "rotate(90deg)" : "none",
+        transition: "transform 120ms",
+      }}
+    />
+  );
+}
 
 /**
  * Provider-authentic animated loading indicator rendered directly from the
@@ -646,7 +666,10 @@ export function RedesignedEmptyState({
           <Text role="section" weight={660} sx={{ fontSize: UI_TYPE.xl }}>
             {meta.title}
           </Text>
-          <StatusBadge label={meta.badge} tone={meta.tone} size="xs" />
+          {/* The glyph above carries the state; its word is a caption, not a pill (D-07). */}
+          <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+            {meta.badge}
+          </Text>
         </Stack>
         <Text role="caption" tone="muted" sx={{ lineHeight: 1.55 }}>
           {meta.subtitle}
@@ -739,11 +762,7 @@ export function RedesignedEmptyState({
           >
             3 active
           </Box>
-          {toolsExpanded ? (
-            <ExpandLessOutlined sx={{ fontSize: uiSize(13.5) }} />
-          ) : (
-            <ExpandMoreOutlined sx={{ fontSize: uiSize(13.5) }} />
-          )}
+          <DisclosureChevron open={toolsExpanded} />
         </ButtonBase>
 
         {toolsExpanded ? (
@@ -974,7 +993,9 @@ export function RedesignedWidgetCard({
               Sandboxed host widget · inherits the active theme's tokens via SerializableGuestTheme ·
               zero guest JS leakage
             </Text>
-            <StatusBadge label="Verified Guest IR" tone="accent" size="xs" />
+            <Text role="micro" tone="accent" weight={620} sx={{ whiteSpace: "nowrap" }}>
+              Verified Guest IR
+            </Text>
           </Box>
         ) : null}
       </Box>

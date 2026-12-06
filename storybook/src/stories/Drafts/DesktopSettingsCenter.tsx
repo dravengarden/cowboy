@@ -75,7 +75,6 @@ import {
   LoginOutlined,
   LogoutOutlined,
   ManageSearchOutlined,
-  MeetingRoomOutlined,
   MemoryOutlined,
   NotesOutlined,
   NotificationsOutlined,
@@ -165,6 +164,7 @@ import {
   UI_CHIP_LABEL,
   UI_WEIGHT,
 } from "@cowboy/web/ui";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import { useTheme } from "@mui/material";
 import { DesktopThemePicker } from "./DesktopThemePicker";
 import {
@@ -1772,9 +1772,9 @@ export function DesktopWorkspaceModal({
             [{ id: "off", label: "Off" }, { id: "propose", label: "Propose only" }, { id: "auto", label: "Auto-start safe arms", short: "Auto" }],
             "propose"),
           action("agents.experiments.cache", "prompt-cache-ttl-v3", "Running · 50/50 · 1,284 sessions · SRM ok", <BiotechOutlined sx={g14} />,
-            "Inspect", () => onNotify("Opened prompt-cache-ttl-v3")),
+            "Inspect", () => onNotify("Opened prompt-cache-ttl-v3"), { opens: true }),
           action("agents.experiments.proposal", "recall-depth-v2 proposal", "Awaiting your decision · proposed by Matrix", <BiotechOutlined sx={g14} />,
-            "Decide", () => onNotify("Opened proposal recall-depth-v2"), { attention: true }),
+            "Decide", () => onNotify("Opened proposal recall-depth-v2"), { attention: true, opens: true }),
         ],
       },
     ];
@@ -1873,7 +1873,7 @@ export function DesktopWorkspaceModal({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   // Two-level cards: the open detail card (level 2) and the armed `'` labels.
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [labelsArmed, setLabelsArmed] = useState(false);
@@ -2161,12 +2161,21 @@ export function DesktopWorkspaceModal({
   handlerRef.current = (event: KeyboardEvent): void => {
     // The own theme picker owns every key while it is open.
     if (event.isComposing || menuOpenId || ownPickerSlot) return;
+    // Nested modals (cache impact, confirm, help) swallow plain keys only:
+    // every ⌘/⌃/⌥ chord they do not bind stays with Chrome/macOS (R2-09).
+    const chord = event.metaKey || event.ctrlKey || event.altKey;
     if (pendingCache) {
-      // CacheImpactConfirm owns ⌘↵ / ⇧↵ / Esc; nothing else leaks behind (Tab
+      // CacheImpactConfirm owns ⌘↵ / Esc; no plain key leaks behind (Tab
       // keeps moving focus inside the dialog).
       if (event.key === "Tab") return;
+      const confirm =
+        event.key === "Enter" &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey;
+      if (chord && !confirm) return;
       if (event.key === "Escape") setPendingCache(null);
-      else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      else if (confirm && !event.repeat) {
         pendingCache.apply();
         setPendingCache(null);
       }
@@ -2187,8 +2196,10 @@ export function DesktopWorkspaceModal({
         trigger !== undefined &&
         event.key.length === 1 &&
         event.key.toLowerCase() === trigger.toLowerCase();
+      const confirm = event.key === "Enter" && mod && !event.shiftKey && !event.altKey;
+      if (chord && !confirm) return;
       if (event.key === "Escape") setPendingConfirm(null);
-      else if ((event.key === "Enter" && mod && !event.repeat) || again) {
+      else if ((confirm && !event.repeat) || again) {
         pendingConfirm.run();
         setPendingConfirm(null);
       }
@@ -2198,7 +2209,7 @@ export function DesktopWorkspaceModal({
     }
     if (helpOpen) {
       // The help sheet is modal: `?`/Esc close it, nothing leaks behind.
-      if (event.key === "Tab") return;
+      if (event.key === "Tab" || chord) return;
       if (event.key === "?" || event.key === "Escape") setHelpOpen(false);
       event.preventDefault();
       event.stopPropagation();
@@ -2290,15 +2301,22 @@ export function DesktopWorkspaceModal({
         }
       } else consumed = false;
       if (consumed) {
-        pendingG.current = false;
+        pendingG.clear();
         event.preventDefault();
         event.stopPropagation();
         return;
       }
     }
 
-    const wasG = pendingG.current;
-    pendingG.current = false;
+    // A lone modifier (Shift on the way to `G`) is never a stroke.
+    if (isBareModifierKey(key)) return;
+    // `gg` within timeoutlen; any other continuation is consumed (K-09).
+    const wasG = pendingG.take();
+    if (wasG && key !== "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     let handled = true;
     const parentReorder =
       cursorRow?.parentId !== undefined
@@ -2321,7 +2339,7 @@ export function DesktopWorkspaceModal({
     else if (key === "k" || key === "K" || key === "ArrowUp") moveCursor(cursorIndex - 1);
     else if (key === "g") {
       if (wasG) moveCursor(0);
-      else pendingG.current = true;
+      else pendingG.arm();
     } else if (key === "G" || key === "End") moveCursor(flat.length - 1);
     else if (key === "Home") moveCursor(0);
     else if ((key === "h" || key === "H" || key === "ArrowLeft") && def && cursorRow) {
@@ -2427,8 +2445,9 @@ export function DesktopWorkspaceModal({
             opacity: disabled ? 0.45 : 1,
             pointerEvents: disabled ? "none" : undefined,
             maxWidth: "100%",
-            // The trigger's ↵ slot paints on the cursor row only (like row actions).
-            "& [data-ui-keycap]": { visibility: isCursor || menuOpenId === def.id ? "visible" : "hidden" },
+            // The trigger's ↵ shows on the cursor row only (like row actions);
+            // elsewhere it takes no room, so no blank gap at the right (D-11).
+            "& [data-ui-keycap]": { display: isCursor || menuOpenId === def.id ? undefined : "none" },
           }}
         >
           <ChoiceMenu<string>
@@ -2458,7 +2477,7 @@ export function DesktopWorkspaceModal({
         <Stack2>
           {def.status}
           {/* Same slot on every picker row; it reads inactive off the cursor row (L70). */}
-          <Keycap keys="↵" size="xs" state={isCursor ? "active" : "available"} />
+          <Keycap keys="↵" size="xs" state={isCursor ? "active" : "inactive"} />
           {def.opens ? <OpensChevron /> : null}
         </Stack2>
       );
@@ -2672,9 +2691,10 @@ export function DesktopWorkspaceModal({
               maxWidth: stacked ? "100%" : uiSize(320),
             }}
           >
-            {renderControl(row)}
+            {/* The cursor row's control keys are the dialog's (C-06). */}
+            <KeyScope focused={keysLive}>{renderControl(row)}</KeyScope>
           </Box>
-          <Box sx={{ gridArea: "key", display: "flex", justifyContent: "flex-end", minWidth: "1.1rem" }}>
+          <Box sx={{ gridArea: "key", display: "flex", justifyContent: "flex-end", minWidth: uiSize(12) }}>
             {row.mnemonic ? (
               // Mnemonics fire from anywhere in the list / card, so they scope to the dialog, not the row (L70).
               <KeyScope focused={keysLive}>
@@ -2756,16 +2776,17 @@ export function DesktopWorkspaceModal({
             <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), ml: "auto" }}>
               <Keycap keys={editing ? (def.staged ? "↵" : "Esc") : "↵"} size="xs" state={editing ? "active" : "available"} />
               <Text role="micro" tone="muted">
-                {editing
-                  ? def.staged
-                    ? staged !== undefined
-                      ? "saves · Esc discards"
-                      : "saves"
-                    : def.onSubmit
-                      ? "done · ↵ adds"
-                      : "done"
-                  : "edit"}
+                {editing ? (def.staged ? "saves" : "done") : "edit"}
               </Text>
+              {/* Second keys are keycaps, not prose (C-05). */}
+              {editing && ((def.staged && staged !== undefined) || (!def.staged && def.onSubmit)) ? (
+                <>
+                  <Keycap keys={def.staged ? "Esc" : "↵"} size="xs" state="active" />
+                  <Text role="micro" tone="muted">
+                    {def.staged ? "discards" : "adds"}
+                  </Text>
+                </>
+              ) : null}
             </Box>
           </KeyClaim>
         </Box>
@@ -2785,7 +2806,14 @@ export function DesktopWorkspaceModal({
     const attention = sectionAttention(s);
     const showLabel = railMode || !compactTabs || active;
     return (
-      <Tooltip key={s.id} title={showLabel ? "" : s.title} disableInteractive>
+      // One tooltip per tab (V-06: no nested Tooltip on the attention dot).
+      <Tooltip
+        key={s.id}
+        title={[showLabel ? "" : s.title, attention > 0 && !terms.length ? `${String(attention)} need attention` : ""]
+          .filter(Boolean)
+          .join(" · ")}
+        disableInteractive
+      >
       <ButtonBase
         role="tab"
         aria-selected={active}
@@ -2821,21 +2849,22 @@ export function DesktopWorkspaceModal({
           </Box>
         ) : null}
         {attention > 0 && !terms.length ? (
-          <Tooltip title={`${String(attention)} need attention`} disableInteractive>
-            <Box
-              component="span"
-              role="img"
-              aria-label={`${String(attention)} need attention`}
-              sx={{ width: uiSize(6), height: uiSize(6), borderRadius: "50%", flexShrink: 0, bgcolor: tokens.tones.warning.solid }}
-            />
-          </Tooltip>
+          <Box
+            component="span"
+            role="img"
+            aria-label={`${String(attention)} need attention`}
+            sx={{ width: uiSize(6), height: uiSize(6), borderRadius: "50%", flexShrink: 0, bgcolor: tokens.tones.warning.solid }}
+          />
         ) : null}
         {railMode || terms.length ? (
           <Text role="mono" tone={active ? "accent" : "muted"} tabular sx={{ fontSize: UI_TYPE.xs, minWidth: uiSize(12), textAlign: "right" }}>
             {count}
           </Text>
         ) : null}
-        <Keycap keys={String(index + 1)} size="xs" state={active ? "active" : "available"} />
+        {/* Section digits are the dialog's keys (L70): dim while a field / layer owns them (C-06). */}
+        <KeyScope focused={keysLive}>
+          <Keycap keys={String(index + 1)} size="xs" state={active ? "active" : "available"} />
+        </KeyScope>
       </ButtonBase>
       </Tooltip>
     );
@@ -3084,11 +3113,13 @@ export function DesktopWorkspaceModal({
                           ) : null}
                         </>
                       )}
-                      <Keycap
-                        keys={String(sections.indexOf(section) + 1)}
-                        size="xs"
-                        state={section.id === highlightedSectionId ? "active" : "inactive"}
-                      />
+                      <KeyScope focused={keysLive}>
+                        <Keycap
+                          keys={String(sections.indexOf(section) + 1)}
+                          size="xs"
+                          state={section.id === highlightedSectionId ? "active" : "inactive"}
+                        />
+                      </KeyScope>
                     </Box>
                     {openCard?.card && section.id === activeSectionId ? (
                       <SettingsDetailCard
@@ -3096,6 +3127,7 @@ export function DesktopWorkspaceModal({
                         details={openCard.details ?? []}
                         keysLive={keysLive}
                         onBack={closeCard}
+                        hStepsChoice={cursorRow?.def.kind === "toggle" || cursorRow?.def.kind === "choice"}
                       >
                         {rows.map(renderRow)}
                       </SettingsDetailCard>
@@ -3320,8 +3352,10 @@ function KeyHelp({ onClose }: { onClose: () => void }): React.JSX.Element {
                     data-shortcut-reference=""
                     sx={{ display: "inline-flex", gap: uiSize(3), minWidth: uiSize(84), flexShrink: 0 }}
                   >
+                    {/* Reference content, not live keys: the sheet's only live
+                        Esc is its own close (one live Esc, L74). */}
                     {keys.split("  ").map((k) => (
-                      <Keycap key={k} keys={k} size="xs" />
+                      <Keycap key={k} keys={k} size="xs" state="inactive" />
                     ))}
                   </Box>
                   <Text role="caption" tone="secondary">

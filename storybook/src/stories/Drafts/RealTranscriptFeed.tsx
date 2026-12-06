@@ -1,14 +1,12 @@
 import React, { useState } from "react";
-import { Box, ButtonBase, Stack as MuiStack } from "@mui/material";
-import { CallSplitOutlined, DescriptionOutlined, TerminalOutlined } from "@mui/icons-material";
+import { Box, ButtonBase } from "@mui/material";
+import { CallSplitOutlined, DescriptionOutlined } from "@mui/icons-material";
 import {
   ErrorDetails,
   MessageBubble,
   PermissionCard,
-  ScrollbackLoadingSkeleton,
   ThoughtCard,
   ToolCard,
-  TranscriptSkeleton,
   TurnFailureRecovery,
   type ConversationEmptyKind,
 } from "@cowboy/web/components";
@@ -42,7 +40,6 @@ import {
 } from "./transcriptRichFixtures";
 import {
   ProviderThinkingIndicator,
-  RedesignedEmptyState,
   RedesignedWidgetCard,
 } from "./RedesignedTranscriptParts";
 import {
@@ -144,6 +141,7 @@ export function RealTranscriptFeed({
 }: RealTranscriptFeedProps): React.JSX.Element {
   const tokens = useUiTokens();
   const [fallbackInspect, setFallbackInspect] = useState<InspectorPayload | null>(null);
+  const [scrollbackOwns, setScrollbackOwns] = useState(false);
 
   const baseProvider =
     TRANSCRIPT_PROVIDER_PRESETS.find((p) => p.id === providerId) ?? TRANSCRIPT_PROVIDER_PRESETS[0]!;
@@ -351,7 +349,7 @@ export function RealTranscriptFeed({
           />
 
           {/* Turn 1: Single-Row ToolCard Cluster — click opens Zero-Reflow Inspector Modal */}
-          <MuiStack spacing={0.75} sx={{ minWidth: 0 }}>
+          <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), minWidth: 0 }}>
             {TURN1_TOOLS.map((item) => (
               <ToolCard
                 key={item.key}
@@ -361,7 +359,7 @@ export function RealTranscriptFeed({
                 onOpen={(key) => inspectTool(fullTurnTools, key)}
               />
             ))}
-          </MuiStack>
+          </Box>
 
           {/* Turn 1: Resolved Permission Record */}
           <PermissionCard item={RESOLVED_PERMISSION_ALLOW} />
@@ -486,7 +484,7 @@ export function RealTranscriptFeed({
           <Text role="overline" tone="muted">
             Tool Execution Rows (Click to Inspect in Modal)
           </Text>
-          <MuiStack spacing={0.75} sx={{ minWidth: 0 }}>
+          <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), minWidth: 0 }}>
             {toolsCaseList.map((item) => (
               <ToolCard
                 key={item.key}
@@ -496,18 +494,18 @@ export function RealTranscriptFeed({
                 onOpen={(key) => inspectTool(toolsCaseList, key)}
               />
             ))}
-          </MuiStack>
+          </Box>
 
           <Divider />
           <Text role="overline" tone="muted">
             Permissions &amp; Subagent Questions
           </Text>
-          <MuiStack spacing={0.75}>
+          <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(6) }}>
             <PermissionCard item={PENDING_PERMISSION_EXEC} />
             <PermissionCard item={PENDING_QUESTION_SUBAGENT} />
             <PermissionCard item={RESOLVED_PERMISSION_ALLOW} />
             <PermissionCard item={RESOLVED_PERMISSION_REJECT} />
-          </MuiStack>
+          </Box>
 
           <Divider />
           <Text role="overline" tone="muted">
@@ -617,7 +615,13 @@ export function RealTranscriptFeed({
         <Box
           tabIndex={0}
           data-desktop-keys="own"
+          onFocus={() => setScrollbackOwns(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setScrollbackOwns(false);
+          }}
           onKeyDown={(e) => {
+            // Plain `r` only: ⌘R / ⌃R stay the browser's reload.
+            if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
             if (e.key === "r" || e.key === "R") {
               e.preventDefault();
               e.stopPropagation();
@@ -630,7 +634,8 @@ export function RealTranscriptFeed({
           <ScrollbackRow
             state="failed"
             detail="Older turns didn't load: connection to hawk reset after 12 of 48."
-            live
+            // `R` is lit only while this region owns focus (C-06).
+            live={scrollbackOwns}
             onRetry={() => onNotify?.("Retrying older turns from hawk…")}
           />
           <DesktopTranscriptSkeleton provider={activeProvider.id} />

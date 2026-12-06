@@ -9,10 +9,8 @@ import type { QuotaAccountReading } from "@cowboy/web/ui";
 import {
   DEMO_PROVIDERS,
   DEMO_PROVIDER_IDS,
-  demoPreset,
   isDemoProvider,
   modelLabel,
-  presetEffort,
 } from "../../fixtures/providerFacts";
 import { COCKPIT_IDS, MAIN_EDIT_TEXT, type CockpitSeed } from "../../runtime/cockpitWireFixtures";
 import {

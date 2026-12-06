@@ -6,7 +6,8 @@
 // product-owned confirm sheet that shows the exact message, `⌘↵` again sends
 // it, `Esc` steps back out.
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { isBrowserChord } from "./desktopKeyOwnership";
 import { Box, ButtonBase } from "@mui/material";
 import {
   ArrowDownwardOutlined,
@@ -132,6 +133,29 @@ export function InteractiveWidgetCard({
 
   const field = entered ? fields[fieldIdx] : undefined;
 
+  // The reader selects a widget with Tab by marking it (`data-reader-selected`)
+  // without focusing it; its `↵ answer` is live then too (K-10).
+  const [selected, setSelected] = useState(false);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const read = () => setSelected(el.dataset.readerSelected === "true");
+    read();
+    const mo = new MutationObserver(read);
+    mo.observe(el, { attributes: true, attributeFilter: ["data-reader-selected"] });
+    return () => mo.disconnect();
+  }, []);
+
+  // A confirm opened by pointer gets focus, so its Esc / ⌘↵ (handled by the
+  // card's onKeyDown, which the portal still bubbles to) are live (R2-17).
+  const confirmRef = useRef<HTMLDivElement | null>(null);
+  const confirmOpen = confirm !== null;
+  useEffect(() => {
+    if (!confirmOpen) return;
+    const id = requestAnimationFrame(() => confirmRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(id);
+  }, [confirmOpen]);
+
   const toggleOption = (choice: ChoiceNode, value: string) => {
     setValues((prev) => {
       const current = prev[choice.id] ?? [];
@@ -197,21 +221,29 @@ export function InteractiveWidgetCard({
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (globalThis.document.documentElement.dataset.desktopLeader === "armed") return;
+    // Browser / OS chords always pass (Cmd+R/W/T/L/Q…), even behind the confirm.
+    if (isBrowserChord(e.nativeEvent)) return;
+    if (globalThis.document.documentElement.dataset.desktopLeader === "armed" && !confirm) return;
     const mod = e.metaKey || e.ctrlKey;
     let handled = true;
     if (confirm) {
+      // The confirm is modal: Esc cancels, ⌘↵ sends, no other plain key leaks.
       if (e.key === "Escape") setConfirm(null);
-      else if (mod && e.key === "Enter") send();
-      else if (e.key !== " ") handled = true;
-      else handled = false;
+      else if (mod && !e.shiftKey && !e.altKey && e.key === "Enter") {
+        if (!e.repeat) send();
+      } else if (e.key === "Tab" || mod || e.altKey) handled = false;
     } else if (!entered) {
       if (mod && e.key === "Enter") prepareSubmit(undefined);
       else if ((e.key === "Enter" || e.key === "l" || e.key === "L") && fields.length > 0) {
         setEntered(true);
         setFieldIdx(0);
-      } else handled = false;
+      } else if (e.key === "Escape" || e.key === "h" || e.key === "H") onExit?.();
+      else handled = false;
     } else if (e.key === "Escape") {
+      setEntered(false);
+      onExit?.();
+    } else if ((e.key === "h" || e.key === "H") && fieldIdx === 0) {
+      // `h` on the first field steps out of the widget back to the reader (L-19).
       setEntered(false);
       onExit?.();
     } else if (e.key === "Tab" || e.key === "l" || e.key === "L" || e.key === "h" || e.key === "H") {
@@ -526,7 +558,8 @@ export function InteractiveWidgetCard({
                 {node.actions.map(renderButton)}
                 <Box sx={{ flex: 1 }} />
                 <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), fontSize: UI_TYPE.xs, color: tokens.text.muted }}>
-                  <Keycap keys="⌘↵" size="xs" state={owns ? "available" : "inactive"} /> send answer
+                  {/* One live ⌘↵ (C-05): inside a field, the field's own Send owns it. */}
+                  <Keycap keys="⌘↵" size="xs" state={owns && !entered ? "available" : "inactive"} /> send answer
                 </Box>
               </Box>
             ) : null}
@@ -699,7 +732,7 @@ export function InteractiveWidgetCard({
             </>
           ) : (
             <>
-              <Keycap keys="↵" size="xs" state={owns ? "available" : "inactive"} /> answer
+              <Keycap keys="↵" size="xs" state={owns || selected ? "available" : "inactive"} /> answer
             </>
           )}
         </Box>
@@ -712,9 +745,12 @@ export function InteractiveWidgetCard({
         // and Esc dismiss, and it owns Esc/⌘↵ while open.
         <ModalLayer onDismiss={() => setConfirm(null)} zIndex={5}>
           <Box
+            ref={confirmRef}
+            tabIndex={-1}
             role="alertdialog"
             aria-label="Confirm widget answer"
             sx={{
+              outline: "none",
               width: "100%",
               maxWidth: uiSize(560),
               p: uiSize(12),

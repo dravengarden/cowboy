@@ -264,6 +264,7 @@ export function SettingsDetailCard({
   details,
   keysLive,
   onBack,
+  hStepsChoice = false,
   children,
 }: {
   facts: CardFacts;
@@ -271,6 +272,12 @@ export function SettingsDetailCard({
   details: readonly CardFact[];
   keysLive: boolean;
   onBack: () => void;
+  /**
+   * The cursor row is a toggle / choice, so `H` steps it instead of going
+   * back: the Back button then shows no `H` (C-07/K-10; `Esc` still backs out
+   * through the dialog footer).
+   */
+  hStepsChoice?: boolean | undefined;
   /** The action rows. */
   children: ReactNode;
 }): React.JSX.Element {
@@ -306,7 +313,12 @@ export function SettingsDetailCard({
           </Text>
         </Box>
         <KeyScope focused={keysLive}>
-          <Action variant="ghost" shortcut="H" onClick={onBack} ariaLabel="Back to the list (H or Esc)">
+          <Action
+            variant="ghost"
+            shortcut={hStepsChoice ? undefined : "H"}
+            onClick={onBack}
+            ariaLabel={hStepsChoice ? "Back to the list (Esc)" : "Back to the list (H or Esc)"}
+          >
             Back
           </Action>
         </KeyScope>

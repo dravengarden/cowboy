@@ -34,7 +34,6 @@ import {
   KeyClaim,
   Keycap,
   MicroBadge,
-  OpensChevron,
   Tag,
   Text,
   UI_FONT_FAMILY,
@@ -46,6 +45,7 @@ import {
 import { decodePatch } from "@cowboy/web/desktop/review/unifiedPatchDecoder";
 import { splitDiff, type SplitRowKind } from "@cowboy/web/desktop/review/splitDiffModel";
 import type { ArtifactFile, ArtifactNote, WorkItemMeta } from "./artifactBrowserFixtures";
+import { isBareModifierKey, TIMEOUTLEN_MS, usePendingG } from "./desktopFormRows";
 
 /** A key sequence the browser hands to the open viewer (`[c`, `]` …). */
 export interface ViewerCommand {
@@ -81,15 +81,50 @@ export function isTextTarget(target: EventTarget | null): boolean {
   return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable;
 }
 
+/**
+ * Keys that continue the cockpit's leader (`␣` then a letter) while focus is
+ * in the artifact pane. The hub owns them (R2-02), so they must reach it with
+ * `defaultPrevented` still false; viewers skip them through this mark instead.
+ */
+const leaderKeys = new WeakSet<Event>();
+/** The hub's leader groups that wait for a second key (`␣W` `␣T` `␣U` `␣S` `␣Z` `␣A` `␣V`). */
+export const LEADER_GROUP_KEYS: ReadonlySet<string> = new Set(["w", "t", "u", "s", "z", "a", "v"]);
+export function markLeaderKey(event: Event): void {
+  leaderKeys.add(event);
+}
+export function isLeaderKey(e: React.SyntheticEvent | Event): boolean {
+  return leaderKeys.has("nativeEvent" in e ? e.nativeEvent : e);
+}
+
 /** Viewer keys run only for plain keys that nobody upstream consumed. */
 function plainKey(e: React.KeyboardEvent): boolean {
   return !(
     e.defaultPrevented ||
+    isLeaderKey(e) ||
+    isBareModifierKey(e.key) ||
     e.nativeEvent.isComposing ||
     e.metaKey ||
     e.ctrlKey ||
     e.altKey ||
     isTextTarget(e.target)
+  );
+}
+
+/** A pending sequence key (`g`, `z`) with Vim `timeoutlen`; `take()` clears it. */
+function usePendingKey<K extends string>(): { arm: (key: K) => void; take: () => K | null } {
+  const ref = useRef<{ key: K; at: number } | null>(null);
+  return useMemo(
+    () => ({
+      arm: (key: K) => {
+        ref.current = { key, at: Date.now() };
+      },
+      take: () => {
+        const p = ref.current;
+        ref.current = null;
+        return p && Date.now() - p.at < TIMEOUTLEN_MS ? p.key : null;
+      },
+    }),
+    [],
   );
 }
 
@@ -268,7 +303,8 @@ export function NoteComposer({
     if (draft.trim()) onSave(draft.trim());
   };
   return (
-    <KeyClaim keys={["Esc"]} active={focused}>
+    // While typing, the composer owns both Esc and ⌘↵ (one live cap each, C-05).
+    <KeyClaim keys={["Esc", "⌘↵"]} active={focused}>
       <Box
         sx={{
           m: uiSize(8),
@@ -326,9 +362,11 @@ export function NoteComposer({
         >
           {/* Real controls (K-11): × cancels (Esc), Add note saves (⌘↵). */}
           <CloseAction subject="note" onClick={onCancel} />
-          <Action variant="primary" shortcut="⌘↵" disabled={!draft.trim()} onClick={save}>
-            Add note
-          </Action>
+          <KeyScope focused={focused}>
+            <Action variant="primary" shortcut="⌘↵" disabled={!draft.trim()} onClick={save}>
+              Add note
+            </Action>
+          </KeyScope>
         </Box>
       </Box>
     </KeyClaim>
@@ -968,7 +1006,7 @@ export function JsonViewer({
   useEffect(() => {
     if (cursor > rows.length - 1) setCursor(Math.max(0, rows.length - 1));
   }, [cursor, rows.length]);
-  const pending = useRef<"g" | "z" | null>(null);
+  const pending = usePendingKey<"g" | "z">();
   const composer = useComposer(rootRef, onAddNote);
   const row = rows[Math.min(cursor, rows.length - 1)];
   useScrollCursor(bodyRef, cursor);
@@ -1059,19 +1097,26 @@ export function JsonViewer({
         onKeyDown={(e) => {
           if (!plainKey(e) || !row) return;
           const k = e.key;
-          const p = pending.current;
-          pending.current = null;
+          // `gg` / `za` `zR` `zM` within timeoutlen; any other continuation
+          // is consumed, never replayed (K-09).
+          const p = pending.take();
           let handled = true;
           if (p === "z") {
             if (k === "a") toggle(row.path);
             else if (k === "R") setCollapsed(new Set());
             else if (k === "M")
+              // Every container below the root, hidden ones included (L-16):
+              // re-opening a parent must not reveal open grandchildren.
               setCollapsed(
-                new Set(rows.filter((r) => r.container && r.depth > 0).map((r) => r.path)),
+                new Set(
+                  flattenJson(data, new Set())
+                    .filter((r) => r.container && r.depth > 0)
+                    .map((r) => r.path),
+                ),
               );
-            else handled = false;
-          } else if (p === "g" && k === "g") setCursor(0);
-          else if (k === "g" || k === "z") pending.current = k;
+          } else if (p === "g") {
+            if (k === "g") setCursor(0);
+          } else if (k === "g" || k === "z") pending.arm(k);
           else if (k === "j" || k === "ArrowDown")
             setCursor((c) => Math.min(rows.length - 1, c + 1));
           else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
@@ -1194,7 +1239,7 @@ export function LogViewer({
   const [searching, setSearching] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [query, setQuery] = useState("");
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const composer = useComposer(rootRef, onAddNote);
   useScrollCursor(bodyRef, cursor);
 
@@ -1393,14 +1438,18 @@ export function LogViewer({
         onKeyDown={(e) => {
           if (!plainKey(e)) return;
           const k = e.key;
-          const wasG = pendingG.current;
-          pendingG.current = false;
+          // `gg` within timeoutlen; any other continuation is consumed (K-09).
+          const wasG = pendingG.take();
+          if (wasG && k !== "g") {
+            e.preventDefault();
+            return;
+          }
           let handled = true;
           if (k === "j" || k === "ArrowDown") move(cursor + 1);
           else if (k === "k" || k === "ArrowUp") move(cursor - 1);
           else if (k === "g") {
             if (wasG) move(0);
-            else pendingG.current = true;
+            else pendingG.arm();
           } else if (k === "G") {
             setFollowing(true);
           } else if (k === "F") setFollowing((v) => !v);
@@ -1415,7 +1464,12 @@ export function LogViewer({
           } else if (k === "c")
             composer.open({
               section: `L${String(cursor + 1)}`,
-              quote: (lines[cursor] ?? "").slice(25, 120),
+              // Quote the message, not the timestamp: strip a leading ISO-8601
+              // stamp of any length instead of a fixed column (L-16).
+              quote: (lines[cursor] ?? "")
+                .replace(/^\s*\[?\d{4}-\d{2}-\d{2}[T ][\d:.,]+(?:Z|[+-]\d{2}:?\d{2})?\]?\s*/, "")
+                .trim()
+                .slice(0, 96),
             });
           else handled = false;
           if (handled) e.preventDefault();
@@ -1515,7 +1569,7 @@ export function PatchViewer({
   const patch = useMemo(() => decodePatch(file.text ?? ""), [file.text]);
   const [split, setSplit] = useState(false);
   const [cursor, setCursor] = useState(0);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const composer = useComposer(rootRef, onAddNote);
 
   const rows = useMemo<DiffRow[]>(() => {
@@ -1680,14 +1734,18 @@ export function PatchViewer({
         onKeyDown={(e) => {
           if (!plainKey(e)) return;
           const k = e.key;
-          const wasG = pendingG.current;
-          pendingG.current = false;
+          // `gg` within timeoutlen; any other continuation is consumed (K-09).
+          const wasG = pendingG.take();
+          if (wasG && k !== "g") {
+            e.preventDefault();
+            return;
+          }
           let handled = true;
           if (k === "j" || k === "ArrowDown") setCursor(Math.min(rows.length - 1, safeCursor + 1));
           else if (k === "k" || k === "ArrowUp") setCursor(Math.max(0, safeCursor - 1));
           else if (k === "g") {
             if (wasG) setCursor(0);
-            else pendingG.current = true;
+            else pendingG.arm();
           } else if (k === "G") setCursor(rows.length - 1);
           else if (k === "s") setSplit((v) => !v);
           else if (k === "c") {
@@ -1812,7 +1870,7 @@ export function CodeViewer({ file, notes, focused, onAddNote }: ArtifactViewerPr
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const lines = useMemo(() => (file.text ?? "").replace(/\n$/, "").split("\n"), [file.text]);
   const [cursor, setCursor] = useState(0);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
   const composer = useComposer(rootRef, onAddNote);
   useScrollCursor(bodyRef, cursor);
   const ts = /\.(m?[jt]sx?|json)$/.test(file.path);
@@ -1843,14 +1901,18 @@ export function CodeViewer({ file, notes, focused, onAddNote }: ArtifactViewerPr
           }
           if (!plainKey(e)) return;
           const k = e.key;
-          const wasG = pendingG.current;
-          pendingG.current = false;
+          // `gg` within timeoutlen; any other continuation is consumed (K-09).
+          const wasG = pendingG.take();
+          if (wasG && k !== "g") {
+            e.preventDefault();
+            return;
+          }
           let handled = true;
           if (k === "j" || k === "ArrowDown") move(cursor + 1);
           else if (k === "k" || k === "ArrowUp") move(cursor - 1);
           else if (k === "g") {
             if (wasG) move(0);
-            else pendingG.current = true;
+            else pendingG.arm();
           } else if (k === "G") move(lines.length - 1);
           else if (k === "c")
             composer.open({ section: `L${String(cursor + 1)}`, quote: (lines[cursor] ?? "").trim().slice(0, 96) });
@@ -1971,11 +2033,18 @@ export function BinaryViewer({ file, focused, onNotify }: ArtifactViewerProps): 
 export function MissingViewer({
   file,
   notes,
+  focused,
   onResolveNote,
   onRemoveNote,
 }: ArtifactViewerProps): React.JSX.Element {
   const tokens = useUiTokens();
   const count = notes.length;
+  // Orphaned notes are keyboard-reachable too (K-11): j/k pick, r resolves, x removes.
+  const [cursor, setCursor] = useState(0);
+  const safe = Math.min(cursor, Math.max(0, count - 1));
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  useScrollCursor(bodyRef, safe);
+  const current = notes[safe];
   return (
     <ViewerFrame
       viewerId="missing"
@@ -1984,8 +2053,22 @@ export function MissingViewer({
           Removed from the directory
         </Text>
       }
-      legend={[]}
-      onKeyDown={() => undefined}
+      legend={count > 1 ? [["j/k", "note"]] : []}
+      bodyRef={bodyRef}
+      onKeyDown={(e) => {
+        if (!plainKey(e) || !current) return;
+        const k = e.key;
+        let handled = true;
+        if (k === "j" || k === "ArrowDown") setCursor(Math.min(count - 1, safe + 1));
+        else if (k === "k" || k === "ArrowUp") setCursor(Math.max(0, safe - 1));
+        else if (k === "r" && current.status === "draft" && onResolveNote) onResolveNote(current.id);
+        else if (k === "x" && onRemoveNote) onRemoveNote(current.id);
+        else handled = false;
+        if (handled) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       bodySx={{ p: uiSize(16) }}
     >
       <Text role="body" tone="secondary">
@@ -1993,14 +2076,15 @@ export function MissingViewer({
           ? `${file.path} no longer exists. It had no notes.`
           : `${file.path} no longer exists. Its ${count === 1 ? "note stays" : `${String(count)} notes stay`} readable, ${count === 1 ? "is" : "are"} marked orphaned and ${count === 1 ? "is" : "are"} never sent with the review.`}
       </Text>
-      {notes.map((n) => (
+      {notes.map((n, i) => (
         <Box
           key={n.id}
+          data-row={i}
           sx={{
             mt: uiSize(8),
             p: uiSize(8),
             borderRadius: `${String(UI_RADIUS.control)}px`,
-            bgcolor: tokens.surface.panel,
+            bgcolor: i === safe && focused ? tokens.surface.selected : tokens.surface.panel,
             display: "flex",
             alignItems: "flex-start",
             gap: uiSize(8),
@@ -2012,16 +2096,27 @@ export function MissingViewer({
               {n.comment}
             </Text>
           </Box>
-          {n.status === "draft" && onResolveNote ? (
-            <Action variant="ghost" onClick={() => onResolveNote(n.id)}>
-              Resolve
-            </Action>
-          ) : null}
-          {onRemoveNote ? (
-            <Action variant="ghost" onClick={() => onRemoveNote(n.id)}>
-              Remove
-            </Action>
-          ) : null}
+          {/* The cursor note shows its keys (live while the viewer owns focus). */}
+          <KeyScope focused={focused && i === safe}>
+            {n.status === "draft" && onResolveNote ? (
+              <Action
+                variant="ghost"
+                shortcut={i === safe ? "r" : undefined}
+                onClick={() => onResolveNote(n.id)}
+              >
+                Resolve
+              </Action>
+            ) : null}
+            {onRemoveNote ? (
+              <Action
+                variant="ghost"
+                shortcut={i === safe ? "x" : undefined}
+                onClick={() => onRemoveNote(n.id)}
+              >
+                Remove
+              </Action>
+            ) : null}
+          </KeyScope>
         </Box>
       ))}
     </ViewerFrame>

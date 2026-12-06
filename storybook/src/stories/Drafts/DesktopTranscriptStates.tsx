@@ -4,14 +4,12 @@
 // radius and tail, FirstLineGlyph slot, tool-row height) at hairline
 // contrast; the shimmer stops under prefers-reduced-motion.
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { Box, ButtonBase, keyframes } from "@mui/material";
 import {
   AccountCircleOutlined,
   AccountTreeOutlined,
   DescriptionOutlined,
-  ExpandLessOutlined,
-  ExpandMoreOutlined,
   ExtensionOutlined,
   MemoryOutlined,
   RefreshOutlined,
@@ -40,6 +38,8 @@ import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { DEMO_PROVIDERS, isDemoProvider } from "../../fixtures/providerFacts";
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import { COCKPIT_BRANCH } from "../../runtime/cockpitWireFixtures";
+import { DisclosureChevron } from "./RedesignedTranscriptParts";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 
 function providerFacts(provider: string): { manifest: ProviderUiManifest; name: string; account: string } {
   if (isDemoProvider(provider)) {
@@ -83,7 +83,7 @@ export function DesktopEmptyConversation({
   const tokens = useUiTokens();
   const [expanded, setExpanded] = useState(true);
   const [owns, setOwns] = useState(false);
-  const pendingZ = useRef(false);
+  const pendingZ = usePendingG();
   const facts = providerFacts(context.provider);
   const machine = context.machine ?? "hawk";
   const project = context.project ?? "cardea";
@@ -113,7 +113,9 @@ export function DesktopEmptyConversation({
             }
           : {
               title: "Start a conversation",
-              body: "Write in the Prompt (␣I), or stage a Doc, a code selection or a citation from any tab.",
+              // The key is a keycap, never a literal `␣` in prose (V-05).
+              body: "Write in the Prompt, or stage a Doc, a code selection or a citation from any tab.",
+              bodyKey: "␣I",
               status: undefined,
               statusLabel: "Ready",
             };
@@ -198,11 +200,13 @@ export function DesktopEmptyConversation({
       }}
       onKeyDown={(e) => {
         if (document.documentElement.dataset.desktopLeader === "armed" || e.metaKey || e.ctrlKey || e.altKey) return;
-        const z = pendingZ.current;
-        pendingZ.current = false;
+        if (isBareModifierKey(e.key)) return;
+        // `za` within timeoutlen; any other continuation is consumed (K-09).
+        const z = pendingZ.take();
         let handled = true;
-        if (e.key === "z") pendingZ.current = true;
-        else if (z && e.key === "a") setExpanded((v) => !v);
+        if (z) {
+          if (e.key === "a") setExpanded((v) => !v);
+        } else if (e.key === "z") pendingZ.arm();
         else if (kind === "blocked" && (e.key === "r" || e.key === "R")) onNotify?.(`Re-authenticating ${facts.name} on ${machine}…`);
         else handled = false;
         if (handled) {
@@ -264,11 +268,23 @@ export function DesktopEmptyConversation({
             </Text>
             <Text as="div" role="body" tone="secondary" sx={{ fontSize: UI_TYPE.base, lineHeight: 1.55, mt: uiSize(2) }}>
               {head.body}
+              {"bodyKey" in head && head.bodyKey ? (
+                <Box component="span" sx={{ display: "inline-flex", verticalAlign: "middle", ml: uiSize(6) }}>
+                  <Keycap keys={head.bodyKey} size="xs" />
+                </Box>
+              ) : null}
             </Text>
           </Box>
         </Box>
 
-        <RunConfigStrip items={items} density="bar" icon={<TuneOutlined sx={{ fontSize: uiSize(13.5) }} />} shortcut="␣TR" onOpen={openRunConfig} />
+        {/* One ␣TR on screen (C-07): blocked, the Switch provider action carries it. */}
+        <RunConfigStrip
+          items={items}
+          density="bar"
+          icon={<TuneOutlined sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut={kind === "blocked" ? "" : "␣TR"}
+          onOpen={openRunConfig}
+        />
 
         {kind === "blocked" ? (
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(6) }}>
@@ -310,7 +326,7 @@ export function DesktopEmptyConversation({
               "&:hover": { color: tokens.text.primary },
             }}
           >
-            {expanded ? <ExpandLessOutlined sx={{ fontSize: uiSize(14) }} /> : <ExpandMoreOutlined sx={{ fontSize: uiSize(14) }} />}
+            <DisclosureChevron open={expanded} />
             Session
             <Box component="span" sx={{ flex: 1 }} />
             <Keycap keys="za" size="xs" state={owns ? "available" : "inactive"} />

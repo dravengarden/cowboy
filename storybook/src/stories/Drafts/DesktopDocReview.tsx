@@ -24,7 +24,11 @@ import {
   uiSize,
   UI_TYPE,
 } from "@cowboy/web/ui";
+import { MARKDOWN_CODE_FONT_SIZE } from "@cowboy/web/markdown/markdownStyles";
 import type { PlanParagraph } from "./cockpitFixtures";
+import { isLeaderKey, LEADER_GROUP_KEYS } from "./DesktopArtifactViewers";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
+import { physicalKey } from "./desktopKeyOwnership";
 
 /**
  * The review is always sendable text: every pending annotation becomes a
@@ -87,7 +91,8 @@ function InlineMarkdown({ text }: { text: string }): React.JSX.Element {
               component="code"
               sx={{
                 fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: "0.9em",
+                // The shared Markdown inline-code step (R2-18 / S-06).
+                fontSize: MARKDOWN_CODE_FONT_SIZE,
                 px: "0.3em",
                 borderRadius: `${String(UI_RADIUS.tail)}px`,
                 bgcolor: tokens.surface.subtle,
@@ -149,7 +154,10 @@ export function DesktopDocReview({
   const [draft, setDraft] = useState("");
   const [diff, setDiff] = useState(true);
   const [owns, setOwns] = useState(false);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
+  /** The previous leader key opened a hub group (`␣T`…): this one is its second key. */
+  const leaderGroupRef = useRef(false);
+  const [composerFocused, setComposerFocused] = useState(false);
   const pending = annotations.filter((a) => a.status === "draft");
   const text = compileReviewText(path, revision, pending);
 
@@ -187,6 +195,21 @@ export function DesktopDocReview({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // An owner upstream (the artifact pane, a layer) already used the key, or
+    // it continues the hub's leader (`␣T R` must not resolve a note, R2-02).
+    if (e.defaultPrevented || isLeaderKey(e)) return;
+    if (document.documentElement.dataset.desktopLeader === "armed") {
+      // The hub owns every leader key; standalone, the reader's footer `␣Y`
+      // (copy the review) is read here and the hub closes its leader itself
+      // (an unbound root key). Embedded, the artifact pane owns `␣Y`.
+      const group = leaderGroupRef.current;
+      const k = e.key === " " ? " " : physicalKey(e.nativeEvent).toLowerCase();
+      leaderGroupRef.current = !group && LEADER_GROUP_KEYS.has(k);
+      if (!embedded && !group && k === "y" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat)
+        onCopyText(text);
+      return;
+    }
+    leaderGroupRef.current = false;
     const inComposer = composerRef.current !== null && e.target === composerRef.current;
     if (composing && (inComposer || e.key === "Escape")) {
       // The composer owns its keys while it has focus; Esc cancels from anywhere.
@@ -213,18 +236,23 @@ export function DesktopDocReview({
       if (pending.length) onStageText(text);
       return;
     }
-    if (mod) return;
-    const k = e.key;
-    if (k !== "g") pendingG.current = false;
+    if (mod || isBareModifierKey(e.key)) return;
+    // Physical letters (non-Latin layouts keep the map); case follows Shift.
+    const k = physicalKey(e.nativeEvent);
+    // `gg` within timeoutlen; any other continuation is consumed (FOCUS.md).
+    if (pendingG.take()) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (k === "g") setCursor(0);
+      return;
+    }
     let handled = true;
     const last = Math.max(0, paragraphs.length - 1);
     if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(last, c + 1));
     else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
     else if (k === "G") setCursor(last);
-    else if (k === "g") {
-      if (pendingG.current) setCursor(0);
-      pendingG.current = !pendingG.current;
-    } else if (k === "c" || k === "Enter") {
+    else if (k === "g") pendingG.arm();
+    else if (k === "c" || k === "Enter") {
       // A kept draft (composer blurred) is resumed, not replaced.
       if (composing) composerRef.current?.focus();
       else setComposing(paragraphs[cursor] ?? null);
@@ -337,9 +365,11 @@ export function DesktopDocReview({
                   inputRef={composerRef}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
+                  onFocus={() => setComposerFocused(true)}
                   // Clicking away from an empty note closes it; a typed draft
                   // stays (resume with c) and the reader's keys work again.
                   onBlur={() => {
+                    setComposerFocused(false);
                     if (!draft.trim()) setComposing(null);
                   }}
                   placeholder="What should change?"
@@ -348,19 +378,22 @@ export function DesktopDocReview({
                   fullWidth
                   sx={{ mt: uiSize(4), fontSize: UI_TYPE.md, color: tokens.text.primary }}
                 />
-                {/* The composer owns Esc / ⌘↵ while open (one live Esc, L74). */}
-                <KeyClaim keys={["Esc", "⌘↵"]} active>
+                {/* The composer owns Esc while open (from anywhere in the reader)
+                    and ⌘↵ Save only while it has focus (one live Esc/⌘↵, L74). */}
+                <KeyClaim keys={composerFocused ? ["Esc", "⌘↵"] : ["Esc"]} active={owns}>
                   <Stack direction="row" justify="flex-end" align="center" gap="xs" sx={{ mt: uiSize(6) }}>
                     <CloseAction subject="note" onClick={cancelComposer} />
-                    <Action
-                      variant="primary"
-                      shortcut="⌘↵"
-                      icon={<SendRounded fontSize="inherit" />}
-                      disabled={!draft.trim()}
-                      onClick={saveNote}
-                    >
-                      Save
-                    </Action>
+                    <KeyScope focused={composerFocused}>
+                      <Action
+                        variant="primary"
+                        shortcut="⌘↵"
+                        icon={<SendRounded fontSize="inherit" />}
+                        disabled={!draft.trim()}
+                        onClick={saveNote}
+                      >
+                        Save
+                      </Action>
+                    </KeyScope>
                   </Stack>
                 </KeyClaim>
               </Box>
@@ -418,6 +451,8 @@ export function DesktopDocReview({
                     <InlineMarkdown text={a.comment} />
                   </Text>
                   {focused ? (
+                    // `r` / `x` are the reader's keys: live only while it owns focus (C-06).
+                    <KeyScope focused={owns && !composing}>
                     <Stack direction="row" gap="xs" align="center" sx={{ mt: uiSize(6) }}>
                       {a.status === "draft" ? (
                         <Action variant="ghost" shortcut="r" onClick={() => onResolveAnnotation(a.id)}>
@@ -435,6 +470,7 @@ export function DesktopDocReview({
                         Remove
                       </Action>
                     </Stack>
+                    </KeyScope>
                   ) : null}
                 </Box>
               );

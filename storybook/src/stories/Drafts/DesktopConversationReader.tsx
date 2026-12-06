@@ -44,6 +44,7 @@ import {
   uiSize,
   useUiTokens,
 } from "@cowboy/web/ui";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
 import type { LightboxImage } from "./DesktopWidgets";
 
 export const CONVERSATION_FOCUS_EVENT = "cowboy:conversation-focus";
@@ -103,7 +104,9 @@ export function DesktopConversationReader({
   const tokens = useUiTokens();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
-  const pendingG = useRef(false);
+  const pendingG = usePendingG();
+  /** Focus is inside an interactive widget: it owns Esc (`data-desktop-claims`). */
+  const [widgetEntered, setWidgetEntered] = useState(false);
   const programmatic = useRef(0);
   /** Last message key on screen when Follow paused; "n new" counts after it. */
   const baseline = useRef<string | null>(null);
@@ -357,8 +360,13 @@ export function DesktopConversationReader({
         )[0];
     };
     const k = e.key;
-    const g = pendingG.current;
-    pendingG.current = false;
+    if (isBareModifierKey(k)) return;
+    // `gg` within timeoutlen; any other continuation is consumed (K-09).
+    const g = pendingG.take();
+    if (g && k !== "g") {
+      e.preventDefault();
+      return;
+    }
     let handled = true;
     if (e.ctrlKey) {
       if (k === "d" || k === "f") {
@@ -377,7 +385,7 @@ export function DesktopConversationReader({
     } else if (k === "g" && g) {
       loadOlder(true);
       setCursorKey(null);
-    } else if (k === "g") pendingG.current = true;
+    } else if (k === "g") pendingG.arm();
     else if (k === "G") follow();
     else if (k === "F") {
       if (following) pause();
@@ -414,7 +422,7 @@ export function DesktopConversationReader({
       // x on a stoppable background-task row opens its Stop confirm; else nothing.
       const el = widgetEls()[widgetIdx];
       const stop = el?.dataset.readerWidget === "task" ? el.querySelector<HTMLElement>("[data-reader-stop]") : null;
-      if (stop) stop.click();
+      if (stop) (stop.querySelector<HTMLElement>("button") ?? stop).click();
       else handled = false;
     }
     else if (k === "B" && cursorKey) runMessageAction("fork", cursorKey);
@@ -456,12 +464,23 @@ export function DesktopConversationReader({
         ref={rootRef}
         tabIndex={0}
         data-desktop-keys="own"
+        // An entered interactive widget owns Esc (it steps out of the widget).
+        data-desktop-claims={widgetEntered ? "Esc" : undefined}
+        onFocusCapture={(e) => {
+          setWidgetEntered(
+            (e.target as Element).closest?.('[data-reader-widget="interactive"]') !== null &&
+              e.target !== rootRef.current,
+          );
+        }}
         data-ui-conversation-reader={following ? "following" : "paused"}
         aria-label="Conversation"
         onKeyDown={onKeyDown}
         onFocus={() => setOwns(true)}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOwns(false);
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setOwns(false);
+            setWidgetEntered(false);
+          }
         }}
         onClickCapture={(e) => {
           const img = (e.target as HTMLElement).closest("img");
@@ -572,14 +591,25 @@ function FollowBar({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   return (
+    // An opaque full-width band at the bottom edge (D-10): scrolled-up bubbles
+    // pass under a footer, never under a pill floating over their text.
+    <Box
+      sx={{
+        position: "sticky",
+        bottom: 0,
+        zIndex: 3,
+        alignSelf: "stretch",
+        mt: uiSize(6),
+        py: uiSize(6),
+        display: "flex",
+        justifyContent: "center",
+        bgcolor: tokens.surface.canvas,
+        borderTop: following ? "none" : `1px solid ${tokens.border.subtle}`,
+      }}
+    >
     <Box
       data-ui-follow-state={following ? "following" : "paused"}
       sx={{
-        position: "sticky",
-        bottom: uiSize(8),
-        zIndex: 3,
-        alignSelf: "center",
-        mt: uiSize(6),
         display: "flex",
         alignItems: "center",
         gap: uiSize(4),
@@ -676,6 +706,7 @@ function FollowBar({
           )}
         </>
       )}
+    </Box>
     </Box>
   );
 }

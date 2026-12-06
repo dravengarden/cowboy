@@ -14,7 +14,6 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Box, ButtonBase, InputBase } from "@mui/material";
 import {
   ArticleOutlined,
-  ChevronRightRounded,
   ContentCopyOutlined,
   DataObjectOutlined,
   DifferenceOutlined,
@@ -46,7 +45,6 @@ import {
   KeyScope,
   Keycap,
   MicroBadge,
-  OpensChevron,
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
@@ -62,13 +60,19 @@ import {
   rememberUse,
 } from "@cowboy/web/ui/workbench/fuzzyPickerSearch";
 import { DesktopDocReview } from "./DesktopDocReview";
+import { DisclosureChevron } from "./RedesignedTranscriptParts";
+import { isBareModifierKey, usePendingG } from "./desktopFormRows";
+import { isKeyOwnedElsewhere, physicalKey } from "./desktopKeyOwnership";
 import {
   BinaryViewer,
   CodeViewer,
   ImageViewer,
+  isLeaderKey,
   isTextTarget,
+  LEADER_GROUP_KEYS,
   JsonViewer,
   LogViewer,
+  markLeaderKey,
   MetadataViewer,
   MissingViewer,
   PatchViewer,
@@ -239,22 +243,6 @@ function KindGlyph({
 }
 
 /** Disclosure for folders: a chevron that turns, never a dropdown caret (L68). */
-function Disclosure({ open }: { open: boolean }): React.JSX.Element {
-  const tokens = useUiTokens();
-  return (
-    <ChevronRightRounded
-      aria-hidden
-      sx={{
-        fontSize: uiSize(14),
-        color: tokens.text.muted,
-        flexShrink: 0,
-        transform: open ? "rotate(90deg)" : "none",
-        transition: "transform 120ms",
-      }}
-    />
-  );
-}
-
 /** Highlights fuzzy match indices in a name. */
 function Highlighted({
   text,
@@ -296,6 +284,8 @@ function FileRow({
   showDir,
   reading,
   hideReading = false,
+  role = "treeitem",
+  hideEnterCap = false,
   onClick,
 }: {
   row: TreeRow;
@@ -311,6 +301,10 @@ function FileRow({
   changed: boolean;
   indices?: readonly number[] | undefined;
   showDir?: boolean | undefined;
+  /** `option` inside the file switcher's listbox (ARIA, V-07); `treeitem` in Files. */
+  role?: "treeitem" | "option" | undefined;
+  /** The switcher footer already shows the one live `↵` (C-05). */
+  hideEnterCap?: boolean | undefined;
   onClick: () => void;
 }): React.JSX.Element {
   const tokens = useUiTokens();
@@ -327,8 +321,8 @@ function FileRow({
   const missing = row.kind === "file" && row.file.missing === true;
   return (
     <Box
-      role="treeitem"
-      aria-selected={open}
+      role={role}
+      aria-selected={role === "option" ? cursor : open}
       aria-expanded={row.kind === "dir" ? expanded : undefined}
       data-row-path={row.path}
       title={row.kind === "file" ? `${row.path} · ${fmtSize(row.file.bytes)}` : row.path}
@@ -348,7 +342,7 @@ function FileRow({
       }}
     >
       <Box sx={{ width: uiSize(14), display: "inline-flex", flexShrink: 0 }}>
-        {row.kind === "dir" ? <Disclosure open={expanded} /> : null}
+        {row.kind === "dir" ? <DisclosureChevron open={expanded} /> : null}
       </Box>
       <KindGlyph
         kind={row.kind === "dir" ? (expanded ? "dir-open" : "dir") : row.file.kind}
@@ -377,26 +371,40 @@ function FileRow({
       {hideReading ? (
         <Box sx={{ flex: "1 1 0" }} />
       ) : (
+        // The reading shows whole or not at all (S-03, L50: never a `1…` stub):
+        // a zero-width first item holds line 1, so a reading that does not fit
+        // beside it wraps onto the clipped second line.
         <Box
           component="span"
-          data-file-reading=""
           sx={{
-            fontFamily: UI_FONT_FAMILY.ui,
-            fontSize: UI_TYPE.sm,
-            color: tokens.text.muted,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
             flex: "1 1 0",
             minWidth: 0,
-            fontVariantNumeric: "tabular-nums",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            height: `calc(${UI_TYPE.sm} * 1.5)`,
+            overflow: "hidden",
           }}
         >
-          {row.kind === "dir"
-            ? String(row.count)
-            : missing
-              ? "removed"
-              : (reading ?? row.file.reading)}
+          <Box component="span" aria-hidden sx={{ width: 0, height: "100%" }} />
+          <Box
+            component="span"
+            data-file-reading=""
+            sx={{
+              fontFamily: UI_FONT_FAMILY.ui,
+              fontSize: UI_TYPE.sm,
+              lineHeight: 1.5,
+              color: tokens.text.muted,
+              whiteSpace: "nowrap",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {row.kind === "dir"
+              ? String(row.count)
+              : missing
+                ? "removed"
+                : (reading ?? row.file.reading)}
+          </Box>
         </Box>
       )}
       {notes > 0 ? (
@@ -416,7 +424,7 @@ function FileRow({
           icon={<FiberManualRecord />}
         />
       ) : null}
-      {lit && row.kind === "file" ? <Keycap keys="↵" size="xs" state="active" /> : null}
+      {lit && row.kind === "file" && !hideEnterCap ? <Keycap keys="↵" size="xs" state="active" /> : null}
     </Box>
   );
 }
@@ -465,6 +473,12 @@ export interface DesktopArtifactBrowserProps {
   initialPath?: string | undefined;
   /** Focus the Files region on mount (stories). */
   autoFocus?: boolean | undefined;
+  /**
+   * Mounted in the cockpit, whose hub owns the leader (R2-02): the pane reads
+   * `<html data-desktop-leader>` and never arms a leader of its own. Off in
+   * standalone stories, where the pane's `␣F` / `␣Y` arm locally.
+   */
+  hostLeader?: boolean | undefined;
   /** Simulated agent writes while open (LiveWrite story). */
   liveWrite?:
     | {
@@ -491,6 +505,7 @@ export function DesktopArtifactBrowser({
   newId,
   initialPath,
   autoFocus = false,
+  hostLeader = false,
   liveWrite,
 }: DesktopArtifactBrowserProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -535,8 +550,16 @@ export function DesktopArtifactBrowser({
   const [liveAt, setLiveAt] = useState<number | null>(null);
   const [designWidth, setDesignWidth] = useState(1200);
   const [measured, setMeasured] = useState(0);
-  const leaderRef = useRef(false);
-  const pendingG = useRef(false);
+  /**
+   * The hub owns the leader (R2-02) and publishes it as
+   * `<html data-desktop-leader="armed">`; we only claim `␣F` / `␣Y`. `group`
+   * = the previous leader key opened a hub group (`␣T R`, `␣W L`…), so this
+   * key is the hub's second key, not ours.
+   */
+  const leaderRef = useRef<"root" | "group">("root");
+  /** Standalone only (no hub): our own `Space` armed `␣F` / `␣Y`. */
+  const localLeaderRef = useRef(false);
+  const pendingG = usePendingG();
   const bracketRef = useRef<{ dir: -1 | 1; timer: number } | null>(null);
   const seqRef = useRef(0);
   const [now] = useState(() => Date.now());
@@ -727,7 +750,7 @@ export function DesktopArtifactBrowser({
     onNotify(`Copied ${fullPath(path)}`);
   };
   const openInEditor = (path: string) =>
-    onNotify(`Opening ${fullPath(path)} in a new editor tab ›`);
+    onNotify(`Opening ${fullPath(path)} in a new editor tab`);
   const copyNotes = () => {
     if (!pending.length) return;
     onCopyText(reviewText);
@@ -774,28 +797,38 @@ export function DesktopArtifactBrowser({
 
   // Pane-level keys run in the capture phase so they win over the viewer's own.
   const onPaneKeyDownCapture = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    const text = isTextTarget(e.target);
+    const native = e.nativeEvent;
+    // One ownership rule (desktopKeyOwnership): IME, any exclusive layer that
+    // is not ours (our switcher / More live inside the pane), a text field.
+    if (isKeyOwnedElsewhere(native, { owner: rootRef.current, ignoreOwnRegions: true, yieldChordsInText: true }))
+      return;
+    if (isBareModifierKey(e.key)) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (leaderRef.current && e.key !== " ") {
-      leaderRef.current = false;
-      if (!text && !mod && !e.altKey) {
-        const k = e.key.toLowerCase();
+    const armed = hostLeader
+      ? document.documentElement.dataset.desktopLeader === "armed"
+      : localLeaderRef.current;
+    if (!hostLeader && e.key !== " ") localLeaderRef.current = false;
+    if (!armed) leaderRef.current = "root";
+    else if (e.key !== " ") {
+      // The hub owns the leader: never preventDefault/stopPropagation here,
+      // only mark the key so no viewer also acts on it.
+      const state = leaderRef.current;
+      leaderRef.current = "root";
+      markLeaderKey(native);
+      if (mod || e.altKey || e.repeat) return;
+      const k = physicalKey(native).toLowerCase();
+      if (state === "root" && (k === "f" || k === "y")) {
         // The pane binds ␣F (file switcher) and ␣Y (copy all notes, L43); no ␣E (L81).
-        if (k === "f" || k === "y") {
-          e.preventDefault();
-          e.stopPropagation();
-          disarmHostLeader();
-          if (k === "f") openSwitcher();
-          else copyNotes();
-          return;
-        }
-        // Any other leader key belongs to the cockpit: mark it consumed for the viewer.
         e.preventDefault();
+        e.stopPropagation();
+        if (hostLeader) disarmHostLeader();
+        if (k === "f") openSwitcher();
+        else copyNotes();
         return;
       }
+      if (state === "root" && LEADER_GROUP_KEYS.has(k)) leaderRef.current = "group";
+      return;
     }
-    if (text) return;
     if (e.key === "Escape" && (moreOpen || switcherOpen)) {
       e.preventDefault();
       e.stopPropagation();
@@ -803,17 +836,33 @@ export function DesktopArtifactBrowser({
       setSwitcherOpen(false);
       return;
     }
-    if (mod && !e.shiftKey && !e.altKey && e.key === "Enter") {
+    if (mod && !e.altKey && e.key === "Enter") {
+      if (e.repeat) return;
+      if (e.shiftKey) {
+        // ⌘⇧↵ Approve works from Files too, not only inside the reader (L-18).
+        if (!onApprove || currentFile?.kind !== "markdown") return;
+        e.preventDefault();
+        e.stopPropagation();
+        onApprove();
+        return;
+      }
+      // The note composer (a text field) keeps its own ⌘↵ Save.
+      if (isTextTarget(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
       stageNotes();
       return;
     }
+    if (isTextTarget(e.target)) return;
     if (mod || e.altKey) return;
     if (e.key === " ") {
-      // Arm our scoped leader; let it bubble so the cockpit's leader arms too.
-      leaderRef.current = true;
-      e.preventDefault();
+      // In the cockpit the hub arms its leader (or runs `␣␣`) on this very
+      // event, so it must stay un-prevented; viewers only skip it.
+      markLeaderKey(native);
+      if (!hostLeader) {
+        e.preventDefault();
+        if (!e.repeat) localLeaderRef.current = !localLeaderRef.current;
+      }
       return;
     }
     if (bracketRef.current) {
@@ -851,6 +900,7 @@ export function DesktopArtifactBrowser({
       // Tab / ⇧Tab switch Files and Viewer inside the pane (L81).
       if (!folded) focusRegion(region === "files" ? "viewer" : "files");
     } else if (e.key === "-") reveal();
+    else if (e.key === "m" && folded) openMore();
     else handled = false;
     if (handled) {
       e.preventDefault();
@@ -859,10 +909,17 @@ export function DesktopArtifactBrowser({
   };
 
   const onFilesKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented || isTextTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.defaultPrevented || isLeaderKey(e) || isTextTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey)
+      return;
+    if (isBareModifierKey(e.key)) return;
     const k = e.key;
-    const wasG = pendingG.current;
-    pendingG.current = false;
+    // `gg` within timeoutlen; any other continuation is consumed (K-09).
+    const wasG = pendingG.take();
+    if (wasG && k !== "g") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const entry = rows[safeCursor];
     const row = entry?.row;
     let handled = true;
@@ -870,7 +927,7 @@ export function DesktopArtifactBrowser({
     else if (k === "k" || k === "ArrowUp") setCursor(Math.max(0, safeCursor - 1));
     else if (k === "g") {
       if (wasG) setCursor(0);
-      else pendingG.current = true;
+      else pendingG.arm();
     } else if (k === "G") setCursor(rows.length - 1);
     else if (k === "l" || k === "Enter" || k === "ArrowRight") {
       if (row?.kind === "dir") {
@@ -936,6 +993,23 @@ export function DesktopArtifactBrowser({
   }, [pending]);
 
   const moreItems: CommandMenuItem[] = [
+    // Folded, Files (and its `y` / `o`) is gone: the actions stay reachable here.
+    ...(folded
+      ? [
+          {
+            id: "copy-path",
+            group: "File",
+            title: `Copy path · ${baseName(current)}`,
+            icon: <ContentCopyOutlined />,
+          },
+          {
+            id: "open-editor",
+            group: "File",
+            title: "Open in editor (new tab)",
+            icon: <OpenInNewOutlined />,
+          },
+        ]
+      : []),
     {
       id: "copy-notes",
       group: "Artifact",
@@ -966,6 +1040,8 @@ export function DesktopArtifactBrowser({
   const runMore = (item: CommandMenuItem) => {
     setMoreOpen(false);
     if (item.id === "copy-notes") copyNotes();
+    else if (item.id === "copy-path") copyPath(current);
+    else if (item.id === "open-editor") openInEditor(current);
     else if (item.id === "reveal") reveal();
     else if (item.id === "copy-link") {
       onCopyText(`[${baseName(current)}](${fullPath(current)})`);
@@ -980,11 +1056,31 @@ export function DesktopArtifactBrowser({
   // Viewer.
 
   const fileNotes = notes.filter((n) => n.file === current);
-  const viewerProps: ArtifactViewerProps | null = currentFile
+  // Live writes reach every text viewer, not only the log (L-16): the open
+  // file's text grows in place (the log keeps its own follow/pause stream).
+  const liveFile = ((): ArtifactFile | undefined => {
+    if (!currentFile || liveWrite?.path !== current || !liveLines.length || currentFile.kind === "log")
+      return currentFile;
+    const { text, paragraphs } = currentFile;
+    return {
+      ...currentFile,
+      text: text === undefined ? undefined : `${text.replace(/\n$/, "")}\n${liveLines.join("\n")}\n`,
+      paragraphs: paragraphs && [
+        ...paragraphs,
+        ...liveLines.map((line, i) => ({
+          id: `live-${String(i)}`,
+          section: "Live",
+          diff: "added" as const,
+          text: line,
+        })),
+      ],
+    };
+  })();
+  const viewerProps: ArtifactViewerProps | null = liveFile
     ? {
-        file: currentFile,
+        file: liveFile,
         siblings: files.filter(
-          (f) => f.kind === "image" && dirOf(f.path) === dirOf(currentFile.path),
+          (f) => f.kind === "image" && dirOf(f.path) === dirOf(liveFile.path),
         ),
         notes: fileNotes,
         focused: region === "viewer",
@@ -1027,7 +1123,7 @@ export function DesktopArtifactBrowser({
               revision={artifact.revision}
               title={DECISION_DOC.title}
               subtitle={DECISION_DOC.subtitle}
-              paragraphs={currentFile.paragraphs ?? []}
+              paragraphs={liveFile?.paragraphs ?? []}
               annotations={fileNotes}
               targetLabel={targetLabel}
               onAddAnnotation={(a: DocAnnotation) => onAddNote({ ...a, file: current })}
@@ -1126,18 +1222,21 @@ export function DesktopArtifactBrowser({
           onClick={() => copyPath(current)}
         />
         <ChromeAction
-          label="Open in editor (new tab) ›"
+          label="Open in editor (new tab)"
           icon={<OpenInNewOutlined fontSize="inherit" />}
           shortcut="o"
           inScope={region === "files"}
+          opens
           onClick={() => openInEditor(current)}
         />
-        {/* L81: the pane's More is the header ⋯, region key `m` in Files (no ␣E). */}
+        {/* L81: the pane's More is the header ⋯, region key `m` in Files (no ␣E);
+            folded (no Files region) `m` works from the viewer and More also
+            carries Copy path / Open in editor (K-11). */}
         <ChromeAction
           label="More artifact actions"
           icon={<MoreHorizOutlined fontSize="inherit" />}
           shortcut="m"
-          inScope={region === "files"}
+          inScope={region === "files" || (folded && paneFocused)}
           active={moreOpen}
           onClick={() => (moreOpen ? setMoreOpen(false) : openMore())}
         />
@@ -1153,11 +1252,12 @@ export function DesktopArtifactBrowser({
       data-artifact-browser=""
       data-artifact-folded={folded ? "true" : "false"}
       data-desktop-keys="own"
+      // `[f` `]f` and the viewers' `[` `]` chords: the pane owns the brackets.
+      data-desktop-claims="[ ]"
       onKeyDownCapture={onPaneKeyDownCapture}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setRegion(null);
-          leaderRef.current = false;
         }
       }}
       sx={{
@@ -1554,6 +1654,8 @@ export function DesktopArtifactBrowser({
             ref={switcherRef}
             role="dialog"
             aria-label="Switch file"
+            // An exclusive layer (desktopKeyOwnership): nothing behind it acts on keys (R2-04).
+            data-ui-exclusive-layer=""
             sx={{
               position: "absolute",
               top: uiSize(folded ? 70 : 40),
@@ -1614,6 +1716,8 @@ export function DesktopArtifactBrowser({
                   changed={changed.has(row.path)}
                   indices={indices}
                   showDir
+                  role="option"
+                  hideEnterCap
                   onClick={() => {
                     setSwitcherOpen(false);
                     openFile(row.path, true);
@@ -1656,6 +1760,7 @@ export function DesktopArtifactBrowser({
       {moreOpen ? (
         <Box
           ref={moreRef}
+          data-ui-exclusive-layer=""
           sx={{
             position: "absolute",
             top: uiSize(folded ? 70 : 64),
@@ -1735,15 +1840,17 @@ export function PlanArtifactSurface({
       }}
       onStageText={(text) => {
         onStageText(text);
-        onNotify(
-          `Staged ${String(notes.filter((n) => n.status === "draft").length)} notes into ${targetLabel}'s Prompt`,
-        );
+        // Orphaned notes (files no longer in the directory) are never staged (L-16).
+        const missing = new Set(CARDEA_ARTIFACT.files.filter((f) => f.missing).map((f) => f.path));
+        const staged = notes.filter((n) => n.status === "draft" && !missing.has(n.file)).length;
+        onNotify(`Staged ${String(staged)} note${staged === 1 ? "" : "s"} into ${targetLabel}'s Prompt`);
       }}
       onCopyText={(text) => {
         void navigator.clipboard?.writeText(text).catch(() => undefined);
       }}
       onNotify={onNotify}
       onApprove={onApprove}
+      hostLeader
     />
   );
 }

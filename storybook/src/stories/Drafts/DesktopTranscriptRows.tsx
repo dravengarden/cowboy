@@ -1,6 +1,6 @@
-import React from "react";
-import { Box, Stack as MuiStack } from "@mui/material";
-import { CallSplitOutlined, DescriptionOutlined, TerminalOutlined } from "@mui/icons-material";
+import React, { useState } from "react";
+import { Box } from "@mui/material";
+import { CallSplitOutlined } from "@mui/icons-material";
 import {
   ErrorDetails,
   MessageBubble,
@@ -9,7 +9,7 @@ import {
   ToolCard,
   TurnFailureRecovery,
 } from "@cowboy/web/components";
-import { Action, Divider, Stack, Surface, Text, useUiTokens, uiSize } from "@cowboy/web/ui";
+import { Action, Stack, Surface, Text, useUiTokens, uiSize } from "@cowboy/web/ui";
 import { derive, type RenderItem } from "@cowboy/web/derive";
 import type { Envelope, SessionMeta } from "@cowboy/web/protocol";
 import type { WidgetDocument } from "../../../../contracts/widget-v1";
@@ -24,6 +24,7 @@ import type {
 import { ProviderThinkingIndicator, RedesignedWidgetCard } from "./RedesignedTranscriptParts";
 import { OlderTurnsRow, ReaderMessage, useConversationReader } from "./DesktopConversationReader";
 import { InteractiveWidgetCard, STAGING_DRY_RUN_WIDGET } from "./DesktopWidgets";
+import { DesktopConfirmModal } from "./DesktopKeyboardModals";
 
 export interface DesktopTranscriptData {
   session: SessionMeta;
@@ -87,6 +88,8 @@ export function DesktopTranscriptRows({
 }: Props) {
   const reader = useConversationReader();
   const tokens = useUiTokens();
+  /** A running call the reader's `x` (or its Stop button) asked to stop: confirm first (L65). */
+  const [stopCall, setStopCall] = useState<{ id: string; who: string } | null>(null);
   const { session, timeline, calls } = data;
   const provider = isDemoProvider(session.provider)
     ? DEMO_PROVIDERS[session.provider]
@@ -259,6 +262,18 @@ export function DesktopTranscriptRows({
               selected={false}
               onOpen={() => onOpenSideCall(call.call_id)}
             />
+            {state === "in_progress" ? (
+              // The reader's `x` on a selected task row clicks `[data-reader-stop]` (L-19).
+              <Box data-reader-stop="" sx={{ display: "flex", justifyContent: "flex-end", mt: uiSize(4) }}>
+                <Action
+                  variant="ghost"
+                  shortcut="x"
+                  onClick={() => setStopCall({ id: call.call_id, who })}
+                >
+                  Stop
+                </Action>
+              </Box>
+            ) : null}
           </Box>
         );
       }
@@ -415,6 +430,25 @@ export function DesktopTranscriptRows({
             auth_required: true,
             machine_online: true,
             upgrade_available: false,
+          }}
+        />
+      ) : null}
+      {stopCall ? (
+        <DesktopConfirmModal
+          spec={{
+            title: `Stop the ${stopCall.who} review call?`,
+            subtitle: stopCall.id,
+            facts: [
+              { label: "Stops", value: "The managed call and its fork's turn", tone: "warning" },
+              { label: "Keeps", value: "Findings already reported" },
+            ],
+            confirmLabel: "Stop",
+            danger: true,
+          }}
+          onCancel={() => setStopCall(null)}
+          onConfirm={() => {
+            onNotify?.(`Stopped the ${stopCall.who} review call`);
+            setStopCall(null);
           }}
         />
       ) : null}

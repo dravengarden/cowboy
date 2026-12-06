@@ -156,13 +156,17 @@ function classifySegment(segment: string): ApprovalRisk {
  */
 export function classifyApprovalRisk(subject: string): ApprovalRisk {
   const s = subject.toLowerCase().trim();
+  // Nothing to judge is never read-only (never under-warn, L-10).
+  if (s === "") return "write";
   if (PRODUCTION_RE.test(s)) return "production";
-  // Delegation requests that are read-only by declaration (no shell syntax).
-  if (/--tools read-only/.test(s) && !/[;&|<>`]|\$\(/.test(s)) return "read";
+  // Delegation requests that are read-only by declaration (no shell syntax;
+  // a newline is a command separator too).
+  if (/--tools read-only/.test(s) && !/[;&|<>`\n\r]|\$\(/.test(s)) return "read";
   // Command substitution, process substitution, heredocs and output
   // redirection can write anywhere: never read-only. (`2>&1` and `>/dev/null`
   // only discard output, so they don't count.)
-  const withoutBenign = s.replace(/\d?>\s*&\s*\d|\d?>>?\s*\/dev\/null\b/g, " ");
+  // `/dev/null` must end the word: `>/dev/null.evil` is a real file.
+  const withoutBenign = s.replace(/\d?>\s*&\s*\d(?=$|\s)|\d?>>?\s*\/dev\/null(?=$|[\s;&|])/g, " ");
   let floor: ApprovalRisk = "read";
   if (/`|\$\(|[<>]\(|<<|>|\btee\b|\bxargs\b/.test(withoutBenign)) floor = "write";
   const segments = withoutBenign.split(/\|\||&&|[;|&\n]/);
@@ -380,9 +384,10 @@ export function ConversationApprovalDock({
           fontWeight: primary ? UI_WEIGHT.heading : negative ? UI_WEIGHT.strong : UI_WEIGHT.medium,
           whiteSpace: "nowrap",
           opacity: busy && !taken ? 0.5 : 1,
-          transition: "filter 120ms ease, background-color 120ms ease",
+          transition: "background-color 120ms ease, border-color 120ms ease",
+          // Token hover, never a filter (D-04).
           "&:hover": primary
-            ? { filter: "brightness(1.08)" }
+            ? { bgcolor: tokens.accent.solidHover, borderColor: tokens.accent.solidHover }
             : { bgcolor: negative ? tokens.tones.error.bg : tokens.surface.hover },
         }}
       >

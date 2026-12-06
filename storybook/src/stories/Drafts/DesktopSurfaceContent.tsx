@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useOpenDraft } from "./draftDocContext";
 import { PlanArtifactSurface } from "./DesktopArtifactBrowser";
 import { DesktopCodeReview } from "./DesktopCodeReview";
@@ -14,17 +14,15 @@ import {
 import { type ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
-  AnnotationCard,
   DraftEditor,
-  Field,
   Notice,
   ReaderViewport,
   ReviewTray,
   Row,
   Stack,
-  StatusBadge,
+  KeyScope,
+  StatusGlyph,
   Surface,
-  Tag,
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
@@ -35,7 +33,6 @@ import {
 } from "@cowboy/web/ui";
 import {
   type DesktopSurfaceId,
-  type PlanParagraph,
   type PromptTarget,
 } from "./cockpitFixtures";
 import type { InspectorPayload } from "./DesktopToolInspectorModal";
@@ -43,8 +40,6 @@ import { RealTranscriptFeed } from "./RealTranscriptFeed";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { targetSessionId, sessionModel, latestAssistantReply } from "./desktopCockpitData";
 import {
-  COCKPIT_IDS,
-  CODEC_FILE,
   type CockpitTranscriptCase,
 } from "../../runtime/cockpitWireFixtures";
 import { reviewFindings } from "@cowboy/web/managedCalls";
@@ -103,10 +98,23 @@ export function DesktopSurfaceContent({
 }: DesktopSurfaceContentProps): React.JSX.Element {
   const tokens = useUiTokens();
   const { snapshot, rootId, metas, mock, selectedCallId, selectCall } = useDesktopCockpitData();
-  const [showPlanDiff, setShowPlanDiff] = useState(true);
-  const [activeAnnId, setActiveAnnId] = useState("a1");
-  const [draftTarget, setDraftTarget] = useState<PlanParagraph | null>(null);
-  const [draftComment, setDraftComment] = useState("");
+  const [replyOwns, setReplyOwns] = useState(false);
+  const [remoteOwns, setRemoteOwns] = useState(false);
+
+  // Release a captured remote browser by holding Esc (the Keyboard Lock
+  // convention: a tap still reaches the remote page). Replaces `⌘⇧Esc`,
+  // which is Windows' Task Manager (K-10).
+  useEffect(() => {
+    if (!browserCaptured) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onToggleCapture();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [browserCaptured, onToggleCapture]);
 
   const recipientName = metas[promptTarget].label;
 
@@ -139,21 +147,48 @@ export function DesktopSurfaceContent({
         .map((chunk) => (chunk.type === "text" ? chunk.text : ""))
         .filter(Boolean)
         .join("\n\n") ?? "No assistant reply has been recorded.";
+    const saveToDrafts = () => onNotify(`Promoted reply #${seq} to persistent Draft / Canvas`);
+    const stageReply = () => onStageCitation(`[Reply #${seq} · ${rootId}]\n${text}`);
     return (
+      // The Reply Doc owns its keys while focused (K-10/K-11): ⌘↵ stages the
+      // reply into the Prompt, `s` saves it to Drafts.
+      <Box
+        tabIndex={0}
+        data-desktop-keys="own"
+        data-reply-doc=""
+        onFocus={() => setReplyOwns(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setReplyOwns(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.defaultPrevented || e.nativeEvent.isComposing || e.repeat || e.altKey) return;
+          if (document.documentElement.dataset.desktopLeader === "armed") return;
+          const mod = e.metaKey || e.ctrlKey;
+          if (mod && !e.shiftKey && e.key === "Enter") stageReply();
+          else if (!mod && !e.shiftKey && e.key === "s") saveToDrafts();
+          else return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        sx={{ height: "100%", minHeight: 0, display: "flex", flexDirection: "column", outline: "none" }}
+      >
+      <KeyScope focused={replyOwns}>
       <ReaderViewport
+        sx={{ flex: 1, minHeight: 0 }}
         header={
           <Stack direction="row" justify="space-between" align="center">
-            <Stack direction="row" gap="sm" align="center">
-              <StatusBadge label="Pop-out Reply Doc" tone="accent" />
+            <Stack direction="row" gap="sm" align="center" sx={{ minWidth: 0 }}>
+              {/* A caption, not a word status pill (D-07). */}
+              <Text role="micro" tone="accent" weight={650} sx={{ whiteSpace: "nowrap" }}>
+                Reply Doc
+              </Text>
               <Text
                 role="mono"
                 tone="secondary"
+                truncate
               >{`message_ref(${rootId}#${seq}) · Live transcript decoupled`}</Text>
             </Stack>
-            <Action
-              variant="secondary"
-              onClick={() => onNotify(`Promoted reply #${seq} to persistent Draft / Canvas`)}
-            >
+            <Action variant="secondary" shortcut="s" onClick={saveToDrafts}>
               Save to Drafts
             </Action>
           </Stack>
@@ -163,17 +198,20 @@ export function DesktopSurfaceContent({
             pendingCount={1}
             targetLabel={recipientName}
             revisionTag={`seq #${seq}`}
-            onSendComments={() => onStageCitation(`[Reply #${seq} · ${rootId}]\n${text}`)}
+            onSendComments={stageReply}
           />
         }
       >
         <Stack gap="md">
-          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.reading, fontSize: UI_TYPE["2xl"] }}>
+          {/* Document titles use the UI face (L80): the Reading font is for prose (D-10). */}
+          <Text role="title" sx={{ fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE["2xl"] }}>
             {`Reply #${seq} · ${metas.conv.label}`}
           </Text>
           <Text role="reading">{text}</Text>
         </Stack>
       </ReaderViewport>
+      </KeyScope>
+      </Box>
     );
   }
 
@@ -340,15 +378,26 @@ export function DesktopSurfaceContent({
           <Stack gap="sm">
             <Stack direction="row" justify="space-between" align="center">
               <Text role="section">{call?.labels.task ?? "No managed review"}</Text>
-              <StatusBadge
-                label={
-                  call?.state === "completed"
-                    ? `Approved · ${String(findings.length)} finding${findings.length === 1 ? "" : "s"}`
-                    : (call?.state ?? "Not started")
-                }
-                tone={call?.state === "failed" ? "error" : "success"}
-                dot
-              />
+              {/* One status glyph + its words, not a dotted word pill (D-07). */}
+              <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
+                <StatusGlyph
+                  status={
+                    call?.state === "completed"
+                      ? "done"
+                      : call?.state === "failed"
+                        ? "failed"
+                        : call
+                          ? "running"
+                          : "waiting"
+                  }
+                  label={call?.state ?? "Not started"}
+                />
+                <Text role="caption" tone="secondary" tabular>
+                  {call?.state === "completed"
+                    ? `${String(findings.length)} finding${findings.length === 1 ? "" : "s"}`
+                    : (call?.state ?? "Not started")}
+                </Text>
+              </Stack>
             </Stack>
             <Text role="mono" tone="secondary" sx={{ whiteSpace: "pre-wrap" }}>
               {[
@@ -397,18 +446,18 @@ export function DesktopSurfaceContent({
             kind="kv"
             divided
             title="dev-iphone16pro-9a2f · iOS 26 (v3 CBOR)"
-            trailing={<StatusBadge label="active · apns ok" tone="success" size="xs" />}
+            trailing={<RowState status="done" text="active · apns ok" />}
           />
           <Row
             kind="kv"
             divided
             title="dev-mba-m4-4c18 · macOS (Passkey step-up)"
-            trailing={<StatusBadge label="active · v3" tone="accent" size="xs" />}
+            trailing={<RowState status="done" text="active · v3" />}
           />
           <Row
             kind="kv"
             title="dev-ipad-sim-03e1 · iOS Sim"
-            trailing={<StatusBadge label="terminal_410" tone="warning" size="xs" />}
+            trailing={<RowState status="interrupted" text="terminal_410" />}
           />
         </Surface>
       </Box>
@@ -430,21 +479,26 @@ export function DesktopSurfaceContent({
         }}
       >
         <Stack direction="row" gap="sm" align="center">
-          <StatusBadge
-            label={browserCaptured ? "INPUT CAPTURED · OVH Chromium" : "LOCAL FOCUS · OVH Chromium"}
-            tone={browserCaptured ? "warning" : "success"}
-            dot
+          <KeyboardOutlined
+            sx={{
+              fontSize: uiSize(14),
+              color: browserCaptured ? tokens.tones.warning.fg : tokens.text.muted,
+            }}
           />
+          <Text role="caption" tone={browserCaptured ? "warning" : "secondary"} weight={600}>
+            {browserCaptured ? "Input captured · OVH Chromium" : "Local focus · OVH Chromium"}
+          </Text>
           <Text role="caption" tone="muted">
             {browserCaptured
-              ? "Space, j/k, Esc route straight to remote OS"
-              : "Click Capture to type directly into remote browser"}
+              ? "Keys go to the remote page · hold Esc to release"
+              : "Capture to type into the remote browser"}
           </Text>
         </Stack>
         <Stack direction="row" gap="xs">
           <Action
             variant={browserCaptured ? "danger" : "primary"}
-            shortcut={browserCaptured ? "⌘⇧Esc" : undefined}
+            // Hold Esc releases (see above); ↵ captures from the focused stream (K-11).
+            shortcut={browserCaptured ? "Esc" : remoteOwns ? "↵" : undefined}
             icon={<KeyboardOutlined sx={{ fontSize: uiSize(13.5) }} />}
             onClick={onToggleCapture}
           >
@@ -467,6 +521,19 @@ export function DesktopSurfaceContent({
           />
         </Stack>
       </Surface>
+      <Box
+        tabIndex={0}
+        aria-label="Remote browser stream · ↵ captures input"
+        onFocus={() => setRemoteOwns(true)}
+        onBlur={() => setRemoteOwns(false)}
+        onKeyDown={(e) => {
+          if (browserCaptured || e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onToggleCapture();
+        }}
+        sx={{ flex: 1, display: "flex", outline: "none" }}
+      >
       <Surface
         variant="subtle"
         radius="control"
@@ -487,7 +554,20 @@ export function DesktopSurfaceContent({
           </Text>
         </Stack>
       </Surface>
+      </Box>
     </Box>
+  );
+}
+
+/** A row's state: one status glyph and its words, never a word pill (D-07). */
+function RowState({ status, text }: { status: "done" | "interrupted"; text: string }): React.JSX.Element {
+  return (
+    <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
+      <StatusGlyph status={status} label={text} size={12} />
+      <Text role="mono" tone="secondary" sx={{ fontSize: UI_TYPE.xs }}>
+        {text}
+      </Text>
+    </Stack>
   );
 }
 

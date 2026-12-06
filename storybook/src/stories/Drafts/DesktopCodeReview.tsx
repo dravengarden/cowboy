@@ -41,6 +41,8 @@ import {
   CloseAction,
   FirstLineGlyph,
   Keycap,
+  KeyClaim,
+  KeyScope,
   LoadingMark,
   MicroBadge,
   StatusGlyph,
@@ -74,6 +76,7 @@ import {
   type ReviewSymbol,
   type ReviewSymbolIndexEntry,
 } from "./codeReviewFixtures";
+import { isBareModifierKey, TIMEOUTLEN_MS } from "./desktopFormRows";
 
 /** The cockpit's leader forwards `␣V<key>` here while Review is mounted. */
 export const REVIEW_LEADER_EVENT = "cowboy:review-leader";
@@ -445,7 +448,12 @@ export function DesktopCodeReview({
   const docScrollRef = useRef<HTMLDivElement | null>(null);
   const filterRef = useRef<HTMLInputElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
+  // While a field has focus it owns Esc (and the note ⌘↵): one live cap each (C-05).
+  const [filterFocused, setFilterFocused] = useState(false);
+  const [noteFocused, setNoteFocused] = useState(false);
   const pendingRef = useRef<string>("");
+  /** When the pending prefix (`g` `[` `]` `` ` ``) was armed: Vim `timeoutlen`. */
+  const pendingAtRef = useRef(0);
 
   const [designWidth, setDesignWidth] = useState(900);
   const [designHeight, setDesignHeight] = useState(700);
@@ -897,8 +905,10 @@ export function DesktopCodeReview({
     else if (k === "o") {
       setInspTab("outline");
       focusRegion("insp");
-    } else if (k === "i") toggleInspector();
-    else if (k === "l") setNavFolded((f) => !f);
+    // FOCUS.md Review group: `]` folds the Inspector (`I` opens it inset when
+    // narrow), `[` folds the Navigator (C-07).
+    } else if (k === "]" || k === "i") toggleInspector();
+    else if (k === "[") setNavFolded((f) => !f);
     else if (k === "q") closeTab();
     else if (k === "p") keepTab();
     else if (k === "x") setContextMenu(true);
@@ -970,8 +980,14 @@ export function DesktopCodeReview({
       }
       return;
     }
-    const prefix = pendingRef.current;
+    // A lone modifier (Shift on the way to `gT` / `G`) is never a stroke (K-09).
+    if (isBareModifierKey(e.key)) return;
+    const prefix = Date.now() - pendingAtRef.current < TIMEOUTLEN_MS ? pendingRef.current : "";
     pendingRef.current = "";
+    const arm = (p: string) => {
+      pendingRef.current = p;
+      pendingAtRef.current = Date.now();
+    };
     const k = e.key;
     let handled = true;
     // Half a page in real (scaled) rows: measure a row instead of assuming 22 px.
@@ -985,12 +1001,16 @@ export function DesktopCodeReview({
       else if (references && region === "insp") setReferences(null);
       // Esc never leaves Review.
     } else if (region === "nav") {
-      if (k === "j" || k === "ArrowDown") setNavCursor((c) => Math.min(navRows.length - 1, c + 1));
+      // An empty list (a filter with no match) keeps the cursor at 0, never -1 (L-17).
+      const lastNav = Math.max(0, navRows.length - 1);
+      if (prefix === "g") {
+        // `gg`; any other continuation is consumed (FOCUS.md "Sequential chords").
+        if (k === "g") setNavCursor(0);
+      } else if (k === "j" || k === "ArrowDown") setNavCursor((c) => Math.min(lastNav, c + 1));
       else if (k === "k" || k === "ArrowUp") setNavCursor((c) => Math.max(0, c - 1));
-      else if (k === "g" && prefix === "g") setNavCursor(0);
-      else if (k === "g") pendingRef.current = "g";
-      else if (k === "G") setNavCursor(navRows.length - 1);
-      else if (k === "d" && e.ctrlKey) setNavCursor((c) => Math.min(navRows.length - 1, c + 8));
+      else if (k === "g") arm("g");
+      else if (k === "G") setNavCursor(lastNav);
+      else if (k === "d" && e.ctrlKey) setNavCursor((c) => Math.min(lastNav, c + 8));
       else if (k === "u" && e.ctrlKey) setNavCursor((c) => Math.max(0, c - 8));
       else if (k === "/") {
         setFilterOpen(true);
@@ -1018,7 +1038,7 @@ export function DesktopCodeReview({
       } else handled = false;
     } else if (region === "insp") {
       const list = inspList();
-      if (k === "j" || k === "ArrowDown") setInspCursor((c) => Math.min(list.length - 1, c + 1));
+      if (k === "j" || k === "ArrowDown") setInspCursor((c) => Math.max(0, Math.min(list.length - 1, c + 1)));
       else if (k === "k" || k === "ArrowUp") setInspCursor((c) => Math.max(0, c - 1));
       else if (k === "[" || k === "]") {
         const order = inspTabs();
@@ -1044,7 +1064,7 @@ export function DesktopCodeReview({
         } else if (k === "f") stepFile(off, false);
         else if (k === "u") stepFile(off, true);
         else if (k === "d") stepProblem(off);
-        else handled = false;
+        // Unknown continuations are consumed, never replayed (K-09).
       } else if (prefix === "g") {
         if (k === "g") setCursor(0);
         else if (k === "t") stepTab(1);
@@ -1057,14 +1077,17 @@ export function DesktopCodeReview({
         else if (k === "O") {
           setInspTab("outline");
           focusRegion("insp");
-        } else handled = false;
-      } else if (k === "]" || k === "[" || k === "g") pendingRef.current = k;
+        }
+        // Unknown continuations are consumed (K-09).
+      } else if (prefix === "`" && k !== "`") {
+        // `` ` `` waits for its second backtick; anything else is consumed.
+      } else if (k === "]" || k === "[" || k === "g") arm(k);
       else if (k === "j" || k === "ArrowDown") setCursor((c) => clampCursor(c + 1));
       else if (k === "k" || k === "ArrowUp") setCursor((c) => clampCursor(c - 1));
-      else if (k === "G") setCursor(rows.length - 1);
+      else if (k === "G") setCursor(Math.max(0, rows.length - 1));
       else if (k === "d" && e.ctrlKey) setCursor((c) => clampCursor(c + half));
       else if (k === "u" && e.ctrlKey) setCursor((c) => clampCursor(c - half));
-      else if (k === "`" && prefix !== "`") pendingRef.current = "`";
+      else if (k === "`" && prefix !== "`") arm("`");
       // Vim's `` jumps back — not ⌃O, which is Chrome's Open File (L81).
       else if (k === "`" && prefix === "`") {
         const last = jumps[jumps.length - 1];
@@ -1227,7 +1250,7 @@ export function DesktopCodeReview({
           <ChromeAction
             label={inspHidden ? "Show Inspector" : "Fold Inspector"}
             icon={<ViewSidebarOutlined fontSize="inherit" sx={{ transform: wide ? "scaleX(-1)" : "rotate(90deg)" }} />}
-            shortcut="␣VI"
+            shortcut="␣V]"
             active={!inspHidden}
             onClick={toggleInspector}
           />
@@ -1246,8 +1269,8 @@ export function DesktopCodeReview({
             { id: "u", title: unreadOnly ? "Show all changes" : "Unreviewed only", icon: <FilterListOutlined fontSize="inherit" />, key: "U" },
             { id: "e", title: "Explain in a fork", icon: <HelpOutlineOutlined fontSize="inherit" />, key: "E" },
             { id: "r", title: "Review in a fork", icon: <GavelOutlined fontSize="inherit" />, key: "R" },
-            { id: "i", title: inspHidden ? "Show Inspector" : "Fold Inspector", icon: <ViewSidebarOutlined fontSize="inherit" />, key: "I" },
-            { id: "l", title: navFolded ? "Show Navigator" : "Fold Navigator", icon: <FolderOpenOutlined fontSize="inherit" />, key: "L" },
+            { id: "]", title: inspHidden ? "Show Inspector" : "Fold Inspector", icon: <ViewSidebarOutlined fontSize="inherit" />, key: "]" },
+            { id: "[", title: navFolded ? "Show Navigator" : "Fold Navigator", icon: <FolderOpenOutlined fontSize="inherit" />, key: "[" },
           ]}
         />
       )}
@@ -1309,9 +1332,12 @@ export function DesktopCodeReview({
         />
       </Box>
       {filterOpen || filter ? (
+        <KeyClaim keys={["Esc"]} active={filterFocused}>
         <Box sx={{ px: uiSize(6), py: uiSize(4), borderBottom: `1px solid ${tokens.border.subtle}` }}>
           <InputBase
             inputRef={filterRef}
+            onFocus={() => setFilterFocused(true)}
+            onBlur={() => setFilterFocused(false)}
             value={filter}
             onChange={(e) => {
               setFilter(e.target.value);
@@ -1319,7 +1345,7 @@ export function DesktopCodeReview({
             }}
             placeholder="Filter paths…"
             inputProps={{ "aria-label": "Filter changed files", "data-desktop-vim": "off" }}
-            endAdornment={<Keycap keys="Esc" size="xs" />}
+            endAdornment={<Keycap keys="Esc" size="xs" state={filterFocused ? "available" : "inactive"} />}
             sx={{
               width: "100%",
               height: uiSize(26),
@@ -1332,6 +1358,7 @@ export function DesktopCodeReview({
             }}
           />
         </Box>
+        </KeyClaim>
       ) : null}
       <Box role="tree" aria-label="Changed files" sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: uiSize(4) }}>
         {navRows.length === 0 ? (
@@ -1602,6 +1629,7 @@ export function DesktopCodeReview({
   );
 
   const composer = composing ? (
+    <KeyClaim keys={["Esc", "⌘↵"]} active={noteFocused}>
     <Box
       data-review-comment-composer=""
       sx={{
@@ -1633,6 +1661,8 @@ export function DesktopCodeReview({
         fullWidth
         value={noteDraft}
         onChange={(e) => setNoteDraft(e.target.value)}
+        onFocus={() => setNoteFocused(true)}
+        onBlur={() => setNoteFocused(false)}
         placeholder="Review note — stays in Review until you send the batch"
         inputProps={{ "aria-label": "Review note", "data-desktop-vim": "off" }}
         onKeyDown={(e) => {
@@ -1652,10 +1682,13 @@ export function DesktopCodeReview({
         sx={{ fontSize: UI_TYPE.base, lineHeight: 1.5, color: tokens.text.primary }}
       />
       <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), mt: uiSize(4) }}>
-        <CloseAction subject="review note" onClick={closeComposer} />
-        <ChromeAction label="Save note" icon={<SendOutlined fontSize="inherit" />} shortcut="⌘↵" tone="primary" onClick={() => saveNote(noteDraft)} />
+        <KeyScope focused={noteFocused}>
+          <CloseAction subject="review note" onClick={closeComposer} />
+          <ChromeAction label="Save note" icon={<SendOutlined fontSize="inherit" />} shortcut="⌘↵" tone="primary" onClick={() => saveNote(noteDraft)} />
+        </KeyScope>
       </Box>
     </Box>
+    </KeyClaim>
   ) : null;
 
   const hoverCard = hover && hoverPos ? (
@@ -1693,6 +1726,8 @@ export function DesktopCodeReview({
           ["gy", "type"],
           ["gI", "impl"],
           ["gr", `${String(hover.references.length)} refs`],
+          // A jump keeps where it left: `` (Vim) returns there (K-10).
+          ["``", "back"],
         ].map(([key, what]) => (
           <Box key={key} component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}>
             <Keycap keys={key!} size="xs" />
@@ -1964,7 +1999,7 @@ export function DesktopCodeReview({
         })}
         <Box sx={{ flex: 1, minWidth: uiSize(4) }} />
         <Keycap keys="[ ]" size="xs" state={region === "insp" ? "available" : "inactive"} />
-        <CloseAction subject="Inspector" shortcut="␣VI" onClick={toggleInspector} />
+        <CloseAction subject="Inspector" shortcut="␣V]" onClick={toggleInspector} />
       </Box>
       <Box role="listbox" aria-label={`Inspector ${inspTab}`} sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: uiSize(4) }}>
         {inspTab === "details" ? (
@@ -2072,6 +2107,8 @@ export function DesktopCodeReview({
       ref={rootRef}
       tabIndex={0}
       data-desktop-keys="own"
+      // `]c` `[f` `]d` `]u` and the list-tab keys: Review owns the brackets.
+      data-desktop-claims="[ ]"
       data-ui-code-review={wide ? "wide" : navColumn ? "medium" : "compact"}
       aria-label="Code Review"
       onKeyDown={onKeyDown}
@@ -2106,7 +2143,8 @@ export function DesktopCodeReview({
               top: 0,
               bottom: 0,
               left: uiSize(64),
-              width: `min(${uiSize(300)}, calc(100% - ${uiSize(48)}))`,
+              // Never past the right edge: the inset starts at the rail (L-17).
+              width: `min(${uiSize(300)}, calc(100% - ${uiSize(64)} - ${uiSize(8)}))`,
               boxShadow: tokens.shadow.overlay,
               borderRight: `1px solid ${tokens.border.strong}`,
             }}
