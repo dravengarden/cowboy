@@ -1520,3 +1520,15 @@ v4-scale-audit OUT="":
     server=$!
     for _ in {1..100}; do [[ -s "$dir/port" ]] && break; sleep .1; done
     bun tools/cdp-v4-scale-audit.ts http://127.0.0.1:9222 "http://127.0.0.1:$(cat "$dir/port")" "$out"
+
+# Keyboard-ownership conformance of the Desktop Cockpit v4 drafts (L70–L82) in
+# isolated Chrome: real keys through scripted states at 65% and 100%. Targets the
+# dev Storybook unless `--url <origin>` (e.g. a static snapshot) is given; see
+# `--help`. Reports and failing-state screenshots land in
+# $TMPDIR/v4-key-audit/<timestamp>; exits 1 on any I1–I5 failure.
+v4-key-audit *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${TMPDIR:?set TMPDIR}"
+    curl -fsS http://127.0.0.1:9222/json/version >/dev/null || /home/draven/.codex/skills/chrome-debug-bridge/helpers/bridge.sh up hawk
+    bun tools/cdp-v4-keyboard-conformance.ts {{ARGS}}

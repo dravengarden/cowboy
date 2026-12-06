@@ -1066,7 +1066,7 @@ function PickerBody({
     ? [
         { keys: "↓↑", label: "Move" },
         { keys: "Tab", label: "Dark / Light" },
-        { keys: "↵", label: "Keep" },
+        // ↵ (keep) is shown on the cursor row: no duplicate hint (L79).
         { keys: "Esc", label: "Back to list" },
       ]
     : [
@@ -1075,8 +1075,7 @@ function PickerBody({
         { keys: "Tab", label: "Dark / Light" },
         { keys: "/", label: "Filter" },
         { keys: "M", label: "Mode" },
-        { keys: "↵", label: "Keep" },
-        // Esc (restore) is the header ×'s own key: one live Esc (L79).
+        // ↵ (keep) is shown on the cursor row; Esc (restore) is the header ×'s own key: one live Esc (L79).
       ];
 
   const slotName = (appearance: ThemeAppearance): string =>
