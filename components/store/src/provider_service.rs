@@ -810,24 +810,13 @@ impl ProviderAuthService {
             current_bundle.method_id == bundle.method_id,
             "credential refresh cannot change authentication method"
         );
-        // A CLI that only rewrote metadata fields, or renewed a still-fresh
-        // Ready access token, has not refreshed anything others need; promoting
-        // it would redistribute and reload every Machine. Explicitly Expired
-        // credentials must never be suppressed so recovery can restore Ready.
-        if current_bundle.materially_equals(bundle)
-            || (current.authentication_state == ServiceAuthenticationState::Ready
-                && antigravity_refresh::antigravity_refresh_redundant(
-                    &current_bundle,
-                    bundle,
-                    now_ms(),
-                ))
-        {
-            let statuses = packages
-                .iter()
-                .filter_map(|package| providers.get(&package.manifest.id))
-                .map(StoredProviderAuthentication::status)
-                .collect();
-            return Ok(ProviderAuthRefreshResult::Unchanged(statuses));
+        if antigravity_refresh::refresh_is_unchanged(
+            current.authentication_state,
+            &current_bundle,
+            bundle,
+            now_ms(),
+        ) {
+            return Ok(antigravity_refresh::unchanged_result(packages, &providers));
         }
 
         let generation = expected_generation

@@ -105,7 +105,7 @@ fn token_structurally_valid(token: &Map<String, Value>) -> bool {
     }
     if let Some(expires_in) = token.get("expires_in")
         && !expires_in.is_null()
-        && !expires_in.as_f64().is_some_and(|value| value.is_finite())
+        && !expires_in.as_f64().is_some_and(f64::is_finite)
     {
         return false;
     }
@@ -201,6 +201,31 @@ pub(crate) fn antigravity_refresh_redundant(
         && current_expiry.saturating_sub(now_ms) >= RENEWAL_MARGIN_MS
         && antigravity_token_expiry_ms(proposed)
             .is_none_or(|expiry| expiry < current_expiry.saturating_add(RENEWAL_MARGIN_MS))
+}
+
+/// Whether a proposed refresh should be treated as `Unchanged` (either
+/// materially identical or a redundant Antigravity renewal of a `Ready` token).
+pub(crate) fn refresh_is_unchanged(
+    state: super::ServiceAuthenticationState,
+    current: &PortableCredentialBundle,
+    proposed: &PortableCredentialBundle,
+    now_ms: i64,
+) -> bool {
+    current.materially_equals(proposed)
+        || (state == super::ServiceAuthenticationState::Ready
+            && antigravity_refresh_redundant(current, proposed, now_ms))
+}
+
+pub(crate) fn unchanged_result(
+    packages: &[cowboy_provider_sdk::ProviderPackage],
+    providers: &std::collections::BTreeMap<String, super::StoredProviderAuthentication>,
+) -> super::ProviderAuthRefreshResult {
+    let statuses = packages
+        .iter()
+        .filter_map(|package| providers.get(&package.manifest.id))
+        .map(super::StoredProviderAuthentication::status)
+        .collect();
+    super::ProviderAuthRefreshResult::Unchanged(statuses)
 }
 
 #[cfg(test)]
@@ -505,8 +530,20 @@ pub(super) mod tests {
             matches!(renewed, ProviderAuthRefreshResult::Updated(ref statuses) if statuses[0].auth_generation == 3),
             "{renewed:?}"
         );
-        // An explicitly Expired generation recovers even when nominal expiry is
-        // still >15 minutes away and the renewal extends it by <15 minutes.
+    }
+
+    #[test]
+    fn antigravity_refresh_compare_and_swap_recovers_expired_credentials() {
+        use crate::provider_service::{ProviderAuthRefreshResult, ProviderAuthService};
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let packages = std::slice::from_ref(&package);
+        let now = chrono::Utc::now().timestamp_millis();
         let account_three: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let rejected = service.account(&account_three).unwrap();
