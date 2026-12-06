@@ -185,15 +185,6 @@ export {
   CallHeader,
   ResultSection,
 } from "../managedCalls/CallDetailViews";
-export {
-  ActiveCallChip,
-  CallList,
-  CallPreview,
-  CallRow,
-  DesktopCallRail,
-  MobileCallRail,
-} from "../managedCalls/CallListViews";
-
 // Desktop Chrome Pure Views (Sessions Rail, Status Line, Tab Strip, Provider Usage)
 export {
   DesktopCollapsedPaneRail,

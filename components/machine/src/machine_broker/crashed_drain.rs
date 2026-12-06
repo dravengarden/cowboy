@@ -739,13 +739,17 @@ impl Broker {
 
     /// Atomically serialize rollout cutover admission against crashed-worker
     /// drain and unresolved prompt handoffs under the shared
-    /// `workers -> dispatched_prompts -> crashed_drains -> replacing` lock
+    /// `workers -> dispatched_prompts -> launching -> crashed_drains -> replacing` lock
     /// boundary and enqueue `Stop` onto the exact validated peer (R4-H1, R5-H4).
     /// Returns the validated Direct PID when a Direct watchdog should be armed.
     pub(super) fn try_admit_rollout_cutover(&self, session_id: &str) -> Option<u32> {
         let mut admission = self.claim_serialized_cutover(session_id).ok()?;
         let workers = self.workers.lock();
         let dispatched = self.dispatched_prompts.lock();
+        let launching = self.launching.lock();
+        if launching.contains(session_id) {
+            return None;
+        }
         let state = self.crashed_drains.inner.lock();
         let mut replacing = self.replacing.lock();
         let worker = workers.get(session_id)?;

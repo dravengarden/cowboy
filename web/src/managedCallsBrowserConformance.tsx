@@ -4,12 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Box, CssBaseline } from "@mui/material";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { COARSE_POINTER_ROOT_CLASS } from "./platform";
 import { SurfaceProvider } from "./surface/SurfaceProfile";
-import { ManagedCallsDock, ManagedChildNotice } from "./ManagedCallsDock";
+import { ManagedChildNotice } from "./managedCalls/ManagedChildNotice";
+import { CallConversation, CallDetailView, CallHeader } from "./managedCalls/CallDetailViews";
+import { CallCleanup } from "./CallCleanup";
+import { callConversationId } from "./managedCalls";
 import { CallTranscript } from "./CallTranscript";
 import { getActiveSessionId, setActiveSessionId } from "./controlPlane";
-import { composerStackExpandedStore } from "./composerStackAccordion";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import { resetProviderCatalog } from "./providerCatalogRegistry";
 import { type ManagedCallSummary, useManagedCalls } from "./managedCalls";
@@ -476,43 +477,17 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
     await until(() => text().includes(recoveryText), "settled review remained stale on reopen");
     render(<></>);
     tests.push("review-recovers-final-output-on-completion-and-reopen-without-stale-overwrite");
-    composerStackExpandedStore().set(null);
-    render(<ManagedCallsDock sessionId="parent" desktop />);
-    await wait(150);
-    check(container.textContent === "", "dock without calls must not render");
-    tests.push("hidden-without-calls");
-
-    root.unmount();
-    root = createRoot(container);
-    calls = [summary("call-reused", "completed", "correctness", {
+    const reused = summary("call-reused", "completed", "correctness", {
       child_session_id: "unused-reuse-child",
       reused_from: "call-original",
       reused_child_session_id: "child-original",
-    })];
-    composerStackExpandedStore().set("calls");
-    render(<ManagedCallsDock sessionId="parent" desktop />);
-    (await until(
-      () => document.querySelector<HTMLElement>("[data-desktop-item='call-call-reused']"),
-      "reused call missing",
-    )).click();
-    const reusedModal = await until(
-      () => document.querySelector<HTMLElement>("[data-desktop-call-modal='call-reused']"),
-      "reused call modal missing",
-    );
-    await until(
-      () => reusedModal.querySelector("[data-call-transcript='child-original']"),
-      "reused call must show the original transcript",
-    );
-    check(!reusedModal.querySelector("[data-call-transcript='unused-reuse-child']"),
-      "reuse must not show an unused child conversation");
-    reusedModal.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true }));
-    check(getActiveSessionId() === "child-original",
-      "the open-session shortcut must follow the reused conversation");
-    tests.push("reused-call-opens-original-transcript-and-session");
-    setActiveSessionId("parent");
-    composerStackExpandedStore().set(null);
-    root.unmount();
-    root = createRoot(container);
+    });
+    render(<CallConversation call={reused} desktop />);
+    await until(() => document.querySelector("[data-call-transcript='child-original']"), "reused transcript missing");
+    check(!document.querySelector("[data-call-transcript='unused-reuse-child']"), "reuse must not show an unused child");
+    check(callConversationId(reused) === "child-original", "reuse resolves the original child");
+    tests.push("reused-call-opens-original-transcript");
+    render(<></>);
     calls = [
       summary("call-security", "running", "security", { created_at_ms: Date.now() - 300_000 }),
       summary("call-correctness", "completed", "correctness", {
@@ -531,363 +506,43 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
         error: { code: "unsupported_input", detail: "symlink_unsupported" },
       }),
     ];
-    render(<ManagedCallsDock sessionId="parent" desktop />);
-    await until(
-      () => button("Expand calls"),
-      "desktop calls header did not appear",
-    );
-    check(
-      text().toLowerCase().includes("security · round 1"),
-      `active aspect missing from summary: ${text().slice(0, 400)}`,
-    );
-    check(text().includes("2 findings"), "findings count missing from summary");
-    check(text().includes("2/3"), "settled/total count missing");
-    tests.push("desktop-summary-separates-execution-from-findings");
-
-    const chip = await until(
-      () => document.querySelector<HTMLElement>("[data-call-chip='call-security']"),
-      "a running call must show as a chip while Calls is collapsed",
-    );
-    check(
-      !document.querySelector("[data-call-chip='call-correctness']"),
-      "only running calls get a chip",
-    );
-    chip.click();
-    await until(
-      () => document.querySelector("[data-desktop-call-modal='call-security']"),
-      "the running chip must open its call directly",
-    );
-    check(button("Expand calls"), "opening a chip must not expand the list");
-    button("Close call")!.click();
-    await until(
-      () => document.querySelector("[data-desktop-call-modal]") ? null : true,
-      "the call modal did not close",
-    );
-    tests.push("desktop-running-call-chip-opens-call");
-
-    button("Expand calls")!.click();
-    await until(() => button("Collapse calls"), "calls did not expand");
-    const rows = document.querySelectorAll("[data-desktop-item^='call-']");
-    check(rows.length === 3, "every call must be a keyboard item");
-    check(
-      text().includes("OVH → Hawk"),
-      "runtime and execution placement missing",
-    );
-    check(text().includes("PR 7961 review"), "caller group label missing");
-    check(
-      Array.from(rows).every((row) =>
-        /\d{2}:\d{2} · \d+(m \d+)?s/.test(row.textContent ?? "") &&
-        row.querySelector("[title^='Created ']")
-      ),
-      "every row must show when its call started and how long it ran",
-    );
-    tests.push("desktop-list-shows-placement-and-group");
-
-    (rows[1] as HTMLElement).click();
-    const modal = await until(
-      () =>
-        document.querySelector<HTMLElement>(
-          "[data-desktop-call-modal='call-correctness']",
-        ),
-      "a call must open in a modal",
-    );
-    check(
-      modal.querySelector("[data-call-transcript='child-call-correctness']"),
-      "the modal must show the child's own transcript",
-    );
-    await until(
-      () => text().includes("Retry duplicates the charge") ? true : null,
-      "full result not loaded",
-    );
-    check(
-      modal.textContent?.includes("New input") &&
-        modal.textContent.includes("Cached input") &&
-        modal.textContent.includes("1,050") &&
-        modal.textContent.includes("included in output"),
-      "call details must distinguish fresh, cached and total tokens without adding reasoning twice",
-    );
-    await until(
-      () => modal.textContent?.includes("node-heredoc-") ? true : null,
-      "the child transcript did not render",
-    );
-    const bounds = modal.getBoundingClientRect();
-    for (
-      const part of [
-        "[data-call-conversation='call-correctness']",
-        "[data-call-details-panel]",
-      ]
-    ) {
-      const edge = modal.querySelector(part)?.getBoundingClientRect().right;
-      check(
-        edge !== undefined && edge <= bounds.right + 0.5,
-        `${part} overflows the modal (${edge} > ${bounds.right})`,
-      );
-    }
-    const callDetailsButton = modal.querySelector<HTMLButtonElement>("[data-call-conversation-header] button[aria-pressed]")!;
-    check(
-      callDetailsButton && getComputedStyle(callDetailsButton).textTransform === "none",
-      "legacy call modal keeps a sentence-case Details toggle",
-    );
-    modal.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "i", bubbles: true }),
-    );
-    await until(
-      () => modal.querySelector("[data-call-details-panel]") ? null : true,
-      "i must hide the details panel",
-    );
-    modal.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "i", bubbles: true }),
-    );
-    await until(
-      () => modal.querySelector("[data-call-details-panel]"),
-      "i must show the details panel again",
-    );
-    await until(
-      () => text().includes("internal/billing/charge.go:42") ? true : null,
-      "finding location missing",
-    );
-    check(
-      text().includes("recorded by the calling workflow"),
-      "disposition ownership note missing",
-    );
+    const [running, completed, failed] = calls as [ManagedCallSummary, ManagedCallSummary, ManagedCallSummary];
+    render(<Box sx={{display: "flex", height: 700}}>
+      <CallConversation call={completed} desktop />
+      <Box sx={{width: 280, overflowY: "auto"}}><CallDetailView parent="parent" call={completed} desktop /></Box>
+    </Box>);
+    await until(() => text().includes("Retry duplicates the charge"), "full result not loaded");
+    check(text().includes("New input") && text().includes("Cached input") && text().includes("1,050") && text().includes("included in output"), "token accounting");
+    await until(() => text().includes("node-heredoc-"), "child transcript missing");
+    check(text().includes("internal/billing/charge.go:42"), "finding location missing");
+    check(text().includes("recorded by the calling workflow"), "disposition ownership note missing");
     check(text().includes("Input snapshot"), "snapshot identity missing");
-    tests.push("desktop-modal-shows-transcript-and-details");
-
-    const paper = modal.closest<HTMLElement>(".MuiDialog-paper")!
-      .getBoundingClientRect();
-    check(
-      paper.width >= innerWidth - 40 && paper.height >= innerHeight - 40,
-      `the call modal must fill the viewport (${paper.width}x${paper.height})`,
-    );
-    check(
-      modal.querySelectorAll("[data-call-rail-item]").length === 3,
-      "the call modal must list every call",
-    );
-    modal.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true }));
-    await until(
-      () => document.querySelector("[data-desktop-call-modal='call-tests']"),
-      "] must step to the next call",
-    );
-    document.querySelector<HTMLElement>("[data-desktop-call-modal]")!
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
-    const stepped = await until(
-      () => document.querySelector<HTMLElement>("[data-desktop-call-modal='call-correctness']"),
-      "[ must step to the previous call",
-    );
-    tests.push("desktop-modal-fills-viewport-and-steps-calls");
-
-    (await until(
-      () => stepped.querySelector<HTMLElement>("[data-call-transcript] [aria-haspopup='dialog']"),
-      "child tool row missing",
-    )).click();
-    await until(
-      () => text().includes("Tool history inspector") ? true : null,
-      "the tool inspector did not open",
-    );
-    check(
-      document.elementFromPoint(innerWidth / 2, innerHeight / 2)
-        ?.closest("[role='dialog']")?.textContent?.includes("Tool history inspector"),
-      "the tool inspector must open above the call modal",
-    );
-    // React bubbles the inspector's portal events through the call modal.
-    [...document.querySelectorAll<HTMLElement>("[role='dialog']")]
-      .find((node) => node.textContent?.includes("Tool history inspector"))!
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "i", bubbles: true }));
-    check(
-      stepped.querySelector("[data-call-details-panel]"),
-      "inspector keys must not reach the call modal",
-    );
+    tests.push("desktop-conversation-and-details");
+    (await until(() => document.querySelector<HTMLElement>("[data-call-transcript] [aria-haspopup='dialog']"), "child tool row missing")).click();
+    await until(() => text().includes("Tool history inspector"), "tool inspector did not open");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await until(
-      () => text().includes("Tool history inspector") ? null : true,
-      "Escape must close the tool inspector",
-    );
-    check(
-      document.querySelector("[data-desktop-call-modal='call-correctness']"),
-      "closing the inspector must keep the call modal",
-    );
-    tests.push("desktop-tool-inspector-opens-above-call-modal");
-
-    (rows[2] as HTMLElement).click();
-    const failed = await until(
-      () => document.querySelector("[data-call-conversation='call-tests']"),
-      "failed call did not open",
-    );
-    check(
-      failed.querySelector("[role='alert']")?.textContent?.includes(
-        "unsupported_input: symlink_unsupported",
-      ),
-      "launch refusal must show its cause in the conversation pane",
-    );
-    check(
-      !failed.querySelector("[data-call-transcript]") &&
-        failed.textContent?.includes("No conversation was started"),
-      "a pre-snapshot failure must not try to restore a nonexistent child",
-    );
+    await until(() => !text().includes("Tool history inspector"), "Escape must close tool inspector");
+    check(document.querySelector("[data-call-conversation]"), "conversation stays mounted");
+    tests.push("child-tool-inspector");
+    render(<CallConversation call={failed} desktop />);
+    await until(() => text().includes("unsupported_input: symlink_unsupported"), "launch refusal cause missing");
+    check(!document.querySelector("[data-call-transcript]") && text().includes("No conversation was started"), "failed call has no transcript");
     tests.push("pre-snapshot-failure-shows-cause-without-transcript");
-
-    (rows[0] as HTMLElement).click();
-    await until(
-      () => button("Stop call"),
-      "stop action missing for a running call",
-    );
-    button("Stop call")!.click();
-    const confirm = await until(
-      () => {
-        // The call modal is a dialog too; the confirmation opens after it.
-        const stops = [
-          ...document.querySelectorAll<HTMLButtonElement>(
-            "[role='dialog'] button",
-          ),
-        ].filter((node) => node.textContent?.trim() === "Stop call");
-        return stops.length > 1 ? stops.at(-1) : null;
-      },
-      "stop confirmation missing",
-    );
-    check(cancelCount() === 0, "stop must wait for confirmation");
-    confirm.click();
-    await until(
-      () => cancels.length === 1 ? true : null,
-      "stop request not sent",
-    );
-    await wait(100);
-    check(
-      cancels.length === 1 && cancels[0] === "call-security",
-      "stop must be sent exactly once",
-    );
-    tests.push("stop-requires-confirmation-and-posts-once");
-
-    setActiveSessionId("parent");
-    button("Open as session")!.click();
-    check(
-      getActiveSessionId() === "child-call-security",
-      "open as session must select the child",
-    );
-    await until(
-      () => document.querySelector("[data-desktop-call-modal]") ? null : true,
-      "opening the child must close the modal",
-    );
+    render(<CallDetailView parent="parent" call={running} desktop onOpenChild={setActiveSessionId} />);
+    (await until(() => button("Open as session"), "open child missing")).click();
+    check(getActiveSessionId() === "child-call-security", "open as session selects child");
     tests.push("open-conversation-selects-child");
-
-    root.unmount();
-    root = createRoot(container);
-    render(<ManagedCallsDock sessionId="parent" desktop={false} />);
-    const open = await until(
-      () => button("Open calls"),
-      "mobile calls header missing",
-    );
-    check(
-      open.getBoundingClientRect().height >= 44,
-      "mobile header must be a large touch target",
-    );
-    const previewRail = container.querySelector<HTMLElement>("[data-call-preview-rail]")!;
-    check(previewRail && getComputedStyle(previewRail).overflowX === "auto", "mobile previews provide a horizontal scroller");
-    check(!previewRail.closest("button"), "preview buttons must not nest inside the overview button");
-    const preview = previewRail.querySelector<HTMLButtonElement>("[data-call-preview]")!;
-    check([...previewRail.querySelectorAll("[data-call-preview]")].map((card) => card.getAttribute("data-call-preview")).join(",") === "call-correctness,call-tests,call-security",
-      "mobile previews sort newest first regardless of running, failed or completed state");
-    check(preview.querySelector("time[datetime]") !== null,
-      "call previews expose when execution was requested or started");
-    const age = preview.querySelector<HTMLElement>("time[datetime]")!;
-    const titleRow = preview.firstElementChild!.firstElementChild!;
-    check(!titleRow.contains(age) && age.parentElement === preview.firstElementChild!.lastElementChild,
-      "relative execution time belongs on the final preview row");
-    check(/^· (now|(?:\d+d )?(?:\d+h )?(?:\d+m )?ago)$/.test(age.textContent ?? ""),
-      "relative execution time distinguishes age from duration");
-    check(!preview.textContent?.includes("Hawk") && preview.title.includes("Created") && preview.title.includes("Hawk"),
-      "call previews reserve visible space for execution settings and keep placement in details");
-    const configuredPreview = previewRail.querySelector<HTMLElement>('[data-call-preview="call-correctness"]')!;
-    check(configuredPreview.querySelector("[data-call-preview-configuration]")?.textContent?.includes("gpt-6-astra") &&
-      configuredPreview.querySelector("[data-call-preview-reasoning]")?.textContent?.includes("max"),
-      "call previews show recorded model and reasoning on a dedicated configuration row");
-    check(configuredPreview.querySelector("[data-call-preview-configuration]") === configuredPreview.firstElementChild!.children[1],
-      "configuration must occupy the middle row between title and status");
-    check(configuredPreview.querySelector("[data-account-badge]")?.textContent === "Retired legacy account" &&
-      configuredPreview.firstElementChild!.children.length === 3,
-      "recorded execution account appears without adding a fourth preview row");
-    check(previewRail.querySelector('[data-call-preview="call-security"] [data-account-badge="unknown"]') !== null,
-      "historical calls without account evidence never inherit today's default");
-    check(previewRail.querySelector('[data-call-preview="call-security"] [data-call-preview-configuration]')?.textContent?.includes("Model not recorded"),
-      "legacy calls explicitly explain missing model history");
-    check(configuredPreview.textContent?.includes("Done") && !configuredPreview.textContent.includes("Completed"),
-      "completed calls use the compact Done label");
-    configuredPreview.style.width = "14rem";
-    const reasoningLabel = configuredPreview.querySelector<HTMLElement>("[data-call-preview-reasoning]")!;
-    check(reasoningLabel.scrollWidth <= reasoningLabel.clientWidth &&
-      reasoningLabel.getBoundingClientRect().right <= configuredPreview.getBoundingClientRect().right &&
-      configuredPreview.firstElementChild?.children.length === 3,
-      "minimum-width preview retains readable reasoning within three rows");
-    configuredPreview.style.width = "";
-    // Touch dismissal can return focus to the opener with Mui-focusVisible.
-    // Its permanent card fill must survive the theme's latched-hover reset.
-    const previewSurface = preview.firstElementChild as HTMLElement;
-    const previewFill = () => {
-      const inner = getComputedStyle(previewSurface).backgroundColor;
-      return inner === "rgba(0, 0, 0, 0)" ? getComputedStyle(preview).backgroundColor : inner;
-    };
-    const restingPreviewFill = previewFill();
-    const hadCoarse = document.documentElement.classList.contains(COARSE_POINTER_ROOT_CLASS);
-    document.documentElement.classList.add(COARSE_POINTER_ROOT_CLASS);
-    preview.classList.add("Mui-focusVisible");
-    check(restingPreviewFill !== "rgba(0, 0, 0, 0)" && previewFill() === restingPreviewFill,
-      "touch focus must preserve the Calls preview card background");
-    preview.classList.remove("Mui-focusVisible");
-    if (!hadCoarse) document.documentElement.classList.remove(COARSE_POINTER_ROOT_CLASS);
-    tests.push("mobile-preview-keeps-fill-after-touch-focus");
-    const cards = [...previewRail.querySelectorAll<HTMLElement>("[data-call-preview]")];
-    const previousWidth = container.style.width;
-    container.style.width = "900px";
-    cards.slice(1).forEach((card) => card.style.display = "none");
-    const cardStyle = getComputedStyle(preview);
-    check(preview.getBoundingClientRect().width < previewRail.clientWidth &&
-      preview.getBoundingClientRect().width >= parseFloat(cardStyle.minWidth) &&
-      preview.getBoundingClientRect().width <= parseFloat(cardStyle.maxWidth),
-      "one preview fits its content within minimum and maximum widths instead of filling the rail");
-    check(age.getBoundingClientRect().left - age.previousElementSibling!.getBoundingClientRect().right <= 8,
-      "relative time follows the metadata without an expanding gap");
-    const title = titleRow.querySelector("[data-call-preview-title]")!;
-    const originalTitle = title.textContent;
-    title.textContent = "A much longer call title ".repeat(12);
-    check(Math.abs(preview.getBoundingClientRect().width - parseFloat(cardStyle.maxWidth)) <= 1,
-      "long call titles stop growing at the maximum card width");
-    title.textContent = originalTitle;
-    cards.slice(1).forEach((card) => card.style.display = "");
-    container.style.width = "390px";
-    cards.slice(2).forEach((card) => card.style.display = "none");
-    check(previewRail.scrollWidth > previewRail.clientWidth &&
-      cards[1]!.getBoundingClientRect().right > previewRail.getBoundingClientRect().right,
-      "phone previews retain their width and overflow into horizontal scrolling");
-    cards.slice(2).forEach((card) => card.style.display = "");
-    container.style.width = previousWidth;
-    for (const [type, x] of [["pointerdown", 100], ["pointermove", 40], ["pointerup", 40]] as const) {
-      preview.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 77, pointerType: "touch", isPrimary: true, clientX: x, clientY: 10 }));
-    }
-    check(!document.querySelector("[data-call-transcript]"), "horizontal drag must not open a call");
-    preview.click();
-    await until(() => document.querySelector("[data-call-transcript]"), "preview opens the call directly");
-    (await until(() => button("Close"), "preview close button missing"))!.click();
-    await until(() => document.querySelector("[data-call-transcript]") ? null : true, "preview closes cleanly");
-    open.click();
-    const row = await until(
-      () =>
-        [...document.querySelectorAll<HTMLButtonElement>("button")].find((
-          node,
-        ) => !node.hasAttribute("data-call-preview") && node.getAttribute("aria-label")?.includes("correctness")),
-      "mobile list missing",
-    );
-    check(
-      row.getBoundingClientRect().height >= 56,
-      "mobile rows must be large touch targets",
-    );
-    row.click();
-    // Level 2: the child's transcript, with Back beside Close.
-    await until(
-      () =>
-        document.querySelector(
-          "[data-call-transcript='child-call-correctness']",
-        ),
-      "a mobile call must open its transcript",
-    );
+    button("Stop call")!.click();
+    const confirm = await until(() => [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(node => node.textContent?.trim() === "Stop call"), "stop confirmation missing");
+    check(cancelCount() === 0, "stop waits for confirmation");
+    confirm.click();
+    await until(() => cancels.length === 1, "stop not sent");
+    await wait(100);
+    check(cancels.length === 1 && cancels[0] === "call-security", "stop must post once");
+    tests.push("stop-requires-confirmation-and-posts-once");
+    setActiveSessionId("parent");
+    render(<Box sx={{height: 600, display: "flex", flexDirection: "column"}}><CallHeader call={completed} /><CallConversation call={completed} desktop={false} /></Box>);
+    await until(() => document.querySelector("[data-call-transcript='child-call-correctness']"), "mobile transcript missing");
     const executionHeader = document.querySelector<HTMLElement>("[data-call-header-configuration]");
     const callHeader = document.querySelector<HTMLElement>("[data-call-header]")!;
     check(executionHeader?.textContent?.includes("gpt-6-astra · max") &&
@@ -913,105 +568,13 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
       getComputedStyle(executionHeader!).whiteSpace === "nowrap",
       "long execution metadata scrolls within the second row without wrapping or widening the header");
     callHeader.style.width = "";
-    const backButton = (): HTMLElement | null =>
-      document.querySelector<HTMLElement>(
-        "[data-mobile-sheet-footer-shield] button[aria-label='Back']",
-      );
-    check(backButton(), "a nested level must offer Back in the island");
-    const island = (label: string): HTMLElement | null =>
-      document.querySelector<HTMLElement>(
-        `[data-mobile-sheet-footer-shield] button[aria-label='${label}']`,
-      );
-    check(
-      island("Scroll to start") && island("Details") &&
-        island("Scroll to latest"),
-      "the transcript island must offer start, details and latest",
-    );
-    const visible = (needle: string): boolean => {
-      const box = document.querySelector("[data-call-transcript]")!
-        .getBoundingClientRect();
-      return [...document.querySelectorAll("[data-call-transcript] *")].some(
-        (node) => {
-          if (node.children.length > 0 || !node.textContent?.includes(needle)) {
-            return false;
-          }
-          const rect = node.getBoundingClientRect();
-          return rect.bottom > box.top && rect.top < box.bottom;
-        },
-      );
-    };
-    await until(
-      () => visible("Review complete.") ? true : null,
-      "a call transcript must open at its latest message",
-    );
-    island("Scroll to start")!.click();
-    await until(
-      () => visible("Review the billing retry change.") ? true : null,
-      "scroll to start must show the first message",
-    );
-    island("Scroll to latest")!.click();
-    await until(
-      () => visible("Review complete.") ? true : null,
-      "scroll to latest must return to the newest message",
-    );
-    await until(
-      () => text().includes("can be duplicated") ? true : null,
-      `the child's own messages must render: ${text().slice(0, 300)}`,
-    );
-    check(
-      !text().includes("Retry duplicates the charge"),
-      "details stay one level deeper than the transcript",
-    );
-    // Level 3: details.
-    (await until(() => button("Details"), "details entry missing")).click();
-    await until(
-      () => text().includes("Retry duplicates the charge") ? true : null,
-      "mobile detail result missing",
-    );
+    await until(() => text().includes("can be duplicated"), "child messages missing");
+    render(<CallDetailView parent="parent" call={completed} desktop={false} />);
+    await until(() => text().includes("Retry duplicates the charge"), "mobile detail result missing");
     check(text().includes("gpt-6-astra · max") && text().includes("Finished") && text().includes("Ample quota"), "details show model, effort, finish and choice reason");
-    const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    check(
-      text().includes(`Browser time zone${browserTimeZone}`),
-      "execution details identify the browser as the source of the displayed time zone",
-    );
-    backButton()!.click();
-    await until(
-      () =>
-        document.querySelector(
-            "[data-call-transcript='child-call-correctness']",
-          ) && !text().includes("Retry duplicates the charge")
-          ? true
-          : null,
-      "back must return from details to the transcript",
-    );
-    backButton()!.click();
-    await until(
-      () => backButton() ? null : true,
-      "back did not return to the list",
-    );
-    const failedRow = await until(
-      () =>
-        [...document.querySelectorAll<HTMLButtonElement>("button")].find((
-          node,
-        ) => node.getAttribute("aria-label")?.includes("test coverage")),
-      "mobile failed call missing",
-    );
-    failedRow.click();
-    await until(
-      () => document.querySelector("[data-call-conversation='call-tests']"),
-      "mobile failed call did not open",
-    );
-    check(
-      text().includes("unsupported_input: symlink_unsupported") &&
-        !document.querySelector("[data-call-transcript]"),
-      "mobile must show the launch cause without a restoration skeleton",
-    );
-    backButton()!.click();
-    await until(
-      () => backButton() ? null : true,
-      "failed call back did not return to list",
-    );
-
+    check(text().includes(`Browser time zone${Intl.DateTimeFormat().resolvedOptions().timeZone}`), "browser time zone shown");
+    tests.push("mobile-header-conversation-and-details");
+    render(<CallCleanup parent="parent" calls={calls} onChange={() => undefined} />);
     button("Clear ended calls…")!.click();
     await until(() => button("Clear 2"), "cleanup includes both terminal calls");
     check(dismissed.size === 0, "cleanup waits for confirmation");
@@ -1021,48 +584,6 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
     button("Undo")!.click();
     await until(() => dismissed.size === 0 ? true : null, "undo restores cleared calls");
     tests.push("terminal-call-cleanup-is-confirmed-and-reversible");
-    // Like every Cowboy cover sheet, the page closes from the frosted
-    // floating island, not from a header control.
-    const dismiss = await until(
-      () =>
-        document.querySelector<HTMLElement>(
-          "[data-mobile-sheet-footer-shield] button[aria-label='Close']",
-        ),
-      "mobile calls page lacks the floating close island",
-    );
-    check(
-      document.querySelectorAll("button[aria-label='Close']").length === 1,
-      "mobile calls page must have exactly one close control",
-    );
-    dismiss.click();
-    await until(
-      () => button("correctness") ? null : true,
-      "floating close did not dismiss the calls page",
-    );
-    // Closing from inside a call leaves the whole page: the next open starts
-    // at the list, not at the call that was showing.
-    const callRow = (): HTMLButtonElement | undefined =>
-      [...document.querySelectorAll<HTMLButtonElement>("button")].find((
-        node,
-      ) => !node.hasAttribute("data-call-preview") && node.getAttribute("aria-label")?.includes("correctness"));
-    button("Open calls")!.click();
-    (await until(callRow, "reopened calls page lacks its list")).click();
-    await until(backButton, "a reopened call must show its transcript");
-    island("Close")!.click();
-    await until(
-      () => island("Close") ? null : true,
-      "close inside a call did not dismiss the calls page",
-    );
-    button("Open calls")!.click();
-    await until(callRow, "reopening after a close inside a call lacks the list");
-    check(!backButton(), "reopening must start at the list, not the call");
-    island("Close")!.click();
-    await until(
-      () => island("Close") ? null : true,
-      "floating close did not dismiss the reopened calls page",
-    );
-    tests.push("mobile-page-list-transcript-details-and-back");
-
     root.unmount();
     root = createRoot(container);
     render(<ManagedChildNotice parent="parent" child="child-call-security" />);
@@ -1275,23 +796,11 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
         JSON.stringify({ schema: 1 }),
       "defaults must produce an empty override",
     );
-    const preference = await until(() => {
-      const select = document.querySelector<HTMLElement>("[role='combobox'][aria-label='GPT review preference']");
-      return select?.getAttribute("aria-disabled") !== "true" ? select : null;
-    }, "review preference must be editable while calls are off");
-    check(preference.textContent?.includes("Astra → SOL"), "GPT defaults prefer Astra");
-    preference.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-    (await until(() => [...document.querySelectorAll<HTMLElement>("[role='option']")]
-      .find((node) => node.textContent?.trim() === "SOL only"), "SOL-only preference must be available")).click();
-    await until(() => sessionWrites.length === 6 ? true : null, "review preference was not saved");
-    check(JSON.stringify(sessionWrites[5]?.calls?.review) ===
-      JSON.stringify({ gpt: ["sol"] }), "review preference overrides only GPT and excludes unselected models");
-    (await until(() => {
-      const reset = button("Use Claude defaults");
-      return reset && !reset.disabled ? reset : null;
-    }, "review override can restore defaults")).click();
-    await until(() => sessionWrites.length === 7 ? true : null, "review reset was not saved");
-    check(JSON.stringify(sessionWrites[6]) === JSON.stringify({ schema: 1 }), "review reset resumes inheritance");
+    // Reviewer policy is no longer exposed in SessionToolsSection. The
+    // override model still preserves an explicitly supplied review preference.
+    check(JSON.stringify(overrideFor(toolsDefaults, {
+      ...toolsDefaults, calls: { ...toolsDefaults.calls, review: { ...DEFAULT_REVIEW_PREFERENCES, gpt: ["sol"] } },
+    }).calls?.review) === JSON.stringify({ gpt: ["sol"] }), "review preference overrides only GPT");
     tests.push("session-tools-store-only-changes");
 
     // Agent defaults: one switch writes the whole default for that kind.
@@ -1407,14 +916,13 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
     root.unmount();
     container.remove();
     globalThis.fetch = originalFetch;
-    composerStackExpandedStore().set(null);
   }
 }
 
 /** Leave one realistic state rendered for visual inspection (screenshots). */
 export async function renderManagedCallsPreview(
   surface: "desktop" | "mobile",
-  railOnly = false,
+  _railOnly = false,
 ): Promise<void> {
   bindProductSyncPrincipal("call-account-fixture");
   const calls = [
@@ -1503,44 +1011,13 @@ export async function renderManagedCallsPreview(
             }}
           />
           <Box sx={{ height: 8 }} />
-          <ManagedCallsDock
-            sessionId="parent"
-            desktop={surface === "desktop"}
-          />
+          <CallHeader call={calls[1]!} />
+          <CallConversation call={calls[1]!} desktop={surface === "desktop"} />
+          <CallDetailView parent="parent" call={calls[1]!} desktop={surface === "desktop"} />
         </SurfaceProvider>
       </BrowserProductTheme>,
     )
   );
-  const button = (label: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
-      node.getAttribute("aria-label") === label ||
-      node.getAttribute("aria-label")?.includes(label)
-    );
-  if (surface === "desktop") {
-    (await until(() => button("Expand calls"), "desktop header")).click();
-    const rows = await until(
-      () => {
-        const found = document.querySelectorAll<HTMLElement>(
-          "[data-desktop-item^='call-']",
-        );
-        return found.length === 3 ? found : null;
-      },
-      "desktop rows",
-    );
-    rows[1]!.click();
-  } else {
-    if (railOnly) {
-      await until(() => button("Open calls"), "mobile preview rail");
-      return;
-    }
-    (await until(() => button("Open calls"), "mobile header")).click();
-    (await until(() => button("correctness"), "mobile row")).click();
-    await until(
-      () => document.querySelector("[data-call-transcript]"),
-      "preview transcript",
-    );
-    return;
-  }
   await until(
     () =>
       (document.body.textContent ?? "").includes("Retry duplicates the charge")

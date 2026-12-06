@@ -11,6 +11,19 @@ use std::os::unix::fs::DirBuilderExt as _;
 pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
 
 impl Broker {
+    /// Release launch ownership only after readiness has been observed. A drain
+    /// status received during startup could not admit its own cutover.
+    pub(super) fn finish_launch(&self, session_id: &str, ready: bool) {
+        {
+            let mut launching = self.launching.lock();
+            self.preconnect_rolls.lock().remove(session_id);
+            launching.remove(session_id);
+        }
+        if ready {
+            self.maybe_cutover(session_id);
+        }
+    }
+
     /// A credential roll is session-local, not a reason to quarantine or fall
     /// back to another worker generation. Re-resolve all launch inputs after a
     /// confirmed refusal, but bound retries if credentials keep changing.

@@ -6,10 +6,8 @@ import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import type { useCallApproval } from "../callApproval";
 import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
-import { DESKTOP_FOCUS_CALLS_SHORTCUT } from "../desktop/commands/workspaceShortcuts";
-import { ManagedCallsDock } from "../ManagedCallsDock";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
-import { DesktopRegionShortcut, PendingPanel } from "../PendingPanel";
+import { PendingPanel } from "../PendingPanel";
 import { PermissionOverlay } from "../PermissionOverlay";
 import { PlanDock } from "../PlanDock";
 import type { AvailableCommand, Delivery, PlanEntry, Status } from "../protocol";
@@ -188,7 +186,6 @@ export interface ComposerLeadingSlotsProps {
   status: Status;
   paused: boolean;
   turnWorking: boolean;
-  callsDockLegacy: boolean;
   provider: string;
   providerVersion: string | undefined;
   providerDigest: string | undefined;
@@ -223,7 +220,6 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
     status,
     paused,
     turnWorking,
-    callsDockLegacy,
     provider,
     providerVersion,
     providerDigest,
@@ -283,37 +279,6 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
       {/* Agent plan: a pinned, collapsible progress summary above Pending and
           Composer. Hidden when there is no plan, when dismissed, or when a
           finished plan has been superseded by a new turn (see showPlan). */}
-      {/* Managed calls this session delegated to other Providers. Hidden
-          until the parent has at least one call. */}
-      <Box
-        data-composer-stack-slot="calls"
-        data-mobile-input-context={!desktop ? "calls" : undefined}
-        {...(desktop
-          ? {
-              "data-desktop-region": "prompt.calls",
-              tabIndex: -1,
-            }
-          : {})}
-        sx={{ "&:empty": { display: "none" } }}
-      >
-        {callsDockLegacy && (
-          <ManagedCallsDock
-            sessionId={sessionId}
-            desktop={desktop}
-            shortcut={
-              desktop ? (
-                <Suspense fallback={null}>
-                  <DesktopRegionShortcut
-                    shortcut={DESKTOP_FOCUS_CALLS_SHORTCUT}
-                    title="Focus Calls"
-                    singleKeycap={DESKTOP_FOCUS_CALLS_SHORTCUT}
-                  />
-                </Suspense>
-              ) : undefined
-            }
-          />
-        )}
-      </Box>
       {showPlan && plan && !desktop && (
         <Box data-composer-stack-slot="plan" data-mobile-input-context="plan">
           <PlanDock entries={plan.entries} onDismiss={dismissPlan} desktop={false} />

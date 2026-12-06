@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { ComposerWorkspace } from "../Composer";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
-import { ManagedChildNotice } from "../ManagedCallsDock";
+import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
 import { useMobileManagedChildParent } from "./shell/mobileShellStore";
 
 export const MobileComposer = memo(function MobileComposer({

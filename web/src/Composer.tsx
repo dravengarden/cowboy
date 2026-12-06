@@ -3,7 +3,6 @@ import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
 import { Box } from "@mui/material";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCallsDockLegacy } from "./backgroundTasks";
 import { ComposerDesktopWorkbench } from "./composer/ComposerDesktopWorkbench";
 import { ComposerMobileCard } from "./composer/ComposerMobileCard";
 import { ComposerOverlays } from "./composer/ComposerOverlays";
@@ -76,8 +75,6 @@ export function ComposerWorkspace({
   // handle) off and turns the root into a fill-height flex column instead.
   const column = variant === "column";
   const desktop = surface === "desktop";
-  // Rollback switch for the Calls panel (docs/background-tasks.md §6.3).
-  const callsDockLegacy = useCallsDockLegacy();
   const touchInput = useTouchComposer();
   const keyboardOpen = useKeyboardOpen();
   const [mobileInputResetBlocked, setMobileInputResetBlocked] = useState(false);
@@ -508,7 +505,6 @@ export function ComposerWorkspace({
         status={status}
         paused={paused}
         turnWorking={turnWorking}
-        callsDockLegacy={callsDockLegacy}
         provider={provider}
         providerVersion={providerVersion}
         providerDigest={providerDigest}
@@ -593,7 +589,6 @@ export function ComposerWorkspace({
         compact={compact}
         touchInput={touchInput}
         keyboardOpen={keyboardOpen}
-        callsDockLegacy={callsDockLegacy}
         mobileKeyboardDismissed={mobileKeyboardDismissed}
         mobileKeyboardPresentationOpen={mobileKeyboardPresentationOpen}
         setMobileKeyboardDismissed={setMobileKeyboardDismissed}

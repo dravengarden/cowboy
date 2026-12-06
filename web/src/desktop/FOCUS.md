@@ -116,7 +116,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣T` + `R/U/A/N/L/T` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` starts a new draft when empty) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
-| `␣G` | Open Background tasks: the subagents and calls this session started (with the previous Calls panel restored: open or close Calls) |
+| `␣G` | Open Background tasks: the subagents and calls this session started |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
 | `␣Z` + `S/P/C/Z/A` | Fold group: fold Sessions / Prompt / Conversation, Zoom/restore focused pane, expand all panes |
 | `␣,` | Settings |
@@ -1102,7 +1102,7 @@ reserved and disabled rather than acquiring a transient second meaning.
 
 Every Desktop workspace region (`sessions.list`, `sessions.rail`,
 `topbar.controls`, `prompt.composer`, `prompt.plan`, `prompt.queued`,
-`prompt.draft`, `prompt.calls`, `conversation.transcript`,
+`prompt.draft`, `conversation.transcript`,
 `conversation.questions`, `review.navigator`, `review.document`,
 `review.inspector`, `tasks.roster`, and `tasks.reader`) uses the single
 paint-only perimeter focus primitive from `desktopFocusPrimitives.ts` (`::after`
@@ -1182,3 +1182,5 @@ enters it typing (a pending Vim command such as `dk` keeps its key);
 these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
+
+The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G opens Tasks.

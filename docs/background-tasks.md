@@ -37,7 +37,7 @@ snapshot; delivery to the client failed:
   Dialog, Mobile Sheet), never inline. The terminal chip is always shown and
   distinguishes Done, Failed, Stopped, **Ended** (cessation observed without
   an outcome) and **Not reporting** (contact lost — never terminal).
-- A one-line bar replaces the Calls panel, behind a rollback switch.
+- Tasks replaces the Calls panel; the former rollback switch is retired.
 - One idempotent transcript anchor per accepted Call.
 - "Needs you" only for a currently actionable human request.
 
@@ -299,7 +299,7 @@ cowboy_subagent_{revision_conflicts,revision_stale,duplicates,epoch_changes,look
 `groupTasks` (Needs you / Active / Ended), `barSummary`.
 `web/src/useBackgroundTasks.ts` assembles the live list from the timeline, the
 reconciliation authority, the shared Call poll (one poll per parent now feeds
-the bar, rows, inspector and legacy dock) and pending requests. Details:
+the bar, rows, inspector) and pending requests. Details:
 subagent → its former card body (`SubagentDetail`); call → `CallConversation`
 + `CallDetailView`; approval → the approval surface.
 
@@ -351,16 +351,12 @@ with counts/badges, and zero tasks removes the entry and its slot entirely.
   `web/src/BackgroundTasksBar.tsx` remains for standalone fixtures and legacy
   reference.
 
-#### Rollback switch
+#### Retired rollback switch
 
-`cowboy:ui.calls_dock_legacy` (device preference; "Use the previous Calls
-panel" at the bottom of the inspector list, or `localStorage`) restores the
-old Calls dock. **Removal deadline: the later of 2026-11-14 (14 days) and the
-second Web release after the release that ships the bar.** Parity checklist
-before removal: list, every call detail section, Stop, open conversation,
-Clear ended with Undo, `[`/`]` stepping, Mobile drill-in. Clear ended with
-Undo is still reached through the legacy dock only — port it into the
-inspector before removing the switch.
+The device preference `cowboy:ui.calls_dock_legacy` and `ManagedCallsDock`
+are retired after the 2026-11-14 deadline. Tasks now provides the list,
+details, Stop, conversation, Clear ended with Undo, keyboard stepping and
+Mobile drill-in without a rollback path.
 
 ### 6.4 Keyboard, focus, Mobile
 
@@ -466,4 +462,4 @@ evidence reports `ended (exit status unknown)` with freshness `unreported`.
 | Implementation choice | Model picks the capability and may pick an allowed implementation; `auto` resolves deterministically and is recorded (P4/P6) |
 | MCP Tasks | Later; observe already-authorized tasks through the owning integration |
 | Write-enabled capabilities | Out of the first release |
-| Calls dock removal | Replaced now; rollback switch until the deadline above |
+| Calls dock removal | Retired; Tasks is the sole product surface |

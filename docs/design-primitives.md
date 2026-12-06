@@ -245,7 +245,7 @@ UI. Split these on-demand whenever redesigning or visually testing them:
    modal/card views (especially shared vs. per-account browser distinction) from
    live CDP/noVNC transport hooks.
 5. **Background Tasks & Calls** (`BackgroundTasksBar.tsx`,
-   `BackgroundTasksInspector.tsx`, `ManagedCallsDock.tsx`, `TaskRoster.tsx`) —
+   `BackgroundTasksInspector.tsx`, `TaskRoster.tsx`) —
    separate pure status bars and 3-line call preview rail cards from polling
    hooks.
 
@@ -381,3 +381,5 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
     `Cowboy/Provider/*`, and `Provider/Pure-Data Provider Surfaces` — mounting the
     real production Layer 3 views directly with zero copy-paste drift (legacy
     `Prototypes/CowboySurfaces.stories.tsx` retired).
+
+The former `ManagedCallsDock` and device rollback preference `calls_dock_legacy` are retired in favor of the shared Tasks surfaces.

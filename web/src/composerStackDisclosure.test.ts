@@ -19,7 +19,6 @@ test("composer-stack disclosures change height in one step", async () => {
   const expected: Record<string, number> = {
     "Composer.tsx": 1, // Queue / Drafts
     "PlanDock.tsx": 2, // Mobile + Desktop Plan
-    "ManagedCallsDock.tsx": 1, // Calls
   };
   for (const [file, count] of Object.entries(expected)) {
     const text = await source(file);

@@ -28,7 +28,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "desktop-composer": ["runDesktopComposerBrowserConformance", 19],
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
-  "managed-calls": ["runManagedCallsBrowserConformance", 22],
+  "managed-calls": ["runManagedCallsBrowserConformance", 16],
   "session-fold": ["runSessionFoldBrowserConformance", 8],
   "session-move": ["runSessionMoveBrowserConformance", 4],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
@@ -42,7 +42,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 16],
   subagents: ["runSubagentsBrowserConformance", 7],
-  "background-tasks": ["runBackgroundTasksBrowserConformance", 15],
+  "background-tasks": ["runBackgroundTasksBrowserConformance", 14],
 };
 const selected = ENTRIES[suite];
 if (!selected) throw new Error("unknown suite");

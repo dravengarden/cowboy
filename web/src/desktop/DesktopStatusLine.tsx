@@ -179,11 +179,6 @@ function regionHints(
       ];
     case "sessions.list":
       return SESSIONS_LIST_HINTS;
-    case "prompt.calls":
-      return [
-        { keys: "J/K", label: "Call" },
-        { keys: "Enter", label: "Details" },
-      ];
     case "prompt.plan":
       return [
         { keys: "J/K", label: "Step" },
