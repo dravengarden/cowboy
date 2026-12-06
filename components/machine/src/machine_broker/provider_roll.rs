@@ -2,6 +2,24 @@
 use super::*;
 
 impl Broker {
+    // Called under the worker-map lock so a generation rollout that missed
+    // this registration must already have updated the desired generation.
+    pub(super) fn registration_drain_requested(&self, session: &str, generation: &str) -> bool {
+        let desired = self.desired_generation.lock().clone();
+        let pinned = self
+            .fallback_pins
+            .lock()
+            .get(session)
+            .is_some_and(|pin| pin == generation);
+        let stale = !desired.is_empty() && generation != desired && !pinned;
+        if stale {
+            self.previous_generation
+                .lock()
+                .get_or_insert_with(|| generation.to_owned());
+        }
+        stale || self.preconnect_rolls.lock().contains(session)
+    }
+
     pub(super) fn roll_provider(
         &self,
         provider: &str,
@@ -29,11 +47,17 @@ impl Broker {
         );
         for (session_id, session) in sessions {
             self.revoke_cache_protection(&session, &session_id, "provider_roll");
-            let snapshot = if let Some(worker) = self.workers.lock().get_mut(&session_id) {
-                worker.snapshot.drain_requested = true;
-                Some(worker.snapshot.clone())
-            } else {
-                None
+            let snapshot = {
+                let mut workers = self.workers.lock();
+                if let Some(worker) = workers.get_mut(&session_id) {
+                    worker.snapshot.drain_requested = true;
+                    Some(worker.snapshot.clone())
+                } else {
+                    if self.launching.lock().contains(&session_id) {
+                        self.preconnect_rolls.lock().insert(session_id.clone());
+                    }
+                    None
+                }
             };
             if let Some(snapshot) = snapshot {
                 self.send_controller(Frame::Snapshot {

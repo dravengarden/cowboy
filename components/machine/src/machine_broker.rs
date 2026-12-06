@@ -434,6 +434,7 @@ struct Broker {
     /// `WorkerState::Exited` before closing its socket (e.g. clean recycle).
     terminal_exits: Mutex<HashMap<String, String>>,
     launching: Mutex<HashSet<String>>,
+    preconnect_rolls: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
     cancelled_sessions: Mutex<HashSet<String>>,
     /// Tombstoned by a reset whose old worker stop is unconfirmed, with whether
@@ -535,6 +536,7 @@ impl Broker {
             startup_failures: Mutex::new(HashMap::new()),
             terminal_exits: Mutex::new(HashMap::new()),
             launching: Mutex::new(HashSet::new()),
+            preconnect_rolls: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
             reset_fenced_sessions: Mutex::new(HashMap::new()),
@@ -1303,16 +1305,6 @@ impl Broker {
                 commands.insert(generation.clone(), PathBuf::from(executable));
             }
         }
-        let pinned = self
-            .fallback_pins
-            .lock()
-            .get(&session_id)
-            .is_some_and(|pinned| pinned == &generation);
-        if !desired.is_empty() && generation != desired && !pinned {
-            self.previous_generation
-                .lock()
-                .get_or_insert_with(|| generation.clone());
-        }
         let mut workers = self.workers.lock();
         if let Some(account) = &named_account {
             self.args
@@ -1330,7 +1322,7 @@ impl Broker {
                 existing.epoch
             );
         }
-        let drain_requested = !desired.is_empty() && generation != desired && !pinned;
+        let drain_requested = self.registration_drain_requested(&session_id, &generation);
         let replaced = workers.insert(
             session_id.clone(),
             account_unit::new_registered_peer(
@@ -2211,7 +2203,7 @@ impl Broker {
             && lease.replacement().unwrap_or(false)
             && let Err(error) = lease.stop_predecessor(&self.args.provider_store).await
         {
-            self.launching.lock().remove(&session.session_id);
+            self.finish_launch(&session.session_id, false);
             self.reject_admission_ensure(&session, ensure_seq, error);
             return;
         }
@@ -2231,7 +2223,7 @@ impl Broker {
                 broker.spawn_with_fallback(session.clone(), None),
             )
             .await;
-            broker.launching.lock().remove(&session.session_id);
+            broker.finish_launch(&session.session_id, result.is_ok());
             if let Err(error) = result {
                 let cancelled = broker.cancelled_sessions.lock();
                 if cancelled.contains(&session.session_id) {
@@ -3119,7 +3111,7 @@ impl Broker {
                 },
             )
             .await;
-            broker.launching.lock().remove(&session_id);
+            broker.finish_launch(&session_id, result.is_ok());
             match result {
                 Ok(()) => {
                     tracing::info!(session = %session_id, %old_generation, "worker generation cutover launched")
@@ -11864,6 +11856,73 @@ mod tests {
         );
         let after_start = broker.snapshots().into_iter().next().expect("worker");
         assert_eq!(after_start.pending_prompt_count, 1);
+    }
+
+    #[tokio::test]
+    async fn rollout_cutover_waits_for_launch_readiness() {
+        let (broker, launch, mut rx) = reconnecting_worker_fixture();
+        let id = &launch.session_id;
+        *broker.desired_generation.lock() = launch.generation.clone();
+        broker.launching.lock().insert(id.clone());
+        let mut snapshot = broker.snapshots().pop().unwrap();
+        snapshot.state = WorkerState::Starting;
+        snapshot.current_turn_id = None;
+        snapshot.pending_prompt_count = 0;
+        assert!(broker.update_snapshot(snapshot, 1));
+
+        broker.roll_provider(&launch.provider, None, false);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Drain,
+                ..
+            }
+        ));
+        for state in [WorkerState::Running, WorkerState::Draining] {
+            let mut snapshot = broker.snapshots().pop().unwrap();
+            snapshot.state = state;
+            assert!(broker.update_snapshot(snapshot, 1));
+            broker.maybe_cutover(id);
+            assert!(!broker.replacing.lock().contains_key(id));
+            assert!(rx.try_recv().is_err());
+        }
+
+        let (_exit_tx, exit_rx) = oneshot::channel();
+        broker.wait_worker_ready(&launch, exit_rx).await.unwrap();
+        broker.finish_launch(id, true);
+        assert!(broker.replacing.lock().contains_key(id));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Stop { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn rollout_cutover_preserves_preconnect_provider_roll() {
+        let (broker, launch, _) = reconnecting_worker_fixture();
+        let id = &launch.session_id;
+        broker.workers.lock().remove(id);
+        *broker.desired_generation.lock() = launch.generation.clone();
+        broker.launching.lock().insert(id.clone());
+        broker.roll_provider(&launch.provider, None, false);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: id.clone(),
+                epoch: "replacement".into(),
+                generation: launch.generation.clone(),
+                executable: None,
+                fallback_for: None,
+                connection_id: 2,
+                tx,
+            })
+            .unwrap();
+        assert!(broker.snapshots().pop().unwrap().drain_requested);
+        broker.finish_launch(id, false);
+        assert!(!broker.preconnect_rolls.lock().contains(id));
     }
 
     #[test]

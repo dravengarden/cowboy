@@ -716,27 +716,34 @@ impl Broker {
         &self,
         session: &str,
     ) -> Result<SerializedCutover> {
+        // Avoid bumping a live worker's fence before startup is complete,
+        // or while it is busy or pinned. The atomic Stop guard rechecks this.
+        ensure!(
+            !self.launching.lock().contains(session),
+            "worker launch still in progress"
+        );
         let admissions = &self.args.provider_store.admissions;
         let Some(holder) = admissions.worker_holder(session)? else {
             return Ok(SerializedCutover(None));
         };
-        // Avoid repeatedly bumping a live worker's fence while it is busy or
-        // pinned. The existing atomic cutover guard rechecks every condition.
+        // Do not hold broker mutexes across admission journal I/O.
         let ready = {
             let workers = self.workers.lock();
             let dispatched = self.dispatched_prompts.lock();
-            workers.get(session).is_some_and(|worker| {
-                let snap = &worker.snapshot;
-                !worker.crashed_drain_fenced
-                    && !dispatched.has_unacked_for_epoch(session, &worker.epoch)
-                    && !self.has_crashed_drain_for_epoch(session, &worker.epoch)
-                    && snap.drain_requested
-                    && snap.current_turn_id.is_none()
-                    && snap.pending_prompt_count == 0
-                    && snap.pending_permissions.is_empty()
-                    && !snap.has_worker_pins()
-                    && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
-            })
+            let launching = self.launching.lock();
+            !launching.contains(session)
+                && workers.get(session).is_some_and(|worker| {
+                    let snap = &worker.snapshot;
+                    !worker.crashed_drain_fenced
+                        && !dispatched.has_unacked_for_epoch(session, &worker.epoch)
+                        && !self.has_crashed_drain_for_epoch(session, &worker.epoch)
+                        && snap.drain_requested
+                        && snap.current_turn_id.is_none()
+                        && snap.pending_prompt_count == 0
+                        && snap.pending_permissions.is_empty()
+                        && !snap.has_worker_pins()
+                        && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
+                })
         };
         ensure!(
             ready && !self.replacing.lock().contains_key(session),
@@ -1014,6 +1021,28 @@ mod account_admission_tests {
             .get_mut(&launch.session_id)
             .unwrap()
             .crashed_drain_fenced = false;
+        broker.launching.lock().insert(launch.session_id.clone());
+        for state in [WorkerState::Running, WorkerState::Draining] {
+            broker
+                .workers
+                .lock()
+                .get_mut(&launch.session_id)
+                .unwrap()
+                .snapshot
+                .state = state;
+            assert!(broker.claim_serialized_cutover(&launch.session_id).is_err());
+            assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
+            assert_eq!(
+                admissions
+                    .worker_holder(&launch.session_id)
+                    .unwrap()
+                    .unwrap(),
+                before
+            );
+            assert!(incumbent.check().is_ok());
+            assert!(rx.try_recv().is_err());
+        }
+        broker.launching.lock().remove(&launch.session_id);
         broker
             .dispatched_prompts
             .lock()
