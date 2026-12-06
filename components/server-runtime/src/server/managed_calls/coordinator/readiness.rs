@@ -1,6 +1,8 @@
 //! Where a managed child's Agent runtime runs, on which subscription, and
 //! whether it can run now.
+use futures::stream::{self, Stream, StreamExt};
 use std::collections::HashSet;
+use std::future::{Future, ready};
 
 use super::super::super::AppState;
 
@@ -26,6 +28,17 @@ pub(in crate::server::managed_calls) struct ProviderReadiness {
 }
 
 impl ProviderReadiness {
+    fn unavailable(reason: &'static str) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason),
+            generation: None,
+            structured_output: false,
+            managed_continue: false,
+            account: Default::default(),
+        }
+    }
+
     /// The signed presets of the generation this runtime would launch (the
     /// latest package when none is ready): what review admission ranks.
     pub(in crate::server::managed_calls) fn presets(
@@ -42,11 +55,11 @@ impl ProviderReadiness {
     }
 }
 
-/// Where a managed child's Agent runtime runs, and whether it can. The
-/// execution Machine is preferred. When host policy places the Provider on
-/// other Machines, one of them (the parent's runtime first) runs the child
-/// against the execution Machine's snapshot through a keeper-enforced
-/// read-only environment. Execution never moves; there is no local fallback.
+/// Where a managed child's Agent runtime runs, and whether it can. Prefer
+/// the parent's runtime, then the host's Provider-specific order, the
+/// execution Machine, and other eligible Machines. Split children run against
+/// the execution Machine's snapshot through a keeper-enforced read-only
+/// environment. Execution never moves.
 pub(in crate::server::managed_calls) async fn child_runtime(
     state: &AppState,
     owner: Option<&str>,
@@ -107,27 +120,114 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
     {
         return (
             execution_machine.into(),
-            ProviderReadiness {
-                available: false,
-                reason: Some("unsupported_capability"),
-                generation: None,
-                structured_output: false,
-                managed_continue: false,
-                account: Default::default(),
-            },
+            ProviderReadiness::unavailable("unsupported_capability"),
         );
-    }
-    let local = provider_readiness(state, owner, execution_machine, provider, profile).await;
-    if matches!(
-        local.reason,
-        Some("account_busy" | "broker_capability_missing")
-    ) {
-        return (execution_machine.to_owned(), local);
     }
     // A context-only adapter starts only with a keeper-backed execution
     // descriptor, which only a split child supplies: never run it locally,
     // and never let a missing local login hide a remote one.
     let split_only = super::super::super::agent_tools::context_only(provider);
+    let candidates = runtime_candidates(
+        state.supervisor.preferred_runtime_machines(provider),
+        execution_machine,
+        parent_runtime,
+        split_only,
+        async {
+            match &state.store {
+                Some(store) => store
+                    .list_machines()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|machine| !machine.revoked)
+                    .map(|machine| machine.id)
+                    .collect(),
+                None => Vec::new(),
+            }
+        },
+    );
+    select_child_runtime(
+        candidates,
+        execution_machine,
+        split_only,
+        pinned,
+        |runtime| async move {
+            if runtime == execution_machine {
+                return Some(
+                    provider_readiness(state, owner, execution_machine, provider, profile).await,
+                );
+            }
+            if !state.supervisor.runtime_allowed(provider, &runtime)
+                || !state
+                    .project_placement
+                    .snapshot()
+                    .allows(&runtime, execution_machine)
+            {
+                return None;
+            }
+            Some(
+                runtime_readiness(state, owner, execution_machine, &runtime, provider, profile)
+                    .await,
+            )
+        },
+    )
+    .await
+}
+
+/// Defer the registry walk until the earlier candidates have been exhausted.
+/// In particular, a ready local runtime with no preferences needs no extra
+/// registry query.
+fn runtime_candidates<'a>(
+    preferred: &'a [String],
+    execution_machine: &'a str,
+    parent_runtime: Option<&'a str>,
+    split_only: bool,
+    registered: impl Future<Output = Vec<String>> + Send + 'a,
+) -> impl Stream<Item = String> + Send + 'a {
+    let first = parent_runtime
+        .into_iter()
+        .map(str::to_owned)
+        .chain(preferred.iter().cloned())
+        .chain((!split_only).then(|| execution_machine.to_owned()));
+    let registered = stream::once(async move {
+        let mut machines = registered.await;
+        machines.sort_unstable();
+        stream::iter(machines)
+    })
+    .flatten();
+    let mut seen = HashSet::new();
+    stream::iter(first)
+        .chain(registered)
+        .filter(move |runtime| {
+            ready((!split_only || runtime != execution_machine) && seen.insert(runtime.clone()))
+        })
+}
+
+fn account_admission_blocked(readiness: &ProviderReadiness) -> bool {
+    matches!(
+        readiness.reason,
+        Some("account_busy" | "broker_capability_missing")
+    )
+}
+
+async fn select_child_runtime<Probe>(
+    candidates: impl Stream<Item = String> + Send,
+    execution_machine: &str,
+    split_only: bool,
+    pinned: Option<&str>,
+    mut probe: impl FnMut(String) -> Probe + Send,
+) -> (String, ProviderReadiness)
+where
+    Probe: Future<Output = Option<ProviderReadiness>> + Send,
+{
+    // Preserve the existing account-admission refusal for a context-only
+    // Provider even though the execution Machine is not a launch candidate.
+    if split_only
+        && let Some(local) = probe(execution_machine.to_owned()).await
+        && account_admission_blocked(&local)
+    {
+        return (execution_machine.to_owned(), local);
+    }
     let on_pin = |readiness: &ProviderReadiness| {
         pinned.is_none_or(|digest| {
             readiness
@@ -136,53 +236,28 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
                 .is_some_and(|generation| generation.digest == digest)
         })
     };
-    // A local runtime on another generation than the pinned one is only a
-    // fallback: a permitted remote may still run the pinned generation.
-    let local_fallback = !split_only && local.available && !on_pin(&local);
-    if !local_fallback
-        && !split_only
-        && (local.available
-            || !matches!(
-                local.reason,
-                Some("runtime_policy" | "provider_unavailable" | "unsupported_capability")
-            ))
-    {
-        return (execution_machine.to_owned(), local);
-    }
-    let mut candidates: Vec<String> = parent_runtime.into_iter().map(str::to_owned).collect();
-    if let Some(store) = &state.store
-        && let Ok(machines) = store.list_machines().await
-    {
-        let mut registered: Vec<String> = machines
-            .into_iter()
-            .filter(|machine| !machine.revoked)
-            .map(|machine| machine.id)
-            .collect();
-        registered.sort();
-        candidates.extend(registered);
-    }
-    let mut seen = HashSet::new();
-    candidates.retain(|machine| machine != execution_machine && seen.insert(machine.clone()));
+    let mut local_failure = ProviderReadiness::unavailable("provider_unavailable");
     let mut remote_reason = None;
     // The pinned generation first; else, as a context-only adapter's output
     // contract varies by generation, a runtime that enforces it over the
     // first one that merely runs.
     let mut fallback = None;
-    for runtime in candidates {
-        if !state.supervisor.runtime_allowed(provider, &runtime)
-            || !state
-                .project_placement
-                .snapshot()
-                .allows(&runtime, execution_machine)
-        {
+    futures::pin_mut!(candidates);
+    while let Some(runtime) = candidates.next().await {
+        let Some(readiness) = probe(runtime.clone()).await else {
             continue;
-        }
-        let readiness =
-            runtime_readiness(state, owner, execution_machine, &runtime, provider, profile).await;
-        if matches!(
-            readiness.reason,
-            Some("account_busy" | "broker_capability_missing")
-        ) {
+        };
+        let local = runtime == execution_machine;
+        // Do not hide account-admission errors or a local authentication
+        // failure by falling back to another Machine.
+        if account_admission_blocked(&readiness)
+            || (local
+                && !readiness.available
+                && !matches!(
+                    readiness.reason,
+                    Some("runtime_policy" | "provider_unavailable" | "unsupported_capability")
+                ))
+        {
             return (runtime, readiness);
         }
         let preferred = if pinned.is_some() {
@@ -195,34 +270,19 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
         }
         if readiness.available {
             fallback.get_or_insert((runtime, readiness));
-            continue;
+        } else if local {
+            local_failure = readiness;
+        } else {
+            remote_reason.get_or_insert(readiness.reason.unwrap_or("provider_unavailable"));
         }
-        remote_reason.get_or_insert(readiness.reason.unwrap_or("provider_unavailable"));
-    }
-    if local_fallback {
-        return (execution_machine.to_owned(), local);
     }
     if let Some(found) = fallback {
         return found;
     }
     let readiness = match remote_reason {
-        Some(reason) => ProviderReadiness {
-            available: false,
-            reason: Some(reason),
-            generation: None,
-            structured_output: false,
-            managed_continue: false,
-            account: Default::default(),
-        },
-        None if split_only => ProviderReadiness {
-            available: false,
-            reason: Some("runtime_policy"),
-            generation: None,
-            structured_output: false,
-            managed_continue: false,
-            account: Default::default(),
-        },
-        None => local,
+        Some(reason) => ProviderReadiness::unavailable(reason),
+        None if split_only => ProviderReadiness::unavailable("runtime_policy"),
+        None => local_failure,
     };
     (execution_machine.to_owned(), readiness)
 }
@@ -247,14 +307,7 @@ pub(in crate::server::managed_calls) async fn runtime_readiness(
     };
     match checked {
         Ok(()) => readiness,
-        Err(reason) => ProviderReadiness {
-            available: false,
-            reason: Some(reason),
-            generation: None,
-            structured_output: false,
-            managed_continue: false,
-            account: Default::default(),
-        },
+        Err(reason) => ProviderReadiness::unavailable(reason),
     }
 }
 
@@ -289,14 +342,7 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     provider: &str,
     profile: cowboy_provider_sdk::ManagedRuntimeProfile,
 ) -> ProviderReadiness {
-    let unavailable = |reason| ProviderReadiness {
-        available: false,
-        reason: Some(reason),
-        generation: None,
-        structured_output: false,
-        managed_continue: false,
-        account: Default::default(),
-    };
+    let unavailable = ProviderReadiness::unavailable;
     let Some(store) = state.store.as_ref() else {
         return unavailable("provider_unavailable");
     };
@@ -713,6 +759,257 @@ async fn account_admission_ready(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use crate::project_placement::RuntimePreferences;
+
+    fn available(digest: &str, structured_output: bool) -> ProviderReadiness {
+        ProviderReadiness {
+            available: true,
+            reason: None,
+            generation: Some(crate::server::ResolvedProviderGeneration {
+                version: "test".into(),
+                digest: digest.into(),
+                auth_generation: None,
+                behavior: crate::provider::legacy_behavior("codex"),
+                named_carry: None,
+                service_lineage: false,
+                retention_minimum: 0,
+            }),
+            structured_output,
+            managed_continue: false,
+            account: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn parent_runtime_wins_or_falls_back_to_preferred_then_execution() {
+        let preferences = RuntimePreferences::parse(&[
+            "codex=ovh".into(),
+            "claude-code=ovh".into(),
+            "antigravity=hawk".into(),
+        ])
+        .unwrap();
+        // The requested Provider is independent of which Provider owns the
+        // parent. All three may reuse an eligible split parent.
+        for (provider, execution, parent, unavailable, expected) in [
+            ("codex", "hawk", Some("ovh"), None, "ovh"),
+            ("claude-code", "hawk", Some("ovh"), None, "ovh"),
+            ("antigravity", "hawk", Some("ovh"), None, "ovh"),
+            ("codex", "hawk", Some("hawk"), None, "hawk"),
+            ("codex", "hawk", Some("falcon"), None, "falcon"),
+            ("codex", "hawk", None, None, "ovh"),
+            ("codex", "hawk", Some("falcon"), Some("falcon"), "ovh"),
+            ("codex", "hawk", Some("ovh"), Some("ovh"), "hawk"),
+            ("claude-code", "hawk", Some("hawk"), None, "ovh"),
+            ("antigravity", "hawk", Some("hawk"), None, "ovh"),
+            ("antigravity", "falcon", Some("falcon"), None, "hawk"),
+        ] {
+            let split_only = crate::server::agent_tools::context_only(provider);
+            let (runtime, readiness) = select_child_runtime(
+                runtime_candidates(
+                    preferences.preferred(provider),
+                    execution,
+                    parent,
+                    split_only,
+                    ready(vec!["ovh".into(), "falcon".into(), "hawk".into()]),
+                ),
+                execution,
+                split_only,
+                None,
+                |runtime| {
+                    ready(Some(if provider == "claude-code" && runtime != "ovh" {
+                        ProviderReadiness::unavailable("runtime_policy")
+                    } else if unavailable == Some(runtime.as_str())
+                        || (provider == "antigravity" && execution == "hawk" && runtime == "falcon")
+                    {
+                        ProviderReadiness::unavailable("provider_unavailable")
+                    } else {
+                        available("installed", true)
+                    }))
+                },
+            )
+            .await;
+            // Hawk is excluded for split-only calls, and Falcon has no ready
+            // Antigravity installation for the Hawk target.
+            assert_eq!(runtime, expected, "{provider}:{execution}:{parent:?}");
+            assert!(readiness.available);
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_parent_and_preference_fall_back_to_execution() {
+        let (runtime, readiness) = select_child_runtime(
+            runtime_candidates(
+                &["ovh".into()],
+                "hawk",
+                Some("falcon"),
+                false,
+                ready(vec![]),
+            ),
+            "hawk",
+            false,
+            None,
+            |runtime| {
+                ready((runtime != "falcon").then(|| {
+                    if runtime == "ovh" {
+                        ProviderReadiness::unavailable("machine_unavailable")
+                    } else {
+                        available("installed", true)
+                    }
+                }))
+            },
+        )
+        .await;
+        assert_eq!(runtime, "hawk");
+        assert!(readiness.available);
+    }
+
+    #[tokio::test]
+    async fn candidate_order_is_stable_and_deduplicated() {
+        let preferences = ["zeta".into(), "hawk".into(), "ovh".into()];
+        for (preferred, split_only, expected) in [
+            (
+                &preferences[..],
+                false,
+                vec!["ovh", "zeta", "hawk", "beta", "gamma"],
+            ),
+            (&preferences[..], true, vec!["ovh", "zeta", "beta", "gamma"]),
+            (&[][..], false, vec!["ovh", "hawk", "beta", "gamma", "zeta"]),
+            (&[][..], true, vec!["ovh", "beta", "gamma", "zeta"]),
+        ] {
+            let candidates = runtime_candidates(
+                preferred,
+                "hawk",
+                Some("ovh"),
+                split_only,
+                ready(vec![
+                    "zeta".into(),
+                    "gamma".into(),
+                    "hawk".into(),
+                    "beta".into(),
+                    "ovh".into(),
+                ]),
+            )
+            .collect::<Vec<_>>()
+            .await;
+            assert_eq!(candidates, expected);
+        }
+        let (runtime, readiness) = select_child_runtime(
+            runtime_candidates(&[], "hawk", Some("ovh"), false, async {
+                panic!("parent-first admission must not walk other Machines");
+            }),
+            "hawk",
+            false,
+            None,
+            |_| ready(Some(available("installed", true))),
+        )
+        .await;
+        assert_eq!(runtime, "ovh");
+        assert!(readiness.available);
+    }
+
+    #[tokio::test]
+    async fn pins_and_split_output_contracts_outrank_an_earlier_ready_fallback() {
+        for (split_only, pin, preferred) in [
+            (false, Some("pinned"), "ovh"),
+            (false, Some("pinned"), "hawk"),
+            (true, None, "hawk"),
+        ] {
+            let execution = if split_only { "falcon" } else { "hawk" };
+            for matching in [true, false] {
+                let (runtime, readiness) = select_child_runtime(
+                    runtime_candidates(
+                        &[preferred.into()],
+                        execution,
+                        Some("ovh"),
+                        split_only,
+                        ready(vec!["spare".into()]),
+                    ),
+                    execution,
+                    split_only,
+                    pin,
+                    |runtime| {
+                        let matches = matching && runtime == "spare";
+                        ready(Some(available(
+                            if matches { "pinned" } else { "older" },
+                            matches,
+                        )))
+                    },
+                )
+                .await;
+                assert_eq!(runtime, if matching { "spare" } else { "ovh" });
+                assert!(readiness.available);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn placement_keeps_terminal_admission_refusals_and_legacy_failure_reporting() {
+        for reason in ["account_busy", "broker_capability_missing"] {
+            for (split_only, blocked) in [(false, "ovh"), (true, "hawk")] {
+                let (runtime, readiness) = select_child_runtime(
+                    runtime_candidates(&["ovh".into()], "hawk", None, split_only, ready(vec![])),
+                    "hawk",
+                    split_only,
+                    None,
+                    |runtime| {
+                        ready(Some(if runtime == blocked {
+                            ProviderReadiness::unavailable(reason)
+                        } else {
+                            available("installed", true)
+                        }))
+                    },
+                )
+                .await;
+                assert_eq!(runtime, blocked);
+                assert_eq!(readiness.reason, Some(reason));
+            }
+        }
+        let (runtime, readiness) = select_child_runtime(
+            runtime_candidates(&[], "hawk", Some("hawk"), false, ready(vec!["ovh".into()])),
+            "hawk",
+            false,
+            None,
+            |runtime| {
+                ready(Some(if runtime == "hawk" {
+                    ProviderReadiness::unavailable("authentication_required")
+                } else {
+                    available("installed", true)
+                }))
+            },
+        )
+        .await;
+        assert_eq!(runtime, "hawk");
+        assert_eq!(readiness.reason, Some("authentication_required"));
+
+        for (allow_remote, expected) in [(true, "machine_unavailable"), (false, "runtime_policy")] {
+            let (runtime, readiness) = select_child_runtime(
+                runtime_candidates(&[], "hawk", Some("ovh"), false, ready(vec!["spare".into()])),
+                "hawk",
+                false,
+                None,
+                |runtime| {
+                    ready(match runtime.as_str() {
+                        "hawk" => Some(ProviderReadiness::unavailable("runtime_policy")),
+                        "ovh" if allow_remote => {
+                            Some(ProviderReadiness::unavailable("machine_unavailable"))
+                        }
+                        "spare" if allow_remote => {
+                            Some(ProviderReadiness::unavailable("provider_unavailable"))
+                        }
+                        _ => None,
+                    })
+                },
+            )
+            .await;
+            assert_eq!(runtime, "hawk");
+            assert_eq!(readiness.reason, Some(expected));
+        }
+    }
 }
 
 #[cfg(test)]

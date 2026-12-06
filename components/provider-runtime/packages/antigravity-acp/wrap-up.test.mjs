@@ -3,7 +3,7 @@ import { Duplex } from "node:stream";
 import test from "node:test";
 import { Facade, serveMcp, UNCERTAIN_REPORT, WRAP_UP_NOTE } from "./facade.mjs";
 import { MANAGED_META_KEY } from "./managed.mjs";
-import { AcpProxy, WRAP_UP_CAPABILITY_KEY } from "./proxy.mjs";
+import { AcpProxy, NATIVE_STEERING_CAPABILITY_KEY, WRAP_UP_CAPABILITY_KEY } from "./proxy.mjs";
 
 const request = (id, method, params = {}) => ({ jsonrpc: "2.0", id, method, params });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -100,7 +100,7 @@ function makeProxy({
   return { proxy, agent, client, turns, runtime };
 }
 
-test("initialize strips upstream steering/wrapUpSteering from both _meta surfaces and stamps wrapUpSteering only when unmanaged", async () => {
+test("initialize replaces upstream steering capabilities with native-now and split wrap-up only when unmanaged", async () => {
   const unmanaged = makeProxy({ managed: false });
   await unmanaged.proxy.fromClient(request(1, "initialize", { protocolVersion: 1 }));
   await unmanaged.proxy.fromAgent({
@@ -109,25 +109,36 @@ test("initialize strips upstream steering/wrapUpSteering from both _meta surface
     result: {
       protocolVersion: 1,
       _meta: {
-        steering: { supported: true, idleBehavior: "promptRequired" },
+        steering: { supported: false, priorities: ["next"] },
         [WRAP_UP_CAPABILITY_KEY]: { supported: false },
+        [NATIVE_STEERING_CAPABILITY_KEY]: { v: 999, adapter: "upstream" },
         other: "keep",
       },
       agentCapabilities: {
         _meta: {
           steering: true,
           [WRAP_UP_CAPABILITY_KEY]: true,
+          [NATIVE_STEERING_CAPABILITY_KEY]: true,
           capOther: "keep",
         },
       },
     },
   });
   const uRes = unmanaged.client.at(-1).result;
-  assert.equal(uRes._meta.steering, undefined);
+  assert.deepEqual(uRes._meta.steering, {
+    supported: true,
+    idleBehavior: "promptRequired",
+    priorities: ["now"],
+  });
+  assert.deepEqual(uRes._meta[NATIVE_STEERING_CAPABILITY_KEY], {
+    v: 1,
+    adapter: "cowboy-antigravity-acp",
+  });
   assert.deepEqual(uRes._meta[WRAP_UP_CAPABILITY_KEY], { v: 1, adapter: "cowboy-antigravity-acp" });
   assert.equal(uRes._meta.other, "keep");
   assert.equal(uRes.agentCapabilities._meta.steering, undefined);
   assert.equal(uRes.agentCapabilities._meta[WRAP_UP_CAPABILITY_KEY], undefined);
+  assert.equal(uRes.agentCapabilities._meta[NATIVE_STEERING_CAPABILITY_KEY], undefined);
   assert.equal(uRes.agentCapabilities._meta.capOther, "keep");
 
   const managed = makeProxy({ managed: true });
@@ -141,11 +152,13 @@ test("initialize strips upstream steering/wrapUpSteering from both _meta surface
       _meta: {
         steering: { supported: true },
         [WRAP_UP_CAPABILITY_KEY]: { supported: true },
+        [NATIVE_STEERING_CAPABILITY_KEY]: { v: 1, adapter: "cowboy-antigravity-acp" },
       },
       agentCapabilities: {
         _meta: {
           steering: true,
           [WRAP_UP_CAPABILITY_KEY]: true,
+          [NATIVE_STEERING_CAPABILITY_KEY]: true,
         },
       },
     },
@@ -153,8 +166,10 @@ test("initialize strips upstream steering/wrapUpSteering from both _meta surface
   const mRes = managed.client.at(-1).result;
   assert.equal(mRes._meta?.steering, undefined);
   assert.equal(mRes._meta?.[WRAP_UP_CAPABILITY_KEY], undefined);
+  assert.equal(mRes._meta?.[NATIVE_STEERING_CAPABILITY_KEY], undefined);
   assert.equal(mRes.agentCapabilities._meta?.steering, undefined);
   assert.equal(mRes.agentCapabilities._meta?.[WRAP_UP_CAPABILITY_KEY], undefined);
+  assert.equal(mRes.agentCapabilities._meta?.[NATIVE_STEERING_CAPABILITY_KEY], undefined);
 });
 
 test("attemptNonce is stripped before agy and cowboy/wrapUpHint bypasses queue during reservedTurns", async () => {

@@ -5,6 +5,7 @@
 // content). Only the forwarded copy changes: detection behind the gate
 // (`AcpProxy.observe`) reads `agy`'s own names first.
 import { posix } from "node:path";
+import { toolCallInput } from "./direct-native-policy.mjs";
 
 const PREFIX = "mcp_cowboy_";
 
@@ -495,6 +496,11 @@ const NATIVE_ACTIVITY = {
   schedule: "Schedule",
   manage_task: "Manage task",
   generate_image: "Generate image",
+  ask_question: "Ask question",
+  claim_next: "Claim next",
+  list_resources: "List resources",
+  read_resource: "Read resource",
+  update_steps: "Update plan",
 };
 
 function nativeDiffs(name, input, path) {
@@ -513,7 +519,7 @@ function nativeDiffs(name, input, path) {
 }
 
 function presentNativeBuiltIn(call, name) {
-  const input = isObject(call.rawInput) ? call.rawInput : {};
+  const input = toolCallInput(call) ?? {};
   const path = text(input.Path ?? input.TargetFile ?? input.path);
   const read = Object.hasOwn(NATIVE_READS, name);
   const edit = Object.hasOwn(NATIVE_EDITS, name);
@@ -547,7 +553,7 @@ function presentNativeBuiltIn(call, name) {
     );
     return {
       ...call,
-      kind: "search",
+      kind: "read",
       ...(query ? { title: line(`${NATIVE_SEARCH[name]} ${query}`) } : {}),
     };
   }
@@ -584,6 +590,11 @@ export function presentDirectNativeToolCall(
   if (!isObject(toolCall)) return toolCall;
   const rawName = typeof toolCall.name === "string" ? toolCall.name : known;
   if (typeof rawName !== "string") return toolCall;
+  const input = toolCallInput(toolCall);
+  // Only normalize the forwarded copy; policy observation uses the original update.
+  if (input !== undefined && toolCall.rawInput !== input) {
+    toolCall = { ...toolCall, rawInput: input };
+  }
   if (Object.hasOwn(WEB, rawName)) {
     return presentToolCall(toolCall, { known: rawName, includeDiff: false });
   }
@@ -596,11 +607,11 @@ export function presentDirectNativeToolCall(
     ) {
       shown.title = `${mcp.server} · ${mcp.tool}`;
     }
-    if (isObject(toolCall.rawInput)) {
+    if (input !== undefined) {
       if (preserveInput) {
-        shown.rawInput = { ...toolCall.rawInput };
+        shown.rawInput = { ...input };
       } else {
-        const { toolSummary: _summary, ...rest } = toolCall.rawInput;
+        const { toolSummary: _summary, ...rest } = input;
         shown.rawInput = rest;
       }
     }
@@ -608,14 +619,13 @@ export function presentDirectNativeToolCall(
   }
   if (
     rawName === "run_command" &&
-    isObject(toolCall.rawInput) &&
-    typeof toolCall.rawInput.toolSummary === "string" &&
-    toolCall.rawInput.toolSummary.trim() &&
-    toolCall.rawInput.description === undefined
+    typeof input?.toolSummary === "string" &&
+    input.toolSummary.trim() &&
+    input.description === undefined
   ) {
     return {
       ...toolCall,
-      rawInput: { ...toolCall.rawInput, description: toolCall.rawInput.toolSummary.trim() },
+      rawInput: { ...input, description: input.toolSummary.trim() },
     };
   }
   return presentNativeBuiltIn(toolCall, rawName);

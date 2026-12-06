@@ -231,6 +231,19 @@ export function claimDirectNativePermission(proxy, id) {
   return true;
 }
 
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Native tool updates may report ACP rawInput or agy's own args field. */
+export function toolCallInput(update) {
+  if (isPlainObject(update?.rawInput)) return update.rawInput;
+  if (isPlainObject(update?.args)) return update.args;
+  return undefined;
+}
+
 // A fresh announcement establishes new provenance. Updates can omit the name
 // and arguments, but an explicit name change cannot inherit another tool's input.
 export function directNativeToolProvenance(update, previous) {
@@ -238,10 +251,11 @@ export function directNativeToolProvenance(update, previous) {
   const name = typeof update.name === "string" ? update.name : prior?.name;
   return {
     name,
-    rawInput: Object.hasOwn(update, "rawInput")
-      ? update.rawInput
-      : prior && name === prior.name
-        ? prior.rawInput
-        : undefined,
+    rawInput:
+      Object.hasOwn(update, "rawInput") || Object.hasOwn(update, "args")
+        ? toolCallInput(update)
+        : prior && name === prior.name
+          ? prior.rawInput
+          : undefined,
   };
 }

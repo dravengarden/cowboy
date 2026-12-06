@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod creation_defaults;
 mod creation_workspace;
 mod sidebar_detach;
 use creation_workspace::creation_workspace;
@@ -741,8 +742,15 @@ async fn create_new_session(
     {
         return (StatusCode::FORBIDDEN, error).into_response();
     }
+    let parent_runtime = creation_defaults::parent_runtime(
+        &state.hub,
+        &authenticated.caller,
+        inheritance.as_deref(),
+    );
     let (provider_account_id, runtime) =
-        match resolve_new_session_defaults(&state, &principal, &mut req).await {
+        match resolve_new_session_defaults(&state, &principal, &mut req, parent_runtime.as_deref())
+            .await
+        {
             Ok(resolved) => resolved,
             Err(response) => return response,
         };
@@ -996,6 +1004,7 @@ async fn resolve_new_session_defaults(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
     req: &mut NewSessionRequest,
+    parent_runtime: Option<&str>,
 ) -> Result<(crate::provider_account::ProviderAccountId, Option<String>), Response> {
     if let Err(error) = session_context::validate_sources(state, principal, &req.context_sources) {
         return Err((StatusCode::BAD_REQUEST, error).into_response());
@@ -1060,20 +1069,7 @@ async fn resolve_new_session_defaults(
         req.preset =
             folder_defaults::inherited_preset(&req.provider, &defaults, provider_overridden);
     }
-    let runtime = req
-        .runtime_machine_id
-        .as_deref()
-        .map(str::to_owned)
-        .or_else(|| folder_defaults::value(&defaults, DefaultKey::RuntimeMachine))
-        .or_else(|| {
-            req.folder_id.as_ref().and_then(|_| {
-                state
-                    .project_placement
-                    .snapshot()
-                    .default_runtime_machine_id
-                    .clone()
-            })
-        });
+    let runtime = creation_defaults::runtime(state, req, &defaults, parent_runtime).await;
     Ok((provider_account_id, runtime))
 }
 
@@ -1492,7 +1488,355 @@ pub async fn api_question_page(
 
 #[cfg(test)]
 mod tests {
+    use super::creation_defaults::select_runtime;
     use super::{apply_delegated_prompt_suggestions, ensure_positive_u64};
+    use crate::project_placement::{
+        Configuration, Mode, Policy, RuntimePreferences, RuntimeRestrictions,
+    };
+    use crate::session_folders::defaults::{DefaultKey, ResolvedDefaults};
+    use crate::store::MachineRecord;
+    use crate::supervisor::Supervisor;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn supervisor_with_runtime_policy(preferred: &[&str], restricted: &[&str]) -> Supervisor {
+        let parse = |bindings: &[&str]| {
+            bindings
+                .iter()
+                .map(|binding| (*binding).to_owned())
+                .collect::<Vec<_>>()
+        };
+        Supervisor::new(
+            crate::core::Hub::new(),
+            std::path::PathBuf::new(),
+            0,
+            crate::runtime_router::RuntimeRouter::new(),
+        )
+        .with_runtime_preferences(Arc::new(
+            RuntimePreferences::parse(&parse(preferred)).unwrap(),
+        ))
+        .with_runtime_restrictions(Arc::new(
+            RuntimeRestrictions::parse(&parse(restricted)).unwrap(),
+        ))
+    }
+
+    fn project_policy(default: Option<&str>) -> Configuration {
+        Configuration {
+            schema: 1,
+            revision: "test".into(),
+            default_runtime_machine_id: default.map(str::to_owned),
+            machines: Default::default(),
+        }
+    }
+
+    fn runtime_machine(id: &str, provider: &str) -> MachineRecord {
+        MachineRecord {
+            id: id.into(),
+            display_name: id.into(),
+            connection_mode: "remote".into(),
+            platform: "linux".into(),
+            architecture: "x86_64".into(),
+            status: "online".into(),
+            inventory: json!({"plugins":[{
+                "plugin_id":provider,"plugin_version":"1.0.0","generation_digest":"test",
+                "contract_fingerprint":"test","state":"active"
+            }],"capacity":{"max_sessions":1,"draining":false}}),
+            last_seen_at_ms: None,
+            revoked: false,
+            fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn new_session_inherits_the_authenticated_parent_runtime_before_provider_preferences() {
+        use super::creation_defaults::parent_runtime;
+        use crate::prompt_origin::RequestCaller;
+        let supervisor = supervisor_with_runtime_policy(
+            &["codex=ovh", "antigravity=hawk"],
+            &["claude-code=ovh"],
+        );
+        let hub = crate::core::Hub::new();
+        // A Claude parent on OVH runs against Hawk; a Codex parent on Hawk
+        // runs locally. Both callers may create a different Provider.
+        super::capability_exposure::test_support::register(&hub, "split", "claude-code", true);
+        super::capability_exposure::test_support::register(&hub, "local", "codex", false);
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(None);
+        for (provider, top_level) in [
+            ("codex", "ovh"),
+            ("antigravity", "hawk"),
+            ("claude-code", "ovh"),
+        ] {
+            let req =
+                serde_json::from_value(json!({"provider":provider,"machine_id":"hawk"})).unwrap();
+            let machines = ["hawk", "ovh"].map(|id| runtime_machine(id, provider));
+            for (caller, expected) in [
+                (RequestCaller::agent("split"), "ovh"),
+                (
+                    RequestCaller::agent("local"),
+                    if provider == "claude-code" {
+                        "ovh"
+                    } else {
+                        "hawk"
+                    },
+                ),
+                (RequestCaller::Person, top_level),
+            ] {
+                let parent = parent_runtime(&hub, &caller, None);
+                assert_eq!(
+                    select_runtime(
+                        &req,
+                        &defaults,
+                        parent.as_deref(),
+                        &supervisor,
+                        &policy,
+                        &machines,
+                        |_| true
+                    )
+                    .as_deref(),
+                    Some(expected),
+                    "{provider}:{caller:?}",
+                );
+            }
+        }
+        assert_eq!(
+            parent_runtime(
+                &hub,
+                &RequestCaller::agent("split"),
+                Some(&super::SessionCreationInheritance {
+                    source_session_id: "split".into(),
+                    delegated: true,
+                })
+            )
+            .as_deref(),
+            Some("ovh")
+        );
+    }
+
+    #[test]
+    fn new_session_unavailable_parent_falls_back_to_provider_then_service_default() {
+        let supervisor = supervisor_with_runtime_policy(&["codex=ovh"], &[]);
+        let req = serde_json::from_value(
+            json!({"provider":"codex","machine_id":"hawk","folder_id":"folder"}),
+        )
+        .unwrap();
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(Some("hawk"));
+        let mut machines = ["falcon", "ovh"].map(|id| runtime_machine(id, "codex"));
+        let select = |machines: &[MachineRecord], ovh_connected| {
+            select_runtime(
+                &req,
+                &defaults,
+                Some("falcon"),
+                &supervisor,
+                &policy,
+                machines,
+                |id| id != "ovh" || ovh_connected,
+            )
+        };
+        assert_eq!(select(&machines, true).as_deref(), Some("falcon"));
+        machines[0].inventory["capacity"]["draining"] = json!(true);
+        assert_eq!(select(&machines, true).as_deref(), Some("ovh"));
+        assert_eq!(select(&machines, false).as_deref(), Some("hawk"));
+    }
+
+    #[test]
+    fn new_session_prefers_ready_codex_runtime_and_skips_unavailable_machines() {
+        let supervisor = supervisor_with_runtime_policy(&["codex=ovh"], &[]);
+        let req = serde_json::from_value(json!({"provider":"codex","machine_id":"hawk"})).unwrap();
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(None);
+        let mut machines = [
+            runtime_machine("hawk", "codex"),
+            runtime_machine("ovh", "codex"),
+        ];
+        let select = |machines: &[MachineRecord], ovh_connected| {
+            select_runtime(
+                &req,
+                &defaults,
+                None,
+                &supervisor,
+                &policy,
+                machines,
+                |id| id != "ovh" || ovh_connected,
+            )
+        };
+        assert_eq!(select(&machines, true).as_deref(), Some("ovh"));
+        // Absence of a selected default leaves the normal local Hawk path.
+        assert_eq!(select(&machines, false), None);
+        machines[1].inventory["capacity"]["draining"] = json!(true);
+        assert_eq!(select(&machines, true), None);
+        machines[1].inventory["capacity"]["draining"] = json!(false);
+        machines[1].revoked = true;
+        assert_eq!(select(&machines, true), None);
+        machines[1].revoked = false;
+        machines[1].inventory["plugins"][0]["state"] = json!("installing");
+        assert_eq!(select(&machines, true), None);
+        machines[1].inventory["plugins"] = json!([]);
+        assert_eq!(select(&machines, true), None);
+        assert_eq!(select(&machines[..1], true), None);
+    }
+
+    #[test]
+    fn new_session_default_intersects_provider_and_project_policy_in_order() {
+        let supervisor = supervisor_with_runtime_policy(
+            &["codex=outside", "codex=ovh", "codex=hawk", "codex=falcon"],
+            &["codex=ovh", "codex=hawk", "codex=falcon"],
+        );
+        let req = serde_json::from_value(json!({"provider":"codex","machine_id":"hawk"})).unwrap();
+        let defaults = ResolvedDefaults::default();
+        let mut policy = project_policy(None);
+        policy.machines.insert(
+            "ovh".into(),
+            Policy {
+                agent_mode: Mode::Remote,
+                remote_targets: Some(vec!["other".into()]),
+                ..Policy::default()
+            },
+        );
+        let machines = ["outside", "ovh", "falcon", "hawk"].map(|id| runtime_machine(id, "codex"));
+        assert_eq!(
+            select_runtime(
+                &req,
+                &defaults,
+                None,
+                &supervisor,
+                &policy,
+                &machines,
+                |_| true
+            )
+            .as_deref(),
+            Some("hawk")
+        );
+    }
+
+    #[test]
+    fn new_session_defaults_preserve_internally_reserved_local_placement() {
+        let supervisor = supervisor_with_runtime_policy(&["codex=ovh"], &[]);
+        let mut req: super::NewSessionRequest =
+            serde_json::from_value(json!({"provider":"codex","machine_id":"hawk"})).unwrap();
+        req.reserved_id = Some("native-fork-destination".into());
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(None);
+        let machines = [runtime_machine("ovh", "codex")];
+        assert_eq!(
+            select_runtime(
+                &req,
+                &defaults,
+                None,
+                &supervisor,
+                &policy,
+                &machines,
+                |_| true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn new_session_prefers_local_antigravity_over_the_service_default() {
+        let supervisor = supervisor_with_runtime_policy(&["antigravity=hawk"], &[]);
+        let mut req: super::NewSessionRequest = serde_json::from_value(json!({
+            "provider":"antigravity","machine_id":"hawk","folder_id":"folder"
+        }))
+        .unwrap();
+        let mut defaults = ResolvedDefaults::default();
+        let policy = project_policy(Some("ovh"));
+        let machines = [runtime_machine("hawk", "antigravity")];
+        let select = |req: &super::NewSessionRequest, defaults: &ResolvedDefaults| {
+            select_runtime(
+                req,
+                defaults,
+                Some("hawk"),
+                &supervisor,
+                &policy,
+                &machines,
+                |_| true,
+            )
+        };
+        assert_eq!(select(&req, &defaults).as_deref(), Some("hawk"));
+        defaults
+            .values
+            .insert(DefaultKey::RuntimeMachine, Some("ovh".into()));
+        assert_eq!(select(&req, &defaults).as_deref(), Some("ovh"));
+        // A request's explicit selection takes precedence over either default.
+        req.runtime_machine_id = Some("falcon".into());
+        assert_eq!(select(&req, &defaults).as_deref(), Some("falcon"));
+        req.runtime_machine_id = None;
+        // An explicit null folder field stops inheritance; keep its previous
+        // Service-default fallback rather than inserting a Provider preference.
+        defaults.values.insert(DefaultKey::RuntimeMachine, None);
+        assert_eq!(select(&req, &defaults).as_deref(), Some("ovh"));
+        defaults.values.clear();
+        req.system = true;
+        assert_eq!(select(&req, &defaults).as_deref(), Some("ovh"));
+        req.system = false;
+        req.machine_id = "local".into();
+        assert_eq!(select(&req, &defaults).as_deref(), Some("ovh"));
+    }
+
+    #[test]
+    fn new_session_uses_the_single_allowed_runtime_without_widening_admission() {
+        for preferred in [&[][..], &["claude-code=hawk"][..]] {
+            let supervisor = supervisor_with_runtime_policy(preferred, &["claude-code=ovh"]);
+            let mut req: super::NewSessionRequest =
+                serde_json::from_value(json!({"provider":"claude-code","machine_id":"hawk"}))
+                    .unwrap();
+            let defaults = ResolvedDefaults::default();
+            let mut policy = project_policy(None);
+            let machines = [runtime_machine("hawk", "claude-code")];
+            // The sole permitted runtime is selected even when absent or
+            // disconnected; ordinary creation then reports its refusal.
+            assert_eq!(
+                select_runtime(
+                    &req,
+                    &defaults,
+                    None,
+                    &supervisor,
+                    &policy,
+                    &machines,
+                    |_| true
+                )
+                .as_deref(),
+                Some("ovh")
+            );
+            req.runtime_machine_id = Some("hawk".into());
+            assert_eq!(
+                select_runtime(
+                    &req,
+                    &defaults,
+                    None,
+                    &supervisor,
+                    &policy,
+                    &machines,
+                    |_| true
+                )
+                .as_deref(),
+                Some("hawk")
+            );
+            assert!(!supervisor.runtime_allowed(&req.provider, "hawk"));
+            req.runtime_machine_id = None;
+            policy.machines.insert(
+                "ovh".into(),
+                Policy {
+                    agent_mode: Mode::Disabled,
+                    ..Policy::default()
+                },
+            );
+            assert_eq!(
+                select_runtime(
+                    &req,
+                    &defaults,
+                    None,
+                    &supervisor,
+                    &policy,
+                    &machines,
+                    |_| true
+                ),
+                None
+            );
+        }
+    }
 
     #[test]
     fn ensure_positive_u64_preserves_positive_numbers_and_replaces_invalid_values() {

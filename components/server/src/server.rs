@@ -49,6 +49,9 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let runtime_restrictions = Arc::new(crate::project_placement::RuntimeRestrictions::parse(
         &args.provider_runtime_machines,
     )?);
+    let runtime_preferences = Arc::new(crate::project_placement::RuntimePreferences::parse(
+        &args.provider_preferred_runtime_machines,
+    )?);
     let intake_config = external_intake::Config::from_serve_args(&args)?;
     if args.check_plugin_catalog {
         return print_plugin_catalog_preflight(&args);
@@ -218,7 +221,8 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             session_id_floor,
             Arc::clone(&runtime_router),
         )
-        .with_runtime_restrictions(runtime_restrictions),
+        .with_runtime_restrictions(runtime_restrictions)
+        .with_runtime_preferences(runtime_preferences),
     );
     let observability = Observability::start_with_wait_cache(
         store.clone(),
