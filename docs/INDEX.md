@@ -50,6 +50,7 @@ primary phone/desktop product path.
 - [`design/native-first-capability-exposure-plan.md`](design/native-first-capability-exposure-plan.md) — Native-first capability exposure (`Provider × RunMode` + per-session override), Codex `unified_exec`/subagent verification, `code.*` shadow-mode measurement, cross-provider delegation reliability/two-verb convergence, and delegation delivery/notice-coalescing plan
 - [`design/sol-delegation-preference.md`](design/sol-delegation-preference.md) — Opt-in Sol delegation for Opus, Fable, Neon and Astra sessions: per-session setting, new-session-only owner default, cache-safe delivery, routing rules, Codex quota gate and cyber-safety handling
 - [`design/sol-delegation-plan.md`](design/sol-delegation-plan.md) — Implementation plan for Sol delegation: tasks, owned paths, executors, guidance text and dispatch waves
+- [`design/sidebar-tasks-fold-mvp-plan.md`](design/sidebar-tasks-fold-mvp-plan.md) — Implementation plan for sidebar child-session folding MVP (delegation, spawned, fork), persisted Detach, and main-agent in-place permission/approval UX
 - [`antigravity-remote-freeze.md`](antigravity-remote-freeze.md) — Owner decision on Antigravity remote maintenance and the move to native mode
 - [`superagent-patterns.md`](superagent-patterns.md) — Proposed global/workspace/project pattern profiles, Markdown contracts, evidence-based refinement, adoption and supervision boundaries
 - [`examples/superagent-patterns/global.md`](examples/superagent-patterns/global.md) — Inactive example: owner-global pattern selection
