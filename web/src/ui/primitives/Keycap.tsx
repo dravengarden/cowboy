@@ -1,5 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
 import { useUiTokens } from "./useUiTokens";
 
 export type KeycapState = "available" | "active" | "inactive";
@@ -46,8 +47,36 @@ function SpaceGlyph({ trailing }: { trailing: boolean }): React.JSX.Element {
   );
 }
 
-/** Renders `keys`, drawing every `␣` as the space-bar glyph. */
-function KeyLabel({ keys }: { keys: string }): React.JSX.Element {
+/**
+ * Renders `keys`, drawing every `␣` as the space-bar glyph. With a typed
+ * leader prefix (`␣T` typed of `␣TR`) the keys already pressed go quiet and
+ * the next key to press stays bright (L67).
+ */
+function KeyLabel({
+  keys,
+  typedLength = 0,
+}: {
+  keys: string;
+  typedLength?: number;
+}): React.JSX.Element {
+  if (typedLength > 0 && keys.startsWith("␣")) {
+    const done = keys.slice(1, 1 + typedLength);
+    const next = keys.slice(1 + typedLength);
+    return (
+      <>
+        <span style={{ display: "contents" }}>
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", alignItems: "center", opacity: 0.42 }}
+          >
+            <SpaceGlyph trailing />
+            {done}
+          </Box>
+          {next}
+        </span>
+      </>
+    );
+  }
   if (!keys.includes("␣")) return <>{keys}</>;
   const parts = keys.split("␣");
   return (
@@ -74,15 +103,27 @@ export function Keycap({
   sx,
 }: KeycapProps): React.JSX.Element {
   const tokens = useUiTokens();
-  const isActive = state === "active";
-  const isInactive = state === "inactive";
+  // The leader spotlight (L67) overrides the resting state while armed: a
+  // reachable slot is active, anything else inactive. An explicitly inactive
+  // cap (its scope lacks focus) stays inactive.
+  const spot = slotSpotlight(keys, useLeaderSpotlight());
+  const effective: KeycapState =
+    spot.reach === null || state === "inactive"
+      ? state
+      : spot.reach === "reachable"
+        ? "active"
+        : "inactive";
+  const isActive = effective === "active";
+  const isInactive = effective === "inactive";
 
   return (
     <Box
       component="kbd"
       data-ui-keycap=""
       aria-label={keys.replaceAll("␣", "Space ")}
-      data-shortcut-state={state}
+      data-shortcut-state={effective}
+      data-slot-reach={spot.reach ?? undefined}
+      data-slot-hit={spot.hit ? "true" : undefined}
       sx={[
         {
           display: "inline-flex",
@@ -131,7 +172,7 @@ export function Keycap({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <KeyLabel keys={keys} />
+      <KeyLabel keys={keys} typedLength={spot.reach === "reachable" ? spot.typedLength : 0} />
     </Box>
   );
 }

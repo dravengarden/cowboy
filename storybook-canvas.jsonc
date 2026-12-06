@@ -11,6 +11,11 @@
       "question": "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
       "devices": ["desktop-1512"],
     },
+    {
+      "title": "Foundations/Leader Spotlight",
+      "question": "When a shortcut is reachable, should its whole control light up like this (rest / armed / narrowed / answer / hit)?",
+      "devices": ["desktop-1512"],
+    },
     { "title": "Foundations/UI Primitives System" },
     { "title": "Foundations/Design Tokens" },
   ],

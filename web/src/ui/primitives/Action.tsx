@@ -113,6 +113,7 @@ export function Action({
 
   return (
     <ButtonBase
+      data-ui-action={variant}
       aria-label={ariaLabel}
       aria-busy={pending || undefined}
       aria-pressed={active || undefined}

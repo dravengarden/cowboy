@@ -74,16 +74,38 @@ export interface TextProps {
 }
 
 const TEXT_ROLE_SX: Record<TextRole, Record<string, unknown>> = {
-  title: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.xl, fontWeight: 680, lineHeight: 1.3, letterSpacing: "-0.015em" },
-  section: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.lg, fontWeight: 650, lineHeight: 1.35, letterSpacing: "-0.01em" },
-  body: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.base, fontWeight: 450, lineHeight: 1.48 },
+  title: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.xl,
+    fontWeight: 680,
+    lineHeight: 1.3,
+    letterSpacing: "-0.015em",
+  },
+  section: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.lg,
+    fontWeight: 650,
+    lineHeight: 1.35,
+    letterSpacing: "-0.01em",
+  },
+  body: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.base,
+    fontWeight: 450,
+    lineHeight: 1.48,
+  },
   reading: {
     fontFamily: UI_FONT_FAMILY.reading,
     fontSize: UI_TYPE.xl,
     fontWeight: 420,
     lineHeight: "var(--cowboy-reading-line-height, 1.6)",
   },
-  caption: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.md, fontWeight: 460, lineHeight: 1.38 },
+  caption: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.md,
+    fontWeight: 460,
+    lineHeight: 1.38,
+  },
   micro: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, fontWeight: 540, lineHeight: 1.25 },
   mono: {
     fontFamily: UI_FONT_FAMILY.mono,

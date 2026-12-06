@@ -1,5 +1,12 @@
 export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { CloseAction, type CloseActionProps } from "./CloseAction";
+export {
+  LeaderSpotlightProvider,
+  slotSpotlight,
+  useLeaderSpotlight,
+  type LeaderSpotlightState,
+  type SlotSpotlight,
+} from "./LeaderSpotlight";
 export { Collection, type CollectionItem, type CollectionProps } from "./Collection";
 export { Field, type FieldProps } from "./Field";
 export { FocusFrame, type FocusFrameProps } from "./FocusFrame";
