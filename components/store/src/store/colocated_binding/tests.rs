@@ -14,6 +14,8 @@ fn intent(session_id: &str) -> ColocatedPendingV1 {
         workspace_id: "repo".into(),
         source_path: "/src/repo".into(),
         account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
     }
 }
 
@@ -61,7 +63,9 @@ async fn durable_cas(url: &str) {
     let artifacts = root.path().join("artifacts");
     let store = Store::connect(url, artifacts.clone()).await.unwrap();
     store.migrate().await.unwrap();
-    let pending = intent("colocated");
+    let mut pending = intent("colocated");
+    pending.base_session_id = Some("source".into());
+    pending.include_uncommitted = Some(false);
     // Deliberately reorder the phase field to exercise SQLite's text representation.
     let mut record = serde_json::to_value(&pending).unwrap();
     let phase = record.as_object_mut().unwrap().remove("phase").unwrap();
@@ -84,6 +88,7 @@ async fn durable_cas(url: &str) {
             .unwrap(),
         ColocatedPreparation::Pending(generation.clone())
     );
+    assert_fork_intent_fenced(&store, &pending).await;
     let ready = pending
         .finalize(
             workspace(&pending, "/worktrees/session"),
@@ -148,6 +153,28 @@ async fn durable_cas(url: &str) {
         finalized
     );
     assert_restore_preserves_binding(&store, &pending, finalized).await;
+}
+
+async fn assert_fork_intent_fenced(store: &Store, pending: &ColocatedPendingV1) {
+    // The fork plan is part of the durable intent, not mutable retry input.
+    let mut changed = pending.clone();
+    changed.base_session_id = Some("other-source".into());
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&changed, None)
+            .await
+            .unwrap(),
+        ColocatedPreparation::Conflict
+    );
+    changed.base_session_id.clone_from(&pending.base_session_id);
+    changed.include_uncommitted = None;
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&changed, None)
+            .await
+            .unwrap(),
+        ColocatedPreparation::Conflict
+    );
 }
 
 async fn assert_restore_preserves_binding(

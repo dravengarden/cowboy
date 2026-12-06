@@ -7,6 +7,36 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
+/// Only an observed mismatch of prepared portable credentials is retryable.
+#[derive(Debug)]
+enum PortableLaunchCredentialsChanged {
+    Preparation,
+    Spawn,
+    GateRelease,
+}
+
+impl std::fmt::Display for PortableLaunchCredentialsChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Preparation => {
+                "portable Provider credentials changed during worker launch preparation"
+            }
+            Self::Spawn => "portable Provider credentials changed before worker spawn",
+            Self::GateRelease => {
+                "portable Provider credentials changed before worker launch gate release"
+            }
+        })
+    }
+}
+
+impl std::error::Error for PortableLaunchCredentialsChanged {}
+
+impl MachinePluginStore {
+    pub(crate) fn portable_launch_credentials_changed(error: &anyhow::Error) -> bool {
+        error.is::<PortableLaunchCredentialsChanged>()
+    }
+}
+
 /// Result of scanning durable per-session worker exit journals for one account.
 #[derive(Debug, Default)]
 pub struct AccountWorkerExitScan {
@@ -664,7 +694,7 @@ impl MachinePluginStore {
                     )?;
                 ensure!(
                     live == expected,
-                    "portable Provider credentials changed before worker launch gate release"
+                    PortableLaunchCredentialsChanged::GateRelease
                 );
             }
             self.verify_native_launch_gate_locked(session, &receipt, binding)?;
@@ -1050,7 +1080,7 @@ impl MachinePluginStore {
             if require_launch_portable && let ReleaseCarryEvidence::Portable(expected) = &evidence {
                 ensure!(
                     launch_portable == Some(expected),
-                    "portable Provider credentials changed during worker launch preparation"
+                    PortableLaunchCredentialsChanged::Preparation
                 );
             }
             return Ok(Some(VerifiedReleaseCarry {
@@ -1283,10 +1313,7 @@ impl MachinePluginStore {
                     binding.generation,
                     &expected.credential_relative_paths,
                 )?;
-            ensure!(
-                live == *expected,
-                "portable Provider credentials changed before worker spawn"
-            );
+            ensure!(live == *expected, PortableLaunchCredentialsChanged::Spawn);
             if let Some(proof) = carry
                 && let ReleaseCarryEvidence::Portable(proof_ev) = &proof.evidence
             {

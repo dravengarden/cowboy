@@ -1,4 +1,5 @@
 import { createConnectionStore } from "@cowboy/app-shell";
+import { clientNetworkRecovery } from "./networkRecovery";
 import { moduleEntryFromHtml } from "./serviceWorkerUpdates";
 import { markClientReloadIntent, reportClientLog } from "./observability";
 import {
@@ -85,6 +86,7 @@ export function createClientConnection() {
     connectionWasReady = true;
     bumpConnectionGeneration();
     ready();
+    clientNetworkRecovery.hint("connection_ready");
   };
   store.connectionLost = () => {
     if (connectionWasReady) {
@@ -117,3 +119,28 @@ export function subscribeConnectionGeneration(listener: () => void): () => void 
 }
 
 export const conn = createClientConnection();
+
+// device-proof.js also runs before React and in the worker/bridge. It has no
+// application imports. The page admits only its closed, non-secret diagnostic
+// codes to the existing client log, never the proof or a raw exception.
+function reportChallengeDiagnostic(value: unknown): void {
+  const detail = value as { event: string; reason: string; attempt: number; delay_ms: number; status: number } | undefined;
+  if (!detail || !["retry", "failed", "recovered"].includes(detail.event) ||
+    !["service_worker_fetch", "challenge_network", "challenge_timeout", "challenge_http", "invalid_challenge", "recovered"].includes(detail.reason) ||
+    !Number.isInteger(detail.attempt) || detail.attempt < 1 || detail.attempt > 3 ||
+    !Number.isFinite(detail.delay_ms) || !Number.isInteger(detail.status)) return;
+  try {
+    reportClientLog(detail.event === "recovered" ? "info" : "warn",
+      `device_challenge_${detail.event}`, "Browser device challenge recovery", {
+        reason: detail.reason, attempt: detail.attempt, delay_ms: detail.delay_ms, status: detail.status,
+      });
+  } catch { /* Diagnostics must not disrupt a retry. */ }
+}
+globalThis.addEventListener?.("cowboy:device-challenge", (event: Event) => {
+  reportChallengeDiagnostic((event as CustomEvent<unknown>).detail);
+});
+try {
+  globalThis.navigator?.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+    if (event.data?.type === "cowboy.device-challenge") reportChallengeDiagnostic(event.data.detail);
+  });
+} catch { /* The platform can deny worker access. */ }

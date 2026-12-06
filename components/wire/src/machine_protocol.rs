@@ -89,7 +89,9 @@ pub const ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION: u16 = 68;
 /// credential directory to an older session home while keeping its `HOME` and
 /// conversation history intact.
 pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
-pub const MACHINE_PROTOCOL_VERSION: u16 = NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION;
+/// Protocol 69 also carries optional source-worktree intent for colocated sessions.
+pub const COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION: u16 = 69;
+pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 pub mod native_promotion;

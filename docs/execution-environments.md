@@ -733,10 +733,21 @@ pin has unknown task count and lasts until worker stop/reap, not ACP prompt
 completion. A writable-to-plan switch and separately confined read-only
 children remain unavailable; native orchestration and task mutations remain
 denied. This is native Codex/Claude trust parity (one account, no additional
-OS isolation); serialized account admission is not activated. Native forks
-or copies requiring a source worktree snapshot are refused rather than
-quietly starting from another revision; the t1 intent does not carry a fork
-base. Remote-mode preparation, executor pins and concurrency are unchanged.
+OS isolation); serialized account admission is not activated. Continuations
+and linked copies that inherit a source worktree snapshot record optional
+`base_session_id` and `include_uncommitted` fields on `ColocatedPendingV1`
+(gated by Machine protocol 69); absent fields are omitted for fresh sessions
+on earlier Machines. A same-project continuation requiring a copy refuses
+with an upgrade message on older Machines. Linked copies keep the existing
+conversation-only fallback when a worktree copy was not explicitly requested.
+The base can be an ordinary or finalized colocated worktree, including one
+retained at a previous managed root; it must be a private Git registration
+of the same repository. The attestation records the exact fork intent so
+replaying a completed request never captures a newer source snapshot.
+Pre-existing branches, interrupted copies or unmarked destination worktrees
+fail closed with `worktree_conflict`; a proven clean rollback can be retried.
+Antigravity uses linked copies, not native ACP conversation forks. Remote-mode
+preparation, executor pins and concurrency are unchanged.
 
 Deploy the matching Controller, Machine/worker generation and signed
 Antigravity Provider on Hawk before enabling its runtime placement. The

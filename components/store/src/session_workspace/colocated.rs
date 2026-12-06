@@ -12,8 +12,39 @@ pub(super) async fn create_worktree(
     session_branch: String,
     session_branch_ref: String,
 ) -> Result<PreparedWorkspace> {
-    let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
     let branch_existed = git_ref_exists(&repository, &session_branch_ref).await?;
+    create_worktree_from_branch(
+        request,
+        worktree_root,
+        fork_marker,
+        source,
+        repository,
+        relative_path,
+        destination,
+        session_branch,
+        session_branch_ref,
+        branch_existed,
+    )
+    .await
+}
+
+/// The caller has selected whether to create a new branch or reuse an
+/// existing one. In particular, a colocated fork must never switch from
+/// creating the requested snapshot to reusing a branch that appears later.
+#[allow(clippy::too_many_arguments)]
+async fn create_worktree_from_branch(
+    request: PrepareWorkspaceRequest,
+    worktree_root: &Path,
+    fork_marker: PathBuf,
+    source: PathBuf,
+    repository: PathBuf,
+    relative_path: PathBuf,
+    destination: PathBuf,
+    session_branch: String,
+    session_branch_ref: String,
+    branch_existed: bool,
+) -> Result<PreparedWorkspace> {
+    let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
     let fork_base = resolve_fork_base(&repository, &request, branch_existed).await?;
     let (revision, head_ref, base_ref_created) = if branch_existed {
         (
@@ -97,9 +128,6 @@ pub(super) async fn create_worktree(
     let validated = async {
         if let Some(base) = &fork_base {
             copy_fork_state(base, &destination).await?;
-            tokio::fs::remove_file(&fork_marker)
-                .await
-                .context("completing fork preparation")?;
         }
         let checkout = destination
             .canonicalize()
@@ -119,6 +147,11 @@ pub(super) async fn create_worktree(
                 "selected workspace escapes new session worktree {}",
                 checkout.display()
             );
+        }
+        if fork_base.is_some() {
+            tokio::fs::remove_file(&fork_marker)
+                .await
+                .context("completing fork preparation")?;
         }
         Ok::<_, anyhow::Error>(path)
     }
@@ -211,6 +244,25 @@ struct Marker {
     session_id: String,
     preparation_id: String,
     worktree_incarnation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    include_uncommitted: Option<bool>,
+}
+
+impl Marker {
+    fn matches(&self, pending: &ColocatedPendingV1) -> bool {
+        self.schema == 1
+            && self.session_id == pending.session_id
+            && self.preparation_id == pending.preparation_id
+            && self.base_session_id == pending.base_session_id
+            && self.include_uncommitted == pending.include_uncommitted
+            && self.worktree_incarnation.len() == 32
+            && self
+                .worktree_incarnation
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+    }
 }
 
 pub async fn prepare_colocated(
@@ -221,6 +273,74 @@ pub async fn prepare_colocated(
     match prepare_attested(pending, roots, configured).await {
         Ok(outcome) => outcome,
         Err(code) => Outcome::Refused { code },
+    }
+}
+
+async fn resolve_colocated_base_worktree(
+    pending: &ColocatedPendingV1,
+    roots: &WorktreeRoots,
+    source: &Path,
+    repository: &Path,
+) -> std::result::Result<Option<PathBuf>, Refusal> {
+    use Refusal::*;
+    let Some(base) = pending.base_session_id.as_deref() else {
+        return Ok(None);
+    };
+    validate_session_id(base).map_err(|_| WorktreeConflict)?;
+    if base == pending.session_id {
+        return Err(WorktreeConflict);
+    }
+    let root = roots.for_source(base, source).map_err(|_| IoError)?;
+    let root = root.canonicalize().map_err(|_| IoError)?;
+    let base_path = root.join(base);
+    if !base_path.symlink_metadata().map_err(|_| IoError)?.is_dir()
+        || base_path.canonicalize().map_err(|_| IoError)? != base_path
+        || base_path.starts_with(repository)
+        || source.starts_with(&base_path)
+        || private_gitdir(&base_path, repository).await.is_none()
+    {
+        return Err(ForeignWorktree);
+    }
+    // An interrupted ordinary or colocated fork must not become the base of
+    // another session. Its branch and worktree alone do not prove completion.
+    ensure_no_fork_marker(&root.join(".forks").join(base))?;
+    Ok(Some(base_path))
+}
+
+fn ensure_no_fork_marker(marker: &Path) -> std::result::Result<(), Refusal> {
+    match marker.symlink_metadata() {
+        Ok(_) => Err(Refusal::WorktreeConflict),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Refusal::IoError),
+    }
+}
+
+/// Keep an interrupted or uncertain creation fenced. A synchronous failure
+/// that demonstrably left neither a checkout nor its Git identities may retry.
+async fn clear_rolled_back_fork(
+    repository: &Path,
+    destination: &Path,
+    branch_ref: &str,
+    fork_marker: &Path,
+) {
+    use std::os::unix::ffi::OsStrExt as _;
+    if !matches!(destination.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        || !git_ref_exists(repository, branch_ref)
+            .await
+            .is_ok_and(|exists| !exists)
+    {
+        return;
+    }
+    let unregistered = git_command(repository, ["worktree", "list", "--porcelain", "-z"])
+        .await
+        .is_ok_and(|output| {
+            output.status.success()
+                && !output.stdout.split(|byte| *byte == 0).any(|record| {
+                    record.strip_prefix(b"worktree ") == Some(destination.as_os_str().as_bytes())
+                })
+        });
+    if unregistered {
+        let _ = tokio::fs::remove_file(fork_marker).await;
     }
 }
 
@@ -257,15 +377,8 @@ async fn prepare_attested(
         .map_err(io)?;
     let root = root.canonicalize().map_err(|_| IoError)?;
     let root = root.as_path();
-    match root
-        .join(".forks")
-        .join(&pending.session_id)
-        .symlink_metadata()
-    {
-        Ok(_) => return Err(WorktreeConflict),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(IoError),
-    }
+    let fork_marker = root.join(".forks").join(&pending.session_id);
+    ensure_no_fork_marker(&fork_marker)?;
     let repository = git_maybe(&source, ["rev-parse", "--show-toplevel"])
         .await
         .map_err(io)?
@@ -294,25 +407,45 @@ async fn prepare_attested(
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             branch_existed = git_ref_exists(&repository, &branch_ref).await.map_err(io)?;
-            let prepared = create_worktree(
+            if pending.base_session_id.is_some() && branch_existed {
+                return Err(WorktreeConflict);
+            }
+            let base_worktree =
+                resolve_colocated_base_worktree(pending, roots, &source, &repository).await?;
+            let prepared = create_worktree_from_branch(
                 PrepareWorkspaceRequest {
                     root: pending.source_path.clone(),
                     session_id: pending.session_id.clone(),
-                    base_session_id: None,
-                    include_uncommitted: None,
-                    base_worktree: None,
+                    base_session_id: pending.base_session_id.clone(),
+                    include_uncommitted: pending.include_uncommitted,
+                    base_worktree,
                 },
                 root,
-                root.join(".forks").join(&pending.session_id),
+                fork_marker.clone(),
                 source.clone(),
                 repository.clone(),
                 relative.clone(),
                 destination.clone(),
                 branch.clone(),
                 branch_ref.clone(),
+                branch_existed,
             )
-            .await
-            .map_err(io)?;
+            .await;
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    if pending.base_session_id.is_some() {
+                        clear_rolled_back_fork(
+                            &repository,
+                            &destination,
+                            &branch_ref,
+                            &fork_marker,
+                        )
+                        .await;
+                    }
+                    return Err(IoError);
+                }
+            };
             created = prepared.created;
             if !prepared.isolated {
                 return Err(SharedRoot);
@@ -320,25 +453,8 @@ async fn prepare_attested(
         }
         Err(_) => return Err(IoError),
     }
-    let checked = async {
-        let checkout = destination.canonicalize().map_err(|_| IoError)?;
-        let gitdir = private_gitdir(&checkout, &repository)
-            .await
-            .ok_or(ForeignWorktree)?;
-        let cwd = checkout
-            .join(relative)
-            .canonicalize()
-            .map_err(|_| IoError)?;
-        if !cwd.starts_with(&checkout) || !cwd.is_dir() {
-            return Err(ForeignWorktree);
-        }
-        if cwd.starts_with(&source) || source.starts_with(&cwd) {
-            return Err(CwdOverlapsSource);
-        }
-        Ok((checkout, gitdir, cwd))
-    }
-    .await;
-    let (checkout, gitdir, cwd) = match checked {
+    let checked = check_checkout(&destination, &repository, &relative, &source).await;
+    let (gitdir, cwd) = match checked {
         Ok(paths) => paths,
         Err(code) => {
             if created {
@@ -355,7 +471,7 @@ async fn prepare_attested(
             return Err(code);
         }
     };
-    let marker = attest_marker(&gitdir, &checkout, &branch, pending).await?;
+    let marker = attest_marker(&gitdir, &destination, &branch, pending, created).await?;
     let workspace = WorkspaceLocation {
         id: pending.workspace_id.clone(),
         worktree_id: pending.session_id.clone(),
@@ -366,6 +482,33 @@ async fn prepare_attested(
         workspace,
         worktree_incarnation: marker.worktree_incarnation,
     })
+}
+
+async fn check_checkout(
+    destination: &Path,
+    repository: &Path,
+    relative: &Path,
+    source: &Path,
+) -> std::result::Result<(PathBuf, PathBuf), Refusal> {
+    use Refusal::*;
+    let checkout = destination.canonicalize().map_err(|_| IoError)?;
+    if checkout != destination {
+        return Err(ForeignWorktree);
+    }
+    let gitdir = private_gitdir(&checkout, repository)
+        .await
+        .ok_or(ForeignWorktree)?;
+    let cwd = checkout
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| IoError)?;
+    if !cwd.starts_with(&checkout) || !cwd.is_dir() {
+        return Err(ForeignWorktree);
+    }
+    if cwd.starts_with(source) || source.starts_with(&cwd) {
+        return Err(CwdOverlapsSource);
+    }
+    Ok((gitdir, cwd))
 }
 
 /// Read-only validation of the exact attestation before every fresh worker
@@ -411,10 +554,7 @@ pub async fn verify_colocated_launch(
     );
     let observed: Marker = serde_json::from_slice(&std::fs::read(marker)?)?;
     anyhow::ensure!(
-        observed.schema == 1
-            && observed.session_id == pending.session_id
-            && observed.preparation_id == pending.preparation_id
-            && observed.worktree_incarnation == binding.worktree_incarnation,
+        observed.matches(pending) && observed.worktree_incarnation == binding.worktree_incarnation,
         "colocated worktree incarnation differs from its attestation"
     );
     Ok(())
@@ -453,22 +593,15 @@ async fn attest_marker(
     checkout: &Path,
     branch: &str,
     pending: &ColocatedPendingV1,
+    created: bool,
 ) -> std::result::Result<Marker, Refusal> {
     use Refusal::*;
     let path = gitdir.join("cowboy-colocated.json");
     match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() => {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= 8192 => {
             let bytes = std::fs::read(path).map_err(|_| IoError)?;
             let marker: Marker = serde_json::from_slice(&bytes).map_err(|_| WorktreeConflict)?;
-            if marker.schema != 1
-                || marker.session_id != pending.session_id
-                || marker.preparation_id != pending.preparation_id
-                || marker.worktree_incarnation.len() != 32
-                || !marker
-                    .worktree_incarnation
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit())
-            {
+            if !marker.matches(pending) {
                 return Err(WorktreeConflict);
             }
             // A previous response may have been lost after rename but before sync.
@@ -486,10 +619,17 @@ async fn attest_marker(
         .map_err(|_| IoError)?
         .as_deref()
         != Some(branch)
-        || !git_output(checkout, ["status", "--porcelain", "--untracked-files=all"])
-            .await
-            .map_err(|_| IoError)?
-            .is_empty()
+    {
+        return Err(WorktreeConflict);
+    }
+    if pending.base_session_id.is_some() {
+        if !created {
+            return Err(WorktreeConflict);
+        }
+    } else if !git_output(checkout, ["status", "--porcelain", "--untracked-files=all"])
+        .await
+        .map_err(|_| IoError)?
+        .is_empty()
     {
         return Err(WorktreeConflict);
     }
@@ -498,11 +638,13 @@ async fn attest_marker(
         session_id: pending.session_id.clone(),
         preparation_id: pending.preparation_id.clone(),
         worktree_incarnation: format!("{:032x}", rand::random::<u128>()),
+        base_session_id: pending.base_session_id.clone(),
+        include_uncommitted: pending.include_uncommitted,
     };
     let temp = tempfile::NamedTempFile::new_in(gitdir).map_err(|_| IoError)?;
     serde_json::to_writer(temp.as_file(), &marker).map_err(|_| IoError)?;
     temp.as_file().sync_all().map_err(|_| IoError)?;
-    temp.persist(path).map_err(|_| IoError)?;
+    temp.persist_noclobber(path).map_err(|_| IoError)?;
     File::open(gitdir)
         .and_then(|dir| dir.sync_all())
         .map_err(|_| IoError)?;
@@ -621,5 +763,372 @@ async fn colocated_attestation_replays_under_the_worktree_lock() {
         Outcome::Refused {
             code: Refusal::WorktreeConflict
         }
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_fork_copies_source_worktree_and_attests_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&source).unwrap();
+    git_output(&source, ["init"]).await.unwrap();
+    std::fs::write(source.join("tracked.txt"), "initial\n").unwrap();
+    git_output(&source, ["add", "tracked.txt"]).await.unwrap();
+    git_output(
+        &source,
+        [
+            "-c",
+            "user.name=Cowboy",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    )
+    .await
+    .unwrap();
+    let legacy = temp.path().join("legacy-worktrees");
+    let roots = WorktreeRoots::moved(temp.path().join("worktrees"), legacy.clone());
+    let configured = [MachineWorkspace {
+        id: "repo".into(),
+        display_name: "repo".into(),
+        canonical_path: source.to_str().unwrap().into(),
+    }];
+
+    // Prepare a source session worktree with a commit, dirty tracked file, and untracked file.
+    let base_prepared = prepare(
+        PrepareWorkspaceRequest {
+            root: source.to_str().unwrap().into(),
+            session_id: "sess-base".into(),
+            base_session_id: None,
+            include_uncommitted: None,
+            base_worktree: None,
+        },
+        &legacy,
+    )
+    .await
+    .unwrap();
+    let base_dir = PathBuf::from(&base_prepared.path);
+    std::fs::write(base_dir.join("committed.txt"), "from-base-commit\n").unwrap();
+    git_output(&base_dir, ["add", "committed.txt"])
+        .await
+        .unwrap();
+    git_output(
+        &base_dir,
+        [
+            "-c",
+            "user.name=Cowboy",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "base commit",
+        ],
+    )
+    .await
+    .unwrap();
+    std::fs::write(base_dir.join("tracked.txt"), "dirty-edit\n").unwrap();
+    std::fs::write(base_dir.join("untracked.txt"), "scratch\n").unwrap();
+
+    // Default fork copies both committed and uncommitted state and replays idempotently.
+    let child_pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep-child",
+        "session_id": "sess-child", "machine_id": "machine", "workspace_id": "repo",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "sess-base"
+    }))
+    .unwrap();
+    let first = prepare_colocated(&child_pending, &roots, &configured).await;
+    let replay = prepare_colocated(&child_pending, &roots, &configured).await;
+    assert_eq!(first, replay);
+    let Outcome::Prepared {
+        workspace,
+        worktree_incarnation,
+    } = first
+    else {
+        panic!("expected prepared forked colocated worktree, got {first:?}");
+    };
+    let child_dir = PathBuf::from(&workspace.cwd);
+    assert_eq!(
+        std::fs::read_to_string(child_dir.join("committed.txt")).unwrap(),
+        "from-base-commit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(child_dir.join("tracked.txt")).unwrap(),
+        "dirty-edit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(child_dir.join("untracked.txt")).unwrap(),
+        "scratch\n"
+    );
+    let binding = child_pending
+        .finalize(workspace, worktree_incarnation)
+        .unwrap();
+    verify_colocated_launch(&binding, &roots).await.unwrap();
+
+    // A retry is identity-based, not another snapshot of a changing source.
+    std::fs::write(base_dir.join("tracked.txt"), "later edit\n").unwrap();
+    assert_eq!(
+        prepare_colocated(&child_pending, &roots, &configured).await,
+        replay
+    );
+    assert_eq!(
+        std::fs::read_to_string(child_dir.join("tracked.txt")).unwrap(),
+        "dirty-edit\n"
+    );
+    let mut changed = binding.clone();
+    changed.pending.include_uncommitted = Some(false);
+    assert!(verify_colocated_launch(&changed, &roots).await.is_err());
+    assert_eq!(
+        prepare_colocated(&changed.pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
+    );
+    changed.pending.include_uncommitted = None;
+    changed.pending.base_session_id = Some("different-base".into());
+    assert_eq!(
+        prepare_colocated(&changed.pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
+    );
+
+    // A finalized colocated worktree can itself be the source of a fork.
+    let mut grandchild = child_pending.clone();
+    grandchild.session_id = "sess-grandchild".into();
+    grandchild.preparation_id = "prep-grandchild".into();
+    grandchild.base_session_id = Some(child_pending.session_id.clone());
+    let Outcome::Prepared {
+        workspace,
+        worktree_incarnation,
+    } = prepare_colocated(&grandchild, &roots, &configured).await
+    else {
+        panic!("expected a copy of the finalized colocated source");
+    };
+    let grandchild = grandchild
+        .finalize(workspace, worktree_incarnation)
+        .unwrap();
+    verify_colocated_launch(&grandchild, &roots).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&grandchild.workspace.cwd).join("tracked.txt")).unwrap(),
+        "dirty-edit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&grandchild.workspace.cwd).join("untracked.txt"))
+            .unwrap(),
+        "scratch\n"
+    );
+
+    // Head-only fork copies commits and omits uncommitted/untracked changes.
+    let head_only_pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep-head",
+        "session_id": "sess-head-only", "machine_id": "machine", "workspace_id": "repo",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "sess-base", "include_uncommitted": false
+    }))
+    .unwrap();
+    let Outcome::Prepared {
+        workspace: head_ws,
+        worktree_incarnation: head_inc,
+    } = prepare_colocated(&head_only_pending, &roots, &configured).await
+    else {
+        panic!("expected prepared head-only colocated worktree");
+    };
+    let head_dir = PathBuf::from(&head_ws.cwd);
+    assert_eq!(
+        std::fs::read_to_string(head_dir.join("committed.txt")).unwrap(),
+        "from-base-commit\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(head_dir.join("tracked.txt")).unwrap(),
+        "initial\n"
+    );
+    assert!(!head_dir.join("untracked.txt").exists());
+    let head_binding = head_only_pending.finalize(head_ws, head_inc).unwrap();
+    verify_colocated_launch(&head_binding, &roots)
+        .await
+        .unwrap();
+
+    // A pre-existing branch must fail closed rather than silently skipping the fork base.
+    git_output(&source, ["branch", "cowboy/sess-stale-branch"])
+        .await
+        .unwrap();
+    let stale_branch_pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep-stale",
+        "session_id": "sess-stale-branch", "machine_id": "machine", "workspace_id": "repo",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "sess-base"
+    }))
+    .unwrap();
+    assert_eq!(
+        prepare_colocated(&stale_branch_pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
+    );
+    assert!(
+        !roots
+            .primary()
+            .join(&stale_branch_pending.session_id)
+            .exists()
+    );
+    assert!(
+        git_ref_exists(&source, "refs/heads/cowboy/sess-stale-branch")
+            .await
+            .unwrap()
+    );
+
+    // An existing unmarked worktree cannot be attested as a fork on retry.
+    let child_gitdir = git_output(&child_dir, ["rev-parse", "--absolute-git-dir"])
+        .await
+        .unwrap();
+    std::fs::remove_file(Path::new(&child_gitdir).join("cowboy-colocated.json")).unwrap();
+    assert_eq!(
+        prepare_colocated(&child_pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
+    );
+
+    // A missing base worktree refuses cleanly without creating the destination.
+    let missing_base_pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep-missing",
+        "session_id": "sess-missing-base", "machine_id": "machine", "workspace_id": "repo",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "sess-absent"
+    }))
+    .unwrap();
+    assert_eq!(
+        prepare_colocated(&missing_base_pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::IoError
+        }
+    );
+    assert!(!roots.primary().join("sess-missing-base").exists());
+    assert!(
+        !git_ref_exists(&source, "refs/heads/cowboy/sess-missing-base")
+            .await
+            .unwrap()
+    );
+
+    // Only a real, private Git registration under an allowed root is a base.
+    let mut invalid_base = missing_base_pending;
+    invalid_base.base_session_id = Some("sess-link".into());
+    std::os::unix::fs::symlink(&base_dir, roots.primary().join("sess-link")).unwrap();
+    assert_eq!(
+        prepare_colocated(&invalid_base, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::ForeignWorktree
+        }
+    );
+    invalid_base.base_session_id = Some("sess-unregistered".into());
+    std::fs::create_dir(roots.primary().join("sess-unregistered")).unwrap();
+    assert_eq!(
+        prepare_colocated(&invalid_base, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::ForeignWorktree
+        }
+    );
+    invalid_base.base_session_id = Some("sess-base".into());
+    std::fs::create_dir_all(legacy.join(".forks")).unwrap();
+    std::fs::write(legacy.join(".forks/sess-base"), b"").unwrap();
+    assert_eq!(
+        prepare_colocated(&invalid_base, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
+    );
+    assert!(!roots.primary().join(&invalid_base.session_id).exists());
+    assert!(
+        !git_ref_exists(&source, "refs/heads/cowboy/sess-missing-base")
+            .await
+            .unwrap()
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_fork_clean_rollback_can_retry_after_the_base_is_fixed() {
+    let temp = tempfile::tempdir().unwrap();
+    let repository = temp.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repository).unwrap();
+    git_output(&repository, ["init"]).await.unwrap();
+    git_output(&repository, ["config", "user.name", "Cowboy"])
+        .await
+        .unwrap();
+    git_output(&repository, ["config", "user.email", "test@example.com"])
+        .await
+        .unwrap();
+    let source = repository.join("selected");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("file.txt"), "initial\n").unwrap();
+    git_output(&repository, ["add", "."]).await.unwrap();
+    git_output(&repository, ["commit", "-m", "initial"])
+        .await
+        .unwrap();
+    let roots = WorktreeRoots::single(temp.path().join("worktrees"));
+    let configured = [MachineWorkspace {
+        id: "repo".into(),
+        display_name: "Selected project".into(),
+        canonical_path: source.to_str().unwrap().into(),
+    }];
+    prepare(
+        PrepareWorkspaceRequest {
+            root: source.to_str().unwrap().into(),
+            session_id: "sess-base".into(),
+            ..Default::default()
+        },
+        roots.primary(),
+    )
+    .await
+    .unwrap();
+    let base = roots.primary().join("sess-base");
+    // The requested project still exists in the stable checkout, but its
+    // directory has been removed on the source session's committed branch.
+    git_output(&base, ["rm", "-r", "selected"]).await.unwrap();
+    git_output(&base, ["commit", "-m", "remove selected"])
+        .await
+        .unwrap();
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep",
+        "session_id": "sess-child", "machine_id": "machine", "workspace_id": "repo",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "sess-base", "include_uncommitted": false
+    }))
+    .unwrap();
+    assert_eq!(
+        prepare_colocated(&pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::IoError
+        }
+    );
+    assert!(!roots.primary().join("sess-child").exists());
+    assert!(
+        !git_ref_exists(&repository, "refs/heads/cowboy/sess-child")
+            .await
+            .unwrap()
+    );
+    assert!(!roots.primary().join(".forks/sess-child").exists());
+    assert!(!base.join("selected").exists());
+    assert!(source.join("file.txt").is_file());
+
+    git_output(&base, ["revert", "--no-edit", "HEAD"])
+        .await
+        .unwrap();
+    let Outcome::Prepared {
+        workspace,
+        worktree_incarnation,
+    } = prepare_colocated(&pending, &roots, &configured).await
+    else {
+        panic!("expected a prepared fork after the source is fixed");
+    };
+    let binding = pending.finalize(workspace, worktree_incarnation).unwrap();
+    verify_colocated_launch(&binding, &roots).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&binding.workspace.cwd).join("file.txt")).unwrap(),
+        "initial\n"
     );
 }

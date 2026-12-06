@@ -1,5 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { expectHttpOk } from "./httpResponse";
+import {
+  type ClientFailure, classifyMutationFailure, controllerReadSignal, createRecoveringRead,
+  expectRecoveryHttpOk, readControllerJson,
+} from "./networkRecovery";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import { productSessionSignal } from "./productSessionEnd";
 import { lowPriorityInterval } from "./network/bandwidth";
@@ -27,57 +30,47 @@ export interface NativeAccountUsage {
   reset_schedule?: { fire_at_ms: number };
 }
 
-const empty: { accounts: NativeAccountUsage[]; error: string } = { accounts: [], error: "" };
+const empty: { accounts: NativeAccountUsage[]; error: string; issue: ClientFailure | undefined } = {
+  accounts: [], error: "", issue: undefined,
+};
 let snapshot = empty;
 let snapshotOwner: string | undefined;
-let pending: Promise<void> | undefined;
-let invalidated = false;
 let lastRevision: number | undefined;
 let stopPolling: (() => void) | undefined;
+let stopRecovery: (() => void) | undefined;
 const listeners = new Set<() => void>();
 function current() {
   return snapshotOwner === productSyncPrincipal() && !productSessionSignal().aborted ? snapshot : empty;
 }
 function publish() { for (const listener of listeners) listener(); }
 
-/** Every mounted surface shares this owner-scoped read and refresh state. */
-async function load(): Promise<void> {
-  if (!productSyncPrincipal() || productSessionSignal().aborted) return;
-  if (pending) return pending;
-  pending = (async () => {
-    do {
-      invalidated = false;
-      const owner = productSyncPrincipal();
-      const signal = productSessionSignal();
-      try {
-        const response = await fetch("/api/provider-accounts/usage", { signal });
-        await expectHttpOk(response, "Could not load account usage");
-        const value = await response.json() as { accounts: NativeAccountUsage[] };
-        if (!Array.isArray(value.accounts)) throw new Error("Account usage is not available from this Service.");
-        if (signal.aborted || owner !== productSyncPrincipal()) return;
-        snapshot = { accounts: value.accounts, error: "" };
-        snapshotOwner = owner;
-      } catch (cause) {
-        if (signal.aborted || owner !== productSyncPrincipal()) return;
-        snapshot = { ...current(), error: cause instanceof Error ? cause.message : "Could not load account usage" };
-        snapshotOwner = owner;
-      }
-      publish();
-    } while (invalidated && !productSessionSignal().aborted);
-  })().finally(() => {
-    pending = undefined;
-    if (invalidated && listeners.size > 0 && !productSessionSignal().aborted) return load();
-    return undefined;
-  });
-  return pending;
-}
+/** Every mounted surface shares one owner-scoped read and refresh state.
+ * Failed reads retain the last observations (including their original times). */
+const reader = createRecoveringRead({
+  resource: "native_account_usage",
+  fallback: "Could not load account usage",
+  active: () => !!productSyncPrincipal() && !productSessionSignal().aborted,
+  async read() {
+    const value = await readControllerJson<{ accounts: NativeAccountUsage[] }>("/api/provider-accounts/usage", "Could not load account usage");
+    if (!Array.isArray(value.accounts)) throw new Error("Account usage is not available from this Service.");
+    return value.accounts;
+  },
+  accept(accounts) {
+    snapshot = { ...current(), accounts };
+    snapshotOwner = productSyncPrincipal();
+  },
+  onFailure(issue) {
+    snapshot = { ...current(), error: issue?.message ?? "", issue };
+    snapshotOwner = productSyncPrincipal();
+    publish();
+  },
+});
 
-function reload() { invalidated = true; return load(); }
 function changed(event: Event) {
-  if ((event as CustomEvent<string>).detail === productSyncPrincipal()) void reload();
+  if ((event as CustomEvent<string>).detail === productSyncPrincipal()) void reader.invalidate();
 }
-function focus() { if (document.visibilityState !== "hidden") void reload(); }
 function clear() {
+  reader.reset();
   snapshot = empty;
   snapshotOwner = undefined;
   lastRevision = undefined;
@@ -86,29 +79,42 @@ function clear() {
 function subscribe(listener: () => void) {
   if (listeners.size === 0) {
     window.addEventListener("cowboy:account-usage-changed", changed);
-    window.addEventListener("focus", focus);
-    document.addEventListener("visibilitychange", focus);
     productSessionSignal().addEventListener("abort", clear, { once: true });
-    stopPolling = lowPriorityInterval(() => void reload(), 30_000);
+    stopRecovery = reader.watch();
+    stopPolling = lowPriorityInterval(() => {
+      // Failed reads have their own bounded recovery backoff, or a definite
+      // refusal. Do not start a second retry lane on the periodic poll.
+      if (!current().issue) void reader.load();
+    }, 30_000);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
       stopPolling?.();
+      stopRecovery?.();
+      stopRecovery = undefined;
       window.removeEventListener("cowboy:account-usage-changed", changed);
-      window.removeEventListener("focus", focus);
-      document.removeEventListener("visibilitychange", focus);
       productSessionSignal().removeEventListener("abort", clear);
       lastRevision = undefined;
     }
   };
 }
 async function refresh(id: string): Promise<void> {
-  const signal = productSessionSignal();
-  const response = await fetch(`/api/provider-accounts/${encodeURIComponent(id)}/usage`, { method: "POST", signal });
-  await expectHttpOk(response, "Could not refresh account usage");
-  if (!signal.aborted) await reload();
+  const lifetime = productSessionSignal();
+  try {
+    const response = await fetch(`/api/provider-accounts/${encodeURIComponent(id)}/usage`, {
+      method: "POST", signal: controllerReadSignal(lifetime),
+    });
+    await expectRecoveryHttpOk(response, "Could not refresh account usage");
+  } catch (cause) {
+    const issue = classifyMutationFailure(cause, "Could not refresh account usage");
+    // Recheck the Controller's state, not the mutation. A lost response may
+    // follow an accepted collection request.
+    if (!lifetime.aborted && issue.kind === "outcome_unknown") void reader.load();
+    throw new Error(issue.message, { cause });
+  }
+  if (!lifetime.aborted) await reader.invalidate();
 }
 
 export function useNativeAccountUsage(revision?: number) {
@@ -116,8 +122,8 @@ export function useNativeAccountUsage(revision?: number) {
   useEffect(() => {
     if (revision !== undefined && (revision !== lastRevision || snapshotOwner !== productSyncPrincipal())) {
       lastRevision = revision;
-      void reload();
+      void reader.invalidate();
     }
   }, [revision]);
-  return { ...value, load: reload, refresh };
+  return { ...value, read: reader.load, load: reader.invalidate, refresh };
 }

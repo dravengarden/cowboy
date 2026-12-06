@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { createClientConnection } from "./clientConnection";
+import { clientNetworkRecovery, type RecoveryHint } from "./networkRecovery";
 
 test("all update signals verify the loaded bundle, and a failed navigation cannot loop", async () => {
   const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -39,12 +40,15 @@ test("all update signals verify the loaded bundle, and a failed navigation canno
     return new Response(invalid ? "activation in progress" : `<script type="module" src="${deployed}"></script>`);
   });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const recoveryHints: RecoveryHint[] = [];
+  const stopRecovery = clientNetworkRecovery.subscribe((hint) => recoveryHints.push(hint));
   try {
     const store = createClientConnection();
     assertEquals(await store.checkForUpdate(), true);
     const clean = store.watchForegroundVersion();
     store.connectionReady();
     store.connectionLost();
+    assertEquals(recoveryHints, ["connection_ready"]);
     store.updateAvailable();
     doc.dispatchEvent(new Event("visibilitychange"));
     await settle();
@@ -94,6 +98,7 @@ test("all update signals verify the loaded bundle, and a failed navigation canno
     await replayed.reloadIntoUpdate("unsupported");
     assertEquals(navigations.length, 2);
   } finally {
+    stopRecovery();
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else Reflect.deleteProperty(globalThis, name);

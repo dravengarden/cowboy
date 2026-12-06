@@ -522,103 +522,19 @@ impl Hub {
             .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
             .map(str::to_owned)
         else {
-            let ack_rx = {
-                let mut sessions = self.inner.sessions.lock();
-                let Some(s) = sessions.get_mut(session_id) else {
-                    return;
-                };
-                if let Some(cid) = cmid.as_deref() {
-                    let mut claims = self.inner.notice_claims.lock();
-                    if !Self::record_parked_recovery_cmid(&mut claims, session_id, cid) {
-                        return;
-                    }
-                    drop(claims);
-                    Self::note_dispatched(s, Some(cid));
-                    hub_dispatch_origin::remove_pending_echo(s, cid);
-                    if !s.pending_retired_dispatches.iter().any(|c| c == cid) {
-                        s.pending_retired_dispatches.push(cid.to_owned());
-                    }
-                }
-                // Keep `cmid: None` on recovery drafts so resending always requires
-                // a fresh client operation ID and the originating operation is only
-                // confirmed via `confirm_delivered` AFTER the atomic SQL transaction
-                // commits both `sessions.drafts` and `prompt_dispatches.undelivered_retired`.
-                let id = format!("recovery-{}", self.next_qid());
-                s.drafts.push(QueuedMessage {
-                    id,
-                    text,
-                    content,
-                    cmid: None,
-                    schedule: None,
-                    origin: None,
-                    initiator: None,
-                    explicit: None,
-                });
-                let queue = s.queue.clone();
-                let drafts = s.drafts.clone();
-                let retired = s.pending_retired_dispatches.clone();
-                if self.has_store_writer() {
-                    let mut claims = self.inner.notice_claims.lock();
-                    if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
-                        deferred.dirty = true;
-                        deferred.retired_dispatches.extend(retired);
-                        None
-                    } else if tokio::runtime::Handle::try_current().is_ok() {
-                        self.send_acked_update_pending_with_retired(
-                            session_id,
-                            queue,
-                            drafts,
-                            Vec::new(),
-                            Vec::new(),
-                            retired,
-                            false,
-                        )
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+            // A server-created recovery draft has no cmid. Its original operation
+            // is acknowledged only after the draft and retirement commit together.
+            let draft = QueuedMessage {
+                id: format!("recovery-{}", self.next_qid()),
+                text,
+                content,
+                cmid: None,
+                schedule: None,
+                origin: None,
+                initiator: None,
+                explicit: None,
             };
-            if !self.has_store_writer() {
-                self.finish_committed_recovery_park(session_id, cmid.as_deref());
-                return;
-            }
-            if tokio::runtime::Handle::try_current().is_ok() {
-                let hub = self.clone();
-                let sid = session_id.to_owned();
-                let orig_cid = cmid;
-                self.spawn_teardown_requeue(async move {
-                    let mut current_rx = ack_rx;
-                    for (attempt, delay_ms) in [0_u64, 25, 50, 100, 250, 500].into_iter().enumerate() {
-                        if current_rx.is_none() {
-                            if attempt > 0 {
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                            }
-                            if !hub.has_store_writer() {
-                                break;
-                            }
-                            let _guard = hub.pending_commit_lock(&sid).await;
-                            current_rx = hub.retry_recovery_park_write(&sid, orig_cid.as_deref());
-                        }
-                        let Some(rx) = current_rx.take() else {
-                            continue;
-                        };
-                        match rx.await {
-                            Ok(Ok(true)) => {
-                                hub.finish_committed_recovery_park(&sid, orig_cid.as_deref());
-                                return;
-                            }
-                            Ok(Ok(false)) => return,
-                            Ok(Err(_)) | Err(_) => {}
-                        }
-                    }
-                    tracing::warn!(
-                        session_id = %sid,
-                        "recovery park durable commit did not succeed; retaining fenced draft without confirming client delivery"
-                    );
-                });
-            }
+            self.park_ordinary_recovery_draft(session_id, cmid, draft);
             return;
         };
         {
@@ -649,6 +565,237 @@ impl Hub {
         );
     }
 
+    /// The browser parks a timed-out send using the deterministic draft cmid
+    /// `recovery-<original>`. Use the SAME retirement transaction and fence as
+    /// runtime recovery, rather than a second independent draft creation.
+    pub(in crate::core) fn park_client_recovery_draft(
+        &self,
+        session_id: &str,
+        original: String,
+        draft: QueuedMessage,
+    ) {
+        if self.has_store_writer() && tokio::runtime::Handle::try_current().is_ok() {
+            // A durable non-delivery requeue may already be committing. Let it
+            // settle before deciding whether the original is queued or parked.
+            let hub = self.clone();
+            let sid = session_id.to_owned();
+            self.spawn_teardown_requeue(async move {
+                let _guard = hub.pending_commit_lock(&sid).await;
+                hub.park_ordinary_recovery_draft(&sid, Some(original), draft);
+            });
+        } else {
+            self.park_ordinary_recovery_draft(session_id, Some(original), draft);
+        }
+    }
+
+    fn recovery_park_committed(s: &Session, cmid: &str) -> bool {
+        s.committed_parked_cmids.iter().any(|c| c == cmid)
+            || s.dispatched_origins
+                .get(cmid)
+                .is_some_and(|record| record.undelivered_retired)
+    }
+
+    /// Include durable retirement (even after the draft has been sent or
+    /// deleted), in-flight parking, and client drafts restored from an older
+    /// Controller that did not record the original operation's retirement.
+    pub(in crate::core) fn recovery_park_known(
+        s: &Session,
+        claims: &NoticeClaims,
+        session_id: &str,
+        cmid: &str,
+    ) -> bool {
+        Self::recovery_park_committed(s, cmid)
+            || s.pending_retired_dispatches.iter().any(|c| c == cmid)
+            || claims
+                .parked_recovery_cmids
+                .get(session_id)
+                .is_some_and(|ids| ids.iter().any(|id| id == cmid))
+            || s.drafts.iter().any(|row| {
+                row.cmid
+                    .as_deref()
+                    .is_some_and(|id| id == cmid || id.strip_prefix("recovery-") == Some(cmid))
+            })
+    }
+
+    /// An already-parked return settles only its own guard. Keep the original
+    /// dispatch marker as admission evidence until the retirement commit lands.
+    pub(in crate::core) fn release_parked_dispatch(
+        s: &mut Session,
+        cmid: &str,
+        expected_epoch: Option<u64>,
+    ) -> bool {
+        let owns_guard = expected_epoch.map_or_else(
+            || {
+                s.dispatched_cmids
+                    .iter()
+                    .any(|seen| seen.cmid == cmid && seen.epoch == s.in_flight_epoch)
+            },
+            |epoch| epoch == s.in_flight_epoch,
+        );
+        hub_dispatch_origin::remove_pending_echo(s, cmid);
+        if owns_guard && s.in_flight {
+            s.in_flight = false;
+            s.dispatch_pending = None;
+            Self::clear_durable_handoff_head_if_matching(s, Some(s.in_flight_epoch));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn park_ordinary_recovery_draft(
+        &self,
+        session_id: &str,
+        cmid: Option<String>,
+        draft: QueuedMessage,
+    ) {
+        let ack_rx = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
+                return;
+            };
+            let client_park = draft.cmid.is_some();
+            let mut claims = self.inner.notice_claims.lock();
+            if let Some(cid) = cmid.as_deref() {
+                // A late client timeout cannot create a draft of an already
+                // accepted queue row or echoed prompt. Confirm both operations
+                // so even a missed original receipt stops local recovery.
+                if s.dispatched_cmids.iter().any(|p| p.cmid == cid && p.echoed)
+                    || s.log
+                        .iter()
+                        .any(|env| env.cmid.as_deref() == Some(cid) && is_user_message_chunk(env))
+                    || (client_park
+                        && s.queue
+                            .iter()
+                            .chain(&s.drafts)
+                            .any(|m| m.cmid.as_deref() == Some(cid)))
+                {
+                    drop(claims);
+                    drop(sessions);
+                    self.confirm_recovery_park(session_id, cid);
+                    return;
+                }
+                let known = Self::recovery_park_known(s, &claims, session_id, cid);
+                let committed = Self::recovery_park_committed(s, cid);
+                Self::record_parked_recovery_cmid(&mut claims, session_id, cid);
+                if !client_park {
+                    // Even if the browser saved the draft first, retire the
+                    // runtime's pending-echo authorization at its recovery edge.
+                    hub_dispatch_origin::remove_pending_echo(s, cid);
+                }
+                // A parked prompt must not also remain in the durable handoff
+                // queue. Keep its live guard until runtime reconciliation proves
+                // the worker is idle; a browser timeout is NOT cancellation.
+                let cleared_handoff = s
+                    .durable_handoff_head
+                    .as_ref()
+                    .is_some_and(|(_, row)| row.cmid.as_deref() == Some(cid));
+                if cleared_handoff {
+                    s.durable_handoff_head = None;
+                }
+                if !known {
+                    s.drafts.push(draft);
+                }
+                if committed && !cleared_handoff {
+                    drop(claims);
+                    drop(sessions);
+                    self.confirm_recovery_park(session_id, cid);
+                    return;
+                }
+                if !s.dispatched_cmids.iter().any(|seen| seen.cmid == cid) {
+                    Self::note_dispatched(s, Some(cid));
+                    // Retirement deduplicates admission but is not a dispatch
+                    // claiming the currently active turn's guard.
+                    if let Some(seen) = s
+                        .dispatched_cmids
+                        .back_mut()
+                        .filter(|seen| seen.cmid == cid)
+                    {
+                        seen.epoch = s.in_flight_epoch.wrapping_sub(1);
+                    }
+                }
+                if !s.pending_retired_dispatches.iter().any(|c| c == cid) {
+                    s.pending_retired_dispatches.push(cid.to_owned());
+                }
+            } else {
+                s.drafts.push(draft);
+            }
+            // Never overwrite an unrelated in-flight durable handoff row.
+            let retired = s.pending_retired_dispatches.clone();
+            if !self.has_store_writer() {
+                None
+            } else if let Some(deferred) = claims.in_flight_pending_commits.get_mut(session_id) {
+                deferred.dirty = true;
+                deferred.retired_dispatches.extend(retired);
+                None
+            } else if tokio::runtime::Handle::try_current().is_ok() {
+                self.send_acked_update_pending_with_retired(
+                    session_id,
+                    Self::durable_queue_snapshot(s),
+                    s.drafts.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                    retired,
+                    false,
+                )
+            } else {
+                None
+            }
+        };
+        self.wait_recovery_park_commit(session_id, cmid, ack_rx);
+    }
+
+    fn wait_recovery_park_commit(
+        &self,
+        session_id: &str,
+        cmid: Option<String>,
+        ack_rx: Option<StoreAckRx>,
+    ) {
+        if !self.has_store_writer() {
+            self.finish_committed_recovery_park(session_id, cmid.as_deref());
+            return;
+        }
+        let hub = self.clone();
+        let sid = session_id.to_owned();
+        self.spawn_teardown_requeue(async move {
+            let mut current_rx = ack_rx;
+            for (attempt, delay_ms) in [0_u64, 25, 50, 100, 250, 500].into_iter().enumerate() {
+                if current_rx.is_none() {
+                    if attempt > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    }
+                    if !hub.has_store_writer() {
+                        break;
+                    }
+                    let _guard = hub.pending_commit_lock(&sid).await;
+                    current_rx = hub.retry_recovery_park_write(&sid, cmid.as_deref());
+                }
+                let Some(rx) = current_rx.take() else {
+                    continue;
+                };
+                match rx.await {
+                    Ok(Ok(true)) => {
+                        hub.finish_committed_recovery_park(&sid, cmid.as_deref());
+                        return;
+                    }
+                    Ok(Ok(false)) => return,
+                    Ok(Err(_)) | Err(_) => {}
+                }
+            }
+            tracing::warn!(
+                session_id = %sid,
+                "recovery park durable commit did not succeed; retaining fenced draft without confirming client delivery"
+            );
+        });
+    }
+
+    fn confirm_recovery_park(&self, session_id: &str, cmid: &str) {
+        // The original retry and its deterministic recovery-draft add may
+        // race or miss a one-shot receipt. Both are now idempotently settled,
+        // even if the only draft has cmid=None or was already activated.
+        self.publish_pending_snapshot(session_id, &[cmid.to_owned(), format!("recovery-{cmid}")]);
+    }
+
     fn retry_recovery_park_write(
         &self,
         session_id: &str,
@@ -673,7 +820,7 @@ impl Hub {
         }
         self.send_acked_update_pending_with_retired(
             session_id,
-            s.queue.clone(),
+            Self::durable_queue_snapshot(s),
             s.drafts.clone(),
             Vec::new(),
             Vec::new(),
@@ -703,7 +850,7 @@ impl Hub {
             (s.queue.clone(), s.drafts.clone())
         };
         if let Some(cid) = orig_cmid {
-            self.confirm_delivered(session_id, cid);
+            self.confirm_recovery_park(session_id, cid);
         } else {
             self.broadcast_pending_snapshot(session_id, &snapshot.0, &snapshot.1);
         }
