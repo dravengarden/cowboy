@@ -411,8 +411,10 @@ export interface PromptMenuProps<T extends string> {
 }
 
 /**
- * A choice menu that takes focus: `J/K`/arrows move, the row letter or `Enter`
- * runs, `Esc` closes and returns focus to whoever opened it.
+ * A choice menu that takes focus: `j/k`/arrows move (skipping disabled rows),
+ * `gg`/`G` jump to the first / last row, the row letter or `Enter` runs, `Esc`
+ * closes and returns focus to whoever opened it. Motion keys (`j k g`) are
+ * never row mnemonics.
  */
 export function PromptMenu<T extends string>({
   title,
@@ -427,9 +429,21 @@ export function PromptMenu<T extends string>({
   const tokens = useUiTokens();
   const ref = useRef<HTMLDivElement | null>(null);
   const [cursor, setCursor] = useState(() => Math.max(0, items.findIndex((i) => !i.disabled)));
+  const pendingG = useRef(false);
   useEffect(() => {
     ref.current?.focus();
   }, []);
+  useEffect(() => {
+    ref.current
+      ?.querySelector(`[data-ui-menu-item="${items[cursor]?.id ?? ""}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [cursor, items]);
+  /** Next enabled row from `from` in `dir`, or `from` when there is none. */
+  const stepEnabled = (from: number, dir: 1 | -1): number => {
+    for (let i = from + dir; i >= 0 && i < items.length; i += dir) if (!items[i]?.disabled) return i;
+    return from;
+  };
+  const edgeEnabled = (dir: 1 | -1): number => stepEnabled(dir === 1 ? -1 : items.length, dir);
   const run = (item: PromptMenuItem<T> | undefined) => {
     if (!item || item.disabled) return;
     onPick(item.id);
@@ -438,14 +452,24 @@ export function PromptMenu<T extends string>({
     <PromptPopover anchor={anchor} width={width} popoverRef={ref} onDismiss={onClose} onKeyDown={(e) => {
       if (e.nativeEvent.isComposing) return;
       const k = e.key;
+      if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return;
+      const prevG = pendingG.current;
+      pendingG.current = false;
       let handled = true;
-      if (k === "Escape") onClose();
-      else if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(items.length - 1, c + 1));
-      else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
-      else if (k === "Enter") run(items[cursor]);
+      if (prevG && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        // `gg`; any other continuation is consumed (FOCUS.md).
+        if (k === "g") setCursor(edgeEnabled(1));
+      } else if (k === "Escape") onClose();
+      else if (e.repeat && k === "Enter") {
+        // Holding Enter never runs a row twice.
+      } else if (k === "j" || k === "ArrowDown") setCursor((c) => stepEnabled(c, 1));
+      else if (k === "k" || k === "ArrowUp") setCursor((c) => stepEnabled(c, -1));
+      else if (k === "G" && !e.metaKey && !e.ctrlKey) setCursor(edgeEnabled(-1));
+      else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.current = true;
+      else if (k === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) run(items[cursor]);
       else {
         const hit = items.find((i) => i.key.toLowerCase() === k.toLowerCase());
-        if (hit && !e.metaKey && !e.ctrlKey) run(hit);
+        if (hit && !e.metaKey && !e.ctrlKey && !e.altKey) run(hit);
         else handled = false;
       }
       if (handled) {
@@ -492,7 +516,8 @@ export function PromptMenu<T extends string>({
                 </Text>
                 {item.detail || item.disabledReason || item.chord ? (
                   <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flexWrap: "wrap" }}>
-                    {item.chord ? <Keycap keys={item.chord} size="xs" state="inactive" /> : null}
+                    {/* The global chord, for reference: never dimmed (␣… are global). */}
+                    {item.chord ? <Keycap keys={item.chord} size="xs" /> : null}
                     {item.detail || item.disabledReason ? (
                       <Text role="micro" tone="muted" as="div">
                         {item.disabled ? item.disabledReason : item.detail}
@@ -516,6 +541,7 @@ export function PromptMenu<T extends string>({
       <PopoverLegend
         hints={[
           ["J K", "Move"],
+          ["gg G", "First / last"],
           ["↵", "Run"],
         ]}
       />

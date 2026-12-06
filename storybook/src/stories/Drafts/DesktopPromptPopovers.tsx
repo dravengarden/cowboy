@@ -11,6 +11,9 @@ import {
 } from "@mui/icons-material";
 import {
   Action,
+  CacheImpactConfirm,
+  KeyClaim,
+  KeyScope,
   Keycap,
   ModalLayer,
   Overlay,
@@ -21,7 +24,7 @@ import {
   uiSize,
   useUiTokens,
 } from "@cowboy/web/ui";
-import { CacheImpactMark, type CacheImpactState } from "@cowboy/web/ui";
+import { CacheImpactMark, type CacheImpactChange, type CacheImpactState } from "@cowboy/web/ui";
 import type { Delivery } from "@cowboy/web/protocol";
 import {
   cacheFactsLine,
@@ -46,8 +49,9 @@ export interface SchedulePopoverProps {
 
 /**
  * Schedule a prompt as a draft that fires into the queue. `1`–`4` pick a
- * preset, `J/K` move, `I` or `/` types a time (`14:30`, `+2h`), `F` flips
- * queue first / last, `Enter` schedules, `Esc` leaves the field, then closes.
+ * preset, `J/K` move, `gg`/`G` first / last, `I` or `/` types a time
+ * (`14:30`, `+2h`), `F` flips queue first / last, `Enter` schedules, `Esc`
+ * leaves the field (the field claims `Esc` while it has focus), then closes.
  */
 export function SchedulePopover({
   subject,
@@ -62,6 +66,8 @@ export function SchedulePopover({
   const [cursor, setCursor] = useState(1);
   const [custom, setCustom] = useState("");
   const [delivery, setDelivery] = useState<Delivery>("back");
+  const [fieldFocused, setFieldFocused] = useState(false);
+  const pendingG = useRef(false);
   const customAt = parseScheduleInput(custom);
   const usingCustom = cursor === SCHEDULE_PRESETS.length;
   const fireAt = usingCustom ? customAt : SCHEDULE_PRESETS[cursor]?.fireAtMs ?? null;
@@ -82,14 +88,23 @@ export function SchedulePopover({
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         const k = e.key;
+        if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return;
         const inField = e.target === fieldRef.current;
+        const prevG = pendingG.current;
+        pendingG.current = false;
         let handled = true;
         if (inField) {
           if (k === "Escape") shellRef.current?.focus();
-          else if (k === "Enter") confirm();
+          else if (k === "Enter" && !e.repeat) confirm();
           else handled = false;
+        } else if (prevG && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          if (k === "g") setCursor(0);
         } else if (k === "Escape") onClose();
-        else if (k === "Enter" || ((e.metaKey || e.ctrlKey) && k === "Enter")) confirm();
+        else if (k === "Enter") {
+          if (!e.repeat) confirm();
+        } else if (k === "G") setCursor(SCHEDULE_PRESETS.length);
+        else if (k === "g" && !e.metaKey && !e.ctrlKey && !e.altKey) pendingG.current = true;
+        else if (e.metaKey || e.ctrlKey || e.altKey) handled = false;
         else if (k === "j" || k === "ArrowDown") setCursor((c) => Math.min(SCHEDULE_PRESETS.length, c + 1));
         else if (k === "k" || k === "ArrowUp") setCursor((c) => Math.max(0, c - 1));
         else if (k >= "1" && k <= String(SCHEDULE_PRESETS.length)) setCursor(Number(k) - 1);
@@ -113,6 +128,8 @@ export function SchedulePopover({
           <Text role="micro" tone="warning" as="div">{`Currently fires ${utcClock(initialFireAt)} — the timer is protected while you edit`}</Text>
         ) : null}
       </Box>
+      {/* L70: preset / F caps are bare keys; they go inactive while the time field types. */}
+      <KeyScope focused={!fieldFocused}>
       <Box role="listbox" aria-label="When" sx={{ p: uiSize(4), display: "flex", flexDirection: "column", gap: "1px" }}>
         {SCHEDULE_PRESETS.map((preset, idx) => (
           <ChoiceRow
@@ -124,6 +141,7 @@ export function SchedulePopover({
             onClick={() => setCursor(idx)}
           />
         ))}
+        <KeyClaim keys={["Esc"]} active={fieldFocused}>
         <Box
           onClick={() => {
             setCursor(SCHEDULE_PRESETS.length);
@@ -145,7 +163,11 @@ export function SchedulePopover({
             ref={fieldRef}
             value={custom}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setCustom(e.target.value)}
-            onFocus={() => setCursor(SCHEDULE_PRESETS.length)}
+            onFocus={() => {
+              setCursor(SCHEDULE_PRESETS.length);
+              setFieldFocused(true);
+            }}
+            onBlur={() => setFieldFocused(false)}
             placeholder="14:30 · +2h · +45m"
             aria-label="Custom time"
             sx={{
@@ -165,9 +187,11 @@ export function SchedulePopover({
           <Text role="mono" tone={custom && customAt === null ? "error" : "muted"} sx={{ fontSize: UI_TYPE.sm }}>
             {custom ? (customAt === null ? "?" : utcClock(customAt)) : ""}
           </Text>
-          <Keycap keys="I" size="xs" state={usingCustom ? "active" : "available"} />
+          <Keycap keys="I" size="xs" state={fieldFocused ? "inactive" : usingCustom ? "active" : "available"} />
         </Box>
+        </KeyClaim>
       </Box>
+      </KeyScope>
       <Box
         sx={{
           display: "flex",
@@ -200,7 +224,7 @@ export function SchedulePopover({
           }}
         >
           {delivery === "back" ? "Last" : "First"}
-          <Keycap keys="F" size="xs" />
+          <Keycap keys="F" size="xs" state={fieldFocused ? "inactive" : "available"} />
         </ButtonBase>
         <ButtonBase
           disabled={fireAt === null}
@@ -229,8 +253,6 @@ export function SchedulePopover({
           ["1–4", "Preset"],
           ["J K", "Move"],
           ["I", "Type a time"],
-          ["F", "First / last"],
-          ["↵", "Schedule"],
         ]}
       />
     </PromptPopover>
@@ -322,7 +344,7 @@ export interface PromptInterruptConfirmProps {
   cache?: CacheImpactState | undefined;
   confirmLabel: string;
   /** The chord that opened the confirm; pressing it again confirms. */
-  repeat?: { keys: string; match: (e: KeyboardEvent) => boolean } | undefined;
+  repeat?: RepeatChord | undefined;
   /** Optional safer alternative (e.g. fork instead of reload), `⇧↵`. */
   alternative?: { label: string; run: () => void } | undefined;
   onConfirm: () => void;
@@ -331,45 +353,75 @@ export interface PromptInterruptConfirmProps {
 
 const isMod = (e: KeyboardEvent) => e.metaKey || e.ctrlKey;
 
+/**
+ * The chord that opened an interrupt confirm; pressing it again confirms
+ * (L65). A one-stroke chord uses `match`; a two-stroke Vim sequence (`ZQ`)
+ * uses `sequence`, so a lone `Q` (or `⇧Q`) never confirms.
+ */
+export interface RepeatChord {
+  keys: string;
+  match?: ((e: KeyboardEvent) => boolean) | undefined;
+  sequence?: readonly [string, string] | undefined;
+}
+
 /** Repeat-chord matchers for the Prompt's interrupting actions. */
 export const REPEAT_CHORD = {
-  stop: { keys: "⌘.", match: (e: KeyboardEvent) => isMod(e) && !e.shiftKey && e.key === "." },
+  stop: { keys: "⌘.", match: (e: KeyboardEvent) => isMod(e) && !e.shiftKey && !e.altKey && e.key === "." },
   compact: {
     keys: "⌘⇧.",
     match: (e: KeyboardEvent) => isMod(e) && e.shiftKey && (e.key === "." || e.key === ">"),
   },
   clear: { keys: "⌘⇧L", match: (e: KeyboardEvent) => isMod(e) && e.shiftKey && e.key.toLowerCase() === "l" },
-  remove: { keys: "X", match: (e: KeyboardEvent) => !isMod(e) && e.key.toLowerCase() === "x" },
-  discard: { keys: "ZQ", match: (e: KeyboardEvent) => !isMod(e) && e.key === "Q" },
-  reload: { keys: "␣TL", match: () => false },
-} as const;
+  remove: { keys: "X", match: (e: KeyboardEvent) => !isMod(e) && !e.altKey && e.key.toLowerCase() === "x" },
+  discard: { keys: "ZQ", sequence: ["Z", "Q"] },
+  reload: { keys: "␣TL" },
+} as const satisfies Record<string, RepeatChord>;
+
+/** Browser / OS chords a confirm must not swallow (copy, paste, reload, quit…). */
+const isBrowserChord = (e: KeyboardEvent) =>
+  isMod(e) && !e.shiftKey && !e.altKey && ["c", "v", "x", "a", "r", "w", "q", "t", "n", "l", "h", "m"].includes(e.key.toLowerCase());
 
 /**
  * Confirm keys, captured on `window` so the confirm owns them before the
  * Prompt or the cockpit: `⌘↵` confirms, the repeat chord confirms, `⇧↵` runs
- * the alternative, `Esc` cancels.
+ * the alternative, `Esc` cancels. Plain `Enter` never confirms (FOCUS.md
+ * "a confirmation must never also accept plain Enter"), OS key repeat never
+ * confirms (holding `⌘.` or `X` must not run the action), and every other key
+ * is consumed while the confirm is open so nothing leaks to the panes behind
+ * it — only `Tab` (focus inside the modal) and browser chords pass.
  */
 export function useConfirmKeys(handlers: {
   onConfirm: () => void;
   onCancel: () => void;
-  repeat?: { match: (e: KeyboardEvent) => boolean } | undefined;
+  repeat?: RepeatChord | undefined;
   alternative?: (() => void) | undefined;
 }): void {
   const latest = useRef(handlers);
   latest.current = handlers;
   useEffect(() => {
+    /** First stroke of a two-stroke repeat sequence (`Z` of `ZQ`). */
+    let pending: string | null = null;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       const cur = latest.current;
+      const seq = cur.repeat?.sequence;
+      const prev = pending;
+      pending = null;
       let run: (() => void) | undefined;
-      if (e.key === "Escape") run = cur.onCancel;
-      else if (e.key === "Enter" && isMod(e)) run = cur.onConfirm;
-      else if (e.key === "Enter" && e.shiftKey && cur.alternative) run = cur.alternative;
-      else if (cur.repeat?.match(e)) run = cur.onConfirm;
-      if (!run) return;
-      e.preventDefault();
+      if (!e.repeat) {
+        if (e.key === "Escape") run = cur.onCancel;
+        else if (e.key === "Enter" && isMod(e) && !e.shiftKey && !e.altKey) run = cur.onConfirm;
+        else if (e.key === "Enter" && e.shiftKey && !isMod(e) && !e.altKey && cur.alternative)
+          run = cur.alternative;
+        else if (seq && !isMod(e) && !e.altKey) {
+          if (prev === seq[0] && e.key === seq[1]) run = cur.onConfirm;
+          else if (e.key === seq[0]) pending = e.key;
+        } else if (cur.repeat?.match?.(e)) run = cur.onConfirm;
+      }
+      if (e.key === "Tab" && !isMod(e) && !e.altKey) return;
       e.stopImmediatePropagation();
-      run();
+      if (!isBrowserChord(e)) e.preventDefault();
+      run?.();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -379,20 +431,61 @@ export function useConfirmKeys(handlers: {
 /**
  * L8: confirms are centred on the window, not the pane that opened them. The
  * shell is exactly the window, so a fixed layer hosts the shared `ModalLayer`.
+ * L74: the confirm claims its keys, so `Esc` / `⌘↵` / `⇧↵` caps behind it
+ * (the workspace modal, the Prompt) render inactive while it is open.
  */
 export function PromptConfirmLayer({
   onDismiss,
+  zIndex = 50,
   children,
 }: {
   onDismiss: () => void;
+  zIndex?: number | undefined;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <Box data-ui-confirm-layer="" sx={{ position: "fixed", inset: 0, zIndex: 50 }}>
-      <ModalLayer zIndex={50} onDismiss={onDismiss}>
-        {children}
-      </ModalLayer>
+    <Box data-ui-confirm-layer="" sx={{ position: "fixed", inset: 0, zIndex }}>
+      <KeyClaim keys={["Esc", "⌘↵", "⇧↵", "↵"]} active>
+        <ModalLayer zIndex={zIndex} onDismiss={onDismiss}>
+          {children}
+        </ModalLayer>
+      </KeyClaim>
     </Box>
+  );
+}
+
+/**
+ * The one L56 `CacheImpactConfirm` in its own modal layer with the L65
+ * keyboard path (`⌘↵` apply, `⇧↵` fork, `Esc` / backdrop cancel). Keys are
+ * captured before any pane or workspace modal behind it.
+ */
+export function CacheConfirmModal({
+  sessionLabel,
+  cache,
+  changes,
+  onApply,
+  onFork,
+  onCancel,
+}: {
+  sessionLabel: string;
+  cache: CacheImpactState;
+  changes: readonly CacheImpactChange[];
+  onApply: () => void;
+  onFork?: (() => void) | undefined;
+  onCancel: () => void;
+}): React.JSX.Element {
+  useConfirmKeys({ onConfirm: onApply, onCancel, alternative: onFork });
+  return (
+    <PromptConfirmLayer onDismiss={onCancel} zIndex={60}>
+      <CacheImpactConfirm
+        sessionLabel={sessionLabel}
+        cache={cache}
+        changes={changes}
+        onApply={onApply}
+        onFork={onFork}
+        onCancel={onCancel}
+      />
+    </PromptConfirmLayer>
   );
 }
 
@@ -477,7 +570,7 @@ export function PromptInterruptConfirm({
               border: `1px solid ${cache.state === "cold" ? tokens.border.subtle : tokens.tones.warning.border}`,
             }}
           >
-            <CacheImpactMark label="Rebuilds the prompt cache" />
+            <CacheImpactMark label={cache.state === "cold" ? "Prompt cache is already cold" : "Rebuilds the prompt cache"} />
             <Text role="micro" tone="secondary" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>
               {cache.state === "cold" ? cacheFactsLine(cache) : `Next turn re-sends without cache · ${cacheFactsLine(cache)}`}
             </Text>
@@ -545,7 +638,10 @@ export function SessionActionConfirm({
         tone="danger"
         summary="Clear this conversation and use a fresh context for your next message. Your settings and workspace are kept."
         stops={isRunning ? ["The running turn (stopped first)"] : []}
-        lost={[`${k(contextTokens)} tokens of conversation context — ${targetLabel} answers from a fresh context`, "The warm prompt cache"]}
+        lost={[
+          `${k(contextTokens)} tokens of conversation context — ${targetLabel} answers from a fresh context`,
+          ...(cache.state === "cold" ? [] : ["The warm prompt cache"]),
+        ]}
         keeps={["Run configuration and worktree", `Queue (${String(queued)}) and Drafts (${String(drafts)})`, "Background agents and forks"]}
         cache={cache}
         confirmLabel="Clear"
@@ -562,7 +658,10 @@ export function SessionActionConfirm({
       icon={<CompressRounded />}
       tone="warning"
       summary={`Summarise the conversation so far: ${String(contextPct)}% (${k(contextTokens)} / ${k(contextSize)}) condenses to about ${String(Math.max(8, Math.round(contextPct * 0.36)))}%.`}
-      lost={["Verbatim history in the model's context (replaced by the summary)", "The warm prompt cache"]}
+      lost={[
+        "Verbatim history in the model's context (replaced by the summary)",
+        ...(cache.state === "cold" ? [] : ["The warm prompt cache"]),
+      ]}
       keeps={[
         isRunning ? "The running turn — compact runs after it, ahead of the Queue" : "The transcript keeps the full history above the summary",
         `Queue (${String(queued)}) and Drafts (${String(drafts)})`,

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import { CheckRounded, ExpandMoreOutlined, SearchOutlined } from "@mui/icons-material";
 import {
+  KeyClaim,
   Keycap,
   Text,
   UI_FONT_FAMILY,
@@ -140,6 +141,8 @@ export function useKeyForm(opts: KeyFormOptions) {
   };
 
   const handleKey: DesktopKeyHandler = (e) => {
+    // N5: a composing IME owns every key (fields type natively).
+    if (e.isComposing) return false;
     const o = latest.current;
     const s = stateRef.current;
     const set = (patch: Partial<KeyFormState>) => setState((prev) => ({ ...prev, ...patch }));
@@ -147,7 +150,16 @@ export function useKeyForm(opts: KeyFormOptions) {
     const lk = k.length === 1 ? k.toLowerCase() : k;
 
     if (isMod(e) && k === "Enter") {
-      o.onSubmit();
+      // While a picker is open ⌘↵ belongs to the picker (it picks), never the
+      // dialog's submit underneath it.
+      if (s.picker) {
+        const row = o.rows.find((r) => r.id === s.picker!.rowId);
+        const opt = row?.kind === "choice" ? filterOptions(row.options, s.picker.query)[s.picker.index] : undefined;
+        if (row && opt && !opt.disabled && !e.repeat) o.onChoice(row.id, opt.value);
+        set({ picker: null });
+        return true;
+      }
+      if (!e.repeat) o.onSubmit();
       return true;
     }
 
@@ -155,6 +167,10 @@ export function useKeyForm(opts: KeyFormOptions) {
     if (s.editing) {
       if (k === "Escape") {
         set({ editing: null });
+        return true;
+      }
+      if (k === "Tab" && e.shiftKey) {
+        set({ editing: null, cursor: Math.max(firstRow, s.cursor - 1) });
         return true;
       }
       if (k === "Enter" || k === "ArrowDown" || k === "Tab") {
@@ -180,25 +196,20 @@ export function useKeyForm(opts: KeyFormOptions) {
         set({ picker: null });
       };
       if (s.picker.filtering) {
+        // K-05: the filter is a real <input>: it types, pastes and composes
+        // (IME) natively; only the list keys are handled here.
+        if (e.isComposing || e.keyCode === 229) return false;
         if (k === "Escape") {
           set({ picker: { ...s.picker, filtering: false } });
           return true;
         }
-        if (k === "Enter") {
-          pick();
+        if (k === "Enter" && !e.shiftKey && !e.altKey) {
+          if (!e.repeat) pick();
           return true;
         }
-        if (k === "Backspace") {
-          set({ picker: { ...s.picker, query: s.picker.query.slice(0, -1), index: 0 } });
-          return true;
-        }
-        if (k === "ArrowDown") return move(s.picker.index + 1), true;
-        if (k === "ArrowUp") return move(s.picker.index - 1), true;
-        if (k.length === 1 && !e.altKey) {
-          set({ picker: { ...s.picker, query: s.picker.query + k, index: 0 } });
-          return true;
-        }
-        return true;
+        if (k === "ArrowDown" || (e.ctrlKey && (k === "n" || k === "j"))) return move(s.picker.index + 1), true;
+        if (k === "ArrowUp" || (e.ctrlKey && (k === "p" || k === "k"))) return move(s.picker.index - 1), true;
+        return false;
       }
       if (lk === "j" || k === "ArrowDown") return move(s.picker.index + 1), true;
       if (lk === "k" || k === "ArrowUp") return move(s.picker.index - 1), true;
@@ -209,6 +220,11 @@ export function useKeyForm(opts: KeyFormOptions) {
           set({ pendingG: false });
           move(0);
         } else set({ pendingG: true });
+        return true;
+      }
+      if (s.pendingG) {
+        // FOCUS.md: an unknown continuation after `g` is consumed.
+        set({ pendingG: false });
         return true;
       }
       if (lk === "l" || k === "Enter") return pick(), true;
@@ -303,6 +319,10 @@ export function useKeyForm(opts: KeyFormOptions) {
         return { ...p, picker: { rowId, index: idx, query: "", filtering: false } };
       }),
     closePicker: () => setState((p) => ({ ...p, picker: null })),
+    setPickerQuery: (query: string) =>
+      setState((p) => (p.picker ? { ...p, picker: { ...p.picker, query, index: 0 } } : p)),
+    setPickerFiltering: (filtering: boolean) =>
+      setState((p) => (p.picker ? { ...p, picker: { ...p.picker, filtering } } : p)),
     hasText: opts.rows.some((r) => r.kind === "text"),
     choose: (rowId: string, value: string) => latest.current.onChoice(rowId, value),
     text: (rowId: string, value: string) => latest.current.onText(rowId, value),
@@ -333,6 +353,11 @@ export function KeyFormRow({
     <Box data-ui-form-row={row.id} data-ui-cursor={cursor ? "true" : undefined}>
       <Box
         onClick={() => {
+          // A press on the open choice closes its picker (L72), never reopens it.
+          if (pickerOpen) {
+            form.closePicker();
+            return;
+          }
           form.setCursor(index);
           if (row.kind === "text") form.edit(row.id);
           else form.openPicker(row.id);
@@ -450,6 +475,11 @@ function InlinePicker({
   const picker = form.state.picker!;
   const list = filterOptions(row.options, picker.query);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const filterRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (picker.filtering) filterRef.current?.focus();
+    else if (document.activeElement === filterRef.current) filterRef.current?.blur();
+  }, [picker.filtering]);
   useEffect(() => {
     listRef.current
       ?.querySelector<HTMLElement>(`[data-ui-picker-index="${String(picker.index)}"]`)
@@ -483,10 +513,39 @@ function InlinePicker({
         }}
       >
         <SearchOutlined sx={{ fontSize: uiSize(12.5) }} />
-        <Text role="micro" tone={picker.query ? "primary" : "muted"} truncate sx={{ flex: 1 }}>
-          {picker.filtering || picker.query ? `${picker.query}${picker.filtering ? "▏" : ""}` : "Filter"}
-        </Text>
-        <Keycap keys="/" size="xs" state={picker.filtering ? "active" : "available"} />
+        {/* L74: while the filter types it owns Esc (stop filtering) and ↵ (pick). */}
+        <KeyClaim keys={["Esc", "↵"]} active={picker.filtering}>
+          <Box
+            component="input"
+            ref={filterRef}
+            value={picker.query}
+            placeholder="Filter"
+            aria-label={`Filter ${row.label}`}
+            data-desktop-vim="off"
+            onClick={(e: React.MouseEvent) => e.stopPropagation()}
+            onFocus={() => {
+              if (!picker.filtering) form.setPickerFiltering(true);
+            }}
+            onBlur={() => {
+              if (picker.filtering) form.setPickerFiltering(false);
+            }}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => form.setPickerQuery(e.target.value)}
+            sx={{
+              all: "unset",
+              boxSizing: "border-box",
+              flex: 1,
+              minWidth: 0,
+              height: uiSize(22),
+              fontFamily: UI_FONT_FAMILY.ui,
+              fontSize: UI_TYPE.sm,
+              color: tokens.text.primary,
+              caretColor: tokens.accent.main,
+              cursor: "text",
+              "&::placeholder": { color: tokens.text.muted },
+            }}
+          />
+        </KeyClaim>
+        <Keycap keys="/" size="xs" state={picker.filtering ? "inactive" : "available"} />
         <Text role="micro" tone="muted">
           {`${String(list.length)} of ${String(row.options.length)}`}
         </Text>

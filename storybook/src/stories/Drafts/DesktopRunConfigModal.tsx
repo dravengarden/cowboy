@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -10,15 +10,17 @@ import {
   SwapHorizRounded,
   UndoRounded,
   BoltRounded,
+  LockOutlined,
 } from "@mui/icons-material";
 import {
   Action,
-  CacheImpactConfirm,
   CacheImpactMark,
   Divider,
   Field,
   FirstLineGlyph,
   FocusFrame,
+  KeyClaim,
+  KeyScope,
   Keycap,
   Overlay,
   Stack,
@@ -36,10 +38,12 @@ import {
 } from "@cowboy/web/ui";
 
 import {
+  DEMO_PROVIDER_IDS,
   DEMO_PROVIDERS,
   isDemoProvider,
   modelLabel,
   presetEffort,
+  type DemoProviderId,
 } from "../../fixtures/providerFacts";
 import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
@@ -60,8 +64,10 @@ import {
   cacheFactsLine,
   type DelegationSettings,
 } from "./desktopPromptFixtures";
+import { CacheConfirmModal, PromptInterruptConfirm } from "./DesktopPromptPopovers";
 import {
   DELEGATION_ROWS,
+  DELEGATION_ROW_KEY,
   DelegatedInputsSection,
   DelegationSection,
   FieldLabel,
@@ -200,6 +206,11 @@ export interface DesktopRunConfigModalProps {
   onFork: (summary: string) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
+  /**
+   * Filled with the modal's own close path (unsaved edits warn first). The
+   * host routes its `ModalLayer.onDismiss` (backdrop click) through it (L72).
+   */
+  requestCloseRef?: React.MutableRefObject<(() => void) | null> | undefined;
 }
 
 interface PendingCacheConfirm {
@@ -231,11 +242,13 @@ function quotaLow(reading: QuotaAccountReading | undefined): boolean {
  *   set would discard a warm prompt cache, the one `CacheImpactConfirm`
  *   (L56) asks first — `⌘↵` apply and rebuild, `⇧↵` fork with the changes.
  *   After an apply, `⌘Z` reverts to the previous configuration.
- * - Tools: tools, unattended turn limit, Delegation (`G X N`). Tool and
+ * - Tools: tools, unattended turn limit, Delegation (`D X N`). Tool and
  *   delegation-tool toggles confirm the cache impact, then save.
  * - Context: questions delegated children wait on (`1`–`9` answer, `I` free
- *   text), the linked-session tree, and Replace or fork (`R`): `⌘↵` replace,
- *   `⌘⇧↵` fork.
+ *   text), Replace or fork (`R`: Provider, Preset, Model, Account — every
+ *   account, the Provider follows it — Machine, Placement, Carryover,
+ *   Worktree; `J/K` rows, `H/L` change; `⌘↵` replace after a confirm,
+ *   `⌘⇧↵` fork) and the linked-session tree (the current session is locked).
  * - `[`/`]` or `Ctrl-H/L` switch panes, `J/K` rows, `H/L` change the field.
  */
 export function DesktopRunConfigModal({
@@ -247,6 +260,7 @@ export function DesktopRunConfigModal({
   onFork,
   onClose,
   onNotify,
+  requestCloseRef,
 }: DesktopRunConfigModalProps): React.JSX.Element {
   const tokens = useUiTokens();
   const { snapshot, rootId } = useDesktopCockpitData();
@@ -280,9 +294,10 @@ export function DesktopRunConfigModal({
       detail: preset.detail,
       patch: { model: modelLabel(provider, preset.values.model), effort: presetEffort(preset) },
     }));
-  const machineChoices = snapshot.machines
-    .filter((m) => m.components.some((component) => component.id.slot === provider))
-    .map((m) => m.display_name);
+  const machinesFor = (p: DemoProviderId) =>
+    snapshot.machines
+      .filter((m) => m.components.some((component) => component.id.slot === p))
+      .map((m) => ({ id: m.id, label: m.display_name }));
 
   const promptTarget = (["conv", "worker-m1", "worker-m2a", "fork1"] as const).find(
     (t) => targetSessionId(t, rootId) === sessionId,
@@ -296,6 +311,11 @@ export function DesktopRunConfigModal({
     reading: quotas.find((q) => q.id === acc.id),
   }));
   const compatibleAccounts = accounts.filter((a) => a.compatible);
+  /** The model an account switch lands on (DeepSeek plugins pin their own model). */
+  const accountModelAfter = (id: string): string | undefined => {
+    const acc = accounts.find((a) => a.id === id);
+    return acc?.modelAfter && acc.harnesses[0] !== provider ? acc.modelAfter : undefined;
+  };
 
   const [activePane, setActivePane] = useState<ConfigPaneId>(initialFocusFork ? "context" : "agent");
   const [agentRowIdx, setAgentRowIdx] = useState(0);
@@ -327,9 +347,22 @@ export function DesktopRunConfigModal({
   const [treeFolded, setTreeFolded] = useState(false);
   const [linkedIds, setLinkedIds] = useState<string[]>([sessionId, "doc-plan"]);
   const [forkOpen, setForkOpen] = useState(initialFocusFork);
-  const [forkMachine, setForkMachine] = useState(session?.machine_id ?? "hawk");
+  const [forkProvider, setForkProvider] = useState<DemoProviderId>(provider);
+  const presetsOf = (p: DemoProviderId) =>
+    DEMO_PROVIDERS[p].manifest.configuration.presets
+      .slice()
+      .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  const modelsOf = (p: DemoProviderId) => [
+    ...new Set(presetsOf(p).map((preset) => modelLabel(p, preset.values.model))),
+  ];
+  const [forkPresetId, setForkPresetId] = useState(() => presetsOf(provider)[0]?.id ?? "");
+  const [forkModel, setForkModel] = useState(savedConfig.model);
+  // Machine ids, not display names (`hawk`, not `Hawk`).
+  const [forkMachine, setForkMachine] = useState(session?.machine_id ?? machinesFor(provider)[0]?.id ?? "");
   const [forkMode, setForkMode] = useState<"Remote (OVH→Exec)" | "Local">("Remote (OVH→Exec)");
-  const [forkAccount, setForkAccount] = useState(compatibleAccounts[0]?.name ?? "");
+  const [forkAccountId, setForkAccountId] = useState(
+    session?.provider_account_id ?? compatibleAccounts[0]?.id ?? "",
+  );
   const [forkCarry, setForkCarry] = useState<"Full history" | "Handoff digest" | "Clean branch">("Full history");
   const [forkWorktree, setForkWorktree] = useState<"Isolated worktree" | "Share branch">("Isolated worktree");
 
@@ -339,6 +372,26 @@ export function DesktopRunConfigModal({
   const freeTextEls = useRef<Record<string, HTMLInputElement | null>>({});
   const searchRef = useRef<HTMLDivElement | null>(null);
   const pendingG = useRef(false);
+  const [replaceConfirm, setReplaceConfirm] = useState(false);
+  /** A text field in the modal has focus: bare-letter caps go inactive (L70/L74). */
+  const [typing, setTyping] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const applyTimer = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (applyTimer.current !== null) globalThis.clearTimeout(applyTimer.current);
+    },
+    [],
+  );
+  // K-06: park focus in the modal on mount (so keys never reach a Prompt
+  // textarea behind it) and give it back on close.
+  useLayoutEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rootRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (prev?.isConnected) prev.focus({ preventScroll: true });
+    };
+  }, []);
 
   const changedKeys = AGENT_OPTION_ROWS.filter((r) => draft[r.key] !== savedConfig[r.key]).map((r) => r.key);
   const accountChanged = draftAccountId !== savedAccountId;
@@ -369,7 +422,113 @@ export function DesktopRunConfigModal({
     return !q || node.title.toLowerCase().includes(q) || node.meta.toLowerCase().includes(q);
   });
   const openInputs = delegatedInputs.filter((i) => answers[i.id] === undefined);
-  const ctxRows = [...openInputs.map((i) => ({ kind: "input" as const, id: i.id })), ...treeNodes.map((n) => ({ kind: "node" as const, id: n.id }))];
+
+  // Replace / Fork: every parameter of the new agent, each a keyboard row.
+  const pickForkProvider = (p: DemoProviderId) => {
+    setForkProvider(p);
+    const first = presetsOf(p)[0];
+    setForkPresetId(first?.id ?? "");
+    setForkModel(modelLabel(p, first?.values.model));
+    if (!accounts.some((a) => a.id === forkAccountId && a.harnesses.includes(p)))
+      setForkAccountId(accounts.find((a) => a.harnesses.includes(p))?.id ?? "");
+    if (!machinesFor(p).some((m) => m.id === forkMachine)) setForkMachine(machinesFor(p)[0]?.id ?? "");
+  };
+  const forkFields: {
+    id: string;
+    label: string;
+    choices: readonly { id: string; label: string; title?: string | undefined }[];
+    current: string;
+    onPick: (id: string) => void;
+  }[] = [
+    {
+      id: "provider",
+      label: "Provider",
+      choices: DEMO_PROVIDER_IDS.map((id) => ({ id, label: DEMO_PROVIDERS[id].manifest.display.name })),
+      current: forkProvider,
+      onPick: (id) => {
+        if (isDemoProvider(id)) pickForkProvider(id);
+      },
+    },
+    {
+      id: "preset",
+      label: "Preset",
+      choices: presetsOf(forkProvider).map((preset) => ({ id: preset.id, label: preset.name, title: preset.detail })),
+      current: forkPresetId,
+      onPick: (id) => {
+        const preset = presetsOf(forkProvider).find((x) => x.id === id);
+        setForkPresetId(id);
+        if (preset) setForkModel(modelLabel(forkProvider, preset.values.model));
+      },
+    },
+    {
+      id: "model",
+      label: "Model",
+      choices: modelsOf(forkProvider).map((m) => ({ id: m, label: m })),
+      current: forkModel,
+      onPick: setForkModel,
+    },
+    {
+      id: "account",
+      label: "Account",
+      // Every account: picking one on another harness moves the Provider too.
+      choices: accounts.map((a) => ({
+        id: a.id,
+        label: a.name,
+        title: `${a.name} · ${a.brand} ${a.plan}${a.harnesses.includes(forkProvider) ? "" : " — switches the Provider"}`,
+      })),
+      current: forkAccountId,
+      onPick: (id) => {
+        const acc = accounts.find((a) => a.id === id);
+        setForkAccountId(id);
+        const next = acc?.harnesses.find((h) => isDemoProvider(h));
+        if (acc && !acc.harnesses.includes(forkProvider) && next && isDemoProvider(next)) {
+          pickForkProvider(next);
+          setForkAccountId(id);
+        }
+      },
+    },
+    {
+      id: "machine",
+      label: "Machine",
+      choices: machinesFor(forkProvider),
+      current: forkMachine,
+      onPick: setForkMachine,
+    },
+    {
+      id: "placement",
+      label: "Placement",
+      choices: (["Remote (OVH→Exec)", "Local"] as const).map((v) => ({ id: v, label: v })),
+      current: forkMode,
+      onPick: (v) => setForkMode(v as typeof forkMode),
+    },
+    {
+      id: "carry",
+      label: "Carryover",
+      choices: (["Full history", "Handoff digest", "Clean branch"] as const).map((v) => ({ id: v, label: v })),
+      current: forkCarry,
+      onPick: (v) => setForkCarry(v as typeof forkCarry),
+    },
+    {
+      id: "worktree",
+      label: "Worktree",
+      choices: (["Isolated worktree", "Share branch"] as const).map((v) => ({ id: v, label: v })),
+      current: forkWorktree,
+      onPick: (v) => setForkWorktree(v as typeof forkWorktree),
+    },
+  ];
+  const stepForkField = (id: string, delta: 1 | -1) => {
+    const field = forkFields.find((f) => f.id === id);
+    if (!field || field.choices.length === 0) return;
+    const cur = Math.max(0, field.choices.findIndex((c) => c.id === field.current));
+    const next = field.choices[(cur + delta + field.choices.length) % field.choices.length];
+    if (next) field.onPick(next.id);
+  };
+
+  const ctxRows = [
+    ...openInputs.map((i) => ({ kind: "input" as const, id: i.id })),
+    ...(forkOpen ? forkFields.map((f) => ({ kind: "fork" as const, id: f.id })) : []),
+    ...treeNodes.map((n) => ({ kind: "node" as const, id: n.id })),
+  ];
   const ctxCursor = ctxRows[Math.min(ctxRowIdx, Math.max(0, ctxRows.length - 1))];
 
   // -------------------------------------------------------------------------
@@ -403,7 +562,9 @@ export function DesktopRunConfigModal({
   const commitDraft = (config: SessionRunConfigState, accountId: string, rememberPrevious: boolean) => {
     setApplying(true);
     setDiscardArmed(false);
-    globalThis.setTimeout(() => {
+    if (applyTimer.current !== null) globalThis.clearTimeout(applyTimer.current);
+    applyTimer.current = globalThis.setTimeout(() => {
+      applyTimer.current = null;
       if (rememberPrevious) setPrevious({ config: savedConfig, accountId: savedAccountId });
       onApply(config);
       setSavedAccountId(accountId);
@@ -423,23 +584,30 @@ export function DesktopRunConfigModal({
     onClose();
   };
 
+  /** Fork with a cache-breaking change instead (`⇧↵` in the cache confirm). */
+  const forkInstead = (changes: readonly CacheImpactChange[]) => () =>
+    forkWith(`Forked with ${changes.map((c) => `${c.label} ${c.to}`).join(", ")} · ${targetLabel} keeps its cache`);
+
   const handleApply = () => {
     if (!unsaved || applying) return;
-    const changes = draftChanges(savedConfig, draft, savedAccountId, draftAccountId);
-    gate(
-      changes,
-      () => commitDraft(draft, draftAccountId, true),
-      () => forkWith(`Forked with ${changes.map((c) => `${c.label} ${c.to}`).join(", ")} · Main keeps its cache`),
-    );
+    // An account switch that pins its own model moves the model with it.
+    const modelAfter = accountChanged ? accountModelAfter(draftAccountId) : undefined;
+    const next = modelAfter ? { ...draft, model: modelAfter } : draft;
+    const changes = draftChanges(savedConfig, next, savedAccountId, draftAccountId);
+    gate(changes, () => commitDraft(next, draftAccountId, true), forkInstead(changes));
   };
 
   const handleRevert = () => {
     if (!previous) return;
     const changes = draftChanges(savedConfig, previous.config, savedAccountId, previous.accountId);
-    gate(changes, () => {
-      commitDraft(previous.config, previous.accountId, false);
-      setPrevious(null);
-    });
+    gate(
+      changes,
+      () => {
+        commitDraft(previous.config, previous.accountId, false);
+        setPrevious(null);
+      },
+      forkInstead(changes),
+    );
   };
 
   const toggleTool = (idx: number, enabled?: boolean) => {
@@ -447,51 +615,58 @@ export function DesktopRunConfigModal({
     if (!tool) return;
     const next = enabled ?? !tool.enabled;
     if (next === tool.enabled) return;
+    const changes: CacheImpactChange[] = [
+      {
+        label: "Tools",
+        from: `${tool.label} ${tool.enabled ? "on" : "off"}`,
+        to: `${tool.label} ${next ? "on" : "off"}`,
+        reason: "tool definitions are part of the cached system prompt",
+      },
+    ];
     gate(
-      [
-        {
-          label: "Tools",
-          from: `${tool.label} ${tool.enabled ? "on" : "off"}`,
-          to: `${tool.label} ${next ? "on" : "off"}`,
-          reason: "tool definitions are part of the cached system prompt",
-        },
-      ],
+      changes,
       () => {
         setTools((prev) => prev.map((t, i) => (i === idx ? { ...t, enabled: next } : t)));
         onNotify(`${tool.label} ${next ? "enabled" : "disabled"} · saved`);
       },
+      forkInstead(changes),
     );
   };
 
   const changeDelegation = (next: DelegationSettings) => {
     if (next.allow !== delegation.allow) {
-      gate(
-        [
-          {
-            label: "Cowboy calls tools",
-            from: delegation.allow ? "Delegation allowed" : "No delegation",
-            to: next.allow ? "Delegation allowed" : "No delegation",
-            reason: "the calls tools join or leave the agent's tool list",
-          },
-        ],
-        () => setDelegation(next),
-      );
-    } else setDelegation(next);
+      const changes: CacheImpactChange[] = [
+        {
+          label: "Cowboy calls tools",
+          from: delegation.allow ? "Delegation allowed" : "No delegation",
+          to: next.allow ? "Delegation allowed" : "No delegation",
+          reason: "the calls tools join or leave the agent's tool list",
+        },
+      ];
+      gate(changes, () => setDelegation(next), forkInstead(changes));
+    } else if (delegation.allow) setDelegation(next);
   };
 
   const toggleLinked = (id: string) => {
+    // The session being configured is always its own context.
+    if (id === sessionId) {
+      onNotify(`${targetLabel} is always in its own context`);
+      return;
+    }
     const linked = linkedIds.includes(id);
     const title = treeNodes.find((n) => n.id === id)?.title ?? id;
+    const changes: CacheImpactChange[] = [
+      {
+        label: "Linked context",
+        from: linked ? `${title} linked` : `${String(linkedIds.length)} linked`,
+        to: linked ? "unlinked" : `${title} linked`,
+        reason: "linked session summaries sit in the cached context prefix",
+      },
+    ];
     gate(
-      [
-        {
-          label: "Linked context",
-          from: linked ? `${title} linked` : `${String(linkedIds.length)} linked`,
-          to: linked ? "unlinked" : `${title} linked`,
-          reason: "linked session summaries sit in the cached context prefix",
-        },
-      ],
+      changes,
       () => setLinkedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])),
+      forkInstead(changes),
     );
   };
 
@@ -502,12 +677,14 @@ export function DesktopRunConfigModal({
   };
 
   const handleRequestClose = () => {
+    if (cacheConfirm || replaceConfirm) return;
     if (unsaved && !discardArmed) {
       setDiscardArmed(true);
       return;
     }
     onClose();
   };
+  if (requestCloseRef) requestCloseRef.current = handleRequestClose;
 
   const stepAgentChoice = (rowIdx: number, delta: 1 | -1) => {
     if (rowIdx === ACCOUNT_ROW) {
@@ -528,39 +705,81 @@ export function DesktopRunConfigModal({
     }
   };
 
+  const forkSummary = () =>
+    [
+      DEMO_PROVIDERS[forkProvider].manifest.display.name,
+      forkModel,
+      accountName(forkAccountId),
+      machinesFor(forkProvider).find((m) => m.id === forkMachine)?.label ?? forkMachine,
+      forkMode,
+      forkCarry,
+      forkWorktree,
+    ].join(" · ");
+  /** L65: Replace retires this session (and its cache) — always confirm first. */
   const replaceOrFork = (mode: "replace" | "fork") => {
-    const summary = `${forkMachine} · ${forkMode} · ${forkAccount} · ${forkCarry} · ${forkWorktree}`;
-    if (mode === "fork") forkWith(`Forked onto ${summary}`);
-    else {
-      onNotify(`Replaced ${targetLabel} with a new agent on ${summary}`);
-      onClose();
-    }
+    if (mode === "fork") forkWith(`Forked onto ${forkSummary()}`);
+    else setReplaceConfirm(true);
+  };
+  const replaceNow = () => {
+    setReplaceConfirm(false);
+    onNotify(`Replaced ${targetLabel} with a new agent on ${forkSummary()}`);
+    onClose();
+  };
+  const toggleFork = () => {
+    const opening = !forkOpen;
+    setActivePane("context");
+    setForkOpen(opening);
+    if (opening) setCtxRowIdx(openInputs.length);
+  };
+
+  /** `H/L` (and `Enter`/`Space` = forward) on the cursor row of the active pane. */
+  const stepRow = (dir: 1 | -1, activate: boolean) => {
+    if (activePane === "agent") stepAgentChoice(agentRowIdx, dir);
+    else if (activePane === "tools") {
+      if (toolRowIdx < TURN_ROW) {
+        if (activate) toggleTool(toolRowIdx);
+        else toggleTool(toolRowIdx, dir === 1);
+      } else if (toolRowIdx === TURN_ROW)
+        setTurnLimitIdx((i) => (i + dir + turnLimits.length) % turnLimits.length);
+      else {
+        const row = DELEGATION_ROWS[toolRowIdx - DELEGATION_FIRST];
+        if (row === "allow") changeDelegation({ ...delegation, allow: activate ? !delegation.allow : dir === 1 });
+        else if (!delegation.allow) onNotify("Delegation is off · turn it on first (D)");
+        else if (row === "executor") {
+          const list = EXECUTOR_PRESETS.filter((p) => !p.gate);
+          const cur = Math.max(0, list.findIndex((p) => p.id === delegation.executor));
+          const next = list[(cur + dir + list.length) % list.length];
+          if (next) changeDelegation({ ...delegation, executor: next.id });
+        } else if (row === "children") {
+          const steps = [1, 2, 4] as const;
+          const cur = steps.indexOf(delegation.maxChildren);
+          changeDelegation({ ...delegation, maxChildren: steps[(cur + dir + steps.length) % steps.length]! });
+        }
+      }
+    } else if (ctxCursor?.kind === "fork") stepForkField(ctxCursor.id, dir);
+    else if (ctxCursor?.kind === "node") {
+      if (activate) toggleLinked(ctxCursor.id);
+      else setTreeFolded(dir === -1);
+    } else if (ctxCursor?.kind === "input" && activate) freeTextEls.current[ctxCursor.id]?.focus();
   };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.defaultPrevented) return;
       const mod = event.metaKey || event.ctrlKey;
-      // The cache confirm owns the keyboard while it is open.
-      if (cacheConfirm) {
-        if (event.key === "Enter" && event.shiftKey && cacheConfirm.fork) {
-          event.preventDefault();
-          setCacheConfirm(null);
-          cacheConfirm.fork();
-        } else if (event.key === "Enter" && mod) {
-          event.preventDefault();
-          setCacheConfirm(null);
-          cacheConfirm.apply();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          setCacheConfirm(null);
-        }
+      // The cache / replace confirms own the keyboard (captured in their layer).
+      if (cacheConfirm || replaceConfirm) return;
+      // OS key repeat never applies, replaces or toggles twice.
+      if (event.repeat && (event.key === "Enter" || event.key === " " || mod)) {
+        event.preventDefault();
         return;
       }
       if (mod && event.key === "Enter") {
         event.preventDefault();
-        if (forkOpen && activePane === "context") replaceOrFork(event.shiftKey ? "fork" : "replace");
-        else if (event.shiftKey && forkOpen) replaceOrFork("fork");
+        if (event.shiftKey) {
+          // ⌘⇧↵ is Fork only; it never falls through to Apply.
+          if (forkOpen) replaceOrFork("fork");
+        } else if (forkOpen && activePane === "context") replaceOrFork("replace");
         else if (unsaved) handleApply();
         return;
       }
@@ -602,8 +821,7 @@ export function DesktopRunConfigModal({
 
       if (lk === "r") {
         event.preventDefault();
-        setActivePane("context");
-        setForkOpen((v) => !v);
+        toggleFork();
         return;
       }
 
@@ -637,7 +855,7 @@ export function DesktopRunConfigModal({
         }
       }
       if (activePane === "tools") {
-        const dIdx = (["g", "x", "n"] as const).indexOf(lk as "g");
+        const dIdx = DELEGATION_ROWS.map((r) => DELEGATION_ROW_KEY[r].toLowerCase()).indexOf(lk);
         if (dIdx !== -1) {
           event.preventDefault();
           setToolRowIdx(DELEGATION_FIRST + dIdx);
@@ -680,38 +898,11 @@ export function DesktopRunConfigModal({
         pendingG.current = !pendingG.current;
       } else if (k === "h" || k === "ArrowLeft" || k === "l" || k === "ArrowRight") {
         event.preventDefault();
-        const dir: 1 | -1 = k === "l" || k === "ArrowRight" ? 1 : -1;
-        if (activePane === "agent") stepAgentChoice(agentRowIdx, dir);
-        else if (activePane === "tools") {
-          if (toolRowIdx < TURN_ROW) toggleTool(toolRowIdx, dir === 1);
-          else if (toolRowIdx === TURN_ROW)
-            setTurnLimitIdx((i) => (i + dir + turnLimits.length) % turnLimits.length);
-          else {
-            const row = DELEGATION_ROWS[toolRowIdx - DELEGATION_FIRST];
-            if (row === "allow") changeDelegation({ ...delegation, allow: dir === 1 });
-            else if (row === "executor") {
-              const list = EXECUTOR_PRESETS.filter((p) => !p.gate);
-              const cur = Math.max(0, list.findIndex((p) => p.id === delegation.executor));
-              const next = list[(cur + dir + list.length) % list.length];
-              if (next) changeDelegation({ ...delegation, executor: next.id });
-            } else if (row === "children") {
-              const steps = [1, 2, 4] as const;
-              const cur = steps.indexOf(delegation.maxChildren);
-              changeDelegation({ ...delegation, maxChildren: steps[(cur + dir + steps.length) % steps.length]! });
-            }
-          }
-        } else setTreeFolded(dir === -1);
+        stepRow(k === "l" || k === "ArrowRight" ? 1 : -1, false);
       } else if (k === " " || k === "Enter") {
-        if (activePane === "tools" && toolRowIdx < TURN_ROW) {
-          event.preventDefault();
-          toggleTool(toolRowIdx);
-        } else if (activePane === "context" && ctxCursor?.kind === "node") {
-          event.preventDefault();
-          toggleLinked(ctxCursor.id);
-        } else if (activePane === "context" && ctxCursor?.kind === "input") {
-          event.preventDefault();
-          freeTextEls.current[ctxCursor.id]?.focus();
-        }
+        // Enter / Space act on the cursor row: step a choice, toggle, link.
+        event.preventDefault();
+        stepRow(1, true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -776,34 +967,60 @@ export function DesktopRunConfigModal({
               variant={forkOpen ? "primary" : "subtle"}
               shortcut="R"
               icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              onClick={() => {
-                setActivePane("context");
-                setForkOpen((v) => !v);
-              }}
+              onClick={toggleFork}
             >
               Replace / Fork
             </Action>
           </Stack>
         }
+        // Buttons already carry R / ⌘↵ / ⌘⇧↵ / ⌘Z (L79): the footer lists only
+        // keys no control shows, for the active pane.
         shortcuts={[
           { keys: "[ ]", label: "Pane" },
           { keys: "J K", label: "Field" },
           { keys: "H L", label: "Change" },
-          { keys: "1–9", label: activePane === "context" ? "Answer" : "Preset" },
-          {
-            keys: activePane === "agent" ? "A M E C F S U" : activePane === "tools" ? "G X N" : "I /",
-            label: activePane === "context" ? "Free answer · Filter" : "Jump",
-          },
-          { keys: "R", label: "Replace / Fork" },
-          { keys: "⌘↵", label: forkOpen && activePane === "context" ? "Replace" : "Apply" },
-          ...(forkOpen ? [{ keys: "⌘⇧↵", label: "Fork" }] : []),
-          ...(previous ? [{ keys: "⌘Z", label: "Revert" }] : []),
+          ...(activePane === "agent"
+            ? [
+                { keys: "1–9", label: "Preset" },
+                { keys: "A M E C F S U", label: "Jump" },
+              ]
+            : activePane === "tools"
+              ? [{ keys: DELEGATION_ROWS.map((r) => DELEGATION_ROW_KEY[r]).join(" "), label: "Jump" }]
+              : [
+                  ...(ctxCursor?.kind === "input"
+                    ? [
+                        { keys: "1–9", label: "Answer" },
+                        { keys: "I", label: "Free answer" },
+                      ]
+                    : []),
+                  { keys: "/", label: "Filter" },
+                ]),
           {
             keys: "Esc",
             label: unsaved ? (discardArmed ? "Confirm discard" : "Warn / Discard") : "Close",
           },
         ]}
       >
+        <Box
+          ref={rootRef}
+          tabIndex={-1}
+          data-ui-run-config-root=""
+          onFocus={(e: React.FocusEvent) => {
+            const t = e.target as HTMLElement;
+            setTyping(t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+          }}
+          onBlur={() => setTyping(false)}
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            outline: "none",
+            // S-01: layout thresholds follow the modal's own width (container
+            // query rem tracks the live root font), never `@media` + rem.
+            containerType: "inline-size",
+          }}
+        >
         <Box
           data-ui-run-config-modal={forkOpen ? "fork-expanded" : "standard"}
           sx={{
@@ -819,11 +1036,14 @@ export function DesktopRunConfigModal({
             gridTemplateRows: "minmax(0, 1.25fr) minmax(0, 1fr)",
             gridTemplateAreas: '"agent context" "tools context"',
             overflow: "hidden",
-            [`@media (max-width: ${uiSize(860)})`]: {
+            [`@container (max-width: ${uiSize(860)})`]: {
               gridTemplateColumns: "minmax(0, 1fr)",
-              gridTemplateRows: "auto",
+              gridTemplateRows: "none",
+              gridAutoRows: "auto",
               gridTemplateAreas: '"agent" "tools" "context"',
               overflowY: "auto",
+              // Stacked panes keep a usable height and the modal body scrolls.
+              "& > [data-ui-focus-frame]": { minHeight: `min(${uiSize(340)}, 70vh)` },
             },
           }}
         >
@@ -843,6 +1063,7 @@ export function DesktopRunConfigModal({
               overflow: "hidden",
             }}
           >
+            <KeyScope focused={activePane === "agent" && !typing}>
             {paneHeader(1, "Agent", "Staged until Apply · model first · ⚡ rebuilds the prompt cache", "agent")}
             <Box
               sx={{
@@ -1009,8 +1230,8 @@ export function DesktopRunConfigModal({
                             disabled={!acc.compatible}
                             title={
                               acc.compatible
-                                ? `${acc.name} · ${acc.brand} ${acc.plan}${acc.modelAfter && acc.harnesses[0] !== provider ? ` — model becomes ${acc.modelAfter}` : ""}`
-                                : `${acc.name} runs a different harness — use Replace (R)`
+                                ? `${acc.name} · ${acc.brand} ${acc.plan}${accountModelAfter(acc.id) ? ` — model becomes ${accountModelAfter(acc.id) ?? ""}` : ""}`
+                                : `${acc.name} runs a different harness — use Replace (R), which lists every account`
                             }
                             onClick={() => {
                               setDraftAccountId(acc.id);
@@ -1038,8 +1259,8 @@ export function DesktopRunConfigModal({
                     <Text role="micro" tone="muted" sx={{ textAlign: "right" }}>
                       {accountChanged
                         ? `Restarts the worker on ${accountName(draftAccountId)}; the conversation resumes (session/load)${
-                            accounts.find((a) => a.id === draftAccountId)?.modelAfter && provider !== "deepseek-harness"
-                              ? ` · model becomes ${accounts.find((a) => a.id === draftAccountId)?.modelAfter ?? ""}`
+                            accountModelAfter(draftAccountId)
+                              ? ` · model becomes ${accountModelAfter(draftAccountId) ?? ""} on Apply`
                               : ""
                           }`
                         : `${providerFacts.manifest.display.name} accounts switch in place · others need Replace`}
@@ -1073,10 +1294,11 @@ export function DesktopRunConfigModal({
                       : `${String(stagedCount)} staged · live agent untouched until Apply`}
                   </Text>
                 </Box>
+                <KeyClaim keys={["⌘↵"]} active={!(forkOpen && activePane === "context")}>
                 <Stack direction="row" gap="xs">
+                  {/* Esc lives on the header × only (L79); Discard is a plain reset. */}
                   <Action
                     variant="ghost"
-                    shortcut="Esc"
                     onClick={() => {
                       setDraft(savedConfig);
                       setDraftAccountId(savedAccountId);
@@ -1089,8 +1311,10 @@ export function DesktopRunConfigModal({
                     Apply
                   </Action>
                 </Stack>
+                </KeyClaim>
               </Box>
             ) : null}
+            </KeyScope>
           </FocusFrame>
 
           {/* PANE 2: TOOLS & DELEGATION */}
@@ -1109,6 +1333,7 @@ export function DesktopRunConfigModal({
               overflow: "hidden",
             }}
           >
+            <KeyScope focused={activePane === "tools" && !typing}>
             {paneHeader(2, "Tools & Delegation", "Saves as you change · ⚡ asks first while the cache is warm", "tools")}
             <Box
               sx={{
@@ -1124,14 +1349,16 @@ export function DesktopRunConfigModal({
               {tools.map((tool, idx) => {
                 const isCursor = activePane === "tools" && toolRowIdx === idx;
                 return (
-                  <ButtonBase
+                  // A row (not a <button>): its Off / On choices are the buttons.
+                  <Box
                     key={tool.id}
+                    data-config-row={tool.id}
                     onClick={() => {
                       setActivePane("tools");
                       setToolRowIdx(idx);
                       toggleTool(idx);
                     }}
-                    sx={{ ...fieldRowSx(tokens, isCursor), width: "100%", alignItems: "center", textAlign: "left" }}
+                    sx={{ ...fieldRowSx(tokens, isCursor), width: "100%", alignItems: "center", textAlign: "left", cursor: "pointer" }}
                   >
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6) }}>
@@ -1152,7 +1379,7 @@ export function DesktopRunConfigModal({
                         On
                       </SegChoice>
                     </Box>
-                  </ButtonBase>
+                  </Box>
                 );
               })}
               <Box
@@ -1183,6 +1410,7 @@ export function DesktopRunConfigModal({
                 onChange={changeDelegation}
               />
             </Box>
+            </KeyScope>
           </FocusFrame>
 
           {/* PANE 3: CONTEXT — delegated inputs, linked sessions, Replace / Fork */}
@@ -1193,6 +1421,7 @@ export function DesktopRunConfigModal({
             onClick={() => setActivePane("context")}
             sx={{
               gridArea: "context",
+              containerType: "inline-size",
               display: "flex",
               flexDirection: "column",
               minHeight: 0,
@@ -1201,6 +1430,7 @@ export function DesktopRunConfigModal({
               overflow: "hidden",
             }}
           >
+            <KeyScope focused={activePane === "context" && !typing}>
             {paneHeader(
               3,
               "Context",
@@ -1216,7 +1446,7 @@ export function DesktopRunConfigModal({
                 gap: uiSize(12),
                 overflow: "hidden",
                 p: `${uiSize(10)} ${uiSize(12)}`,
-                [`@media (max-width: ${uiSize(1100)})`]: { flexDirection: "column", overflowY: "auto" },
+                [`@container (max-width: ${uiSize(620)})`]: { flexDirection: "column", overflowY: "auto" },
               }}
             >
               <Box
@@ -1245,6 +1475,7 @@ export function DesktopRunConfigModal({
                   freeTextRef={(id, el) => {
                     freeTextEls.current[id] = el;
                   }}
+                  typing={typing}
                 />
 
                 <Box ref={searchRef}>
@@ -1261,12 +1492,15 @@ export function DesktopRunConfigModal({
                   {treeNodes.map((node) => {
                     const rowIdx = ctxRows.findIndex((r) => r.kind === "node" && r.id === node.id);
                     const isCursor = activePane === "context" && ctxCursor?.kind === "node" && ctxCursor.id === node.id;
-                    const linked = linkedIds.includes(node.id);
+                    const locked = node.id === sessionId;
+                    const linked = locked || linkedIds.includes(node.id);
                     return (
                       <ButtonBase
                         key={node.id}
                         role="treeitem"
                         aria-selected={linked}
+                        aria-disabled={locked || undefined}
+                        title={locked ? `${targetLabel} is always in its own context` : undefined}
                         onClick={() => {
                           setActivePane("context");
                           setCtxRowIdx(rowIdx);
@@ -1305,7 +1539,9 @@ export function DesktopRunConfigModal({
                           ) : (
                             <Box sx={{ width: uiSize(13.5) }} />
                           )}
-                          {linked ? (
+                          {locked ? (
+                            <LockOutlined sx={{ fontSize: uiSize(15), color: tokens.text.muted }} />
+                          ) : linked ? (
                             <CheckBoxOutlined sx={{ fontSize: uiSize(15), color: tokens.accent.main }} />
                           ) : (
                             <CheckBoxOutlineBlankOutlined sx={{ fontSize: uiSize(15), color: tokens.text.muted }} />
@@ -1346,54 +1582,54 @@ export function DesktopRunConfigModal({
                   <Text role="caption" weight={660} sx={{ flex: 1 }}>
                     Replace or fork
                   </Text>
-                  <Keycap keys="R" size="xs" state={forkOpen ? "active" : "available"} />
                 </Box>
                 {forkOpen ? (
-                  <>
-                    {(
-                      [
-                        { label: "Machine", choices: machineChoices, current: forkMachine, onPick: (v: string) => setForkMachine(v) },
-                        {
-                          label: "Placement",
-                          choices: ["Remote (OVH→Exec)", "Local"] as const,
-                          current: forkMode,
-                          onPick: (v: string) => setForkMode(v as typeof forkMode),
-                        },
-                        {
-                          label: "Account",
-                          choices: compatibleAccounts.map((a) => a.name),
-                          current: forkAccount,
-                          onPick: (v: string) => setForkAccount(v),
-                        },
-                        {
-                          label: "Carryover",
-                          choices: ["Full history", "Handoff digest", "Clean branch"] as const,
-                          current: forkCarry,
-                          onPick: (v: string) => setForkCarry(v as typeof forkCarry),
-                        },
-                        {
-                          label: "Worktree",
-                          choices: ["Isolated worktree", "Share branch"] as const,
-                          current: forkWorktree,
-                          onPick: (v: string) => setForkWorktree(v as typeof forkWorktree),
-                        },
-                      ] as const
-                    ).map(({ label, choices, current, onPick }) => (
-                      <Box key={label} sx={{ display: "flex", alignItems: "flex-start", gap: uiSize(8) }}>
-                        <Text role="micro" tone="muted" sx={{ minWidth: uiSize(68), lineHeight: uiSize(24) }}>
-                          {label}
-                        </Text>
-                        <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", gap: uiSize(3) }}>
-                          {choices.map((c) => (
-                            <SegChoice key={c} selected={current === c} onClick={() => onPick(c)}>
-                              {c}
-                            </SegChoice>
-                          ))}
+                  <KeyClaim keys={["⌘↵", "⌘⇧↵"]} active={activePane === "context"}>
+                    {forkFields.map((field) => {
+                      const isCursor =
+                        activePane === "context" && ctxCursor?.kind === "fork" && ctxCursor.id === field.id;
+                      return (
+                        <Box
+                          key={field.id}
+                          data-ui-fork-field={field.id}
+                          onClick={() => {
+                            setActivePane("context");
+                            const idx = ctxRows.findIndex((r) => r.kind === "fork" && r.id === field.id);
+                            if (idx >= 0) setCtxRowIdx(idx);
+                          }}
+                          sx={{ ...fieldRowSx(tokens, isCursor), alignItems: "flex-start" }}
+                        >
+                          <Text role="micro" tone={isCursor ? "accent" : "muted"} sx={{ minWidth: uiSize(68), lineHeight: uiSize(24) }}>
+                            {field.label}
+                          </Text>
+                          <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", gap: uiSize(3) }}>
+                            {field.choices.length === 0 ? (
+                              <Text role="micro" tone="muted" sx={{ lineHeight: uiSize(24) }}>
+                                No machine runs this Provider
+                              </Text>
+                            ) : (
+                              field.choices.map((c) => (
+                                <SegChoice
+                                  key={c.id}
+                                  selected={field.current === c.id}
+                                  title={c.title}
+                                  onClick={() => {
+                                    setActivePane("context");
+                                    const idx = ctxRows.findIndex((r) => r.kind === "fork" && r.id === field.id);
+                                    if (idx >= 0) setCtxRowIdx(idx);
+                                    field.onPick(c.id);
+                                  }}
+                                >
+                                  {c.label}
+                                </SegChoice>
+                              ))
+                            )}
+                          </Box>
                         </Box>
-                      </Box>
-                    ))}
+                      );
+                    })}
                     <Text role="micro" tone="muted">
-                      {`Replace retires ${targetLabel} and starts the new agent in its place (its cache is gone). Fork keeps ${targetLabel} and its cache, and starts a side session.`}
+                      {`Replace retires ${targetLabel} and starts the new agent in its place (its cache is gone; you confirm first). Fork keeps ${targetLabel} and its cache, and starts a side session.`}
                     </Text>
                     <Box sx={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: uiSize(6) }}>
                       <Action
@@ -1402,7 +1638,7 @@ export function DesktopRunConfigModal({
                         icon={<SwapHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
                         onClick={() => replaceOrFork("replace")}
                       >
-                        Replace
+                        Replace…
                       </Action>
                       <Action
                         variant="primary"
@@ -1413,7 +1649,7 @@ export function DesktopRunConfigModal({
                         Fork
                       </Action>
                     </Box>
-                  </>
+                  </KeyClaim>
                 ) : (
                   <Text role="micro" tone="muted">
                     A new agent on another machine, account or carryover — replacing this one, or beside it as a fork.
@@ -1421,11 +1657,13 @@ export function DesktopRunConfigModal({
                 )}
               </Box>
             </Box>
+            </KeyScope>
           </FocusFrame>
+        </Box>
         </Box>
       </Overlay>
       {cacheConfirm ? (
-        <CacheImpactConfirm
+        <CacheConfirmModal
           sessionLabel={targetLabel}
           cache={cache}
           changes={cacheConfirm.changes}
@@ -1444,6 +1682,32 @@ export function DesktopRunConfigModal({
               : undefined
           }
           onCancel={() => setCacheConfirm(null)}
+        />
+      ) : null}
+      {replaceConfirm ? (
+        <PromptInterruptConfirm
+          title={`Replace ${targetLabel}?`}
+          subtitle={`New agent · ${forkSummary()}`}
+          icon={<SwapHorizRounded />}
+          tone="danger"
+          summary={`${targetLabel} is retired and the new agent takes its place in this session's slot.`}
+          stops={[`${targetLabel}'s worker${session?.status === "busy" ? " and its running turn" : ""}`]}
+          lost={[
+            ...(cache.state === "cold" ? [] : [`${targetLabel}'s warm prompt cache`]),
+            ...(forkCarry === "Full history" ? [] : [`Verbatim history (${forkCarry.toLowerCase()} carries over)`]),
+          ]}
+          keeps={["The transcript, worktree and linked context", "Queue and Drafts"]}
+          cache={cache}
+          confirmLabel="Replace"
+          alternative={{
+            label: "Fork instead",
+            run: () => {
+              setReplaceConfirm(false);
+              replaceOrFork("fork");
+            },
+          }}
+          onCancel={() => setReplaceConfirm(false)}
+          onConfirm={replaceNow}
         />
       ) : null}
     </>

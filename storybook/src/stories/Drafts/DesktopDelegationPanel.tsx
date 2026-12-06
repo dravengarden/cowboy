@@ -26,8 +26,9 @@ import {
 /** Field rows of the Delegation section, in `J/K` order inside the Tools pane. */
 export const DELEGATION_ROWS = ["allow", "executor", "children"] as const;
 export type DelegationRow = (typeof DELEGATION_ROWS)[number];
+/** Jump keys; never a Vim motion (`g`/`G` move the cursor in the pane). */
 export const DELEGATION_ROW_KEY: Record<DelegationRow, string> = {
-  allow: "G",
+  allow: "D",
   executor: "X",
   children: "N",
 };
@@ -174,7 +175,7 @@ export function DelegationSection({
       </Box>
 
       <Box sx={fieldRowSx(tokens, cursorRow === 0)} onClick={() => onFocusRow(0)}>
-        <FieldLabel keys="G" label="Allow delegation" cursor={cursorRow === 0} cacheImpact />
+        <FieldLabel keys={DELEGATION_ROW_KEY.allow} label="Allow delegation" cursor={cursorRow === 0} cacheImpact />
         <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", gap: uiSize(3), justifyContent: "flex-end" }}>
           <SegChoice selected={!value.allow} onClick={() => onChange({ ...value, allow: false })}>
             Off
@@ -189,7 +190,7 @@ export function DelegationSection({
         sx={{ ...fieldRowSx(tokens, cursorRow === 1), opacity: value.allow ? 1 : 0.55 }}
         onClick={() => onFocusRow(1)}
       >
-        <FieldLabel keys="X" label="Default executor" cursor={cursorRow === 1} />
+        <FieldLabel keys={DELEGATION_ROW_KEY.executor} label="Default executor" cursor={cursorRow === 1} />
         <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", gap: uiSize(3), justifyContent: "flex-end" }}>
           {EXECUTOR_PRESETS.filter((p) => !p.gate).map((preset) => (
             <SegChoice
@@ -208,7 +209,7 @@ export function DelegationSection({
         sx={{ ...fieldRowSx(tokens, cursorRow === 2), opacity: value.allow ? 1 : 0.55 }}
         onClick={() => onFocusRow(2)}
       >
-        <FieldLabel keys="N" label="Children at once" cursor={cursorRow === 2} />
+        <FieldLabel keys={DELEGATION_ROW_KEY.children} label="Children at once" cursor={cursorRow === 2} />
         <Box sx={{ flex: 1, display: "flex", gap: uiSize(3), justifyContent: "flex-end" }}>
           {([1, 2, 4] as const).map((n) => (
             <SegChoice
@@ -264,6 +265,8 @@ export interface DelegatedInputsSectionProps {
   freeText: Readonly<Record<string, string>>;
   onFreeText: (id: string, text: string) => void;
   freeTextRef?: ((id: string, el: HTMLInputElement | null) => void) | undefined;
+  /** A text field has focus: the bare answer keys (`1–9`, `I`) are not live (L70). */
+  typing?: boolean | undefined;
 }
 
 /**
@@ -280,6 +283,7 @@ export function DelegatedInputsSection({
   freeText,
   onFreeText,
   freeTextRef,
+  typing = false,
 }: DelegatedInputsSectionProps): React.JSX.Element | null {
   const tokens = useUiTokens();
   if (inputs.length === 0) return null;
@@ -364,7 +368,7 @@ export function DelegatedInputsSection({
                       }}
                     >
                       <span>{opt}</span>
-                      <Keycap keys={String(idx + 1)} size="xs" state={isCursor ? "active" : "inactive"} />
+                      <Keycap keys={String(idx + 1)} size="xs" state={isCursor && !typing ? "active" : "inactive"} />
                     </ButtonBase>
                   ))}
                 </Box>
@@ -377,6 +381,8 @@ export function DelegatedInputsSection({
                     onClick={(e: React.MouseEvent) => e.stopPropagation()}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => onFreeText(input.id, e.target.value)}
                     onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                      // N5: an IME confirmation Enter commits the composition, never the answer.
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter" && (freeText[input.id] ?? "").trim()) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -404,7 +410,7 @@ export function DelegatedInputsSection({
                       "&:focus": { borderColor: tokens.border.focusItem },
                     }}
                   />
-                  <Keycap keys="I" size="xs" state={isCursor ? "active" : "inactive"} />
+                  <Keycap keys="I" size="xs" state={isCursor && !typing ? "active" : "inactive"} />
                 </Box>
               </Box>
             )}

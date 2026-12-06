@@ -10,6 +10,7 @@ import {
   TerminalOutlined,
 } from "@mui/icons-material";
 import {
+  KeyClaim,
   Keycap,
   Text,
   UI_FONT_FAMILY,
@@ -214,6 +215,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
   const [ownQuery, setOwnQuery] = useState("");
   const [fieldMode, setFieldMode] = useState<"insert" | "normal">("insert");
   const [cursor, setCursor] = useState(0);
+  const pendingG = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -248,24 +250,41 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
   const handleKey = (e: React.KeyboardEvent): boolean => {
     if (e.nativeEvent.isComposing) return false;
     const k = e.key;
+    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return false;
+    const prevG = pendingG.current;
+    pendingG.current = false;
+    const last = Math.max(0, ranked.length - 1);
     const down = k === "ArrowDown" || (e.ctrlKey && (k === "n" || k === "j"));
     const up = k === "ArrowUp" || (e.ctrlKey && (k === "p" || k === "k"));
     const fileTabs = !inline && mode !== "slash" && onModeChange !== undefined;
-    if (fileTabs && k === "Tab") {
+    const normal = !inline && fieldMode === "normal" && !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (normal && prevG) {
+      // `gg`; any other continuation is consumed (FOCUS.md).
+      if (k === "g") setCursor(0);
+    } else if (fileTabs && k === "Tab") {
       onModeChange(mode === "reference" ? "attach" : "reference");
-      inputRef.current?.focus();
-    } else if (down) setCursor((c) => Math.min(ranked.length - 1, c + 1));
+      // Tab switches the source; it never changes Insert / Normal.
+      if (fieldMode === "insert") inputRef.current?.focus();
+      else shellRef.current?.focus();
+    } else if (down) setCursor((c) => Math.min(last, c + 1));
     else if (up) setCursor((c) => Math.max(0, c - 1));
-    else if (k === "Enter" || (inline && k === "Tab")) pick(cursor);
-    else if (k === "Escape") {
+    else if (inline && ranked.length === 0 && k === "Enter") {
+      // Nothing to insert: the editor keeps the typed text and gets the Enter.
+      onClose();
+      return false;
+    } else if ((k === "Enter" && !e.repeat) || (inline && k === "Tab")) pick(cursor);
+    else if (k === "Enter") {
+      // OS key repeat never inserts twice.
+    } else if (k === "Escape") {
       if (!inline && fieldMode === "insert") {
         setFieldMode("normal");
         shellRef.current?.focus();
       } else onClose();
-    } else if (!inline && fieldMode === "normal" && !e.metaKey && !e.ctrlKey) {
-      if (k === "j") setCursor((c) => Math.min(ranked.length - 1, c + 1));
+    } else if (normal) {
+      if (k === "j") setCursor((c) => Math.min(last, c + 1));
       else if (k === "k") setCursor((c) => Math.max(0, c - 1));
-      else if (k === "G") setCursor(ranked.length - 1);
+      else if (k === "G") setCursor(last);
+      else if (k === "g") pendingG.current = true;
       else if (k === "i" || k === "/" || k === "a") {
         setFieldMode("insert");
         inputRef.current?.focus();
@@ -412,7 +431,9 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
         {ranked.length === 0 ? (
           <Box sx={{ px: uiSize(8), py: uiSize(10) }}>
             <Text role="caption" tone="muted">
-              {mode === "slash" ? `No command or skill matches “/${query}” — Enter sends it as text.` : "No match in the worktree."}
+              {mode === "slash"
+                ? `No command or skill matches “/${query}” — it stays in the prompt as text.`
+                : "No match in the worktree."}
             </Text>
           </Box>
         ) : null}
@@ -529,26 +550,29 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
           );
         })}
       </Box>
-      <PopoverLegend
-        hints={
-          inline
-            ? [
-                ["↑ ↓", "Move"],
-                ["⇥ ↵", "Insert"],
-              ]
-            : fieldMode === "insert"
+      {/* The cursor row shows ↵; in Insert the field owns Esc (→ Normal), so the
+          header × dims until Normal (L74). */}
+      <KeyClaim keys={["Esc"]} active={!inline && fieldMode === "insert"}>
+        <PopoverLegend
+          hints={
+            inline
               ? [
                   ["↑ ↓", "Move"],
-                  ["↵", "Insert"],
-                  ["Esc", "Normal"],
+                  ["⇥", "Insert"],
                 ]
-              : [
-                  ["J K", "Move"],
-                  ["↵", "Insert"],
-                  ["I", "Filter"],
-                ]
-        }
-      />
+              : fieldMode === "insert"
+                ? [
+                    ["↑ ↓", "Move"],
+                    ["Esc", "Normal"],
+                  ]
+                : [
+                    ["J K", "Move"],
+                    ["gg G", "First / last"],
+                    ["I", "Filter"],
+                  ]
+          }
+        />
+      </KeyClaim>
     </PromptPopover>
   );
 });

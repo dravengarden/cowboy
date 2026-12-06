@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, ButtonBase } from "@mui/material";
+import { Box } from "@mui/material";
 import {
   CallSplitOutlined,
-  CloseOutlined,
   HelpOutlineOutlined,
   SendRounded,
 } from "@mui/icons-material";
 import {
   Action,
-  Keycap,
+  CloseAction,
   Stack,
   StatusBadge,
   Text,
@@ -18,7 +17,6 @@ import {
   uiSize,
   UI_TYPE,
   UI_WEIGHT,
-  UI_CHIP_LABEL,
 } from "@cowboy/web/ui";
 
 export interface BtwExchange {
@@ -43,8 +41,9 @@ const DEFAULT_EXCHANGE: BtwExchange = {
  * Ephemeral `BTW` (`␣?`) Quick-Ask Overlay:
  * - Borrows a read-only context snapshot from the active session (no tools, no
  *   sidebar entry, never steals the Left Prompt target).
- * - Press `Esc` to discard cleanly; click `Promote → Fork` to graduate the side
- *   thread into a persistent Attached Fork inside the Work Stage.
+ * - `Esc` (header ×) discards cleanly; `Promote → Fork` (`⌘↵`) graduates the
+ *   side thread into a persistent Attached Fork inside the Work Stage.
+ * - `Enter` in the field asks.
  */
 export function DesktopBtwOverlay({
   sourceLabel,
@@ -56,6 +55,9 @@ export function DesktopBtwOverlay({
   const [input, setInput] = useState("");
   const [exchanges, setExchanges] = useState<BtwExchange[]>([DEFAULT_EXCHANGE]);
 
+  const latestQuestionRef = useRef("");
+  const promoteRef = useRef(onPromoteToFork);
+  promoteRef.current = onPromoteToFork;
   useEffect(() => {
     inputRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -64,6 +66,10 @@ export function DesktopBtwOverlay({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) promoteRef.current(latestQuestionRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -84,6 +90,7 @@ export function DesktopBtwOverlay({
   };
 
   const latestQuestion = exchanges[exchanges.length - 1]?.question ?? "";
+  latestQuestionRef.current = latestQuestion;
 
   return (
     <Box
@@ -92,8 +99,9 @@ export function DesktopBtwOverlay({
         position: "absolute",
         right: uiSize(16),
         bottom: uiSize(44),
-        width: "min(480px, calc(100vw - 32px))",
-        maxHeight: "min(58vh, 420px)",
+        // Design px scale with the font; the viewport margin stays px (L50).
+        width: `min(${uiSize(480)}, calc(100vw - 32px))`,
+        maxHeight: `min(58vh, ${uiSize(420)})`,
         zIndex: 38,
         display: "flex",
         flexDirection: "column",
@@ -129,37 +137,18 @@ export function DesktopBtwOverlay({
           <StatusBadge label="Ephemeral · No tools" tone="info" size="xs" />
         </Stack>
         <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
-          <ButtonBase
-            data-ui-btw-promote="true"
+          <Action
+            variant="secondary"
+            density="compact"
+            icon={<CallSplitOutlined sx={{ fontSize: uiSize(11.5) }} />}
+            shortcut="⌘↵"
+            ariaLabel="Promote this side question to an attached Fork"
             onClick={() => onPromoteToFork(latestQuestion)}
-            sx={{
-              height: uiSize(22),
-              px: uiSize(7),
-              gap: uiSize(4),
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              bgcolor: tokens.accent.softBg,
-              border: `1px solid ${tokens.accent.softBorder}`,
-              color: tokens.accent.main,
-              ...UI_CHIP_LABEL,
-              "&:hover": { filter: "brightness(1.08)" },
-            }}
+            sx={{ minHeight: uiSize(22) }}
           >
-            <CallSplitOutlined sx={{ fontSize: uiSize(11.5) }} />
-            <span>Promote → Fork</span>
-          </ButtonBase>
-          <ButtonBase
-            aria-label="Discard BTW (Esc)"
-            onClick={onClose}
-            sx={{
-              width: uiSize(22),
-              height: uiSize(22),
-              borderRadius: `${String(UI_RADIUS.inset)}px`,
-              color: tokens.text.muted,
-              "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-            }}
-          >
-            <CloseOutlined sx={{ fontSize: uiSize(12.5) }} />
-          </ButtonBase>
+            <span data-ui-btw-promote="true">Promote → Fork</span>
+          </Action>
+          <CloseAction onClick={onClose} subject="side question" />
         </Stack>
       </Box>
 
@@ -246,7 +235,7 @@ export function DesktopBtwOverlay({
               submitQuestion();
             }
           }}
-          placeholder="Ask a quick side question… (Enter to ask · Esc discards)"
+          placeholder="Ask a quick side question…"
           style={{
             flex: 1,
             minWidth: 0,
@@ -265,12 +254,12 @@ export function DesktopBtwOverlay({
         <Action
           variant="primary"
           icon={<SendRounded sx={{ fontSize: uiSize(12.5) }} />}
+          shortcut="↵"
           onClick={submitQuestion}
           sx={{ minHeight: uiSize(28), px: uiSize(9) }}
         >
           Ask
         </Action>
-        <Keycap keys="Esc" size="xs" />
       </Box>
     </Box>
   );

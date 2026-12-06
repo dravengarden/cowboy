@@ -17,7 +17,7 @@ import {
   SendRounded,
   SwapVertRounded,
   UndoOutlined,
-  CallSplitOutlined,
+  CallMergeRounded,
 } from "@mui/icons-material";
 import {
   FirstLineGlyph,
@@ -143,7 +143,10 @@ function RowFacts({ state }: { state: QueueRowState }): React.JSX.Element | null
 }
 
 /** Ghost action with its key, shown on the cursor row only (FOCUS row actions). */
-/** Dispatched by the hub for `␣TP`. */
+/**
+ * Dispatched by the hub for `␣TP`. The Prompt pane (owner of auto-drain)
+ * listens, so `␣TP` works whichever companion tab is open (L74).
+ */
 export const QUEUE_TOGGLE_DRAIN_EVENT = "cowboy:queue-toggle-drain";
 
 function RowAction({
@@ -229,6 +232,40 @@ function rowSx(
 // Queue list
 // ---------------------------------------------------------------------------
 
+/**
+ * `gg` with Vim `timeoutlen` (1 s): `arm()` on the first `g`; `consume(e)`
+ * returns true for the key that follows while armed (the caller jumps on a
+ * second `g` and swallows anything else, FOCUS.md continuation rule).
+ */
+function usePendingG(): { arm: () => void; consume: (e: React.KeyboardEvent) => boolean } {
+  const armed = useRef(false);
+  const timer = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) globalThis.clearTimeout(timer.current);
+    },
+    [],
+  );
+  return {
+    arm: () => {
+      armed.current = true;
+      if (timer.current !== null) globalThis.clearTimeout(timer.current);
+      timer.current = globalThis.setTimeout(() => {
+        armed.current = false;
+        timer.current = null;
+      }, 1000);
+    },
+    consume: (e) => {
+      if (!armed.current) return false;
+      if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return false;
+      armed.current = false;
+      if (timer.current !== null) globalThis.clearTimeout(timer.current);
+      timer.current = null;
+      return true;
+    },
+  };
+}
+
 export interface DesktopQueueListProps {
   items: readonly PendingPromptItem[];
   scheduled: readonly PendingPromptItem[];
@@ -240,6 +277,7 @@ export interface DesktopQueueListProps {
   listRef: React.RefObject<HTMLDivElement | null>;
   onToggleAutoDrain: () => void;
   onOpen: (item: PendingPromptItem, mode: "insert" | "normal") => void;
+  /** Idle: sends the row now (`⌘↵`). Running: steers it into the turn (`⌘⇧↵`). */
   onSendNow: (item: PendingPromptItem) => void;
   onDeliveryMenu: (item: PendingPromptItem) => void;
   onToggleHold: (item: PendingPromptItem) => void;
@@ -253,10 +291,14 @@ export interface DesktopQueueListProps {
 /**
  * Queue (`␣Q`): a pure list above the Prompt canvas. `J/K` `gg/G` move;
  * `I` opens the row in the canvas in Insert, `L`/`Enter` in Normal (either
- * holds auto-drain for that row); `⌘↵` sends now (steer while a turn runs),
- * `⌥↵` opens delivery; `P` holds/releases, `R` retries a failed row or
- * returns another to Drafts, `Shift-J/K` reorders, `X` removes after a second
- * `X`; `A` pauses or resumes auto-drain; `Esc`/`H` back to the canvas.
+ * holds auto-drain for that row); idle, `⌘↵` sends the row now; while a turn
+ * runs `⌘⇧↵` steers it in (L73: Send never steers). `⌥↵` opens delivery;
+ * `P` holds/releases, `R` retries a failed row or returns another to Drafts,
+ * `Shift-J/K` reorders, `X` removes after a confirm (`X` again confirms);
+ * `␣TP` pauses or resumes auto-drain; `Esc`/`H` back to the canvas. A row
+ * that is sending takes no actions; a failed row can be retried, edited or
+ * removed but not held. Scheduled drafts that fire into this queue are rows
+ * too: `I`/`L`/`Enter` open them in the canvas.
  */
 export function DesktopQueueList({
   items,
@@ -279,19 +321,14 @@ export function DesktopQueueList({
   onBack,
 }: DesktopQueueListProps): React.JSX.Element {
   const tokens = useUiTokens();
-  // `␣TP` (hub leader) pauses / resumes auto-drain from any focus.
-  const toggleDrainRef = useRef(onToggleAutoDrain);
-  toggleDrainRef.current = onToggleAutoDrain;
-  useEffect(() => {
-    const on = () => toggleDrainRef.current();
-    window.addEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
-    return () => window.removeEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
-  }, []);
   const [focused, setFocused] = useState(false);
   const [cursorId, setCursorId] = useState<string | null>(null);
-  const pendingG = useRef(false);
-  const cursor = items.find((i) => i.id === cursorId) ?? items[0];
-  const cursorIdx = cursor ? items.indexOf(cursor) : -1;
+  const pendingG = usePendingG();
+  /** Navigable rows: the queue, then the scheduled drafts that fire into it. */
+  const rows = [...items, ...scheduled];
+  const cursor = rows.find((i) => i.id === cursorId) ?? rows[0];
+  const cursorIdx = cursor ? rows.indexOf(cursor) : -1;
+  const cursorScheduled = cursor !== undefined && !items.includes(cursor);
 
   useEffect(() => {
     listRef.current
@@ -306,28 +343,38 @@ export function DesktopQueueList({
     if (e.nativeEvent.isComposing) return;
     const k = e.key;
     const mod = e.metaKey || e.ctrlKey;
-    if (k !== "g") pendingG.current = false;
+    if (pendingG.consume(e)) {
+      if (k === "g") setCursorId(rows[0]?.id ?? null);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const status = cursor && !cursorScheduled ? rowState(cursor.id).status : undefined;
+    // A row being sent takes no actions; a scheduled row only opens.
+    const live = cursor !== undefined && !cursorScheduled && status !== "sending";
     let handled = true;
-    if (mod && k === "Enter" && cursor) onSendNow(cursor);
-    else if (e.altKey && k === "Enter" && cursor) onDeliveryMenu(cursor);
+    if (mod && k === "Enter") {
+      if (e.repeat) {
+        // Holding the chord never sends twice.
+      } else if (live && cursor && (e.shiftKey ? isRunning : !isRunning)) onSendNow(cursor);
+    } else if (e.altKey && k === "Enter" && live && cursor) onDeliveryMenu(cursor);
     else if (mod || e.altKey) handled = false;
-    else if (k === "J" && cursor) onMove(cursor, 1);
-    else if (k === "K" && cursor) onMove(cursor, -1);
+    else if (k === "J" && live && cursor) onMove(cursor, 1);
+    else if (k === "K" && live && cursor) onMove(cursor, -1);
     else if (k === "j" || k === "ArrowDown")
-      setCursorId(items[Math.min(items.length - 1, cursorIdx + 1)]?.id ?? null);
+      setCursorId(rows[Math.min(rows.length - 1, cursorIdx + 1)]?.id ?? null);
     else if (k === "k" || k === "ArrowUp")
-      setCursorId(items[Math.max(0, cursorIdx - 1)]?.id ?? null);
-    else if (k === "G") setCursorId(items.at(-1)?.id ?? null);
-    else if (k === "g") {
-      if (pendingG.current) setCursorId(items[0]?.id ?? null);
-      pendingG.current = !pendingG.current;
-    } else if ((k === "i" || k === "I") && cursor) onOpen(cursor, "insert");
-    else if ((k === "Enter" || k === "l" || k === "L") && cursor) onOpen(cursor, "normal");
-    else if ((k === "p" || k === "P") && cursor) onToggleHold(cursor);
-    else if ((k === "r" || k === "R") && cursor) {
-      if (rowState(cursor.id).status === "failed") onRetry(cursor);
+      setCursorId(rows[Math.max(0, cursorIdx - 1)]?.id ?? null);
+    else if (k === "G") setCursorId(rows.at(-1)?.id ?? null);
+    else if (k === "g") pendingG.arm();
+    else if ((k === "i" || k === "I") && cursor && (live || cursorScheduled)) onOpen(cursor, "insert");
+    else if ((k === "Enter" || k === "l" || k === "L") && cursor && (live || cursorScheduled))
+      onOpen(cursor, "normal");
+    else if ((k === "p" || k === "P") && live && cursor && status !== "failed") onToggleHold(cursor);
+    else if ((k === "r" || k === "R") && live && cursor) {
+      if (status === "failed") onRetry(cursor);
       else onReturnToDrafts(cursor);
-    } else if ((k === "x" || k === "X") && cursor) {
+    } else if ((k === "x" || k === "X") && live && cursor && !e.repeat) {
       // L65: the owner opens the confirm modal; `X` again confirms there.
       onRemove(cursor);
     }
@@ -449,10 +496,12 @@ export function DesktopQueueList({
                   data-ui-row-actions=""
                   sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(2), mt: uiSize(4), ml: uiSize(-4) }}
                 >
+                  {status === "sending" ? null : (
+                  <>
                   <RowAction
-                    icon={isRunning ? <CallSplitOutlined /> : <SendRounded />}
+                    icon={isRunning ? <CallMergeRounded /> : <SendRounded />}
                     label={isRunning ? "Steer" : "Send"}
-                    keys="⌘↵"
+                    keys={isRunning ? "⌘⇧↵" : "⌘↵"}
                     tone="accent"
                     onClick={() => onSendNow(q)}
                   />
@@ -478,6 +527,8 @@ export function DesktopQueueList({
                     tone="danger"
                     onClick={() => onRemove(q)}
                   />
+                  </>
+                  )}
                 </Box>
               ) : null}
             </Box>
@@ -494,8 +545,19 @@ export function DesktopQueueList({
           </Box>
           {scheduled.map((d) => {
             const at = d.wire?.schedule?.fire_at_ms;
+            const isCursor = cursor?.id === d.id;
             return (
-              <Box key={d.id} sx={{ ...rowSx(tokens, { cursor: false, focused: false, editing: false, danger: false }), cursor: "default" }}>
+              <Box
+                key={d.id}
+                data-ui-queue-item={d.id}
+                data-desktop-item={d.id}
+                onClick={() => {
+                  setCursorId(d.id);
+                  listRef.current?.focus();
+                }}
+                onDoubleClick={() => onOpen(d, "insert")}
+                sx={rowSx(tokens, { cursor: isCursor, focused, editing: editingId === d.id, danger: false })}
+              >
                 <FirstLineGlyph>
                   <QueueStatusGlyph status="scheduled" />
                 </FirstLineGlyph>
@@ -506,6 +568,11 @@ export function DesktopQueueList({
                   <Text role="micro" tone="muted" as="div" truncate>
                     {`${at ? utcClock(at) : "Scheduled"} · ${d.wire?.schedule?.delivery === "front" ? "queue first" : "queue last"} · in Drafts`}
                   </Text>
+                  {isCursor && focused ? (
+                    <Box data-ui-row-actions="" sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(2), mt: uiSize(4), ml: uiSize(-4) }}>
+                      <RowAction icon={<EditOutlined />} label="Edit" keys="I" onClick={() => onOpen(d, "insert")} />
+                    </Box>
+                  ) : null}
                 </Box>
               </Box>
             );
@@ -535,8 +602,9 @@ export interface DesktopDraftListProps {
 
 /**
  * Session Drafts (`␣D`): saved, not queued. `I`/`L` edit in the canvas,
- * `⌘↵` sends, `Q` enqueues, `T` schedules, `X` removes (instant, Undo
- * toast), `N` starts a new draft.
+ * `⌘↵` sends (queues while a turn runs, L73), `Q` enqueues, `T` schedules,
+ * `X` removes after a confirm (L65; `X` again confirms), `N` starts a new
+ * draft; `J/K` `gg/G` move.
  */
 export function DesktopDraftList({
   items,
@@ -553,25 +621,41 @@ export function DesktopDraftList({
   const tokens = useUiTokens();
   const [focused, setFocused] = useState(false);
   const [cursorId, setCursorId] = useState<string | null>(null);
+  const pendingG = usePendingG();
   const cursor = items.find((i) => i.id === cursorId) ?? items[0];
   const cursorIdx = cursor ? items.indexOf(cursor) : -1;
+
+  useEffect(() => {
+    listRef.current
+      ?.querySelector(`[data-ui-draft-item="${cursor?.id ?? ""}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [cursor?.id, listRef]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     const k = e.key;
     const mod = e.metaKey || e.ctrlKey;
+    if (pendingG.consume(e)) {
+      if (k === "g") setCursorId(items[0]?.id ?? null);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     let handled = true;
-    if (mod && k === "Enter" && cursor) onSend(cursor);
+    if (mod && !e.shiftKey && k === "Enter") {
+      if (!e.repeat && cursor) onSend(cursor);
+    }
     else if (mod || e.altKey) handled = false;
     else if (k === "j" || k === "ArrowDown")
       setCursorId(items[Math.min(items.length - 1, cursorIdx + 1)]?.id ?? null);
     else if (k === "k" || k === "ArrowUp") setCursorId(items[Math.max(0, cursorIdx - 1)]?.id ?? null);
     else if (k === "G") setCursorId(items.at(-1)?.id ?? null);
+    else if (k === "g") pendingG.arm();
     else if ((k === "i" || k === "I") && cursor) onOpen(cursor, "insert");
     else if ((k === "Enter" || k === "l" || k === "L") && cursor) onOpen(cursor, "normal");
     else if ((k === "q" || k === "Q") && cursor) onEnqueue(cursor);
     else if ((k === "t" || k === "T") && cursor) onSchedule(cursor);
-    else if ((k === "x" || k === "X") && cursor) onRemove(cursor);
+    else if ((k === "x" || k === "X") && cursor && !e.repeat) onRemove(cursor);
     else if (k === "n" || k === "N") onNew();
     else if (k === "Escape" || k === "h" || k === "H") onBack();
     else handled = false;

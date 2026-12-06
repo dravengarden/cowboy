@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   AlternateEmailOutlined,
   AttachFileOutlined,
   AutoAwesomeOutlined,
+  CallMergeRounded,
   CallSplitOutlined,
   ChecklistOutlined,
   CleaningServicesOutlined,
@@ -44,9 +45,9 @@ import {
 } from "@mui/icons-material";
 import {
   DropdownCaret,
-  CacheImpactConfirm,
   ChoiceMenu,
   ChromeAction,
+  KeyClaim,
   Keycap,
   LoadingMark,
   PaneHeader,
@@ -99,14 +100,18 @@ import {
   type PromptMenuItem,
 } from "./DesktopPromptControls";
 import { PromptPicker, type PromptPickerHandle, type PromptPickerMode } from "./DesktopSlashPicker";
-import { DesktopDraftList, DesktopQueueList, QueueStatusGlyph } from "./DesktopQueueList";
 import {
-  PromptConfirmLayer,
+  DesktopDraftList,
+  DesktopQueueList,
+  QUEUE_TOGGLE_DRAIN_EVENT,
+  QueueStatusGlyph,
+} from "./DesktopQueueList";
+import {
+  CacheConfirmModal,
   PromptInterruptConfirm,
   REPEAT_CHORD,
   SchedulePopover,
   SessionActionConfirm,
-  useConfirmKeys,
 } from "./DesktopPromptPopovers";
 
 /** Names live in the tooltip; the chip itself is icon + count + key. */
@@ -160,7 +165,12 @@ export interface DesktopPromptPaneProps {
   stagedCitation: string | null;
   contextPct?: number | undefined;
   isRunning?: boolean | undefined;
+  /**
+   * @deprecated Ignored. L73/L81: Send (`⌘↵`) always queues while a turn runs
+   * and Steer (`⌘⇧↵`) always steers; there is no sticky delivery mode.
+   */
   deliveryMode?: "Steer" | "Queue" | undefined;
+  /** @deprecated Ignored (see `deliveryMode`). */
   onChangeDeliveryMode?: ((next: "Steer" | "Queue") => void) | undefined;
   onVimModeChange?: ((mode: "INSERT" | "NORMAL") => void) | undefined;
   onActivate: () => void;
@@ -181,7 +191,11 @@ export interface DesktopPromptPaneProps {
   onChangeTarget: (target: PromptTarget) => void;
   onChangeDraftText: (next: string) => void;
   onClearCitation: () => void;
-  onSend: () => void;
+  /**
+   * @deprecated Ignored. The pane delivers the New Prompt itself so Send
+   * follows L73 (queue while running) regardless of the cockpit's state.
+   */
+  onSend?: (() => void) | undefined;
   onStopTurn?: (() => void) | undefined;
   onCompact?: (() => void) | undefined;
   onClearConversation?: (() => void) | undefined;
@@ -203,6 +217,7 @@ type Popover =
   | { kind: "reload" }
   | { kind: "stop" }
   | { kind: "discard" }
+  | { kind: "send-pause"; item?: PendingPromptItem | undefined }
   | { kind: "remove"; item: PendingPromptItem; list: "queue" | "drafts" };
 
 interface Chips {
@@ -241,7 +256,8 @@ const FORMATS = [
   {
     id: "link",
     title: "Link",
-    key: "K",
+    // `k` moves the menu cursor, so the mnemonic is U (URL).
+    key: "U",
     chord: "⌘⇧K",
     icon: <LinkOutlined />,
     wrap: ["[", "](https://)", "label"],
@@ -314,8 +330,6 @@ export function DesktopPromptPane({
   stagedCitation,
   contextPct = 38,
   isRunning = false,
-  deliveryMode: controlledDeliveryMode,
-  onChangeDeliveryMode,
   onVimModeChange,
   onActivate,
   onTogglePinned,
@@ -330,7 +344,6 @@ export function DesktopPromptPane({
   onChangeTarget,
   onChangeDraftText,
   onClearCitation,
-  onSend,
   onStopTurn,
   onCompact,
   onClearConversation,
@@ -344,6 +357,9 @@ export function DesktopPromptPane({
   const textareaRef = externalEditorRef ?? internalRef;
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const planRef = useRef<HTMLDivElement | null>(null);
+  /** Where focus was when a popover opened, so closing returns there. */
+  const popoverReturnRef = useRef<Element | null>(null);
   const pickerRef = useRef<PromptPickerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const { metas, mock, rootId, snapshot } = useDesktopCockpitData();
@@ -356,7 +372,6 @@ export function DesktopPromptPane({
   const [activeBuffer, setActiveBuffer] = useState<ActivePromptBuffer>({ kind: "prompt" });
   const [bufferDraft, setBufferDraft] = useState("");
   const [sourceMode, setSourceMode] = useState(false);
-  const [localDeliveryMode, setLocalDeliveryMode] = useState<"Steer" | "Queue">("Steer");
   const [chipsByBuffer, setChipsByBuffer] = useState<Record<string, Chips>>({});
   const [popover, setPopover] = useState<Popover | null>(null);
   /** Delivery-row actions currently folded into `⋯ ␣E` (narrowest bar first). */
@@ -367,16 +382,28 @@ export function DesktopPromptPane({
   >({});
   const [insertLeader, setInsertLeader] = useState(false);
   const [caret, setCaret] = useState(0);
+  /** Selection end; `⌫` removes a chip only from a collapsed caret at 0. */
+  const [selEnd, setSelEnd] = useState(0);
   const [editorFocused, setEditorFocused] = useState(false);
   const pasteSeq = useRef(1);
   const normalSeq = useRef<string | null>(null);
-  const onSendRef = useRef(onSend);
-  onSendRef.current = onSend;
-
-  const deliveryMode = controlledDeliveryMode ?? localDeliveryMode;
+  const normalSeqTimer = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const autoDrain = autoDrainByTarget[promptTarget] ?? true;
   const setAutoDrain = (next: boolean) =>
     setAutoDrainByTarget((prev) => ({ ...prev, [promptTarget]: next }));
+  const toggleAutoDrain = () => {
+    setAutoDrain(!autoDrain);
+    onNotify(autoDrain ? "Auto-drain paused · queued prompts wait" : "Auto-drain resumed");
+  };
+  // L-07: `␣TP` (hub leader) pauses / resumes auto-drain from any focus and
+  // whichever companion tab is open; the pane owns auto-drain, so it listens.
+  const toggleDrainRef = useRef(toggleAutoDrain);
+  toggleDrainRef.current = toggleAutoDrain;
+  useEffect(() => {
+    const on = () => toggleDrainRef.current();
+    window.addEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
+    return () => window.removeEventListener(QUEUE_TOGGLE_DRAIN_EVENT, on);
+  }, []);
   const setVimMode = (next: "INSERT" | "NORMAL") => onVimModeChange?.(next);
 
   const bufferKey =
@@ -468,6 +495,12 @@ export function DesktopPromptPane({
   /** L65: discarding edits confirms first (`ZQ` again confirms). */
   const discardBuffer = () => {
     if (activeBuffer.kind === "prompt") return;
+    // Nothing to throw away: leave the buffer without a confirm.
+    if (bufferDraft === activeBuffer.item.text) {
+      setActiveBuffer({ kind: "prompt" });
+      onNotify("No unsaved edits · back to the New Prompt");
+      return;
+    }
     setPopover({ kind: "discard" });
   };
   const discardBufferNow = () => {
@@ -544,33 +577,32 @@ export function DesktopPromptPane({
     setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
   };
 
-  /** `steer` joins the running turn (⌘⇧↵); otherwise a running session queues it. */
+  /**
+   * L73/L81: Send (`⌘↵`) starts a turn when idle and queues for the next turn
+   * while one runs (through `enqueueNewPrompt`, so skill revision, references
+   * and attachments stay on the queued row). Steer (`⌘⇧↵`) always joins the
+   * running turn; with nothing running it simply sends.
+   */
   const sendNewPrompt = (steer = false) => {
+    if (isRunning && !steer) {
+      if (enqueueNewPrompt("last")) onNotify(`Queued → ${targetMeta.shortLabel} · next turn`);
+      return;
+    }
     const body = [stagedCitation, draftText.trim()].filter(Boolean).join("\n\n");
-    if (steer && isRunning) {
-      const text = chipCount === 0 ? body : composeText(body, chips);
-      if (!text) return;
-      mock.submitPreviewPrompt(sessionId, text, false);
-      clearNewPrompt();
-      onNotify(`Steered → ${targetMeta.shortLabel}`);
-      return;
-    }
-    if (chipCount === 0) {
-      onSend();
-      setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
-      return;
-    }
     const text = composeText(body, chips);
-    if (!text) return;
-    mock.submitPreviewPrompt(sessionId, text, isRunning);
+    if (!text && chips.attachments.length === 0) return;
+    mock.submitPreviewPrompt(sessionId, text || chips.attachments.map((a) => a.name).join(", "), false);
+    const attached = chips.attachments.length;
     clearNewPrompt();
     onNotify(
-      `${isRunning ? "Queued" : "Sent"} → ${targetMeta.shortLabel}${chips.attachments.length ? ` with ${String(chips.attachments.length)} attachment(s)` : ""}`,
+      `${steer && isRunning ? "Steered" : "Sent"} → ${targetMeta.shortLabel}${attached ? ` with ${String(attached)} attachment(s)` : ""}`,
     );
   };
 
   const enqueueNewPrompt = (position: "first" | "last") => {
-    const text = composeText([stagedCitation, draftText].filter(Boolean).join("\n\n"), chips);
+    const text =
+      composeText([stagedCitation, draftText].filter(Boolean).join("\n\n"), chips) ||
+      chips.attachments.map((a) => a.name).join(", ");
     if (!text) {
       onNotify("Nothing to queue — the prompt is empty");
       return;
@@ -626,13 +658,7 @@ export function DesktopPromptPane({
     setPopover(null);
     if (!item) {
       if (choice === "steer") {
-        if (!isRunning) {
-          sendNewPrompt();
-          return;
-        }
-        onChangeDeliveryMode?.("Steer");
-        setLocalDeliveryMode("Steer");
-        sendNewPrompt();
+        sendNewPrompt(true);
       } else if (choice === "queue-first" || choice === "wrap-up") {
         if (enqueueNewPrompt("first"))
           onNotify(
@@ -643,10 +669,9 @@ export function DesktopPromptPane({
       } else if (choice === "queue-last") {
         if (enqueueNewPrompt("last")) onNotify("Queued · next turn");
       } else if (choice === "send-pause") {
-        if (enqueueNewPrompt("last")) {
-          setAutoDrain(false);
-          onNotify("Queued and paused auto-drain · the current turn continues");
-        }
+        // Pausing auto-drain holds every queued prompt: confirm first.
+        setPopover({ kind: "send-pause" });
+        return;
       }
       focusEditor();
       return;
@@ -665,10 +690,22 @@ export function DesktopPromptPane({
       moveQueued(item, "last");
       onNotify("Moved to the end of the queue");
     } else if (choice === "send-pause") {
+      setPopover({ kind: "send-pause", item });
+    }
+  };
+
+  /** Runs a confirmed Send & pause: enqueue (or move first) and pause auto-drain. */
+  const sendAndPause = (item?: PendingPromptItem) => {
+    if (item) {
       moveQueued(item, "first");
       patchRow(item.id, { status: "queued" });
       setAutoDrain(false);
       onNotify("Moved first and paused auto-drain · the current turn continues");
+      return;
+    }
+    if (enqueueNewPrompt("last")) {
+      setAutoDrain(false);
+      onNotify("Queued and paused auto-drain · the current turn continues");
     }
   };
 
@@ -911,13 +948,40 @@ export function DesktopPromptPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [promptRequest?.seq]);
 
+  const companionTabRef = useRef(companionTab);
+  companionTabRef.current = companionTab;
+  /**
+   * `␣L` / `␣Q` / `␣D` toggle like a click on the chip: the open tab closes
+   * (focus returns to the canvas); otherwise it opens and takes focus. `␣D`
+   * with no drafts starts a new one.
+   */
+  const toggleCompanion = (tab: "plan" | "queue" | "drafts") => {
+    if (companionTabRef.current === tab) {
+      setCompanionTab(null);
+      focusEditor();
+      return;
+    }
+    if (tab === "drafts" && draftItems.length === 0) {
+      const item = newPendingItem("draft", "", "New draft");
+      setDraftItems((prev) => [item, ...prev]);
+      openPendingBuffer(item, "insert");
+      onNotify("No drafts yet · started a new one");
+      return;
+    }
+    pendingCompanionFocus.current = tab;
+    setCompanionTab(tab);
+  };
+  // Focus the companion list once it has actually rendered (not on a guessed frame).
+  const pendingCompanionFocus = useRef<"plan" | "queue" | "drafts" | null>(null);
+  useEffect(() => {
+    if (!companionTab || pendingCompanionFocus.current !== companionTab) return;
+    pendingCompanionFocus.current = null;
+    (companionTab === "plan" ? planRef.current : listRef.current)?.focus();
+  }, [companionTab]);
   useEffect(() => {
     if (!companionRequest) return;
-    setCompanionTab(companionRequest.tab);
-    requestAnimationFrame(() => {
-      if (companionRequest.tab === "plan") return;
-      listRef.current?.focus();
-    });
+    toggleCompanion(companionRequest.tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companionRequest]);
 
   /** L56: a runtime reload re-sends the conversation; confirm while the cache is warm. */
@@ -934,11 +998,166 @@ export function DesktopPromptPane({
     setPopover({ kind: "stop" });
   };
 
+  // Capture the opener before the popover's own effects take focus.
+  const popoverOpen = popover !== null;
+  useLayoutEffect(() => {
+    if (popoverOpen) popoverReturnRef.current = document.activeElement;
+  }, [popoverOpen]);
+
   const closePopover = () => {
     setPopover(null);
+    const opener = popoverReturnRef.current;
+    popoverReturnRef.current = null;
+    // Opened from the Queue / Drafts / Plan list: focus goes back there.
+    if (
+      opener instanceof HTMLElement &&
+      ((listRef.current?.contains(opener) ?? false) || (planRef.current?.contains(opener) ?? false))
+    ) {
+      requestAnimationFrame(() => opener.focus());
+      return;
+    }
     if (activeBuffer.kind !== "prompt" || editorFocused || popover?.kind === "picker")
       focusEditor();
     else canvasRef.current?.focus();
+  };
+
+
+  /**
+   * L73/L81 Send (`⌘↵`, paper plane) for whatever the canvas holds: the New
+   * Prompt or a draft sends (queues while a turn runs); a queued prompt saves
+   * its edits and stays queued while a turn runs, or sends now when idle.
+   */
+  const sendCurrent = () => {
+    if (activeBuffer.kind === "prompt") sendNewPrompt();
+    else if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
+    else {
+      const item = activeBuffer.item;
+      saveBuffer(true);
+      if (isRunning) onNotify("Saved · stays queued for the next turn");
+      else sendQueuedNow({ ...item, text: bufferDraft }, false);
+    }
+  };
+  /** L73/L81 Steer (`⌘⇧↵`): join the running turn now; idle → nothing to steer. */
+  const steerCurrent = () => {
+    if (!isRunning) {
+      onNotify(`${targetMeta.shortLabel} is idle · nothing to steer — ⌘↵ sends`);
+      return;
+    }
+    if (activeBuffer.kind === "prompt") sendNewPrompt(true);
+    else if (activeBuffer.kind === "queued") {
+      const item = activeBuffer.item;
+      saveBuffer(true);
+      sendQueuedNow({ ...item, text: bufferDraft }, true);
+    } else steerDraft(activeBuffer.item, bufferDraft);
+  };
+
+  /**
+   * K-04: the Prompt's own chords work the same in Insert (textarea) and
+   * Normal (canvas): `⌘↵` Send, `⌘⇧↵` Steer, `⌘S` save, `⌥↵` delivery,
+   * `⌥K` Prompt leader, `⌥1–4` target, `⌘.` / `⌘⇧.` / `⌘⇧L` confirms and the
+   * format chords. Returns true when the key was handled (and consumed).
+   */
+  const handlePromptChord = (e: React.KeyboardEvent<HTMLElement>): boolean => {
+    if (e.repeat && e.key === "Enter") {
+      // Holding ⌘↵ must not send twice.
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+      }
+      return false;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    const lk = e.key.toLowerCase();
+    const stop = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    // ⌥K arms the Prompt leader from Insert (Space must type here).
+    if (insertLeader) {
+      stop();
+      setInsertLeader(false);
+      const map: Record<string, PromptRequestAction> = {
+        "/": "slash",
+        f: "reference",
+        h: "schedule",
+        j: "run-next",
+        m: "format",
+      };
+      const action = map[lk] ?? (lk === "e" ? "more" : undefined);
+      if (action) runPromptAction(action);
+      else if (lk === "q" || lk === "d" || lk === "l")
+        toggleCompanion(lk === "q" ? "queue" : lk === "d" ? "drafts" : "plan");
+      return true;
+    }
+    if (e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
+      stop();
+      setInsertLeader(true);
+      return true;
+    }
+    if (e.altKey && !mod && e.key === "Enter") {
+      stop();
+      setPopover({
+        kind: "delivery",
+        item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
+      });
+      return true;
+    }
+    if (e.altKey && !mod && e.key >= "1" && e.key <= "4") {
+      const target = targetOptions[Number(e.key) - 1];
+      if (!target) return false;
+      stop();
+      onChangeTarget(target.id);
+      return true;
+    }
+    const fmt = FORMATS.find((f) => {
+      const wantsShift = f.chord.includes("⇧");
+      const wantsAlt = f.chord.includes("⌥");
+      const key = f.chord.slice(-1).toLowerCase();
+      return (
+        mod &&
+        e.shiftKey === wantsShift &&
+        e.altKey === wantsAlt &&
+        (lk === key || e.key === key)
+      );
+    });
+    if (fmt) {
+      stop();
+      applyFormat(fmt.wrap[0], fmt.wrap[1], fmt.wrap[2]);
+      return true;
+    }
+    if (mod && !e.shiftKey && e.key === ".") {
+      stop();
+      requestStop();
+      return true;
+    }
+    if (mod && e.shiftKey && (e.key === "." || e.key === ">")) {
+      stop();
+      setPopover({ kind: "compact" });
+      return true;
+    }
+    if (mod && e.shiftKey && lk === "l") {
+      stop();
+      setPopover({ kind: "clear" });
+      return true;
+    }
+    if (mod && e.shiftKey && !e.altKey && e.key === "Enter") {
+      stop();
+      steerCurrent();
+      return true;
+    }
+    if (mod && !e.altKey && e.key === "Enter") {
+      stop();
+      sendCurrent();
+      return true;
+    }
+    if (mod && lk === "s") {
+      stop();
+      if (activeBuffer.kind !== "prompt") saveBuffer(true);
+      else saveNewPromptAsDraft();
+      return true;
+    }
+    return false;
   };
 
   // -------------------------------------------------------------------------
@@ -956,7 +1175,7 @@ export function DesktopPromptPane({
   }, [provider]);
   const leaderState = insertLeader ? ("active" as const) : undefined;
   const delegated = promptTarget === "conv" ? DELEGATED_INPUTS : [];
-  const caretAtStart = caret === 0;
+  const caretAtStart = caret === 0 && selEnd === 0;
 
   const deliveryItems: PromptMenuItem<DeliveryChoiceId>[] = DELIVERY_CHOICES.map((c) => ({
     id: c.id,
@@ -965,7 +1184,7 @@ export function DesktopPromptPane({
     detail: c.id === "steer" && !isRunning ? "No turn running — starts one" : c.detail,
     icon:
       c.id === "steer" ? (
-        <CallSplitOutlined />
+        <CallMergeRounded />
       ) : c.id === "queue-first" ? (
         <SkipNextRounded />
       ) : c.id === "queue-last" ? (
@@ -1119,11 +1338,11 @@ export function DesktopPromptPane({
       key: "T",
       title: "Steer",
       chord: "⌘⇧↵",
-      icon: <CallSplitOutlined />,
+      icon: <CallMergeRounded />,
       detail: "Join the running turn now",
-      disabled: !(isRunning && activeBuffer.kind === "prompt"),
+      disabled: !isRunning,
       disabledReason: "Only while a turn runs",
-      run: () => sendNewPrompt(true),
+      run: steerCurrent,
     },
     draft:
       activeBuffer.kind === "prompt"
@@ -1157,7 +1376,7 @@ export function DesktopPromptPane({
     },
     "run-next": {
       id: "run-next",
-      key: "J",
+      key: "R",
       title: "Run next",
       chord: "␣J",
       detail: "Put this at the head of the queue",
@@ -1184,48 +1403,39 @@ export function DesktopPromptPane({
   };
 
   const sendLabel =
-    activeBuffer.kind === "draft"
-      ? `Send this draft to ${targetMeta.shortLabel}`
+    activeBuffer.kind === "queued"
+      ? isRunning
+        ? "Save — stays queued for the next turn"
+        : `Send this queued prompt to ${targetMeta.shortLabel} now`
       : isRunning
         ? `Send — queues for ${targetMeta.shortLabel}'s next turn`
-        : `Send to ${targetMeta.shortLabel}`;
+        : activeBuffer.kind === "draft"
+          ? `Send this draft to ${targetMeta.shortLabel}`
+          : `Send to ${targetMeta.shortLabel}`;
   // Send is always the paper plane on ⌘↵ (owner); Steer is its own quiet button.
   const sendIcon = <SendRounded sx={{ fontSize: uiSize(13.5) }} />;
-  const sendText = activeBuffer.kind === "queued" ? "Deliver…" : "Send";
+  const sendText = "Send";
   const steerChip = (
     <PromptChip
       label={`Steer — join the running turn on ${targetMeta.shortLabel} now`}
-      icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
+      icon={<CallMergeRounded sx={{ fontSize: uiSize(13.5) }} />}
       shortcut="⌘⇧↵"
       tone="neutral"
       keyState={focused ? undefined : "inactive"}
-      onClick={() => sendNewPrompt(true)}
+      onClick={steerCurrent}
       dataId="steer"
     />
   );
   const sendSplit = (withText: boolean) => (
     <Box sx={{ display: "inline-flex" }}>
       <PromptChip
-        label={
-          activeBuffer.kind === "queued" ? "Deliver this queued prompt — choose how" : sendLabel
-        }
-        icon={
-          activeBuffer.kind === "queued" ? (
-            <SendRounded sx={{ fontSize: uiSize(13.5) }} />
-          ) : (
-            sendIcon
-          )
-        }
+        label={sendLabel}
+        icon={sendIcon}
         text={withText ? sendText : undefined}
         shortcut="⌘↵"
         tone="primary"
         join="left"
-        onClick={() => {
-          if (activeBuffer.kind === "queued")
-            setPopover({ kind: "delivery", item: activeBuffer.item });
-          else if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
-          else sendNewPrompt();
-        }}
+        onClick={sendCurrent}
         dataId="send"
       />
       <PromptChip
@@ -1267,9 +1477,7 @@ export function DesktopPromptPane({
    */
   const actionBarItems: FoldBarItem[] = [
     // Steer only exists while a turn runs; rarely used, so it folds first.
-    ...(isRunning && activeBuffer.kind === "prompt"
-      ? [{ id: "steer", foldRank: 1, node: steerChip }]
-      : []),
+    ...(isRunning ? [{ id: "steer", foldRank: 1, node: steerChip }] : []),
     {
       id: "draft",
       foldRank: 5,
@@ -1490,7 +1698,6 @@ export function DesktopPromptPane({
                 }
                 shortcut="␣WZ"
                 active={zoomed}
-                inScope={focused}
                 onClick={onToggleZoom}
               />
             </Stack>
@@ -1570,7 +1777,7 @@ export function DesktopPromptPane({
             label="Answer delegated questions in Run configuration"
             icon={<ReplyRounded sx={{ fontSize: uiSize(13.5) }} />}
             text="Answer"
-            shortcut="␣TR"
+            shortcut="␣A"
             tone="warning"
             onClick={onOpenRunConfig}
             dataId="answer-delegated"
@@ -1635,19 +1842,38 @@ export function DesktopPromptPane({
             label="Open Plan as a work-pane tab"
             icon={<VerticalSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
             shortcut="␣WP"
-            inScope={focused}
             onClick={onOpenPlanSurface}
           />
         </Box>
 
         {companionTab === "plan" ? (
           <Box
+            ref={planRef}
+            tabIndex={0}
+            data-ui-plan-list="true"
+            data-desktop-region="plan"
+            aria-label="Plan steps · Enter opens the Plan tab · Esc back to the canvas"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+              if (e.key === "Escape" || e.key === "h" || e.key === "H") focusEditor();
+              else if (e.key === "Enter" || e.key === "l" || e.key === "L") onOpenPlanSurface();
+              else if (e.key === "j" || e.key === "ArrowDown") planRef.current?.scrollBy({ top: 24 });
+              else if (e.key === "k" || e.key === "ArrowUp") planRef.current?.scrollBy({ top: -24 });
+              else return;
+              e.preventDefault();
+              e.stopPropagation();
+            }}
             sx={{
               px: uiSize(10),
               pb: uiSize(8),
               display: "flex",
               flexDirection: "column",
               gap: uiSize(3),
+              outline: "none",
+              maxHeight: "45vh",
+              overflowY: "auto",
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              "&:focus-visible": { boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}` },
             }}
           >
             {planSteps.map((step) => (
@@ -1680,12 +1906,7 @@ export function DesktopPromptPane({
             isRunning={isRunning}
             targetLabel={targetMeta.shortLabel}
             listRef={listRef}
-            onToggleAutoDrain={() => {
-              setAutoDrain(!autoDrain);
-              onNotify(
-                autoDrain ? "Auto-drain paused · queued prompts wait" : "Auto-drain resumed",
-              );
-            }}
+            onToggleAutoDrain={toggleAutoDrain}
             onOpen={openPendingBuffer}
             onSendNow={(item) => sendQueuedNow(item, isRunning)}
             onDeliveryMenu={(item) => setPopover({ kind: "delivery", item })}
@@ -1707,6 +1928,8 @@ export function DesktopPromptPane({
               }, 900);
             }}
             onReturnToDrafts={(item) => {
+              if (activeBuffer.kind !== "prompt" && activeBuffer.item.id === item.id)
+                setActiveBuffer({ kind: "prompt" });
               setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
               setDraftItems((prev) => [
                 { ...item, kind: "draft", meta: "Returned from Queue" },
@@ -1725,6 +1948,8 @@ export function DesktopPromptPane({
             listRef={listRef}
             onOpen={openPendingBuffer}
             onEnqueue={(item) => {
+              if (activeBuffer.kind !== "prompt" && activeBuffer.item.id === item.id)
+                setActiveBuffer({ kind: "prompt" });
               setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
               setQueueItems((prev) => [
                 ...prev,
@@ -1784,29 +2009,13 @@ export function DesktopPromptPane({
             </Text>
           </Box>
           <Box sx={{ display: "inline-flex", gap: uiSize(6), flexWrap: "wrap" }}>
-            {activeBuffer.kind === "queued" ? (
-              <PromptChip
-                label="Return to Drafts (stops auto-send)"
-                icon={<UndoOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="␣D"
-                onClick={() => {
-                  const moved = activeBuffer.item;
-                  setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
-                  setDraftItems((prev) => [
-                    { ...moved, kind: "draft", text: bufferDraft, meta: "Returned from Queue" },
-                    ...prev,
-                  ]);
-                  setActiveBuffer({ kind: "prompt" });
-                  setCompanionTab("drafts");
-                }}
-                dataId="to-drafts"
-              />
-            ) : null}
             <PromptChip
               label="Save and close"
               icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
               text="Save"
               shortcut="ZZ"
+              // Normal-mode keys: inactive while the editor (Insert) has focus.
+              keyState={focused && !editorFocused ? undefined : "inactive"}
               onClick={() => saveBuffer(true)}
               dataId="zz"
             />
@@ -1816,6 +2025,7 @@ export function DesktopPromptPane({
               text="Discard"
               shortcut="ZQ"
               tone="danger"
+              keyState={focused && !editorFocused ? undefined : "inactive"}
               onClick={discardBuffer}
               dataId="zq"
             />
@@ -1836,6 +2046,7 @@ export function DesktopPromptPane({
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
                 <ButtonBase
                   onClick={onClearCitation}
+                  aria-label="Clear the staged context"
                   sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}
                 >
                   Clear
@@ -1861,16 +2072,30 @@ export function DesktopPromptPane({
         data-ui-prompt-canvas="true"
         onKeyDown={(e) => {
           if (e.target !== canvasRef.current || e.nativeEvent.isComposing) return;
+          if (handlePromptChord(e)) return;
           const k = e.key;
+          // Modifier presses never break a pending two-stroke sequence.
+          if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return;
           const prev = normalSeq.current;
           normalSeq.current = null;
+          if (normalSeqTimer.current !== null) globalThis.clearTimeout(normalSeqTimer.current);
+          normalSeqTimer.current = null;
           let handled = true;
-          if (prev === "Z" && (k === "Z" || k === "Q")) {
+          if (prev !== null && (e.metaKey || e.ctrlKey || e.altKey)) handled = false;
+          else if (prev === "Z" && (k === "Z" || k === "Q")) {
             if (k === "Z") saveBuffer(true);
             else discardBuffer();
           } else if ((prev === "[" || prev === "]") && k === "q")
             walkSendOrder(prev === "[" ? -1 : 1);
-          else if (k === "Z" || k === "[" || k === "]") normalSeq.current = k;
+          else if (prev !== null) {
+            // FOCUS.md timeoutlen: an unknown continuation is consumed, not replayed.
+          } else if ((k === "Z" || k === "[" || k === "]") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            normalSeq.current = k;
+            normalSeqTimer.current = globalThis.setTimeout(() => {
+              normalSeq.current = null;
+              normalSeqTimer.current = null;
+            }, 1000);
+          }
           else if (k === "i" || k === "a" || k === "Enter") {
             setVimMode("INSERT");
             focusEditor(k === "a");
@@ -1881,9 +2106,11 @@ export function DesktopPromptPane({
           ) {
             if (!recallLast()) handled = false;
           } else if (k === "Escape" && activeBuffer.kind !== "prompt") {
-            if (bufferDraft !== activeBuffer.item.text && activeBuffer.kind === "queued")
-              onNotify("Unsaved queued edits · ZZ saves, ZQ discards");
-            else setActiveBuffer({ kind: "prompt" });
+            // Never drop edits silently: a dirty draft saves itself; a dirty
+            // queued prompt stays open (its auto-drain hold is explicit).
+            if (bufferDraft === activeBuffer.item.text) setActiveBuffer({ kind: "prompt" });
+            else if (activeBuffer.kind === "draft") saveBuffer(true);
+            else onNotify("Unsaved queued edits · ZZ saves, ZQ discards");
           } else handled = false;
           if (handled) {
             e.preventDefault();
@@ -2013,6 +2240,8 @@ export function DesktopPromptPane({
           </Box>
         ) : null}
 
+        {/* L74: in Insert the editor owns Esc (→ Normal); caps for Esc elsewhere dim. */}
+        <KeyClaim keys={["Esc"]} active={editorFocused && popover === null}>
         <textarea
           ref={textareaRef}
           data-ui-frameless-editor="true"
@@ -2026,7 +2255,10 @@ export function DesktopPromptPane({
             setEditorFocused(false);
             setInsertLeader(false);
           }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+          onSelect={(e) => {
+            setCaret(e.currentTarget.selectionStart ?? 0);
+            setSelEnd(e.currentTarget.selectionEnd ?? 0);
+          }}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData.files);
             if (files.length) {
@@ -2039,6 +2271,7 @@ export function DesktopPromptPane({
             const pos = e.target.selectionStart ?? next.length;
             setEditorValue(next);
             setCaret(pos);
+            setSelEnd(e.target.selectionEnd ?? pos);
             const typed = next[pos - 1];
             const before = pos >= 2 ? next[pos - 2] : undefined;
             const grew = next.length > editorValue.length;
@@ -2064,102 +2297,12 @@ export function DesktopPromptPane({
               pickerRef.current?.handleKey(e)
             )
               return;
+            if (handlePromptChord(e)) return;
             const mod = e.metaKey || e.ctrlKey;
-            const lk = e.key.toLowerCase();
             const stop = () => {
               e.preventDefault();
               e.stopPropagation();
             };
-            // ⌥K arms the Prompt leader from Insert (Space must type here).
-            if (insertLeader) {
-              stop();
-              setInsertLeader(false);
-              const map: Record<string, PromptRequestAction> = {
-                "/": "slash",
-                f: "reference",
-                h: "schedule",
-                j: "run-next",
-                m: "format",
-              };
-              const action = map[lk] ?? (lk === "e" ? "more" : undefined);
-              if (action) runPromptAction(action);
-              else if (lk === "q" || lk === "d" || lk === "l") {
-                setCompanionTab(lk === "q" ? "queue" : lk === "d" ? "drafts" : "plan");
-                if (lk !== "l") requestAnimationFrame(() => listRef.current?.focus());
-              }
-              return;
-            }
-            if (e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
-              stop();
-              setInsertLeader(true);
-              return;
-            }
-            if (e.altKey && !mod && e.key === "Enter") {
-              stop();
-              setPopover({
-                kind: "delivery",
-                item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
-              });
-              return;
-            }
-            if (e.altKey && !mod && e.key >= "1" && e.key <= "4") {
-              const target = targetOptions[Number(e.key) - 1];
-              if (target) {
-                stop();
-                onChangeTarget(target.id);
-              }
-              return;
-            }
-            const fmt = FORMATS.find((f) => {
-              const wantsShift = f.chord.includes("⇧");
-              const wantsAlt = f.chord.includes("⌥");
-              const key = f.chord.slice(-1).toLowerCase();
-              return (
-                mod &&
-                e.shiftKey === wantsShift &&
-                e.altKey === wantsAlt &&
-                (lk === key || e.key === key)
-              );
-            });
-            if (fmt) {
-              stop();
-              applyFormat(fmt.wrap[0], fmt.wrap[1], fmt.wrap[2]);
-              return;
-            }
-            if (mod && !e.shiftKey && e.key === ".") {
-              stop();
-              requestStop();
-              return;
-            }
-            if (mod && e.shiftKey && (e.key === "." || e.key === ">")) {
-              stop();
-              setPopover({ kind: "compact" });
-              return;
-            }
-            if (mod && e.shiftKey && lk === "l") {
-              stop();
-              setPopover({ kind: "clear" });
-              return;
-            }
-            if (mod && e.shiftKey && e.key === "Enter" && activeBuffer.kind === "prompt" && isRunning) {
-              stop();
-              sendNewPrompt(true);
-              return;
-            }
-            if (mod && e.key === "Enter") {
-              stop();
-              if (activeBuffer.kind === "prompt") sendNewPrompt();
-              else if (activeBuffer.kind === "queued")
-                setPopover({ kind: "delivery", item: activeBuffer.item });
-              else sendDraft(activeBuffer.item, bufferDraft);
-              return;
-            }
-            if (mod && lk === "s") {
-              stop();
-              if (activeBuffer.kind !== "prompt") saveBuffer(true);
-              else saveNewPromptAsDraft();
-              return;
-            }
             if (
               e.key === "Backspace" &&
               !mod &&
@@ -2202,6 +2345,7 @@ export function DesktopPromptPane({
             padding: `${uiSize(10)} ${uiSize(14)}`,
           }}
         />
+        </KeyClaim>
 
         {insertLeader ? (
           <Box
@@ -2221,7 +2365,7 @@ export function DesktopPromptPane({
           >
             <Keycap keys="␣" size="xs" state="active" />
             <Text role="micro" tone="accent">
-              Prompt leader · / F A H J M E Q D
+              Prompt leader · / F H J M E · L Q D
             </Text>
           </Box>
         ) : null}
@@ -2272,7 +2416,7 @@ export function DesktopPromptPane({
                   ? isRunning
                     ? `${targetMeta.shortLabel} is running · ${String(queueItems.length)} queued`
                     : `${targetMeta.shortLabel} is idle · sends start a turn`
-                  : "Auto-drain is paused · queued choices wait for Resume (A in Queue)"}
+                  : "Auto-drain is paused · queued choices wait for Resume (␣TP)"}
               </Text>
             }
           />
@@ -2338,7 +2482,7 @@ export function DesktopPromptPane({
                 id: "source",
                 key: "S",
                 title: sourceMode ? "Rich text" : "Source mode",
-                chord: "␣UE",
+                // No leader chord until the hub wires one (no lying keycaps); `S` here.
                 detail: "Raw Markdown in a monospace buffer",
                 icon: sourceMode ? <NotesOutlined /> : <CodeOutlined />,
               },
@@ -2385,6 +2529,17 @@ export function DesktopPromptPane({
                 detail: "Ask about this session; never enters the transcript",
                 icon: <QuickreplyOutlined />,
               },
+              ...(activeBuffer.kind === "queued"
+                ? [
+                    {
+                      id: "to-drafts",
+                      key: "D",
+                      title: "Return to Drafts",
+                      detail: "Stops auto-send for this queued prompt",
+                      icon: <UndoOutlined />,
+                    },
+                  ]
+                : []),
               {
                 id: "drafts",
                 key: "N",
@@ -2404,7 +2559,17 @@ export function DesktopPromptPane({
               if (id === "fork")
                 (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
               else if (id === "btw") onToggleBtw?.();
-              else {
+              else if (id === "to-drafts" && activeBuffer.kind === "queued") {
+                const moved = activeBuffer.item;
+                setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
+                setDraftItems((prev) => [
+                  { ...moved, kind: "draft", text: bufferDraft, meta: "Returned from Queue" },
+                  ...prev,
+                ]);
+                setActiveBuffer({ kind: "prompt" });
+                setCompanionTab("drafts");
+                onNotify("Returned to Drafts · will not auto-send");
+              } else {
                 const item = newPendingItem("draft", "", "New draft");
                 setDraftItems((prev) => [item, ...prev]);
                 openPendingBuffer(item, "insert");
@@ -2499,6 +2664,9 @@ export function DesktopPromptPane({
             onConfirm={() => {
               const { item, list } = popover;
               setPopover(null);
+              // The removed row may be open in the canvas: do not strand it.
+              if (activeBuffer.kind !== "prompt" && activeBuffer.item.id === item.id)
+                setActiveBuffer({ kind: "prompt" });
               if (list === "queue") {
                 setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
                 onNotify("Removed queued prompt");
@@ -2507,6 +2675,33 @@ export function DesktopPromptPane({
                 onNotify("Deleted draft");
               }
               listRef.current?.focus();
+            }}
+          />
+        ) : popover?.kind === "send-pause" ? (
+          <PromptInterruptConfirm
+            title={
+              popover.item
+                ? "Move this prompt first and pause auto-drain?"
+                : "Queue this prompt and pause auto-drain?"
+            }
+            subtitle={targetMeta.label}
+            icon={<PauseRounded />}
+            tone="warning"
+            summary={`Nothing else sends to ${targetMeta.shortLabel} until you resume the Queue (␣TP).`}
+            stops={[
+              `Auto-drain — ${String(queueItems.length + (popover.item ? 0 : 1))} queued prompt(s) wait`,
+            ]}
+            keeps={[
+              isRunning ? "The running turn continues" : `${targetMeta.shortLabel} stays idle`,
+              `Drafts (${String(draftItems.length)})`,
+            ]}
+            confirmLabel={popover.item ? "Move first & pause" : "Queue & pause"}
+            onCancel={closePopover}
+            onConfirm={() => {
+              const item = popover.item;
+              setPopover(null);
+              sendAndPause(item);
+              focusEditor();
             }}
           />
         ) : popover?.kind === "compact" || popover?.kind === "clear" ? (
@@ -2566,7 +2761,17 @@ export function DesktopPromptPane({
           }}
         />
       ) : popover?.kind === "reload" ? (
-        <ReloadCacheConfirm
+        <CacheConfirmModal
+          sessionLabel={targetMeta.label}
+          cache={SESSION_CACHE[promptTarget]}
+          changes={[
+            {
+              label: "Runtime",
+              from: `${targetMeta.model} · running worker`,
+              to: "Fresh worker, same session",
+              reason: "a restarted Provider process starts with an empty prompt cache",
+            },
+          ]}
           onApply={() => {
             setPopover(null);
             reload();
@@ -2576,48 +2781,54 @@ export function DesktopPromptPane({
             (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
           }}
           onCancel={() => setPopover(null)}
-        >
-          <CacheImpactConfirm
-            sessionLabel={targetMeta.label}
-            cache={SESSION_CACHE[promptTarget]}
-            changes={[
-              {
-                label: "Runtime",
-                from: `${targetMeta.model} · running worker`,
-                to: "Fresh worker, same session",
-                reason: "a restarted Provider process starts with an empty prompt cache",
-              },
-            ]}
-            onApply={() => {
-              setPopover(null);
-              reload();
-            }}
-            onFork={() => {
-              setPopover(null);
-              (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
-            }}
-            onCancel={() => setPopover(null)}
-          />
-        </ReloadCacheConfirm>
+        />
       ) : null}
     </SurfaceHost>
   );
 
+  /** Draft text with its chips; chip-only drafts are not empty. */
+  function draftPayload(item: PendingPromptItem, text: string): string {
+    const draftChips = chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS;
+    return (
+      composeText(text, draftChips) || draftChips.attachments.map((a) => a.name).join(", ")
+    );
+  }
+
+  /** L73: sending a draft queues it while a turn runs; idle, it starts a turn. */
   function sendDraft(item: PendingPromptItem, text: string) {
-    const body = text.trim();
-    if (!body) {
+    const payload = draftPayload(item, text);
+    if (!payload) {
       onNotify("The draft is empty");
       return;
     }
-    mock.submitPreviewPrompt(
-      sessionId,
-      composeText(body, chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS),
-      deliveryMode === "Queue",
-    );
     setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
     if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id)
       setActiveBuffer({ kind: "prompt" });
+    if (isRunning) {
+      setQueueItems((prev) => [
+        ...prev,
+        { ...item, kind: "queued", text: payload, meta: "Next turn · from Drafts" },
+      ]);
+      setCompanionTab("queue");
+      onNotify(`Queued draft → ${targetMeta.shortLabel} · next turn`);
+      return;
+    }
+    mock.submitPreviewPrompt(sessionId, payload, false);
     onNotify(`Sent draft → ${targetMeta.shortLabel}`);
+  }
+
+  /** L73 Steer for a draft buffer: joins the running turn now. */
+  function steerDraft(item: PendingPromptItem, text: string) {
+    const payload = draftPayload(item, text);
+    if (!payload) {
+      onNotify("The draft is empty");
+      return;
+    }
+    mock.submitPreviewPrompt(sessionId, payload, false);
+    setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+    if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id)
+      setActiveBuffer({ kind: "prompt" });
+    onNotify(`Steered draft → ${targetMeta.shortLabel}`);
   }
 }
 
@@ -2722,22 +2933,6 @@ function TokenChip({
       </ButtonBase>
     </Box>
   );
-}
-
-/** The L56 cache confirm with the L65 keyboard path (`⌘↵` apply, `⇧↵` fork, `Esc`). */
-function ReloadCacheConfirm({
-  onApply,
-  onFork,
-  onCancel,
-  children,
-}: {
-  onApply: () => void;
-  onFork: () => void;
-  onCancel: () => void;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  useConfirmKeys({ onConfirm: onApply, onCancel, alternative: onFork });
-  return <PromptConfirmLayer onDismiss={onCancel}>{children}</PromptConfirmLayer>;
 }
 
 /** One quiet formatting-bar tool (L63 exception): icon only, key in the tooltip. */
