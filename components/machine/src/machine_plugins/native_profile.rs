@@ -8,8 +8,8 @@ mod failed;
 mod logout;
 mod processes;
 pub(crate) mod purge;
-pub(in crate::machine_plugins) use donor::LaunchNativeEvidence;
 pub use donor::NativeDonorCarryEvidence;
+pub(in crate::machine_plugins) use donor::{LaunchNativeEvidence, package_supports_native_donor};
 pub use logout::LogoutPreparation;
 
 pub struct PreparedNativeLogin {

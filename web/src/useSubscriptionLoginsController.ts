@@ -91,29 +91,34 @@ export function useSubscriptionLoginsController(scope: LoginScope) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
-  const inFlight = useRef(false);
+  const inFlight = useRef<number | null>(null);
+  const activeAbort = useRef<AbortController | null>(null);
   const queuedReload = useRef(false);
   const wasConnected = useRef(connected);
   const load = useCallback(
     async (after = "") => {
-      if (!after && inFlight.current) {
+      if (!after && inFlight.current !== null && inFlight.current === sequence.current) {
         queuedReload.current = true;
         return;
       }
+      activeAbort.current?.abort();
+      const abort = new AbortController();
+      activeAbort.current = abort;
       const current = ++sequence.current;
-      if (!after) inFlight.current = true;
+      if (!after) inFlight.current = current;
       setBusy(true);
       setError("");
       try {
         const response = await fetchProviderAccountLoginsPageRaw(
           scope.account,
           after,
-          productSessionSignal(),
+          AbortSignal.any([abort.signal, productSessionSignal()]),
         );
         if (!response.ok) throw new Error("Could not load sign-ins.");
         const next = subscriptionLoginsPage(await response.json(), scope, after);
         if (
           sequence.current === current &&
+          !abort.signal.aborted &&
           productSyncPrincipal() === scope.owner &&
           !productSessionSignal().aborted
         ) {
@@ -123,11 +128,12 @@ export function useSubscriptionLoginsController(scope: LoginScope) {
           }));
         }
       } catch {
-        if (sequence.current === current) {
+        if (sequence.current === current && !abort.signal.aborted) {
           setError("Sign-in status is unavailable. Refresh to check again.");
         }
       } finally {
-        if (!after) inFlight.current = false;
+        if (inFlight.current === current) inFlight.current = null;
+        if (activeAbort.current === abort) activeAbort.current = null;
         if (sequence.current === current) {
           setBusy(false);
           if (!after && queuedReload.current) {
@@ -153,6 +159,9 @@ export function useSubscriptionLoginsController(scope: LoginScope) {
     window.addEventListener("cowboy:account-usage-changed", onUsageChanged);
     return () => {
       window.removeEventListener("cowboy:account-usage-changed", onUsageChanged);
+      activeAbort.current?.abort();
+      activeAbort.current = null;
+      inFlight.current = null;
       queuedReload.current = false;
       ++sequence.current;
     };

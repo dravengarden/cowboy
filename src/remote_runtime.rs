@@ -2010,6 +2010,11 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             continue;
         }
+        if native_donor::maybe_stage_donor_reset_before_prompt(shared, &key, version, &command)
+            .await
+        {
+            continue;
+        }
         if !config_sync::prepare_or_park_prompt_for_send(shared, &key, version, &mut command) {
             continue;
         }

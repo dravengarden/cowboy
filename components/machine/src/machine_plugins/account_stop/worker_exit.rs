@@ -79,21 +79,24 @@ pub struct WorkerBinding {
     pub(super) generation: u64,
 }
 
-/// Sibling rollback-safe sidecar recording the admitted native credential donor
-/// generation bound to one active worker launch. Stored outside `WorkerExit`
-/// (which has `deny_unknown_fields`) in `session-account-worker-donors/` so
-/// older `cowboy-machine` binaries never fail to scan or deserialize exit
-/// receipts on rollback.
+/// Sibling rollback-safe sidecar recording the durable monotonic effective
+/// credential generation floor and active donor launch bound to one named
+/// session. Stored outside `WorkerExit` (which has `deny_unknown_fields`) in
+/// `session-account-worker-donors/` so older `cowboy-machine` binaries never
+/// fail to scan or deserialize exit receipts on rollback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkerDonorSidecar {
     schema: u32,
     session: String,
     account: ProviderAccountId,
-    launch: uuid::Uuid,
     provider: String,
     generation: u64,
-    credential_generation: u64,
+    effective_generation_floor: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_launch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_credential_generation: Option<u64>,
 }
 
 impl WorkerBinding {
@@ -384,13 +387,23 @@ impl MachinePluginStore {
         }
         let sidecar: WorkerDonorSidecar =
             serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+        let active_ok = match (sidecar.active_launch, sidecar.active_credential_generation) {
+            (None, None) => true,
+            (Some(launch), Some(cred)) => {
+                !launch.is_nil()
+                    && cred > sidecar.generation
+                    && cred <= sidecar.effective_generation_floor
+            }
+            (Some(launch), None) => !launch.is_nil(),
+            (None, Some(_)) => false,
+        };
         ensure!(
             sidecar.schema == 1
                 && sidecar.session == session
                 && !sidecar.account.is_default()
-                && !sidecar.launch.is_nil()
                 && sidecar.generation > 0
-                && sidecar.credential_generation > sidecar.generation
+                && sidecar.effective_generation_floor >= sidecar.generation
+                && active_ok
                 && !sidecar.provider.is_empty()
                 && sidecar.provider.len() <= 512
                 && !sidecar.provider.contains('\0'),
@@ -413,48 +426,82 @@ impl MachinePluginStore {
         Ok(())
     }
 
-    fn remove_worker_donor_sidecar(&self, session: &str) {
-        let path = self.worker_donor_root().join(marker_name(session));
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(session, %error, "removing worker donor sidecar failed");
-            }
+    fn clear_active_worker_donor_launch(&self, session: &str, launch: uuid::Uuid) {
+        let Ok(Some(mut sidecar)) = self.account_worker_donor_sidecar(session) else {
+            return;
+        };
+        if sidecar.active_launch != Some(launch) {
+            return;
+        }
+        sidecar.active_launch = None;
+        sidecar.active_credential_generation = None;
+        if let Err(error) = self.persist_worker_donor_sidecar(&sidecar) {
+            tracing::warn!(session, %error, "clearing active worker donor launch failed");
         }
     }
 
-    fn account_donor_admits(&self, launch: &crate::runtime_wire::StartSession) -> bool {
+    /// Durable active launch donor generation for broker-restart snapshot
+    /// validation: returns `Ok(Some((account, binding_(provider, gen), active_donor)))`
+    /// when `session` has a live (`!tree_exited`) durable worker exit receipt.
+    #[allow(clippy::type_complexity)]
+    pub fn durable_active_worker_binding(
+        &self,
+        session: &str,
+    ) -> Result<Option<(ProviderAccountId, Option<(String, u64)>, Option<u64>)>> {
+        let Some(exit) = self.account_worker_exit(session)? else {
+            return Ok(None);
+        };
+        if exit.tree_exited {
+            return Ok(None);
+        }
+        let active_donor = self
+            .account_worker_donor_sidecar(session)?
+            .filter(|sidecar| {
+                sidecar.account == exit.account && sidecar.active_launch == Some(exit.launch)
+            })
+            .and_then(|sidecar| sidecar.active_credential_generation);
+        let binding = exit.binding.map(|b| (b.provider, b.generation));
+        Ok(Some((exit.account, binding, active_donor)))
+    }
+
+    fn ensure_account_donor_admits(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+    ) -> Result<()> {
         let Some(donor) = launch.provider_credential_auth_generation else {
-            return true;
+            return Ok(());
         };
-        let Ok(binding) = WorkerBinding::from_launch(launch) else {
-            return false;
-        };
-        if launch.provider_account_id.is_default() || donor <= binding.generation {
-            return false;
-        }
-        let Ok((package, _)) = self.package_for_generation(&binding.provider, &binding.digest)
-        else {
-            return false;
-        };
-        if package.manifest.id != binding.provider || package.manifest.version != binding.version {
-            return false;
-        }
-        let Ok(scoped) = self.for_account(&launch.provider_account_id) else {
-            return false;
-        };
-        scoped
-            .verify_native_donor_admitted_with(
-                &package,
-                binding.generation,
-                donor,
-                &|provider, digest| {
-                    self.package_for_generation(provider, digest)
-                        .map(|(package, _)| package)
-                },
-            )
-            .is_ok()
+        let binding = WorkerBinding::from_launch(launch)?;
+        ensure!(
+            !launch.provider_account_id.is_default()
+                && crate::provider_account::native_only(&binding.provider)
+                && donor > binding.generation,
+            "invalid native credential donor scope"
+        );
+        let (package, _) = self.package_for_generation(&binding.provider, &binding.digest)?;
+        ensure!(
+            package.manifest.id == binding.provider && package.manifest.version == binding.version,
+            "native credential donor package mismatch"
+        );
+        let scoped = self.for_account(&launch.provider_account_id)?;
+        scoped.verify_native_donor_admitted_with(
+            &package,
+            binding.generation,
+            donor,
+            &|provider, digest| {
+                self.package_for_generation(provider, digest)
+                    .map(|(package, _)| package)
+            },
+        )
+    }
+
+    fn binding_supports_native_donor_fence(&self, binding: &WorkerBinding) -> bool {
+        crate::provider_account::native_only(&binding.provider)
+            && self
+                .package_for_generation(&binding.provider, &binding.digest)
+                .is_ok_and(|(package, _)| {
+                    super::super::native_profile::package_supports_native_donor(&package)
+                })
     }
 
     /// Absence is unknown; reading never creates an exit observation.
@@ -680,19 +727,25 @@ impl MachinePluginStore {
                 })?;
                 ensure!(
                     sidecar.account == receipt.account
-                        && sidecar.launch == receipt.launch
+                        && sidecar.active_launch == Some(receipt.launch)
                         && sidecar.provider == binding.provider
                         && sidecar.generation == binding.generation
-                        && sidecar.credential_generation == expected.donor_generation,
+                        && sidecar.active_credential_generation == Some(expected.donor_generation),
                     "native donor sidecar mismatch before launch gate release"
                 );
                 scoped.verify_native_donor_local_carry_evidence(&expected)?;
             }
-            None if scoped.native_profile_bound(&binding.provider, binding.generation) => {
+            None if scoped.native_profile_bound(&binding.provider, binding.generation)
+                && self.binding_supports_native_donor_fence(binding) =>
+            {
                 let effective = self
                     .account_worker_donor_sidecar(session)?
-                    .filter(|sidecar| sidecar.launch == receipt.launch)
-                    .map_or(binding.generation, |sidecar| sidecar.credential_generation);
+                    .filter(|sidecar| {
+                        sidecar.account == receipt.account
+                            && sidecar.active_launch == Some(receipt.launch)
+                    })
+                    .and_then(|sidecar| sidecar.active_credential_generation)
+                    .unwrap_or(binding.generation);
                 ensure!(
                     !scoped
                         .has_newer_active_native_generation_locked(&binding.provider, effective,)?,
@@ -751,9 +804,30 @@ impl MachinePluginStore {
             return Ok(previous.is_none() && launch.provider_credential_auth_generation.is_none());
         }
         let incoming = WorkerBinding::from_launch(launch)?;
-        if let Some(donor) = launch.provider_credential_auth_generation
-            && (donor <= incoming.generation || !self.account_donor_admits(launch))
-        {
+        if let Some(donor) = launch.provider_credential_auth_generation {
+            if donor <= incoming.generation {
+                return Ok(false);
+            }
+            if let Err(error) = self.ensure_account_donor_admits(launch) {
+                if crate::provider_behavior::is_provider_auth_required_error(&error.to_string()) {
+                    return Err(error);
+                }
+                return Ok(false);
+            }
+        }
+        let sidecar = self.account_worker_donor_sidecar(&launch.session_id)?;
+        let floor = sidecar
+            .as_ref()
+            .filter(|s| {
+                s.account == launch.provider_account_id
+                    && s.provider == incoming.provider
+                    && s.generation == incoming.generation
+            })
+            .map_or(incoming.generation, |s| s.effective_generation_floor);
+        let incoming_effective = launch
+            .provider_credential_auth_generation
+            .unwrap_or(incoming.generation);
+        if incoming_effective < floor {
             return Ok(false);
         }
         let Some(old) = previous else {
@@ -768,18 +842,14 @@ impl MachinePluginStore {
         if !binding_ok {
             return Ok(false);
         }
-        let old_donor = self
-            .account_worker_donor_sidecar(&launch.session_id)?
-            .filter(|sidecar| sidecar.launch == old.launch)
-            .map(|sidecar| sidecar.credential_generation);
+        let old_donor = sidecar
+            .filter(|s| s.account == old.account && s.active_launch == Some(old.launch))
+            .and_then(|s| s.active_credential_generation);
         if old_donor == launch.provider_credential_auth_generation {
             return Ok(true);
         }
         let old_effective = old_donor
             .unwrap_or_else(|| old.binding.as_ref().map_or(0, |binding| binding.generation));
-        let incoming_effective = launch
-            .provider_credential_auth_generation
-            .unwrap_or(incoming.generation);
         Ok((replacing || old.tree_exited) && incoming_effective >= old_effective)
     }
 
@@ -917,7 +987,7 @@ impl MachinePluginStore {
         let new_effective = incoming
             .provider_credential_auth_generation
             .unwrap_or(new.generation);
-        new_effective >= old_effective && self.account_donor_admits(incoming)
+        new_effective >= old_effective && self.ensure_account_donor_admits(incoming).is_ok()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1120,16 +1190,19 @@ impl MachinePluginStore {
             old.binding.as_ref() == binding || carry_valid,
             "worker native binding changed without readmission"
         );
-        if let Some(previous_sidecar) = self
-            .account_worker_donor_sidecar(session)?
-            .filter(|sidecar| sidecar.launch == old.launch)
+        if let Some(binding) = binding
+            && let Some(previous_sidecar) =
+                self.account_worker_donor_sidecar(session)?
+                    .filter(|sidecar| {
+                        sidecar.account == *account
+                            && sidecar.provider == binding.provider
+                            && sidecar.generation == binding.generation
+                    })
         {
-            let incoming_effective = credential_auth_generation
-                .or_else(|| binding.map(|b| b.generation))
-                .unwrap_or(0);
+            let incoming_effective = credential_auth_generation.unwrap_or(binding.generation);
             ensure!(
-                incoming_effective >= previous_sidecar.credential_generation,
-                "worker native credential donor generation cannot decrease"
+                incoming_effective >= previous_sidecar.effective_generation_floor,
+                "worker native credential donor generation cannot decrease below durable floor"
             );
         }
         Ok(())
@@ -1171,7 +1244,9 @@ impl MachinePluginStore {
             launch_native_donor.is_none(),
             "unexpected native credential donor evidence for exact-generation worker"
         );
-        if scoped.native_profile_bound(&binding.provider, binding.generation) {
+        if scoped.native_profile_bound(&binding.provider, binding.generation)
+            && self.binding_supports_native_donor_fence(binding)
+        {
             ensure!(
                 !scoped.has_newer_active_native_generation_locked(
                     &binding.provider,
@@ -1232,18 +1307,34 @@ impl MachinePluginStore {
         binding: Option<&WorkerBinding>,
         credential_auth_generation: Option<u64>,
     ) -> Result<()> {
-        if let (Some(binding), Some(donor_generation)) = (binding, credential_auth_generation) {
+        let Some(binding) = binding else {
+            return Ok(());
+        };
+        let existing = self.account_worker_donor_sidecar(session)?;
+        let prev_floor = existing
+            .as_ref()
+            .filter(|s| {
+                s.account == *account
+                    && s.provider == binding.provider
+                    && s.generation == binding.generation
+            })
+            .map_or(binding.generation, |s| s.effective_generation_floor);
+        let effective = credential_auth_generation.unwrap_or(binding.generation);
+        ensure!(
+            effective >= prev_floor,
+            "worker native credential donor generation cannot decrease below durable floor"
+        );
+        if credential_auth_generation.is_some() || existing.is_some() {
             self.persist_worker_donor_sidecar(&WorkerDonorSidecar {
                 schema: 1,
                 session: session.into(),
                 account: account.clone(),
-                launch,
                 provider: binding.provider.clone(),
                 generation: binding.generation,
-                credential_generation: donor_generation,
+                effective_generation_floor: prev_floor.max(effective),
+                active_launch: Some(launch),
+                active_credential_generation: credential_auth_generation,
             })?;
-        } else {
-            self.remove_worker_donor_sidecar(session);
         }
         Ok(())
     }
@@ -1315,7 +1406,9 @@ impl MachinePluginStore {
             launcher: crate::cgroup::ProcessOwner::current().ok(),
             unlaunched: false,
         };
-        self.persist_worker_exit(&receipt)?;
+        // Persist donor intent & monotonic floor BEFORE writing `WorkerExit`
+        // (`tree_exited = false`) so a sidecar write/fsync failure never leaves
+        // an unstarted worker durably recorded as live.
         self.persist_worker_donor_sidecar_for_launch(
             session,
             account,
@@ -1323,6 +1416,10 @@ impl MachinePluginStore {
             receipt.binding.as_ref(),
             credential_auth_generation,
         )?;
+        if let Err(error) = self.persist_worker_exit(&receipt) {
+            self.clear_active_worker_donor_launch(session, launch);
+            return Err(error);
+        }
         match spawn_fn(launch) {
             Ok(spawned) => {
                 let mut carry_map = self.launch_portable_carry.lock();
@@ -1347,14 +1444,14 @@ impl MachinePluginStore {
                 // Synchronous spawn failure did not start provider code; record
                 // exit under the same `auth_candidates` guard so no reader sees
                 // an unstarted process as active. Keep unknown state if recording
-                // fails.
+                // fails. Preserve durable `effective_generation_floor`.
                 receipt.tree_exited = true;
                 self.persist_worker_exit(&receipt).map_err(|record_err| {
                     anyhow::anyhow!(
                         "spawn failed ({error:#}); recording non-start failed: {record_err:#}"
                     )
                 })?;
-                self.remove_worker_donor_sidecar(session);
+                self.clear_active_worker_donor_launch(session, launch);
                 Err(error)
             }
         }
@@ -1481,14 +1578,8 @@ impl MachinePluginStore {
             .lock()
             .remove(&(session.to_owned(), launch));
         let persisted = self.persist_worker_exit(&receipt);
-        if persisted.is_ok()
-            && self
-                .account_worker_donor_sidecar(session)
-                .ok()
-                .flatten()
-                .is_some_and(|sidecar| sidecar.launch == launch)
-        {
-            self.remove_worker_donor_sidecar(session);
+        if persisted.is_ok() {
+            self.clear_active_worker_donor_launch(session, launch);
         }
         persisted
     }

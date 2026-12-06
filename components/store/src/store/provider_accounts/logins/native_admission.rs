@@ -99,7 +99,9 @@ fn resolve_donor_for_usage(
             Ok(Some(donor))
         }
         BindingUse::ExistingLaunch(_, _, _) => {
-            if crate::account_controls::keeps_conversation_across_sign_ins(&profile.provider_id) {
+            if !crate::provider_account::native_only(&profile.provider_id)
+                || crate::account_controls::keeps_conversation_across_sign_ins(&profile.provider_id)
+            {
                 return Ok(None);
             }
             let target = latest_committed_or_completed_generation(

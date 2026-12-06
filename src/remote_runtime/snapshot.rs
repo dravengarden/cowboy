@@ -169,7 +169,12 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     // The hold is already projected. Re-emitting a terminal status would clear
     // the dispatch guard of an explicit prompt sent before this idle snapshot.
     if !preserves_refusal {
-        if worker.state == WorkerState::Crashed
+        let was_already_crashed = shared
+            .hub
+            .session_info(&worker.session_id)
+            .is_some_and(|info| info.meta.status == Status::Crashed);
+        if !was_already_crashed
+            && worker.state == WorkerState::Crashed
             && detail
                 .as_deref()
                 .is_some_and(crate::provider_behavior::is_provider_auth_required_error)
@@ -178,6 +183,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
                 shared,
                 &worker.session_id,
                 worker.launch.as_ref(),
+                None,
             );
         }
         shared

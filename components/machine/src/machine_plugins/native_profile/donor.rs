@@ -43,7 +43,10 @@ pub(in crate::machine_plugins) enum LaunchNativeEvidence {
     Donor(Box<NativeDonorCarryEvidence>),
 }
 
-fn verify_existing_private_parent_dir(home: &Path, relative_path: &str) -> Result<PathBuf> {
+fn verify_existing_private_parent_dir(
+    home: &Path,
+    relative_path: &str,
+) -> Result<(PathBuf, rustix::fd::OwnedFd, std::ffi::OsString)> {
     let relative = Path::new(relative_path);
     let parts: Vec<_> = relative.components().collect();
     ensure!(
@@ -84,8 +87,39 @@ fn verify_existing_private_parent_dir(home: &Path, relative_path: &str) -> Resul
             meta.st_uid == uid,
             "native credential donor directory owner mismatch"
         );
+        if meta.st_mode.trailing_zeros() < 6 {
+            rustix::fs::fchmod(&dir, Mode::RWXU)
+                .map_err(std::io::Error::from)
+                .context("tightening native credential donor directory permissions")?;
+        }
     }
-    Ok(parent_path)
+    let file_name = parts.last().unwrap().as_os_str().to_os_string();
+    Ok((parent_path, dir, file_name))
+}
+
+fn verify_donor_credential_in_dir(
+    dir: &rustix::fd::OwnedFd,
+    file_name: &std::ffi::OsStr,
+) -> Result<()> {
+    let metadata = match rustix::fs::statat(dir, file_name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(metadata) => metadata,
+        Err(error) if error == rustix::io::Errno::NOENT => {
+            anyhow::bail!(
+                "{}: native credential donor is missing its credential file",
+                crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX
+            );
+        }
+        Err(error) => {
+            return Err(std::io::Error::from(error)).context("inspecting native credential file");
+        }
+    };
+    ensure!(
+        rustix::fs::FileType::from_raw_mode(metadata.st_mode) == rustix::fs::FileType::RegularFile
+            && metadata.st_nlink == 1
+            && metadata.st_uid == rustix::process::geteuid().as_raw(),
+        "native credential is not a private regular file"
+    );
+    Ok(())
 }
 
 fn verify_donor_credential_files(
@@ -93,15 +127,15 @@ fn verify_donor_credential_files(
     credential_relative_paths: &[String],
 ) -> Result<()> {
     for relative_path in credential_relative_paths {
-        let _ = verify_existing_private_parent_dir(donor_home, relative_path)?;
-        if !native_identity::credential_file_safe(donor_home, relative_path)? {
-            anyhow::bail!(
-                "{}: native credential donor is missing its credential file",
-                crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX
-            );
-        }
+        let (_, dir, file_name) = verify_existing_private_parent_dir(donor_home, relative_path)?;
+        verify_donor_credential_in_dir(&dir, &file_name)?;
     }
     Ok(())
+}
+
+pub(in crate::machine_plugins) fn package_supports_native_donor(package: &ProviderPackage) -> bool {
+    !uses_persistent_account_home(&package.manifest.id, false)
+        && ensure_package_supports_native_donor(package).is_ok()
 }
 
 fn ensure_package_supports_native_donor(package: &ProviderPackage) -> Result<()> {
@@ -141,13 +175,9 @@ fn collect_donor_credential_directories(
     let mut directories = BTreeMap::new();
     let mut credential_relative_paths = Vec::with_capacity(credential_files.len());
     for credential in credential_files {
-        let parent_dir = verify_existing_private_parent_dir(donor_home, &credential.relative_path)?;
-        if !native_identity::credential_file_safe(donor_home, &credential.relative_path)? {
-            anyhow::bail!(
-                "{}: native credential donor is missing its credential file",
-                crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX
-            );
-        }
+        let (parent_dir, dir, file_name) =
+            verify_existing_private_parent_dir(donor_home, &credential.relative_path)?;
+        verify_donor_credential_in_dir(&dir, &file_name)?;
         directories.insert(
             credential.bundle_key.clone(),
             parent_dir.to_string_lossy().into_owned(),
@@ -160,9 +190,10 @@ fn collect_donor_credential_directories(
 }
 
 impl MachinePluginStore {
-    /// Return `true` when any strictly newer completed, non-revoked,
-    /// non-logged-out native login generation exists on disk for this named
-    /// account and Provider. Caller holds `self.auth_candidates.lock()`.
+    /// Return `true` when any strictly newer completed, identity-verified,
+    /// same-account, non-revoked, non-logged-out native login generation exists
+    /// on disk for this named account and Provider. Caller holds
+    /// `self.auth_candidates.lock()`.
     pub(in crate::machine_plugins) fn has_newer_active_native_generation_locked(
         &self,
         provider: &str,
@@ -174,6 +205,20 @@ impl MachinePluginStore {
         validate_plugin_id(provider)?;
         let root = self.native_profile_root(provider);
         ensure_no_revocation(&root)?;
+        let bound: Option<NativeIdentity> =
+            match native_identity::read_login_file(&root, "identity.json", 4096) {
+                Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
+                Err(error)
+                    if error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                    }) =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
         let generations = root.join("generations");
         match fs::symlink_metadata(&generations) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -190,9 +235,14 @@ impl MachinePluginStore {
                 continue;
             }
             let (_, profile) = self.read_native_profile_for_cleanup(provider, id)?;
+            let identity_verified = profile.identity.is_some()
+                && bound
+                    .as_ref()
+                    .is_none_or(|expected| profile.identity.as_ref() == Some(expected));
             if profile.leader_exited
                 && profile.process_tree_exited
                 && profile.login_succeeded
+                && identity_verified
                 && !profile.revoked
                 && profile.logout.is_none()
             {

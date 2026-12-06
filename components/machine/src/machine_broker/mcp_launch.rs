@@ -46,6 +46,69 @@ fn adoption_changed(
         || launch.is_some_and(moved)
 }
 
+pub(super) async fn ensure_donor_ensure_preconditions(
+    broker: &Broker,
+    session: &StartSession,
+) -> Result<()> {
+    ensure_session_donor_worker_supported(broker, session).await?;
+    match broker
+        .account_binding_matches(session, session.adopt_only)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!("session subscription cannot change through worker adoption"),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) async fn ensure_donor_reset_preconditions(
+    broker: &Broker,
+    session_id: &str,
+    command_id: &str,
+    session: &StartSession,
+) -> Result<()> {
+    if command_id.starts_with("reset-donor-") {
+        let busy_or_upgraded = broker.workers.lock().get(session_id).is_some_and(|worker| {
+            let snap = &worker.snapshot;
+            let effective = snap
+                .launch
+                .as_ref()
+                .and_then(|launch| {
+                    launch
+                        .provider_credential_auth_generation
+                        .or(launch.provider_auth_generation)
+                })
+                .unwrap_or(0);
+            let target = session
+                .provider_credential_auth_generation
+                .or(session.provider_auth_generation)
+                .unwrap_or(0);
+            let already_current = target > 0 && effective >= target;
+            let idle = snap.state == crate::runtime_wire::WorkerState::Running
+                && snap.current_turn_id.is_none()
+                && snap.pending_permissions.is_empty()
+                && !snap.native_cycle_active
+                && snap.native_cycle_id.is_none()
+                && !snap.has_worker_pins();
+            already_current || !idle
+        }) || broker
+            .pending_commands
+            .lock()
+            .get(session_id)
+            .is_some_and(|cmds| !cmds.is_empty());
+        ensure!(
+            !busy_or_upgraded,
+            "worker is no longer idle or already upgraded for donor reset"
+        );
+    }
+    ensure_session_donor_worker_supported(broker, session).await?;
+    match broker.account_binding_matches(session, true).await {
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!("session subscription cannot change through reset"),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) async fn ensure_session_donor_worker_supported(
     broker: &Broker,
     session: &StartSession,
@@ -67,16 +130,37 @@ pub(super) async fn ensure_session_donor_worker_supported(
     ensure_worker_accepts_credential_auth_generation(&worker).await
 }
 
+static DONOR_WORKER_CAPABILITY: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
+> = std::sync::LazyLock::new(Default::default);
+
+pub(super) fn generation_supports_donor_worker_sync(broker: &Broker, generation: &str) -> bool {
+    let Some(worker) = broker.generation_commands.lock().get(generation).cloned() else {
+        return false;
+    };
+    if let Some(accepted) = DONOR_WORKER_CAPABILITY.lock().get(&worker).copied() {
+        return accepted;
+    }
+    let accepted = std::process::Command::new(&worker)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .contains("--provider-credential-auth-generation")
+        });
+    DONOR_WORKER_CAPABILITY.lock().insert(worker, accepted);
+    accepted
+}
+
 /// Workers record `--provider-credential-auth-generation` in their CLI; probe
 /// each executable once and fail closed before stopping an incumbent or
 /// spawning a donor-backed native session on an older worker generation.
 pub(super) async fn ensure_worker_accepts_credential_auth_generation(
     worker: &std::path::Path,
 ) -> Result<()> {
-    static ACCEPTED: std::sync::LazyLock<
-        parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let cached = ACCEPTED.lock().get(worker).copied();
+    let cached = DONOR_WORKER_CAPABILITY.lock().get(worker).copied();
     let accepted = if let Some(accepted) = cached {
         accepted
     } else {
@@ -93,7 +177,9 @@ pub(super) async fn ensure_worker_accepts_credential_auth_generation(
         let accepted = output.status.success()
             && String::from_utf8_lossy(&output.stdout)
                 .contains("--provider-credential-auth-generation");
-        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        DONOR_WORKER_CAPABILITY
+            .lock()
+            .insert(worker.to_path_buf(), accepted);
         accepted
     };
     ensure!(

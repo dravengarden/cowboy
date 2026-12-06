@@ -414,24 +414,12 @@ impl Broker {
             );
             return false;
         }
-        if let Err(error) = mcp_launch::ensure_session_donor_worker_supported(self, session).await {
+        if let Err(error) = mcp_launch::ensure_donor_ensure_preconditions(self, session).await {
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
                 ensure_seq,
                 error.to_string(),
-            );
-            return false;
-        }
-        if !self
-            .account_binding_matches(session, session.adopt_only)
-            .await
-        {
-            self.reject_ensure(
-                &session.session_id,
-                session.adopt_only,
-                ensure_seq,
-                "session subscription cannot change through worker adoption".into(),
             );
             return false;
         }
@@ -786,7 +774,10 @@ impl Broker {
         incumbent_epoch: Option<String>,
         session: &StartSession,
     ) -> bool {
-        if let Err(error) = mcp_launch::ensure_session_donor_worker_supported(self, session).await {
+        if let Err(error) =
+            mcp_launch::ensure_donor_reset_preconditions(self, session_id, command_id, session)
+                .await
+        {
             self.record_and_ack_reset_outcome(
                 session_id,
                 command_id.to_owned(),
@@ -794,17 +785,6 @@ impl Broker {
                 false,
                 false,
                 Some(error.to_string()),
-            );
-            return false;
-        }
-        if !self.account_binding_matches(session, true).await {
-            self.record_and_ack_reset_outcome(
-                session_id,
-                command_id.to_owned(),
-                incumbent_epoch,
-                false,
-                false,
-                Some("session subscription cannot change through reset".into()),
             );
             return false;
         }

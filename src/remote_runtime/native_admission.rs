@@ -806,6 +806,18 @@ fn reserve_for_write(
         ) {
             let _ = pending.update_if_version(key, version, command.clone());
         }
+        if let CoreCommand::EnsureSession { session } = command
+            && session.provider_credential_auth_generation.is_some()
+            && let Some(declared) = shared.declarations.lock().get_mut(&session.session_id)
+            && declared.provider_version == session.provider_version
+            && declared.provider_generation_digest == session.provider_generation_digest
+            && declared.provider_auth_generation == session.provider_auth_generation
+            && declared.provider_account_id == session.provider_account_id
+            && declared.cwd == session.cwd
+        {
+            declared.provider_credential_auth_generation =
+                session.provider_credential_auth_generation;
+        }
         if !shared.attempted_sends.lock().insert(key.to_owned()) {
             shared.retransmitted_sends.lock().insert(key.to_owned());
         }
@@ -813,14 +825,6 @@ fn reserve_for_write(
     drop(pending);
     drop(recovery_fences);
     drop(startups);
-    if let CoreCommand::EnsureSession { session } = command
-        && !session.adopt_only
-        && session.provider_credential_auth_generation.is_some()
-        && let Some(declared) = shared.declarations.lock().get_mut(&session.session_id)
-        && declared.provider_auth_generation == session.provider_auth_generation
-    {
-        declared.provider_credential_auth_generation = session.provider_credential_auth_generation;
-    }
     true
 }
 
@@ -1057,9 +1061,11 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         return Ok(SendOutcome::Denied);
     }
     if matches!(
+        &command,
+        CoreCommand::StopSession { command_id, .. } if !command_id.starts_with("reset-")
+    ) || matches!(
         command,
-        CoreCommand::StopSession { .. }
-            | CoreCommand::Cancel { .. }
+        CoreCommand::Cancel { .. }
             | CoreCommand::CancelSubagent { .. }
             | CoreCommand::CancelAcpTerminal { .. }
             | CoreCommand::QuiesceAccountSession { .. }
@@ -1192,6 +1198,29 @@ async fn send_native_attempt<W: tokio::io::AsyncWrite + Unpin + Send>(
                     super::native_donor::apply_native_donor_to_command(shared, &mut command, donor)?
                 {
                     if stale > 0 {
+                        // Clear departing worker's epoch on an unattempted prompt
+                        // if a login committed after preflight stamped it (M1).
+                        if let Some((key, version)) = expected
+                            && !shared.attempted_sends.lock().contains(key)
+                            && let CoreCommand::Prompt {
+                                mut expected_worker_epoch,
+                                ..
+                            } = command.clone()
+                            && expected_worker_epoch.take().is_some()
+                        {
+                            let mut cleared = command.clone();
+                            if let CoreCommand::Prompt {
+                                expected_worker_epoch: slot,
+                                ..
+                            } = &mut cleared
+                            {
+                                *slot = None;
+                            }
+                            let _ = shared
+                                .pending
+                                .lock()
+                                .update_if_version(key, version, cleared);
+                        }
                         *recycle_donor.lock() = Some(stale);
                     }
                     skipped.store(true, Ordering::Release);
@@ -1208,8 +1237,24 @@ async fn send_native_attempt<W: tokio::io::AsyncWrite + Unpin + Send>(
         ))
         .await
     } else {
-        let existing_donor =
-            launch(&command).and_then(|session| session.provider_credential_auth_generation);
+        let existing_donor = launch(&command)
+            .and_then(|session| session.provider_credential_auth_generation)
+            .or_else(|| match &command {
+                CoreCommand::StopSession {
+                    session_id,
+                    command_id,
+                } if command_id.starts_with("reset-") => shared
+                    .declarations
+                    .lock()
+                    .get(session_id)
+                    .and_then(|session| session.provider_credential_auth_generation),
+                _ => shared
+                    .workers
+                    .lock()
+                    .get(&meta.id)
+                    .and_then(|worker| worker.launch.as_ref())
+                    .and_then(|session| session.provider_credential_auth_generation),
+            });
         Box::pin(store.with_native_session_snapshot_binding(
             owner,
             operation,

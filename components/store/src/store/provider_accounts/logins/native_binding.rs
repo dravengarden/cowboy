@@ -60,6 +60,20 @@ impl Store {
             receipt.native_binding_revision = Some(registry.revision);
             sqlx::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            let bound_gen = i64::try_from(profile.generation)?;
+            sqlx::query(
+                "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
+                 VALUES ($1,$2,$3,0,'','',0,0,0,$4,0) \
+                 ON CONFLICT(owner_user_id, account_id, machine_id) DO UPDATE SET \
+                   active = CASE WHEN provider_native_login_renewals.generation < excluded.superseded_by_generation THEN 0 ELSE provider_native_login_renewals.active END, \
+                   superseded_by_generation = CASE WHEN provider_native_login_renewals.superseded_by_generation < excluded.superseded_by_generation THEN excluded.superseded_by_generation ELSE provider_native_login_renewals.superseded_by_generation END",
+            )
+            .bind(owner)
+            .bind(profile.account_id.as_str())
+            .bind(&completion.machine_id)
+            .bind(bound_gen)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             registry
         }}; }

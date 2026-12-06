@@ -166,7 +166,10 @@ impl MachinePluginStore {
                 (directories, Some(evidence))
             }
             CredentialHomePolicy::ExactGenerationWorker => {
-                if native && let Some(generation) = auth_generation {
+                if native
+                    && super::native_profile::package_supports_native_donor(package)
+                    && let Some(generation) = auth_generation
+                {
                     anyhow::ensure!(
                         !self.has_newer_active_native_generation_locked(
                             &package.manifest.id,

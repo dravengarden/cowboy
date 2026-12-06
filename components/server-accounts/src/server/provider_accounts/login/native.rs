@@ -205,34 +205,59 @@ pub async fn accept_native_completion(
 
 /// Idempotent post-binding cleanup shared by live native login completion and
 /// crash-recovery binding (`native_recovery::finish_binding`):
-/// 1. Clears any older advisory renewal observation for `(owner, account, machine)`.
-/// 2. Releases usage authentication backoff (including across restarts).
-/// 3. Hibernates idle stale-lineage native workers without interrupting busy turns.
-/// 4. Broadcasts `ACCOUNT_USAGE_CHANGED` so open Settings / Usage views refresh.
+/// 1. Reads durable pending-finalization state (retaining backoff evidence
+///    across crashes until settlement completes).
+/// 2. Releases Machine- and generation-scoped usage authentication backoff.
+/// 3. Hibernates idle stale-lineage native workers (protocol 69+ & epoch-bound).
+/// 4. Marks `finalized_generation` in SQL only after steps 2-3 complete.
+/// 5. Broadcasts `ACCOUNT_USAGE_CHANGED` so open Settings / Usage views refresh.
 pub(super) async fn finalize_native_login_admission(
     state: &AppState,
     owner: &str,
     completion: &NativeCompletion,
 ) {
     let profile = &completion.profile;
-    let superseded = if let Some(store) = state.store.as_ref() {
-        store
-            .supersede_native_login_renewals(
+    let finalization = if let Some(store) = state.store.as_ref() {
+        match store
+            .native_login_finalization_state(
                 owner,
                 &profile.account_id,
                 &completion.machine_id,
                 profile.generation,
             )
             .await
-            .unwrap_or(false)
+        {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    account_id = profile.account_id.as_str(),
+                    machine_id = completion.machine_id.as_str(),
+                    generation = profile.generation,
+                    "reading native login finalization state failed; leaving pending for recovery"
+                );
+                return;
+            }
+        }
     } else {
-        false
+        crate::store::provider_accounts::logins::NativeLoginFinalizationState {
+            needs_finalization: true,
+            had_superseded_renewal: false,
+        }
     };
+    if !finalization.needs_finalization {
+        return;
+    }
     let key = crate::usage::limiter::Limiter::account_key(owner, profile.account_id.as_str());
     if state
         .usage
         .limiter
-        .release_native_login_backoff(&key, superseded)
+        .release_native_login_backoff_for_machine(
+            &key,
+            Some(&completion.machine_id),
+            profile.generation,
+            finalization.had_superseded_renewal,
+        )
     {
         tracing::info!(
             account_id = profile.account_id.as_str(),
@@ -254,6 +279,24 @@ pub(super) async fn finalize_native_login_admission(
             generation = profile.generation,
             hibernated,
             "hibernated idle stale-lineage native workers after login renewal"
+        );
+    }
+    if let Some(store) = state.store.as_ref()
+        && let Err(error) = store
+            .mark_native_login_finalized(
+                owner,
+                &profile.account_id,
+                &completion.machine_id,
+                profile.generation,
+            )
+            .await
+    {
+        tracing::warn!(
+            %error,
+            account_id = profile.account_id.as_str(),
+            machine_id = completion.machine_id.as_str(),
+            generation = profile.generation,
+            "marking native login finalized failed"
         );
     }
     state.hub.broadcast_account_usage_changed(owner);

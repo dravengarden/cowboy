@@ -1,12 +1,17 @@
-//! Durable per-(owner, account, Machine) advisory renewal observations for
-//! named native logins (e.g., Claude Code OAuth refresh token time-limit expiry).
+//! Durable per-(owner, account, Machine) advisory renewal observations and
+//! login-finalization watermarks for named native logins (e.g., Claude Code
+//! OAuth refresh token time-limit expiry).
 //!
-//! Strictly monotonic by `(generation, observed_at_ms)`:
+//! Strictly monotonic by `(generation, observed_at_ms / cleared_at_ms)`:
 //! - A stale generation that has already been superseded by a newer committed
 //!   native login cannot write a renewal observation.
-//! - A successful usage/reset check clears a renewal only when the attempt
-//!   started strictly after `observed_at_ms` (or targets a newer generation).
-//! - Login finalization clears any renewal for generations `< new_generation`.
+//! - A successful usage/reset check advances `cleared_at_ms` and sets
+//!   `active = 0` without erasing the watermark, so older failures or
+//!   reprojected snapshots arriving later can never resurrect renewal.
+//! - `bind_native_login_identity` atomically deactivates older renewals and
+//!   records `superseded_by_generation = new_generation` while keeping
+//!   `finalized_generation < new_generation` until post-binding finalization
+//!   (limiter backoff release & idle stale-worker hibernation) completes.
 
 use super::{ProviderAccountId, Receipt, Result, StorageBackend, Store};
 use anyhow::ensure;
@@ -17,6 +22,12 @@ pub struct NativeLoginRenewal {
     pub request_id: String,
     pub reason: String,
     pub observed_at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeLoginFinalizationState {
+    pub needs_finalization: bool,
+    pub had_superseded_renewal: bool,
 }
 
 fn renewal_target_is_current(
@@ -53,7 +64,8 @@ fn renewal_target_is_current(
 }
 
 impl Store {
-    /// Read the current advisory renewal observation for `(owner, account, machine)`.
+    /// Read the current active advisory renewal observation for
+    /// `(owner, account, machine)`.
     pub async fn native_login_renewal(
         &self,
         owner: &str,
@@ -63,7 +75,7 @@ impl Store {
         if account.is_default() {
             return Ok(None);
         }
-        let query = "SELECT generation, request_id, reason, observed_at_ms FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3";
+        let query = "SELECT generation, request_id, reason, observed_at_ms FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 AND active != 0";
         let row: Option<(i64, String, String, i64)> = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sqlx::query_as(query)
@@ -88,6 +100,9 @@ impl Store {
         let Ok(generation) = u64::try_from(generation) else {
             return Ok(None);
         };
+        if generation == 0 || request_id.is_empty() || reason.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(NativeLoginRenewal {
             generation,
             request_id,
@@ -96,12 +111,61 @@ impl Store {
         }))
     }
 
+    /// Inspect durable post-binding finalization state for `new_generation` on
+    /// `(owner, account, machine)`. Crash recovery checks this even when
+    /// `receipt.native_binding_revision` is already set.
+    pub async fn native_login_finalization_state(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        machine: &str,
+        new_generation: u64,
+    ) -> Result<NativeLoginFinalizationState> {
+        if account.is_default() || new_generation == 0 {
+            return Ok(NativeLoginFinalizationState {
+                needs_finalization: false,
+                had_superseded_renewal: false,
+            });
+        }
+        let gen_i64 = i64::try_from(new_generation)?;
+        let query = "SELECT generation, finalized_generation FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3";
+        let row: Option<(i64, i64)> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sqlx::query_as(query)
+                    .bind(owner)
+                    .bind(account.as_str())
+                    .bind(machine)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sqlx::query_as(query)
+                    .bind(owner)
+                    .bind(account.as_str())
+                    .bind(machine)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+        };
+        let Some((renewal_gen, finalized_gen)) = row else {
+            return Ok(NativeLoginFinalizationState {
+                needs_finalization: true,
+                had_superseded_renewal: false,
+            });
+        };
+        Ok(NativeLoginFinalizationState {
+            needs_finalization: finalized_gen < gen_i64,
+            had_superseded_renewal: renewal_gen > 0 && renewal_gen < gen_i64,
+        })
+    }
+
     /// Transactionally record an advisory renewal observation for an admitted
     /// native login generation on `(owner, account, machine)`.
     ///
     /// Returns `Ok(true)` if the row was inserted or updated, `Ok(false)` if
-    /// the observation was stale (superseded by a newer committed native login
-    /// or an equal/newer observation already recorded).
+    /// the observation was stale (superseded by a newer committed native login,
+    /// superseded by a newer clear watermark, or an equal/newer observation
+    /// already recorded).
     #[allow(clippy::too_many_arguments)]
     pub async fn record_native_login_renewal(
         &self,
@@ -159,29 +223,33 @@ impl Store {
                     tx.rollback().await?;
                     return Ok(false);
                 }
-                let existing: Option<(i64, i64)> = sqlx::query_as(
-                    "SELECT generation, observed_at_ms FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
+                let existing: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+                    "SELECT generation, observed_at_ms, cleared_at_ms, superseded_by_generation FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3",
                 )
                 .bind(owner)
                 .bind(account.as_str())
                 .bind(machine)
                 .fetch_optional(&mut *tx)
                 .await?;
-                if let Some((existing_gen, existing_ts)) = existing
-                    && (existing_gen > gen_i64
-                        || (existing_gen == gen_i64 && existing_ts >= observed_at_ms))
+                if let Some((existing_gen, existing_ts, cleared_ts, superseded_by)) = existing
+                    && (superseded_by > gen_i64
+                        || existing_gen > gen_i64
+                        || (existing_gen == gen_i64
+                            && (existing_ts >= observed_at_ms || cleared_ts >= observed_at_ms)))
                 {
                     tx.rollback().await?;
                     return Ok(false);
                 }
                 sqlx::query(
-                    "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7) \
+                    "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,1,0,0,0) \
                      ON CONFLICT(owner_user_id, account_id, machine_id) DO UPDATE SET \
                        generation=excluded.generation, \
                        request_id=excluded.request_id, \
                        reason=excluded.reason, \
-                       observed_at_ms=excluded.observed_at_ms",
+                       observed_at_ms=excluded.observed_at_ms, \
+                       active=1, \
+                       cleared_at_ms=CASE WHEN provider_native_login_renewals.generation < excluded.generation THEN 0 ELSE provider_native_login_renewals.cleared_at_ms END",
                 )
                 .bind(owner)
                 .bind(account.as_str())
@@ -202,9 +270,10 @@ impl Store {
         }
     }
 
-    /// Clear a renewal observation when a verified usage/reset attempt succeeded
-    /// on `generation` and started strictly after `observed_at_ms` (or on a
-    /// strictly newer generation).
+    /// Clear an active renewal observation and advance the monotonic clear
+    /// watermark (`cleared_at_ms`) when a verified usage/reset attempt
+    /// succeeded on `generation` and started strictly after `observed_at_ms`
+    /// (or on a strictly newer generation).
     pub async fn clear_native_login_renewal(
         &self,
         owner: &str,
@@ -217,7 +286,12 @@ impl Store {
             return Ok(false);
         }
         let gen_i64 = i64::try_from(generation)?;
-        let query = "DELETE FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 AND (generation < $4 OR (generation = $4 AND observed_at_ms < $5))";
+        let query = "UPDATE provider_native_login_renewals \
+                     SET active = 0, \
+                         cleared_at_ms = CASE WHEN generation = $4 AND cleared_at_ms < $5 THEN $5 ELSE cleared_at_ms END \
+                     WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 \
+                       AND active != 0 \
+                       AND (generation < $4 OR (generation = $4 AND observed_at_ms < $5))";
         let affected = match &self.backend {
             StorageBackend::Postgres(db) => sqlx::query(query)
                 .bind(owner)
@@ -241,9 +315,11 @@ impl Store {
         Ok(affected > 0)
     }
 
-    /// Clear any renewal observation strictly older than `new_generation` when
-    /// a new native login commits on `(owner, account, machine)`.
-    pub async fn supersede_native_login_renewals(
+    /// Deactivate any renewal strictly older than `new_generation` and record
+    /// `finalized_generation = MAX(finalized_generation, new_generation)` once
+    /// post-binding finalization (backoff release & idle worker hibernation)
+    /// has settled.
+    pub async fn mark_native_login_finalized(
         &self,
         owner: &str,
         account: &ProviderAccountId,
@@ -254,7 +330,12 @@ impl Store {
             return Ok(false);
         }
         let gen_i64 = i64::try_from(new_generation)?;
-        let query = "DELETE FROM provider_native_login_renewals WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 AND generation < $4";
+        let query = "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
+                     VALUES ($1,$2,$3,0,'','',0,0,0,$4,$4) \
+                     ON CONFLICT(owner_user_id, account_id, machine_id) DO UPDATE SET \
+                       active = CASE WHEN provider_native_login_renewals.generation < excluded.finalized_generation THEN 0 ELSE provider_native_login_renewals.active END, \
+                       superseded_by_generation = CASE WHEN provider_native_login_renewals.superseded_by_generation < excluded.finalized_generation THEN excluded.finalized_generation ELSE provider_native_login_renewals.superseded_by_generation END, \
+                       finalized_generation = CASE WHEN provider_native_login_renewals.finalized_generation < excluded.finalized_generation THEN excluded.finalized_generation ELSE provider_native_login_renewals.finalized_generation END";
         let affected = match &self.backend {
             StorageBackend::Postgres(db) => sqlx::query(query)
                 .bind(owner)
@@ -274,5 +355,18 @@ impl Store {
                 .rows_affected(),
         };
         Ok(affected > 0)
+    }
+
+    /// Back-compat alias used by tests: deactivate older renewals and mark
+    /// `new_generation` finalized.
+    pub async fn supersede_native_login_renewals(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        machine: &str,
+        new_generation: u64,
+    ) -> Result<bool> {
+        self.mark_native_login_finalized(owner, account, machine, new_generation)
+            .await
     }
 }

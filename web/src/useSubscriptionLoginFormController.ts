@@ -100,6 +100,75 @@ function useChallengeClock(expiresAtMs: number | undefined): number {
   return clock;
 }
 
+function useLoginReadinessEffect(
+  scope: LoginScope,
+  machine: string,
+  reference: string | undefined,
+  readinessRevision: number,
+  alive: React.RefObject<boolean>,
+  setOptions: React.Dispatch<React.SetStateAction<LoginOptions | undefined>>,
+  setMethod: React.Dispatch<React.SetStateAction<string>>,
+  setError: React.Dispatch<React.SetStateAction<string>>,
+  setRenewing: React.Dispatch<React.SetStateAction<boolean>>,
+): void {
+  const lastReadinessTarget = useRef("");
+  useEffect(() => {
+    const targetKey = JSON.stringify([
+      machine,
+      reference,
+      scope.account,
+      scope.owner,
+      scope.provider,
+    ]);
+    const targetChanged = lastReadinessTarget.current !== targetKey;
+    lastReadinessTarget.current = targetKey;
+    if (targetChanged) {
+      setOptions(undefined);
+      setMethod("");
+      setError("");
+      setRenewing(false);
+    }
+    if (!machine || reference) return;
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetchProviderAccountLoginReadinessRaw(
+          scope.account,
+          machine,
+          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
+        );
+        if (!response.ok) throw new Error("Could not load login readiness.");
+        const next = loginOptions(await response.json(), scope, machine);
+        if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
+          return;
+        setOptions(next);
+        setMethod((prev) =>
+          !targetChanged && next.methods.some((entry) => entry.available && entry.id === prev)
+            ? prev
+            : (next.methods.find((entry) => entry.available)?.id ?? ""),
+        );
+      } catch {
+        if (!abort.signal.aborted && alive.current) {
+          setError("Could not load login readiness. Check again to retry on this Machine.");
+        }
+      }
+    })();
+    return () => abort.abort();
+  }, [
+    machine,
+    reference,
+    readinessRevision,
+    scope.account,
+    scope.owner,
+    scope.provider,
+    alive,
+    setOptions,
+    setMethod,
+    setError,
+    setRenewing,
+  ]);
+}
+
 export function useSubscriptionLoginFormController({
   scope,
   request,
@@ -175,34 +244,17 @@ export function useSubscriptionLoginFormController({
     scope.owner,
     setReadinessRevision,
   );
-  useEffect(() => {
-    setOptions(undefined);
-    setMethod("");
-    setError("");
-    setRenewing(false);
-    if (!machine || reference) return;
-    const abort = new AbortController();
-    void (async () => {
-      try {
-        const response = await fetchProviderAccountLoginReadinessRaw(
-          scope.account,
-          machine,
-          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(30_000)]),
-        );
-        if (!response.ok) throw new Error("Could not load login readiness.");
-        const next = loginOptions(await response.json(), scope, machine);
-        if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
-          return;
-        setOptions(next);
-        setMethod(next.methods.find((entry) => entry.available)?.id ?? "");
-      } catch {
-        if (!abort.signal.aborted && alive.current) {
-          setError("Could not load login readiness. Check again to retry on this Machine.");
-        }
-      }
-    })();
-    return () => abort.abort();
-  }, [machine, reference, readinessRevision, scope.account, scope.owner, scope.provider]);
+  useLoginReadinessEffect(
+    scope,
+    machine,
+    reference,
+    readinessRevision,
+    alive,
+    setOptions,
+    setMethod,
+    setError,
+    setRenewing,
+  );
   useEffect(() => {
     if (newSignIn && view.observation?.request_id) onStarted?.(view.observation.request_id);
   }, [newSignIn, view.observation?.request_id, onStarted]);

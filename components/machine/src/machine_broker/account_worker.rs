@@ -126,7 +126,7 @@ pub(super) async fn account_binding_matches_async(
     broker: &super::Broker,
     session: &StartSession,
     replacing: bool,
-) -> bool {
+) -> Result<bool> {
     for _ in 0..4 {
         let prev_session = broker.sessions.lock().get(&session.session_id).cloned();
         let prev_worker = broker
@@ -148,12 +148,18 @@ pub(super) async fn account_binding_matches_async(
         let prev_worker_info = prev_worker
             .as_ref()
             .map(|(_, _, state, launch)| (*state, launch.clone()));
-        let verified = tokio::task::spawn_blocking(move || {
-            if !matches!(
-                store.account_worker_binding_admits(&session_owned, replacing),
-                Ok(true)
-            ) {
-                return false;
+        let verified = tokio::task::spawn_blocking(move || -> Result<bool> {
+            match store.account_worker_binding_admits(&session_owned, replacing) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(error)
+                    if crate::provider_behavior::is_provider_auth_required_error(
+                        &error.to_string(),
+                    ) =>
+                {
+                    return Err(error);
+                }
+                Err(_) => return Ok(false),
             }
             let carries = |previous: &StartSession| {
                 binding_matches(previous, &session_owned)
@@ -174,13 +180,13 @@ pub(super) async fn account_binding_matches_async(
                             || ((replacing || terminal) && carries(previous))
                     })
             });
-            declaration_matches && worker_matches
+            Ok(declaration_matches && worker_matches)
         })
         .await
-        .unwrap_or(false);
+        .unwrap_or(Ok(false))?;
 
         if !verified {
-            return false;
+            return Ok(false);
         }
         let session_unchanged =
             broker.sessions.lock().get(&session.session_id) == prev_session.as_ref();
@@ -200,10 +206,10 @@ pub(super) async fn account_binding_matches_async(
                 .as_ref()
                 .map(|(cid, epoch, state, launch)| (*cid, epoch, *state, launch));
         if session_unchanged && worker_unchanged {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]

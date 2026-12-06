@@ -56,13 +56,19 @@ export function SubscriptionLogin({
   onChange?: () => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
+  const [lockedMachine, setLockedMachine] = useState<string | undefined>(undefined);
+  const openModal = () => {
+    setLockedMachine(machine);
+    setOpen(true);
+  };
   const close = () => {
     setOpen(false);
+    setLockedMachine(undefined);
     onChange?.();
   };
   return (
     <>
-      <Button disabled={disabled} onClick={() => setOpen(true)}>
+      <Button disabled={disabled} onClick={openModal}>
         {request ? (status === "completed" ? "Details" : "Continue sign-in") : startLabel}
       </Button>
       <ConfirmSheet open={open} onClose={close} title={label} wide>
@@ -73,7 +79,7 @@ export function SubscriptionLogin({
             loginAllowed={loginAllowed}
             onClose={close}
             {...(request ? { request } : {})}
-            {...(machine ? { machine } : {})}
+            {...(lockedMachine ? { machine: lockedMachine } : {})}
           />
         )}
       </ConfirmSheet>

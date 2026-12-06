@@ -1,6 +1,8 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
+import { useState } from "react";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
-import { SubscriptionLogin } from "./SubscriptionLogin";
+import { ConfirmSheet } from "./Sheet";
+import { SubscriptionLogin, SubscriptionLoginForm } from "./SubscriptionLogin";
 import type { PortableCredential } from "./subscriptionAccounts";
 import type { LoginScope } from "./subscriptionLoginController";
 import {
@@ -47,6 +49,12 @@ export function SubscriptionLogins({
 }): React.JSX.Element {
   const shared = vault?.authentication_state === "ready";
   const { machines, page, error, busy, load } = useSubscriptionLoginsController(scope);
+  const [renewalMachine, setRenewalMachine] = useState<string | undefined>(undefined);
+  const closeRenewal = () => {
+    setRenewalMachine(undefined);
+    void load();
+    onSignedIn?.();
+  };
   return (
     <Stack spacing={0.5}>
       {error && <Alert severity="warning">{error}</Alert>}
@@ -100,18 +108,9 @@ export function SubscriptionLogins({
           />
           <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
             {isSubscriptionLoginRenewalRequired(login) && (
-              <SubscriptionLogin
-                scope={scope}
-                label={label}
-                machine={login.machine_id}
-                startLabel="Sign in again…"
-                disabled={disabled || busy}
-                loginAllowed={!disabled}
-                onChange={() => {
-                  void load();
-                  onSignedIn?.();
-                }}
-              />
+              <Button disabled={disabled || busy} onClick={() => setRenewalMachine(login.machine_id)}>
+                Sign in again…
+              </Button>
             )}
             {expanded && (
               <SubscriptionLogin
@@ -163,6 +162,17 @@ export function SubscriptionLogins({
           )}
         </Stack>
       )}
+      <ConfirmSheet open={renewalMachine !== undefined} onClose={closeRenewal} title={label} wide>
+        {renewalMachine !== undefined && (
+          <SubscriptionLoginForm
+            scope={scope}
+            label={label}
+            machine={renewalMachine}
+            loginAllowed={!disabled}
+            onClose={closeRenewal}
+          />
+        )}
+      </ConfirmSheet>
     </Stack>
   );
 }

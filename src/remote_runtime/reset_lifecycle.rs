@@ -154,6 +154,9 @@ pub(super) fn reset_after_workspace_replacement(shared: &Shared, session_id: &st
 /// lineage is older than the newly admitted `donor_generation`. Parks any
 /// queued prompt under `config_startups` until the replacement worker starts
 /// with `provider_credential_auth_generation = Some(donor_generation)`.
+/// Refreshes `agent_session_id` and `native_fork` from `Hub` so established
+/// native conversations (including freshly materialized ones and completed
+/// forks) are always preserved across renewal.
 pub(super) fn reset_for_native_donor(shared: &Shared, session_id: &str, donor_generation: u64) {
     if !shared.hub.accepts_runtime_projection(session_id)
         || shared.resetting.lock().contains(session_id)
@@ -175,6 +178,13 @@ pub(super) fn reset_for_native_donor(shared: &Shared, session_id: &str, donor_ge
     else {
         return;
     };
+    let agent_session_id = shared.hub.agent_session_id_for_resume(session_id);
+    session.native_fork = if agent_session_id.is_none() {
+        shared.hub.pending_native_fork(session_id).map(Box::new)
+    } else {
+        None
+    };
+    session.agent_session_id = agent_session_id;
     session.provider_credential_auth_generation = Some(donor_generation);
     session.adopt_only = true;
     if session.generation.is_empty() {
@@ -189,7 +199,7 @@ pub(super) fn reset_for_native_donor(shared: &Shared, session_id: &str, donor_ge
         .insert(session_id.to_owned(), session.clone());
     let ensure_key = format!("ensure:{session_id}");
     let value = shared.command_counter.fetch_add(1, Ordering::Relaxed);
-    let command_id = format!("reset-{}-{value}", std::process::id());
+    let command_id = format!("reset-donor-{}-{value}", std::process::id());
     let ensure_cmd = CoreCommand::EnsureSession { session };
     let stop_cmd = CoreCommand::StopSession {
         session_id: session_id.to_owned(),

@@ -60,7 +60,7 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0115_provider_native_login_renewals.sql",
-        "a4a64e90e4391407829dcb51104259aa4442cce07393726ed3dc6e6213ced6f5",
+        "af7cac8b381258942a3109f9c5975a1b686411d2e750434aea34aa109b19c7d4",
     ),
     (
         "0114_serialized_account_requirements.sql",
@@ -390,7 +390,7 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0090_provider_native_login_renewals.sql",
-        "1f18fc8b5533c8dbdd2c90c5f40b3fa9bafd61864c87047e9d0cee1c38e7f519",
+        "0e27e1eb9b35e7f714914b922148fd724abc861911d3455b9754f3f610a58c62",
     ),
     (
         "0089_serialized_account_requirements.sql",

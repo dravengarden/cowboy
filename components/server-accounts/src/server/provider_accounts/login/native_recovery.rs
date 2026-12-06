@@ -128,6 +128,19 @@ async fn finish_binding(
         return Ok(receipt.clone());
     };
     if receipt.native_binding_revision.is_some() {
+        if let Some(store) = state.store.as_ref()
+            && let Ok(finalization) = store
+                .native_login_finalization_state(
+                    owner,
+                    &completion.profile.account_id,
+                    &completion.machine_id,
+                    completion.profile.generation,
+                )
+                .await
+            && finalization.needs_finalization
+        {
+            native::finalize_native_login_admission(state, owner, completion).await;
+        }
         return Ok(receipt.clone());
     }
     if receipt.dispatch_recipient_fingerprint.as_ref() != Some(&completion.recipient_fingerprint) {

@@ -65,32 +65,48 @@ impl RemoteRuntime {
 
     /// Hibernate idle native-only workers for `(owner, account_id)` whose
     /// effective credential generation is strictly older than `new_generation`
-    /// without interrupting busy turns or eagerly relaunching them.
+    /// without interrupting busy turns or eagerly relaunching them. Requires
+    /// Machine protocol 69+ and epoch-bound hibernation so older Machines never
+    /// retire a working incumbent whose donor relaunch would be refused.
     pub fn hibernate_stale_native_workers(
         &self,
         owner: &str,
         account_id: &crate::provider_account::ProviderAccountId,
         new_generation: u64,
     ) -> usize {
-        if account_id.is_default() || new_generation == 0 {
+        if account_id.is_default()
+            || new_generation == 0
+            || self.shared.machine_protocol
+                < crate::machine_protocol::NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION
+            || !self.supports_hibernation_epoch()
+        {
             return 0;
         }
         let targets: Vec<(String, String)> = {
+            let pending = self.shared.pending.lock();
             let workers = self.shared.workers.lock();
             workers
                 .values()
                 .filter_map(|worker| {
-                    if worker.state != crate::runtime_wire::WorkerState::Running
-                        || worker.current_turn_id.is_some()
-                        || !worker.pending_permissions.is_empty()
-                        || worker.has_worker_pins()
-                        || worker.worker_epoch.is_empty()
+                    let has_queued_prompt = pending.iter_with_versions().any(|(_, _, cmd)| {
+                        matches!(
+                            cmd,
+                            CoreCommand::Prompt { session_id, .. } if session_id == &worker.session_id
+                        )
+                    });
+                    if !super::native_donor::worker_is_strictly_idle_for_donor_cutover(
+                        &self.shared,
+                        worker,
+                    ) || has_queued_prompt
                     {
                         return None;
                     }
                     let launch = worker.launch.as_ref()?;
                     if launch.provider_account_id != *account_id
                         || !crate::provider_account::native_only(&launch.provider)
+                        || crate::account_controls::keeps_conversation_across_sign_ins(
+                            &launch.provider,
+                        )
                     {
                         return None;
                     }

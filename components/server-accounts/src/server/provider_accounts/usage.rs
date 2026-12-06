@@ -827,6 +827,7 @@ async fn refresh_owned(
     let result = collect(state, owner, &target).await;
     let outcome = collection_outcome(result.as_ref().err().copied());
     let succeeded = result.is_ok();
+    let mut outcome = outcome;
     if let Some(store) = state.store.as_ref() {
         let profile = &target.completion.profile;
         match &result {
@@ -845,7 +846,7 @@ async fn refresh_owned(
                 }
             }
             Err("native_usage_authentication_required") => {
-                if let Err(error) = store
+                match store
                     .record_native_login_renewal(
                         owner,
                         id,
@@ -857,7 +858,40 @@ async fn refresh_owned(
                     )
                     .await
                 {
-                    tracing::warn!(%error, account_id = id.as_str(), "recording native login renewal failed");
+                    Ok(true) => {
+                        let key = crate::usage::limiter::Limiter::account_key(owner, id.as_str());
+                        state.usage.limiter.note_native_auth_failure_scope(
+                            &key,
+                            &target.completion.machine_id,
+                            profile.generation,
+                        );
+                    }
+                    Ok(false) => {
+                        let superseded = store
+                            .native_login_for_session(owner, id, &target.completion.machine_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some_and(|(_, current)| {
+                                current.profile.generation > profile.generation
+                            });
+                        if superseded {
+                            // Stale in-flight refresh on a superseded generation
+                            // must not reinstall auth backoff after renewal (M5).
+                            outcome = crate::usage::limiter::Outcome::Unused;
+                        } else {
+                            let key =
+                                crate::usage::limiter::Limiter::account_key(owner, id.as_str());
+                            state.usage.limiter.note_native_auth_failure_scope(
+                                &key,
+                                &target.completion.machine_id,
+                                profile.generation,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, account_id = id.as_str(), "recording native login renewal failed");
+                    }
                 }
             }
             Err(_) => {}
