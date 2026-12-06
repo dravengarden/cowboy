@@ -615,6 +615,11 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     } else {
         None
     };
+    let workspaces = Arc::new(WorkspaceConfig::new(
+        args.workspace_config,
+        args.workspaces,
+        Some(args.state_dir.join("projects.json")),
+    )?);
     let mut broker = MachineBrokerArgs {
         socket: args.socket.clone(),
         worker_command,
@@ -626,6 +631,10 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         worker_environment,
         provider_store: Arc::clone(&providers),
         worktree_root: worktree_roots.clone(),
+        configured_workspaces: Some(Arc::new({
+            let workspaces = Arc::clone(&workspaces);
+            move || workspaces.snapshot().workspaces
+        })),
         worker_ready_timeout: std::time::Duration::from_secs(args.worker_ready_timeout_seconds),
         call_context_root: Some(args.state_dir.clone()),
         memory_relay: memory_relay.clone(),
@@ -647,11 +656,6 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     }
     let identity = MachineIdentity::load_or_create(&args.state_dir)?;
     let display_name = args.display_name.unwrap_or_else(default_display_name);
-    let workspaces = Arc::new(WorkspaceConfig::new(
-        args.workspace_config,
-        args.workspaces,
-        Some(args.state_dir.join("projects.json")),
-    )?);
     let file_token = args
         .enrollment_token_file
         .as_ref()

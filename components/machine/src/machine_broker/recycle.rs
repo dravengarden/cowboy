@@ -427,6 +427,10 @@ impl Broker {
     }
 
     pub(super) fn clear_deleted_session_state(&self, session_id: &str) {
+        crate::session_workspace::colocated::remove_in_place_marker(
+            &self.args.worktree_root,
+            session_id,
+        );
         self.sessions.lock().remove(session_id);
         self.staged_reset_declarations.lock().remove(session_id);
         self.rejected_adopt_declarations.lock().remove(session_id);
