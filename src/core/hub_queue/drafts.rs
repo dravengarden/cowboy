@@ -168,6 +168,31 @@ impl Hub {
         if self.reject_reserved_notice_cmid(session_id, cmid.as_deref()) {
             return;
         }
+        if let Some(original) = cmid
+            .as_deref()
+            .and_then(|id| id.strip_prefix("recovery-"))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        {
+            if self.reject_reserved_notice_cmid(session_id, Some(&original)) {
+                return;
+            }
+            self.park_client_recovery_draft(
+                session_id,
+                original,
+                QueuedMessage {
+                    id: self.next_qid(),
+                    text,
+                    content,
+                    cmid,
+                    schedule: None,
+                    origin,
+                    initiator: None,
+                    explicit: None,
+                },
+            );
+            return;
+        }
         let duplicate;
         {
             let mut sessions = self.inner.sessions.lock();

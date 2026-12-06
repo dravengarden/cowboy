@@ -127,6 +127,7 @@ globals.location = { protocol: "https:", host: "cowboy.test" };
 // only after the import so they take their non-browser paths.
 const store = await import("./store.ts");
 const storeState = await import("./store/state.ts");
+const queueCore = await import("./store/queueCore.ts");
 globals.window = globalThis;
 globals.requestAnimationFrame = (callback: FrameRequestCallback): number =>
   globalThis.setTimeout(() => callback(performance.now()), 16) as unknown as number;
@@ -469,69 +470,137 @@ test("stale replica trims only cached prefix without dropping live events or res
   expect((store.canonicalTimeline(sessionId) ?? []).map((e) => e.seq)).toEqual([150]);
 });
 
-test("a Send now bubble whose delivery was parked while this tab was away ends escapable", async () => {
-  const sessionId = "s-parked-send";
-  const text = "doc lacks syntax highlighting";
-  const content = [{ type: "text", text }];
-  let version = 0;
-  const queuePatch = (socket: FakeSocket, value: unknown, confirmed: string[], resync = false): void => {
-    socket.receive({ type: "sync_patch", state: `queue:${sessionId}`, version: ++version, value, confirmed, resync });
-  };
-  const bubbles = (): string[] =>
-    (storeState.rt.state.optimisticMessages.get(sessionId) ?? []).map((row) => `${row.cmid}:${row.status}`);
-  const first = FakeSocket.all.at(-1)!;
-  first.receive({
-    type: "sessions",
-    sessions: [{
-      id: sessionId, title: "Parked", status: "busy", provider: "antigravity", machine_id: "ovh",
-      cwd: "/tmp", origin: "web", paused: false, context_used: 0, context_size: 0,
-    }],
+for (const matchingRecovery of [true, false]) {
+  test(matchingRecovery
+    ? "a matching server recovery draft retires a departed Send now bubble on resync"
+    : "a different recovery draft does not retire the Send now bubble; its watchdog still ends escapable", async () => {
+    const sessionId = `s-parked-send-${matchingRecovery}`;
+    const text = "doc lacks syntax highlighting";
+    const content = [{ type: "text", text }];
+    let version = 0;
+    const queuePatch = (socket: FakeSocket, value: unknown, confirmed: string[], resync = false): void => {
+      socket.receive({ type: "sync_patch", state: `queue:${sessionId}`, version: ++version, value, confirmed, resync });
+    };
+    const bubbles = (): string[] =>
+      (storeState.rt.state.optimisticMessages.get(sessionId) ?? []).map((row) => `${row.cmid}:${row.status}`);
+    const first = FakeSocket.all.at(-1)!;
+    first.receive({
+      type: "sessions",
+      sessions: [{
+        id: sessionId, title: "Parked", status: "busy", provider: "antigravity", machine_id: "ovh",
+        cwd: "/tmp", origin: "web", paused: false, context_used: 0, context_size: 0,
+      }],
+    });
+    const cmid = `c-parked-original-${matchingRecovery}`;
+    queuePatch(first, { queue: [{ id: "q1", text, content, cmid }], drafts: [] }, [cmid]);
+    await settle(25);
+    void store.requestSendQueued(sessionId, "q1").catch(() => undefined);
+    await settle(50);
+    expect(first.sent.map((raw) => JSON.parse(raw)).some((frame) =>
+      frame.type === "request_send_queued" && frame.id === "q1"
+    )).toBe(true);
+    expect(bubbles()).toEqual([`${cmid}:sending`]);
+    // The Hub hands the row to the agent: the transition settles, the bubble
+    // now waits for its echo.
+    queuePatch(first, { queue: [], drafts: [] }, []);
+    await settle(25);
+    expect(bubbles()).toEqual([`${cmid}:sending`]);
+
+    // The Machine drops before the echo; the Hub parks the prompt as a
+    // `recovery-*` draft (no cmid) and confirms the original cmid once, while
+    // this tab's socket is down. The reconnect resync carries only the cmids the
+    // lists hold, so no later frame names the original send again.
+    const before = FakeSocket.all.length;
+    first.drop();
+    await settle(3_000);
+    await until(() => FakeSocket.all.length === before + 1, 4_000);
+    const second = FakeSocket.all.at(-1)!;
+    second.accept();
+    const recoveredText = matchingRecovery ? text : "a different parked message";
+    const draft = { id: "recovery-1", text: recoveredText, content: [{ type: "text", text: recoveredText }] };
+    queuePatch(second, { queue: [], drafts: [draft] }, [], true);
+    second.receive({ type: "bootstrap_complete" });
+    await until(() => store.getSyncStatus().phase === "live");
+    await settle(25);
+    if (matchingRecovery) {
+      expect(bubbles()).toEqual([]);
+      expect(storeState.optTimers.has(cmid)).toBe(false);
+      expect(storeState.rt.state.drafts.get(sessionId)?.map((row) => row.id)).toEqual([draft.id]);
+      return;
+    }
+    expect(bubbles()).toEqual([`${cmid}:sending`]);
+
+    // Watchdog totality: the echo deadline owns the bubble and ends it in the
+    // escapable failed phase instead of an immortal "Sending…".
+    await settle(180_000);
+    expect(bubbles()).toEqual([`${cmid}:failed`]);
+
+    // Retry replays the original cmid; the Hub's duplicate receipt retires it.
+    store.retryMessage(sessionId, cmid);
+    expect(second.sent.map((raw) => JSON.parse(raw)).some((frame) =>
+      frame.type === "submit" && frame.cmid === cmid
+    )).toBe(true);
+    queuePatch(second, { queue: [], drafts: [draft] }, [cmid]);
+    await settle(25);
+    expect(bubbles()).toEqual([]);
+  }, 20_000);
+}
+
+for (const alreadyVisible of [true, false]) {
+  test(alreadyVisible
+    ? "saving a failed transcript delivery skips the already-present anonymous recovery draft"
+    : "a racing server park confirms the browser recovery add without a second draft", async () => {
+    const sessionId = `s-save-recovered-${alreadyVisible}`;
+    const cmid = `c-save-recovered-${alreadyVisible}`;
+    const text = "按你建议做";
+    const socket = FakeSocket.all.at(-1)!;
+    socket.receive({
+      type: "sessions",
+      sessions: [{
+        id: sessionId, title: "Recovered", status: "running", provider: "antigravity", machine_id: "ovh",
+        cwd: "/tmp", origin: "web", paused: false, context_used: 0, context_size: 0,
+      }],
+    });
+    socket.receive({
+      type: "sync_patch", state: `queue:${sessionId}`, version: 1, value: { queue: [], drafts: [] },
+      confirmed: [], resync: true,
+    });
+    await settle(25);
+    await storeState.rt.ops.qAdd("transcript", sessionId, text, [], { cmid });
+    await settle(25);
+    expect(socket.sent.map((raw) => JSON.parse(raw)).some((frame) =>
+      frame.type === "submit" && frame.cmid === cmid
+    )).toBe(true);
+
+    // The Controller's one-shot original cmid confirmation was missed, but
+    // the server recovery draft is in the resynced list at the failure deadline.
+    const parkReceipt = (confirmed: string[]): void => socket.receive({
+      type: "sync_patch", state: `queue:${sessionId}`, version: 2,
+      value: { queue: [], drafts: [{ id: "recovery-q8849", text, content: [{ type: "text", text }] }] },
+      confirmed, resync: true,
+    });
+    if (alreadyVisible) parkReceipt([]);
+    await settle(25);
+    expect(storeState.qClients.get(sessionId)?.pending().some((m) => m.id === cmid)).toBe(true);
+    queueCore.failDelivery(sessionId, [cmid]);
+    const saving = queueCore.saveRecoveredSendAsDraft(sessionId, cmid);
+    const creationSent = (): boolean => socket.sent.map((raw) => JSON.parse(raw)).some((frame) =>
+      frame.type === "add_draft" && frame.cmid === `recovery-${cmid}`
+    );
+    if (!alreadyVisible) {
+      // The server parked first, but its row was not visible when the browser
+      // started saving. The addressed alias receipt must settle this local add.
+      await until(creationSent);
+      parkReceipt([cmid, `recovery-${cmid}`]);
+    }
+    expect(await saving).toBe(true);
+    await settle(25);
+    expect(creationSent()).toBe(!alreadyVisible);
+    expect(storeState.rt.state.drafts.get(sessionId)?.map((row) => row.id)).toEqual(["recovery-q8849"]);
+    expect(storeState.rt.state.optimisticMessages.get(sessionId) ?? []).toEqual([]);
+    expect(storeState.qClients.get(sessionId)?.pending()).toEqual([]);
   });
-  const cmid = "c-parked-original";
-  queuePatch(first, { queue: [{ id: "q1", text, content, cmid }], drafts: [] }, [cmid]);
-  await settle(25);
-  void store.requestSendQueued(sessionId, "q1").catch(() => undefined);
-  await settle(50);
-  expect(first.sent.map((raw) => JSON.parse(raw)).some((frame) =>
-    frame.type === "request_send_queued" && frame.id === "q1"
-  )).toBe(true);
-  expect(bubbles()).toEqual([`${cmid}:sending`]);
-  // The Hub hands the row to the agent: the transition settles, the bubble
-  // now waits for its echo.
-  queuePatch(first, { queue: [], drafts: [] }, []);
-  await settle(25);
-  expect(bubbles()).toEqual([`${cmid}:sending`]);
-
-  // The Machine drops before the echo; the Hub parks the prompt as a
-  // `recovery-*` draft (no cmid) and confirms the original cmid once, while
-  // this tab's socket is down. The reconnect resync carries only the cmids the
-  // lists hold, so no later frame names the original send again.
-  const before = FakeSocket.all.length;
-  first.drop();
-  await settle(3_000);
-  await until(() => FakeSocket.all.length === before + 1, 4_000);
-  const second = FakeSocket.all.at(-1)!;
-  second.accept();
-  queuePatch(second, { queue: [], drafts: [{ id: "recovery-1", text, content }] }, [], true);
-  second.receive({ type: "bootstrap_complete" });
-  await until(() => store.getSyncStatus().phase === "live");
-  await settle(25);
-  expect(bubbles()).toEqual([`${cmid}:sending`]);
-
-  // Watchdog totality: the echo deadline owns the bubble and ends it in the
-  // escapable failed phase instead of an immortal "Sending…".
-  await settle(180_000);
-  expect(bubbles()).toEqual([`${cmid}:failed`]);
-
-  // Retry replays the original cmid; the Hub's duplicate receipt retires it.
-  store.retryMessage(sessionId, cmid);
-  expect(second.sent.map((raw) => JSON.parse(raw)).some((frame) =>
-    frame.type === "submit" && frame.cmid === cmid
-  )).toBe(true);
-  queuePatch(second, { queue: [], drafts: [{ id: "recovery-1", text, content }] }, [cmid]);
-  await settle(25);
-  expect(bubbles()).toEqual([]);
-}, 20_000);
+}
 
 // Last: an auth-required close pauses the product socket until the sign-in
 // cookie changes, which this harness never signals.

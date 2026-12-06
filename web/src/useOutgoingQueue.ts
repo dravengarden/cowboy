@@ -86,9 +86,12 @@ export function useOutgoingTranscriptRows(
   const rows = useMemo(
     (): OutgoingTranscriptRow[] => [
       ...lingering.map((item) => ({ row: item.row, departed: true })),
-      ...current.map((row) => ({ row, departed: false })),
+      // A stale queue snapshot must not paint an outgoing mirror over a
+      // prompt whose echo is already presented as conversation history.
+      ...current.filter((row) => !promptEchoReadyToReplaceOptimistic(row, presentedTimeline))
+        .map((row) => ({ row, departed: false })),
     ],
-    [current, lingering],
+    [current, lingering, presentedTimeline],
   );
   const wait = useMemo(() => outgoingWait(session, machines), [session, machines]);
   return { rows, wait };
