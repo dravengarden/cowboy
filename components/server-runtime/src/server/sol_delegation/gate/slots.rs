@@ -63,7 +63,6 @@ pub struct Reservation {
     counts: Arc<parking_lot::Mutex<Counts>>,
     parent: Option<String>,
     preset: String,
-    owner_requested: bool,
 }
 
 impl Reservation {
@@ -92,7 +91,6 @@ pub(super) fn reserve(
     state: &AppState,
     parent: &SessionMeta,
     preset: &str,
-    owner_requested: bool,
 ) -> Result<Reservation, Value> {
     let counts = &state.sol_delegation_gate.slots.counts;
     let mut guard = counts.lock();
@@ -107,7 +105,6 @@ pub(super) fn reserve(
         counts: Arc::clone(counts),
         parent: Some(parent.id.clone()),
         preset: preset.to_owned(),
-        owner_requested,
     })
 }
 
@@ -132,7 +129,6 @@ pub(in crate::server) fn register<T>(
         tracing::info!(
             event_name = "cowboy.delegation.started",
             preset = slot.preset,
-            owner_requested = slot.owner_requested,
             "policy executor registered"
         );
     }

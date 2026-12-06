@@ -250,13 +250,12 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
                 return;
             }
         };
-    let (dispatch_cmid, delegation_order) = match prepare_dispatch_delivery(
+    let (dispatch_cmid, legacy_order) = match prepare_dispatch_delivery(
         &state,
         &session_id,
         cmid,
         dispatch_origin,
         trigger,
-        &canonical_content,
     )
     .await
     {
@@ -306,7 +305,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         recovery,
         explicit_command_id,
     );
-    drop(delegation_order);
+    drop(legacy_order);
     finish_dispatch_outcome(
         &state,
         outcome,
@@ -324,15 +323,14 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
     .await;
 }
 
-/// Do not claim against the caller's provisional cmid: provenance may
-/// replace it on collision. Retain the claim's Clear order through handoff.
+/// Fix dispatch provenance as before. Reconcile only pre-existing legacy
+/// claims, retaining their Clear order through handoff; no new prompt delta.
 async fn prepare_dispatch_delivery(
     state: &AppState,
     session_id: &str,
     cmid: Option<String>,
     dispatch_origin: crate::prompt_origin::DeliveryOrigin,
     trigger: crate::prompt_origin::DeliveryOrigin,
-    content: &[serde_json::Value],
 ) -> Result<
     (
         String,
@@ -342,7 +340,7 @@ async fn prepare_dispatch_delivery(
 > {
     let (cmid, _) =
         record_dispatch_provenance(state, session_id, cmid, dispatch_origin, trigger).await?;
-    let order = sol_delegation::delivery::claim(state, session_id, &cmid, content)
+    let order = sol_delegation::delivery::reconcile(state, session_id)
         .await
         .map_err(|reason| {
             state.hub.disarm_pending_echo(session_id, &cmid);
@@ -812,22 +810,17 @@ pub fn retain_failed_dispatch(
 #[cfg(test)]
 mod sol_delivery_tests {
     use super::*;
-    use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
-    use cowboy::sol_delegation_delivery::{self, DeliveryState};
+    use crate::prompt_origin::DeliveryOrigin;
+    use cowboy::sol_delegation_delivery::{self, Claim, DeliveryState};
     use serde_json::json;
 
     #[tokio::test]
-    async fn sol_delegation_delivery_claim_uses_fixed_provenance_and_deferred_send_strips_suffix() {
+    async fn sol_delegation_dispatch_preserves_provenance_and_strips_only_old_suffix() {
         let fixture = crate::server::peer_notices::tests::fixture().await;
         let state = &fixture.state;
         let id = "parent";
         fixture.add(id, "claude-code", false).await;
-        state
-            .hub
-            .set_config_preference(id, "model".into(), json!("opus"))
-            .unwrap();
-        sol_delegation::snapshot_on_create(state, id, Some(true), &RequestCaller::Person).await;
-        let original = vec![json!({"type":"text","text":"plan this"})];
+        sol_delegation::seed_legacy_setting(state, id, true).await;
         let (old, _) = record_dispatch_provenance(
             state,
             id,
@@ -840,41 +833,58 @@ mod sol_delivery_tests {
         assert_eq!(old, "collision");
         let peer = DeliveryOrigin::peer("another-session");
         let (cmid, clear_order) =
-            prepare_dispatch_delivery(state, id, Some(old.clone()), peer.clone(), peer, &original)
+            prepare_dispatch_delivery(state, id, Some(old), peer.clone(), peer.clone())
                 .await
                 .unwrap();
-        assert_ne!(cmid, old);
+        assert_ne!(cmid, "collision");
+        assert!(clear_order.is_none());
         let key = sol_delegation_delivery::key(id);
-        let claim: DeliveryState =
-            serde_json::from_value(state.hub.setting(&key).unwrap()).unwrap();
-        assert_eq!(claim.claimed.as_ref().unwrap().cmid, cmid);
-        assert!(
-            state
-                .store
-                .as_ref()
-                .unwrap()
-                .prompt_dispatch(id, &cmid)
+        let store = state.store.as_ref().unwrap();
+        assert!(store.get_setting(&key).await.unwrap().is_none());
+        assert!(store.prompt_dispatch(id, &cmid).await.unwrap().is_some());
+
+        // Model a predecessor's already-claimed send, re-observed after
+        // upgrade. Dispatch keeps its provenance and exact claim, but does
+        // not append a delta to the recovered prompt again.
+        let claim = DeliveryState {
+            claimed: Some(Claim {
+                cmid: cmid.clone(),
+                target: true,
+                text: "<system-reminder>\nCowboy delegation: legacy suffix\n</system-reminder>"
+                    .into(),
+            }),
+            ..Default::default()
+        };
+        let reminder = &claim.claimed.as_ref().unwrap().text;
+        store.put_setting(&key, &json!(claim)).await.unwrap();
+        state.hub.load_settings(vec![(key.clone(), json!(claim))]);
+        let (retry, clear_order) =
+            prepare_dispatch_delivery(state, id, Some(cmid.clone()), peer.clone(), peer)
                 .await
-                .unwrap()
-                .is_some()
-        );
+                .unwrap();
+        assert_eq!(retry, cmid);
+        assert!(clear_order.is_some());
+        let original = vec![json!({"type":"text","text":"plan this"})];
         let sent = crate::session_context::prompt_content(
             &state.hub,
             id,
             Some(&cmid),
-            vec![ContentBlock::from("plan this".to_owned())],
+            vec![
+                ContentBlock::from("plan this".to_owned()),
+                ContentBlock::from(reminder.clone()),
+            ],
         )
         .unwrap();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1]["text"], claim.claimed.as_ref().unwrap().text);
+        assert_eq!(sent, original);
         drop(clear_order);
 
+        let returned = vec![original[0].clone(), json!({"type":"text","text":reminder})];
         finish_deferred_dispatch(
             &state.hub,
             SyncSendOutcome::RequeueByFence,
             id.to_owned(),
-            format!("plan this\n{}", sent[1]["text"].as_str().unwrap()),
-            sent,
+            format!("plan this\n{reminder}"),
+            returned,
             Some(cmid.clone()),
             None,
             None,
@@ -886,5 +896,65 @@ mod sol_delivery_tests {
         assert_eq!(queue[0].content, original);
         assert_eq!(queue[0].text, "plan this");
         assert_eq!(state.hub.setting(&key), Some(json!(claim)));
+    }
+
+    #[tokio::test]
+    async fn sol_delegation_dispatch_recovers_confirmation_without_claiming_the_next_prompt() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        let (cmid, _) = record_dispatch_provenance(
+            state,
+            id,
+            Some("legacy".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        let claim = DeliveryState {
+            claimed: Some(Claim {
+                cmid: cmid.clone(),
+                target: true,
+                text: "legacy reminder".into(),
+            }),
+            ..Default::default()
+        };
+        let key = sol_delegation_delivery::key(id);
+        state.hub.set_pending_echo_blocks(id, &cmid, 2);
+        for (tag, text) in [(Some(cmid), "message"), (None, "legacy reminder")] {
+            state.hub.push_tagged_from_worker(id, Event::Update {
+                update: json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}}),
+            }, tag);
+        }
+        state.hub.push(id, Event::Update {
+            update: json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}),
+        });
+        // Restore the legacy claim after its answer has landed, as at restart.
+        let store = state.store.as_ref().unwrap();
+        store.put_setting(&key, &json!(claim)).await.unwrap();
+        state.hub.load_settings(vec![(key.clone(), json!(claim))]);
+        let (next, order) = prepare_dispatch_delivery(
+            state,
+            id,
+            Some("next".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        drop(order);
+        assert_eq!(next, "next");
+        let confirmed = DeliveryState {
+            delivered: Some(true),
+            claimed: None,
+            ..claim
+        };
+        assert_eq!(state.hub.setting(&key), Some(json!(confirmed)));
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(json!(confirmed))
+        );
     }
 }

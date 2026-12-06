@@ -345,7 +345,6 @@ async fn resume_native_fork(
         &project,
     );
     let actor = folder_actor(state, &auth.principal);
-    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     if state.hub.session_info(destination).is_none() {
         if state.hub.session_is_trashed(id) {
             return Err("Restore this session from Trash before forking it".into());
@@ -363,8 +362,8 @@ async fn resume_native_fork(
             runtime_machine_id,
             cwd: Some(project),
             preset: None,
-            sol_delegation,
-            defer_sol_delegation_snapshot: true,
+            sol_delegation: None,
+            defer_sol_delegation_snapshot: false,
             folder_id: None,
             system: false,
             origin: SessionOrigin::Web,
@@ -399,7 +398,7 @@ async fn resume_native_fork(
         &request.config,
         &actor,
         current.before_seq.unwrap_or(0),
-        (&auth.caller, sol_delegation),
+        &auth.caller,
     )
     .await?;
     Ok((destination.to_owned(), false))
@@ -581,7 +580,6 @@ async fn create_and_finish_native_fork(
         return Err("Fork storage changed; retry".into());
     }
     state.hub.stage_fork(&destination, record);
-    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     let create = NewSessionRequest {
         provider: source.provider.clone(),
         provider_account_id: Some(source.provider_account_id.clone()),
@@ -589,8 +587,8 @@ async fn create_and_finish_native_fork(
         runtime_machine_id: selection.runtime_machine_id.clone(),
         cwd: Some(selection.cwd.clone()),
         preset: None,
-        sol_delegation,
-        defer_sol_delegation_snapshot: true,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         folder_id: None,
         system: false,
         origin: SessionOrigin::Web,
@@ -625,7 +623,7 @@ async fn create_and_finish_native_fork(
         overrides,
         actor,
         before_seq,
-        (&auth.caller, sol_delegation),
+        &auth.caller,
     )
     .await?;
     Ok((destination, true))
@@ -643,8 +641,15 @@ async fn finish_native_fork(
     overrides: &serde_json::Map<String, serde_json::Value>,
     actor: &crate::session_folders::FolderActor,
     before_seq: u64,
-    (caller, sol_delegation): (&crate::prompt_origin::RequestCaller, Option<bool>),
+    caller: &crate::prompt_origin::RequestCaller,
 ) -> Result<(), String> {
+    // Clear may discard a staging destination before its first worker.
+    // Hold its order until inheritance and activation finish so a retired
+    // transition marker can never be reintroduced after that boundary.
+    let _clear_order = crate::store::session_widgets::order::order_session_clear(destination).await;
+    if !state.hub.native_fork_staging(destination) {
+        return Err("The destination's staged native context changed; start a new fork".into());
+    }
     ensure_lineage_edge(state, destination, source, "native_fork", before_seq)
         .await
         .map_err(|error| {
@@ -655,8 +660,6 @@ async fn finish_native_fork(
     state.hub.open_fork(destination, record, &source.title);
     inheritance::apply(state, source, created, selection)?;
     apply_overrides(state, destination, overrides, caller.is_person())?;
-    super::super::sol_delegation::snapshot_on_create(state, destination, sol_delegation, caller)
-        .await;
     super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
     lineage::flush_store_barrier(state).await.map_err(|error| {
@@ -1026,8 +1029,6 @@ async fn duplicate_session(
 
     let target_lock = write_lock(&plan.destination);
     let _target_guard = target_lock.lock().await;
-    let sol_delegation =
-        inheritance::sol_delegation_value(&state.hub, &id, request.inherit_settings);
     if state.hub.session_info(&plan.destination).is_none() {
         create_duplicate_destination(
             &state,
@@ -1039,7 +1040,6 @@ async fn duplicate_session(
             machine_id,
             runtime_machine_id,
             project,
-            sol_delegation,
         )
         .await?;
     } else {
@@ -1071,13 +1071,6 @@ async fn duplicate_session(
             plan.destination
         )
     })?;
-    super::super::sol_delegation::snapshot_on_create(
-        &state,
-        &plan.destination,
-        sol_delegation,
-        &auth.caller,
-    )
-    .await;
     lineage::flush_store_barrier(&state).await.map_err(|error| {
         format!(
             "The copy {} was created but durable persistence did not finish ({error}); retry with the same operation",

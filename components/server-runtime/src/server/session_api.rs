@@ -724,13 +724,12 @@ pub async fn api_new_session_with_inheritance(
         let mut request: execution::sessions::CreateRequest = serde_json::from_value(serde_json::json!({
             "provider": req.provider, "machine_id": req.machine_id, "runtime_machine_id": runtime,
             "cwd": req.cwd.unwrap_or_default(), "origin": req.origin, "initial_prompt": req.initial_prompt,
-            "folder_id": req.folder_id, "preset": req.preset, "sol_delegation": req.sol_delegation,
+            "folder_id": req.folder_id, "preset": req.preset,
             "provider_account_id": provider_account_id,
             "context_sources": req.context_sources,
         })).expect("typed creation request");
         request.reserved_id = req.reserved_id;
         request.retained_auth_generation = req.retained_auth_generation;
-        request.defer_sol_delegation_snapshot = req.defer_sol_delegation_snapshot;
         return execution::sessions::create(
             State(state),
             Extension(authenticated),
@@ -861,33 +860,6 @@ pub async fn apply_creation_settings(
         return Err(error);
     }
     defaults
-}
-
-/// Apply creation settings before queueing the initial prompt or releasing
-/// the preparation slot. Context transitions finish the snapshot themselves
-/// after applying their final inherited configuration and overrides.
-pub(super) async fn apply_initial_creation_settings(
-    state: &AppState,
-    auth: &AuthenticatedProductRequest,
-    session_id: &str,
-    folder: Option<&str>,
-    configuration: BTreeMap<String, String>,
-    inheritance: Option<&SessionCreationInheritance>,
-    snapshot: (Option<bool>, bool),
-) -> Result<(), String> {
-    apply_creation_settings(
-        state,
-        &auth.principal,
-        session_id,
-        folder,
-        configuration,
-        inheritance,
-    )
-    .await?;
-    if !snapshot.1 && inheritance.is_none() {
-        sol_delegation::snapshot_on_create(state, session_id, snapshot.0, &auth.caller).await;
-    }
-    Ok(())
 }
 
 /// Inherit an already authorized planner's effective settings. This is
@@ -1179,14 +1151,13 @@ pub(super) async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
 
-    if let Err(error) = apply_initial_creation_settings(
+    if let Err(error) = apply_creation_settings(
         state,
-        authenticated,
+        principal,
         &session_id,
         req.folder_id.as_deref(),
         configuration,
         inheritance,
-        (req.sol_delegation, req.defer_sol_delegation_snapshot),
     )
     .await
     {
@@ -1292,15 +1263,6 @@ async fn create_local_session(
                 .await
             {
                 return (StatusCode::BAD_REQUEST, error).into_response();
-            }
-            if !req.defer_sol_delegation_snapshot && inheritance.is_none() {
-                sol_delegation::snapshot_on_create(
-                    state,
-                    &session_id,
-                    req.sol_delegation,
-                    &authenticated.caller,
-                )
-                .await;
             }
             if let Err(error) = state.supervisor.start_registered_session(&session_id) {
                 return (StatusCode::BAD_REQUEST, error).into_response();

@@ -561,9 +561,7 @@ mod tests {
             .hub
             .set_config_preference("planner", "model".into(), json!("opus"))
             .unwrap();
-        super::super::super::sol_delegation::set(state, "planner", 0, true)
-            .await
-            .unwrap();
+        super::super::super::sol_delegation::seed_legacy_setting(state, "planner", true).await;
         let store = state.store.as_ref().unwrap();
         for target in ["executor-1", "executor-2", "executor-3"] {
             fixture.add(target, "codex", false).await;
@@ -584,7 +582,7 @@ mod tests {
             );
             store.insert_peer_watch(&old_record(target)).await.unwrap();
         }
-        let fourth = || gate::reserve(state, &parent, "codex", "codex/sol-6-2-medium", true);
+        let fourth = || gate::reserve(state, &parent, "codex", "codex/sol-6-2-medium");
         assert!(
             matches!(fourth().await, Err(value) if value["error"] == "sol_executors_busy"),
             "the startup grace must not expose false capacity"
@@ -612,6 +610,7 @@ mod tests {
         let fixture = fixtures::fixture().await;
         let state = &fixture.state;
         let parent = fixture.add("planner", "claude-code", false).await;
+        super::super::super::sol_delegation::seed_legacy_setting(state, "planner", true).await;
         let store = state.store.as_ref().unwrap();
         let usage = crate::agent_model::TurnUsage {
             total_tokens: 50,

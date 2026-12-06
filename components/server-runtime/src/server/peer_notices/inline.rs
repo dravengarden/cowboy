@@ -611,7 +611,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sol_refusal_inline_and_fallback_share_the_same_untruncated_classification() {
+    async fn delegation_refusal_inline_and_fallback_classify_without_legacy_pause_state() {
         use crate::server::capability_exposure::test_support::OWNER_ID;
         let fixture = super::super::tests::fixture().await;
         let state = &fixture.state;
@@ -666,6 +666,7 @@ mod tests {
         assert_eq!(result["outcome"], "refused");
         assert_eq!(result["detail"], "cyber_flag");
         assert!(!result["reply_tail"].as_str().unwrap().contains("flagged"));
+        assert!(result.get("paused_until_ms").is_none());
         let mut receipt =
             json!({"status":"accepted","notify":true,"result":{"session_id":"executor"}});
         let mut wait = wait(5_000, 60_000);
@@ -712,13 +713,7 @@ mod tests {
             "{}planner",
             crate::core::settings_keys::SESSION_SOL_DELEGATION_REFUSALS_PREFIX
         );
-        assert_eq!(
-            store.get_setting(&key).await.unwrap().unwrap()["refusals"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
+        assert!(store.get_setting(&key).await.unwrap().is_none());
     }
 
     #[tokio::test]

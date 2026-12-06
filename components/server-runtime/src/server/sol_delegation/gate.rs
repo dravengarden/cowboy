@@ -1,5 +1,5 @@
-//! Cost and concurrency admission for the opt-in delegation policy. The
-//! durable Agent API operation is admitted before calling any of these gates.
+//! Cost and concurrency admission for surviving legacy Sol contexts only.
+//! The durable Agent API operation is admitted before any of these gates.
 use super::{AppState, SessionMeta};
 use crate::config::schema::{
     DELEGATION_CODEX_MIN_REMAINING_PERCENT, DELEGATION_SOL_MAX_ACTIVE_PER_PARENT,
@@ -82,12 +82,10 @@ fn max_active(state: &AppState) -> usize {
     .expect("validated Service setting")
 }
 
-/// Apply the enabled + eligible part of effective(), BEFORE its pause
-/// overlay. Otherwise a pause would itself turn off admission enforcement.
+/// Only a native context with surviving legacy state still has this gate.
+/// A pause, model switch or unresolved off claim cannot remove that state.
 fn applies(state: &AppState, parent: &SessionMeta, provider: &str) -> bool {
-    provider == "codex"
-        && super::source_value(&state.hub, &parent.id)
-        && super::eligible(state, parent)
+    provider == "codex" && super::has_legacy_context(&state.hub, &parent.id)
 }
 
 /// Reserve before awaiting account/runtime placement or quota I/O. The
@@ -97,7 +95,6 @@ pub async fn reserve(
     parent: &SessionMeta,
     provider: &str,
     preset: &str,
-    owner_requested: bool,
 ) -> Result<Option<Reservation>, Value> {
     let Some(meta) = state.hub.session_info(&parent.id).map(|info| info.meta) else {
         return Ok(None); // The creation handler rechecks caller authority.
@@ -105,7 +102,7 @@ pub async fn reserve(
     if meta.owner_user_id != parent.owner_user_id || !applies(state, &meta, provider) {
         return Ok(None);
     }
-    if !owner_requested && paused(state, &meta) {
+    if paused(state, &meta) {
         return Err(pause_refusal());
     }
     ensure_recovered(state).await.map_err(|_| {
@@ -115,29 +112,24 @@ pub async fn reserve(
         )
     })?;
     let _refusals = state.sol_delegation_gate.refusals.lock().await;
-    if !owner_requested && paused(state, &meta) {
+    if !applies(state, &meta, provider) {
+        return Ok(None); // A context boundary retired this gate while recovering.
+    }
+    if paused(state, &meta) {
         return Err(pause_refusal());
     }
-    slots::reserve(state, &meta, preset, owner_requested).map(Some)
+    slots::reserve(state, &meta, preset).map(Some)
 }
 
-/// The ordinary slot gate still applies to an explicit owner request. No
-/// quota observation, refresh or usage reset is needed for that bypass.
+/// Recheck quota and pause only for a reserved legacy delegation. The
+/// retired owner_requested wire field no longer bypasses either check.
 pub async fn check_quota(
     state: &Arc<AppState>,
     parent: &SessionMeta,
     owner: &str,
     account: &ProviderAccountId,
-    owner_requested: bool,
 ) -> Result<(), Value> {
     quota::remember(state, owner, account);
-    if owner_requested {
-        tracing::info!(
-            event_name = "cowboy.delegation.owner_requested",
-            "owner-requested quota bypass"
-        );
-        return Ok(());
-    }
     let decision = quota::check(state, owner, account).await;
     if !decision.snapshot.available {
         return Err(reject(QUOTA, decision.reason));
@@ -151,9 +143,8 @@ pub async fn check_quota(
     Ok(())
 }
 
-/// A missing/unavailable target account is a definite quota refusal, not an
-/// unknown creation effect. The owner-requested path keeps creation's normal
-/// account-admission error instead.
+/// A missing/unavailable target account in a legacy context is a definite
+/// quota refusal, not an unknown creation effect.
 pub fn account_unavailable(state: &AppState, owner: &str, code: &str) -> Value {
     quota::unavailable(state, owner);
     reject(
