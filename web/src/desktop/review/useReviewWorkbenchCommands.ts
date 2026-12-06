@@ -8,6 +8,7 @@ import { desktopReviewShown } from "./desktopWorkView";
 import { REVIEW_NAVIGATOR_REGION } from "./DesktopReviewNavigator";
 
 export interface ReviewWorkbenchActions {
+  readonly active?: boolean;
   readonly showNavigator: (tab: "changes" | "files" | "history" | "worktrees" | "pulls") => void;
   readonly openContext: () => void;
   readonly inspector: { show: () => void; toggle: () => void; runCheck: () => void };
@@ -121,7 +122,8 @@ export function useReviewWorkbenchCommands(actions: ReviewWorkbenchActions): voi
     ];
   }, []);
   useEffect(() => {
+    if (actions.active === false) return;
     const unregister = commands.map((command) => register(command));
     return () => unregister.forEach((release) => release());
-  }, [commands, register]);
+  }, [actions.active, commands, register]);
 }
