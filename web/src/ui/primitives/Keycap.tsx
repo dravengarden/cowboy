@@ -20,6 +20,49 @@ export interface KeycapProps {
 }
 
 /**
+ * The leader key drawn as a miniature space bar: an outlined key the width of
+ * one glyph, centred on the x-height. The `␣` character sits on the baseline
+ * and reads as a bracket at keycap size; a raised `␣` reads as "U", `SPC`
+ * costs three characters per cap, and a bar reads as a minus sign.
+ */
+function SpaceGlyph({ trailing }: { trailing: boolean }): React.JSX.Element {
+  return (
+    <Box
+      component="span"
+      aria-hidden
+      data-ui-keycap-space=""
+      sx={{
+        display: "inline-block",
+        width: "0.82em",
+        height: "0.44em",
+        border: "1px solid currentColor",
+        borderRadius: "0.14em",
+        boxSizing: "border-box",
+        opacity: 0.85,
+        mr: trailing ? "0.18em" : 0,
+        flexShrink: 0,
+      }}
+    />
+  );
+}
+
+/** Renders `keys`, drawing every `␣` as the space-bar glyph. */
+function KeyLabel({ keys }: { keys: string }): React.JSX.Element {
+  if (!keys.includes("␣")) return <>{keys}</>;
+  const parts = keys.split("␣");
+  return (
+    <>
+      {parts.map((part, i) => (
+        <span key={i} style={{ display: "contents" }}>
+          {part}
+          {i < parts.length - 1 ? <SpaceGlyph trailing={(parts[i + 1] ?? "").length > 0} /> : null}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/**
  * Precision machined micro-keycap used uniformly across Desktop chrome,
  * tab bars, command menus, and modal shortcut bars.
  */
@@ -38,6 +81,7 @@ export function Keycap({
     <Box
       component="kbd"
       data-ui-keycap=""
+      aria-label={keys.replaceAll("␣", "Space ")}
       data-shortcut-state={state}
       sx={[
         {
@@ -87,7 +131,7 @@ export function Keycap({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {keys}
+      <KeyLabel keys={keys} />
     </Box>
   );
 }
