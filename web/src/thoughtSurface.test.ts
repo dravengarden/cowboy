@@ -24,7 +24,7 @@ test("thought surface hoists its sweep keyframe once into MuiCssBaseline and sta
   assertEquals(codeOnly.includes('"antigravity"'), false);
 });
 
-test("thought cards stay borderless with original blue tint and bottom-edge luminous loading", () => {
+test("thought cards stay borderless with semantic info tint and bottom-edge luminous loading", () => {
   for (const mode of ["light", "dark"] as const) {
     const theme = createTheme({ palette: { mode } });
     for (const levitate of [false, true]) {
@@ -33,8 +33,8 @@ test("thought cards stay borderless with original blue tint and bottom-edge lumi
 
       assertEquals(active["border"], "none");
       assertEquals(settled["border"], "none");
-      assert(String(active["bgcolor"]).includes("#3b82f6"));
-      assert(String(settled["bgcolor"]).includes("#3b82f6"));
+      assert(String(active["bgcolor"]).includes("var(--cb-status-info-solid)"));
+      assert(String(settled["bgcolor"]).includes("var(--cb-status-info-solid)"));
       assertEquals("&::before" in active, false);
       assertEquals("&::before" in settled, false);
       assertEquals("&::after" in settled, false);
@@ -68,7 +68,7 @@ test("bottomEdgeLoadingSx paints a bottom-anchored glow with reduced-motion fall
   }
   const compact = bottomEdgeLoadingSx("#7c3aed", "#a78bfa", false, { height: 11, onSolidAccent: true });
   assertEquals(compact["height"], 11);
-  assert(String(compact["backgroundImage"]).includes("rgba(255, 255, 255, 0.98)"));
+  assert(String(compact["backgroundImage"]).includes("color-mix(in oklch, var(--cb-accent-onSolid) 98%, transparent)"));
 });
 
 test("compactingCardSurfaceSx stays borderless and attaches bottom loading only while active", () => {

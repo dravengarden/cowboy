@@ -3,6 +3,8 @@ import { Box, SvgIcon, Typography, useTheme } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { useId } from "react";
 import { readableProviderAccent } from "../providerVisual";
+import { contrastRatio } from "../ui/themes/color";
+import { tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
 
 export function isMonochromeVectorAsset(asset: UiAsset): boolean {
@@ -20,6 +22,13 @@ export function readableProviderMarkColor(accent: string, theme: Theme): string 
     theme.palette.mode,
     theme.palette.mode === "dark" ? theme.palette.common.white : theme.palette.text.primary,
   );
+}
+
+/** Brand colours are not theme pigments. Insufficient contrast gets a
+ * neutral plate rather than replacing the signed identity with accent ink. */
+export function providerMarkNeedsPlate(accent: string, background: string): boolean {
+  try { return contrastRatio(accent, background) < 3; }
+  catch { return false; } // Non-colour SVG/user artwork keeps its authored paint.
 }
 
 /** Shared safe renderer for signed Provider artwork. */
@@ -140,8 +149,13 @@ export function ProviderMark({
   if (!asset) return null;
   const markColor =
     monochromeColor === "accent" && isMonochromeVectorAsset(asset)
-      ? readableProviderMarkColor(manifest.display.accent, theme)
+      ? manifest.display.accent
       : undefined;
+  const brandColors = asset.content.kind === "vector_path"
+    ? asset.content.gradient?.stops.map((stop) => stop.color) ?? [asset.content.fill ?? markColor].filter((color): color is string => Boolean(color))
+    : [];
+  const needsPlate = brandColors.some((color) => providerMarkNeedsPlate(color, theme.palette.background.paper) ||
+    providerMarkNeedsPlate(color, theme.palette.background.default));
   const graphic = (
     <ProviderAssetGraphic
       asset={asset}
@@ -155,7 +169,15 @@ export function ProviderMark({
           : {})}
     />
   );
-  if (appearance === "plain") return graphic;
+  if (appearance === "plain") return needsPlate ? (
+    <Box
+      data-provider-neutral-plate
+      sx={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, borderRadius: 0.75,
+        bgcolor: tokenVar("status.neutral.bg") }}
+    >
+      {graphic}
+    </Box>
+  ) : graphic;
   const scaledBadgeSize = `calc(${size}px * var(--cowboy-font-scale, 1))`;
   return (
     <Box

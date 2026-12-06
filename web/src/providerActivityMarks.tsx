@@ -61,9 +61,9 @@ export function AssetActivityMark({
               ? { display: "none" }
               : {
                 WebkitMaskImage:
-                  "linear-gradient(115deg, transparent 32%, #000 46%, #000 54%, transparent 68%)",
+                  "linear-gradient(115deg, transparent 32%, var(--cb-text-primary) 46%, var(--cb-text-primary) 54%, transparent 68%)",
                 maskImage:
-                  "linear-gradient(115deg, transparent 32%, #000 46%, #000 54%, transparent 68%)",
+                  "linear-gradient(115deg, transparent 32%, var(--cb-text-primary) 46%, var(--cb-text-primary) 54%, transparent 68%)",
                 WebkitMaskSize: "300% 100%",
                 maskSize: "300% 100%",
                 WebkitMaskRepeat: "no-repeat",

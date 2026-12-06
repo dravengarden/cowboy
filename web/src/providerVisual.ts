@@ -68,9 +68,8 @@ export function providerVisual(
       secondary: packaged.manifest.display.secondary_accent,
     };
   }
-  const dark = mode === "dark";
   return {
-    primary: dark ? "#A9B4C7" : "#52606D",
-    secondary: dark ? "#D1D8E5" : "#7B8794",
+    primary: "var(--cb-status-neutral-fg)",
+    secondary: "var(--cb-text-secondary)",
   };
 }
