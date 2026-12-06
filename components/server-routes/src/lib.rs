@@ -569,7 +569,18 @@ pub fn code_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             device_access: Arc::clone(&state.device_access),
             product_authentication: Arc::clone(&state.product_authentication),
         }))
-        .merge(cowboy_server_code::server::routes::routes().with_state(Arc::clone(&state.code)))
+        .merge(
+            cowboy_server_code::server::routes::routes()
+                .route(
+                    "/api/sessions/{id}/artifacts/tree",
+                    get(artifact_browser::tree),
+                )
+                .route(
+                    "/api/sessions/{id}/artifacts/file",
+                    get(artifact_browser::file),
+                )
+                .with_state(Arc::clone(&state.code)),
+        )
 }
 
 fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {

@@ -91,6 +91,8 @@
     "api_usage_refresh": "usage.refresh",
     "api_web_push_config": "exception:streams \u2014 device/browser push registration remains device-owned; use the UI.",
     "api_workspaces": "projects.workspaces",
+    "artifact_browser::file": "exception:native — agents read workspace files with native tools; the browser uses a bounded read-only artifact preview.",
+    "artifact_browser::tree": "exception:native — agents list workspace directories with native tools; the browser uses a read-only artifact directory listing.",
     "automations::api::approve": "exception:identity \u2014 approving an Automation revision is strictly restricted to a freshly stepped-up interactive human browser session with a single-use challenge token; agents can never self-approve.",
     "automations::api::archive": "exception:identity \u2014 archiving an Automation requires a freshly stepped-up interactive human browser session with a single-use challenge token.",
     "automations::api::continue_run": "exception:human \u2014 handing off an Automation run into a fresh interactive human session belongs to the browser UI; agents inspect runs via automations.run_detail.",
