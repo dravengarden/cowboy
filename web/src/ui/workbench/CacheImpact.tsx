@@ -31,9 +31,18 @@ export interface CacheImpactState {
   readonly rewriteCost?: string | undefined;
 }
 
+/** A running session whose warm cache a live Setting would discard. */
+export interface CacheImpactSession {
+  readonly label: string;
+  readonly cachedTokens?: number | undefined;
+  readonly warmFor?: string | undefined;
+}
+
 export interface CacheImpactConfirmProps {
   readonly changes: readonly CacheImpactChange[];
   readonly cache: CacheImpactState;
+  /** For a Setting that applies live: every warm session it affects. */
+  readonly sessions?: readonly CacheImpactSession[] | undefined;
   /** Session the change applies to, for the subtitle. */
   readonly sessionLabel: string;
   readonly onApply: () => void;
@@ -94,6 +103,7 @@ export function CacheImpactMark({ label }: { label?: string | undefined }): Reac
 export function CacheImpactConfirm({
   changes,
   cache,
+  sessions,
   sessionLabel,
   onApply,
   onFork,
@@ -217,6 +227,48 @@ export function CacheImpactConfirm({
             </Box>
           ))}
         </Box>
+
+        {sessions && sessions.length > 0 ? (
+          <Box
+            data-ui-cache-impact-sessions=""
+            sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}
+          >
+            <Text role="overline" tone="muted">
+              {`Affects ${String(sessions.length)} warm ${sessions.length === 1 ? "session" : "sessions"}`}
+            </Text>
+            <Box
+              component="ul"
+              sx={{ m: 0, p: 0, listStyle: "none", display: "grid", gap: uiSize(2) }}
+            >
+              {sessions.map((session) => (
+                <Box
+                  component="li"
+                  key={session.label}
+                  sx={{
+                    display: "grid",
+                    gridTemplateColumns: "minmax(0, 1fr) auto",
+                    columnGap: uiSize(10),
+                    alignItems: "baseline",
+                  }}
+                >
+                  <Text role="body" truncate>
+                    {session.label}
+                  </Text>
+                  <Text role="caption" tone="muted" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>
+                    {[
+                      session.cachedTokens !== undefined
+                        ? `${formatTokens(session.cachedTokens)} cached`
+                        : null,
+                      session.warmFor ? `warm ${session.warmFor}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          </Box>
+        ) : null}
       </Box>
     </Overlay>
   );

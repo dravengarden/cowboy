@@ -5,6 +5,7 @@ export {
   needsCacheConfirm,
   type CacheImpactChange,
   type CacheImpactConfirmProps,
+  type CacheImpactSession,
   type CacheImpactState,
 } from "./CacheImpact";
 export { ChromeAction, type ChromeActionProps, shedKeycapsBelow } from "./ChromeAction";

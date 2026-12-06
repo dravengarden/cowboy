@@ -132,6 +132,7 @@ import {
   Action,
   CacheImpactConfirm,
   CacheImpactMark,
+  type CacheImpactSession,
   ChoiceMenu,
   DEFAULT_ACCENT_THEME_ID,
   FirstLineGlyph,
@@ -666,6 +667,7 @@ export function DesktopWorkspaceModal({
     changes: CacheImpactChange[];
     cache: CacheImpactState;
     sessionLabel: string;
+    sessions: CacheImpactSession[];
     apply: () => void;
   } | null>(null);
 
@@ -687,11 +689,15 @@ export function DesktopWorkspaceModal({
       apply();
       return;
     }
-    const names = warm.map((w) => w.title);
     setPendingCache({
       changes,
       cache,
-      sessionLabel: `${String(warm.length)} warm session${warm.length === 1 ? "" : "s"}: ${names.slice(0, 3).join(" · ")}${names.length > 3 ? ` +${String(names.length - 3)}` : ""}`,
+      sessionLabel: "Applies live to running sessions",
+      sessions: warm.map((w) => ({
+        label: w.title,
+        cachedTokens: w.tokens,
+        warmFor: `${String(w.warmMin)}m`,
+      })),
       apply,
     });
   };
@@ -2406,6 +2412,7 @@ export function DesktopWorkspaceModal({
               changes={pendingCache.changes}
               cache={pendingCache.cache}
               sessionLabel={pendingCache.sessionLabel}
+              sessions={pendingCache.sessions}
               onApply={() => {
                 pendingCache.apply();
                 setPendingCache(null);

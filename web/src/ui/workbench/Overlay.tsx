@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "../primitives/CloseAction";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
@@ -69,9 +69,7 @@ function OverlayHeader({
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
           {headerActions}
-          {onClose && !isMobile ? (
-            <CloseAction subject="dialog" onClick={onClose} />
-          ) : null}
+          {onClose && !isMobile ? <CloseAction subject="dialog" onClick={onClose} /> : null}
         </Box>
       </Box>
       <Divider />
@@ -315,7 +313,7 @@ export function ModalLayer({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        p: uiSize(24),
+        p: `${String(UI_VIEWPORT_MARGIN_PX)}px`,
         bgcolor: tokens.surface.scrim,
         overflow: "hidden",
       }}

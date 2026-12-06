@@ -66,6 +66,13 @@ export const UI_TOUCH_TARGET = {
   primary: 48,
 } as const;
 
+/**
+ * Gap between a modal and the window edge, in CSS px. A viewport-level
+ * limit (requirements L50): it does not follow the font scale, so a
+ * workspace modal keeps the same breathing room at 50% and 100%.
+ */
+export const UI_VIEWPORT_MARGIN_PX = 24;
+
 export const UI_MOTION = {
   instant: "90ms cubic-bezier(0.2, 0, 0, 1)",
   fast: "140ms cubic-bezier(0.2, 0, 0, 1)",
