@@ -7,7 +7,7 @@
  * setting (parity doc §2) is reachable with the same grammar:
  *
  *   /  search all sections (n/N next/prev match, Esc clears)
- *   1–9, [ ]  sections        J/K  rows (gg/G ends, Ctrl-D/U half page)
+ *   1–8, [ ]  sections        J/K  rows (gg/G ends, Ctrl-D/U half page)
  *   H/L  change value now      Enter  toggle / open picker / run / expand
  *   letter  jump to that row's mnemonic        u  reset to default
  *   Shift-J/K  reorder (layout lists)          ?  key help      Esc  back/close
@@ -30,9 +30,11 @@ import {
   AutorenewOutlined,
   BiotechOutlined,
   BugReportOutlined,
+  BuildOutlined,
   CachedOutlined,
   CallMadeOutlined,
   ChevronRightRounded,
+  CleaningServicesOutlined,
   ClearAllOutlined,
   CloudOutlined,
   CodeOutlined,
@@ -76,6 +78,7 @@ import {
   LogoutOutlined,
   ManageSearchOutlined,
   MemoryOutlined,
+  MonitorHeartOutlined,
   NotesOutlined,
   NotificationsOutlined,
   OpenInBrowserOutlined,
@@ -105,7 +108,9 @@ import {
   SyncOutlined,
   SystemUpdateAltOutlined,
   TaskAltOutlined,
+  TerminalOutlined,
   TimerOutlined,
+  TuneOutlined,
   UnfoldMoreOutlined,
   VibrationOutlined,
   ViewStreamOutlined,
@@ -211,15 +216,14 @@ export type SettingsSectionId =
   | "appearance"
   | "editor"
   | "notifications"
+  | "agents"
   | "providers"
   | "machines"
   | "usage"
-  | "account"
-  | "agents"
-  | "review";
+  | "account";
 
 export interface DesktopWorkspaceModalProps {
-  initialSection?: SettingsSectionId | "themes" | undefined;
+  initialSection?: SettingsSectionId | "themes" | "review" | undefined;
   /**
    * Legacy A/B switch. The section list now adapts to the available width
    * (rail when it fits, top tabs when narrow), so this is only a hint:
@@ -651,7 +655,7 @@ export function DesktopWorkspaceModal({
   const [updateApplied, setUpdateApplied] = useState(false);
   const [clientReloaded, setClientReloaded] = useState(false);
   const [agentKind, setAgentKind] = useState<DemoProviderId>("claude-code");
-  const [layoutOrder, setLayoutOrder] = useState(["usage", "machines", "cache", "runtime", "logs"]);
+  const [layoutOrder, setLayoutOrder] = useState(["usage", "machines", "cache", "logs"]);
   const [projects, setProjects] = useState([
     { id: "columbus", profile: "columbus-fleet", preset: "Astra Max", coordinator: "Columbus planning" },
     { id: "cowboy", profile: "cowboy-desktop", preset: "Fable Max", coordinator: "Cockpit v4 design" },
@@ -844,20 +848,20 @@ export function DesktopWorkspaceModal({
         }),
       themeSlot("dark"),
       themeSlot("light"),
-      choice("appearance.iconFamily", "App icon", "Flat or Flow style; its colour follows the theme", <AppsOutlined sx={g14} />,
-        opts("Flat", "Flow"), "Flow", { keywords: "app icon style" }),
-      choice("appearance.font", "Reading font", "Typeface used for transcript prose", <FontDownloadOutlined sx={g14} />,
+      choice("appearance.iconFamily", "App icon", "Flat or Flow style across 50 curated swatches; follows theme contrast", <AppsOutlined sx={g14} />,
+        opts("Flat", "Flow"), "Flow", { keywords: "app icon style gallery 50" }),
+      choice("appearance.font", "Reading font", "Transcript prose (fixed 1.6 line height) · The quick brown fox · 快速预览中英排版", <FontDownloadOutlined sx={g14} />,
         FONT_PRESETS.map((p) => ({ id: p.id, label: p.label })),
         DEFAULT_FONT_ID,
         {
-          keywords: "typeface serif sans",
+          keywords: "typeface serif sans cjk bilingual reading",
           read: () => getFontPreset(reading.fontVariant).id,
           write: (v) => {
             setFontVariant(String(v));
             onNotify(`Reading font → ${getFontPreset(String(v)).label}`);
           },
         }),
-      choice("appearance.fontSize", "Font size", "Scales all text and chrome together (50–100%)", <FormatSizeOutlined sx={g14} />,
+      choice("appearance.fontSize", "Font size", "Scales all text and chrome together (50–100%, default 65%)", <FormatSizeOutlined sx={g14} />,
         FONT_SCALE_PRESETS.map((s) => ({ id: String(s), label: `${String(Math.round(s * 100))}%` })),
         String(FONT_SCALE_DEFAULT),
         {
@@ -867,6 +871,10 @@ export function DesktopWorkspaceModal({
           read: () => String(nearestPreset(reading.fontScale, FONT_SCALE_PRESETS)),
           write: (v) => setFontScale(Number(v)),
         }),
+      choice("appearance.codeFontSize", "Code font size", "Monospace size in code blocks, diffs and tool wells", <TerminalOutlined sx={g14} />,
+        ["11", "12", "13", "14", "15"].map((px) => ({ id: px, label: `${px} px` })),
+        "13",
+        { ordered: true, keywords: "mono code font size diff" }),
       choice("appearance.padding", "Padding", "Transcript and composer side gutter", <FormatIndentIncreaseOutlined sx={g14} />,
         PADDING_PRESETS.map((p) => ({ id: String(p), label: `${String(p)} px` })),
         String(PADDING_DEFAULT),
@@ -953,6 +961,34 @@ export function DesktopWorkspaceModal({
       toggle("editor.debug", "Debug mode", "Verbose composer input logs for agents", <BugReportOutlined sx={g14} />, false),
       action("editor.shortcuts", "Shortcut guide", "Every Desktop binding, searchable", <HelpOutlineOutlined sx={g14} />,
         "Open", () => onNotify("Opened the shortcut guide (⌘/)"), { keywords: "keys help keymap", opens: true }),
+      {
+        id: "editor.reviewDisplay",
+        label: "Code Review display",
+        description: "Review root, soft wrap, diff context and language intelligence",
+        glyph: <RateReviewOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "review directory soft wrap markdown context whitespace diagnostics inlay semantic",
+        status: <MonoValue>8 options</MonoValue>,
+        children: [
+          {
+            id: "review.directory",
+            label: "Review directory",
+            description: "Inherited from folder Cockpit v4 · empty restores inheritance",
+            glyph: <FolderOpenOutlined sx={g14} />,
+            kind: "text",
+            defaultValue: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
+            keywords: "root path worktree",
+          },
+          toggle("review.softWrap", "Soft wrap", "Wrap long code lines to the pane width", <WrapTextOutlined sx={g14} />, false),
+          toggle("review.wrapMarkdown", "Wrap Markdown preview", "Fit code blocks and tables instead of scrolling sideways", <NotesOutlined sx={g14} />, true),
+          choice("review.context", "Diff context", "Unchanged lines around each hunk", <UnfoldMoreOutlined sx={g14} />,
+            [{ id: "3", label: "3" }, { id: "6", label: "6" }, { id: "12", label: "12" }, { id: "all", label: "All" }], "3", { ordered: true, key: "x" }),
+          toggle("review.whitespace", "Whitespace changes", "Include whitespace-only edits in diffs", <SpaceBarOutlined sx={g14} />, false),
+          toggle("review.diagnostics", "Diagnostics", "Show LSP errors and warnings", <ReportProblemOutlined sx={g14} />, true),
+          toggle("review.inlay", "Inlay hints", "Show inferred types and parameter names", <LabelOutlined sx={g14} />, false),
+          toggle("review.semantic", "Semantic highlighting", "Overlay LSP semantic tokens on syntax colours", <ColorLensOutlined sx={g14} />, true),
+        ],
+      },
     ];
 
     // 3 Notifications -------------------------------------------------------
@@ -1083,6 +1119,9 @@ export function DesktopWorkspaceModal({
             { label: "Default account", value: accountName },
             { label: "Quota", value: quotaSummary(facts.account) },
             { label: "Vendor", value: manifest.display.vendor },
+            ...(pid === "claude-code"
+              ? [{ label: "Placement guard", value: "OVH-only fail-closed runtime placement enforced" }]
+              : []),
           ],
           children: [
             ...(updatable
@@ -1338,9 +1377,26 @@ export function DesktopWorkspaceModal({
         }),
     ];
 
-    // 6 Accounts & Usage ----------------------------------------------------
+    // 7 Usage & Quotas ------------------------------------------------------
+    // Card order locked by D-09/T4.2a: Gemini -> Claude -> GPT -> others.
+    // Shares Controller-owned usage data (zero per-tab upstream polling).
     // Level 2 keys: R reset now · A account activity › · P provider ›.
-    const accountRows: SettingDef[] = [...quotaAccounts].sort(byName((a) => a.accountName)).map((acc) => {
+    const USAGE_VENDOR_RANK: Record<string, number> = {
+      antigravity: 0,
+      "claude-code": 1,
+      codex: 2,
+      grok: 3,
+      "deepseek-harness": 4,
+    };
+    const accountRows: SettingDef[] = [...quotaAccounts]
+      .sort((a, b) => {
+        const pidA = DEMO_PROVIDER_IDS.find((id) => DEMO_PROVIDERS[id].account === a.id);
+        const pidB = DEMO_PROVIDER_IDS.find((id) => DEMO_PROVIDERS[id].account === b.id);
+        const rankA = pidA ? (USAGE_VENDOR_RANK[pidA] ?? 99) : 99;
+        const rankB = pidB ? (USAGE_VENDOR_RANK[pidB] ?? 99) : 99;
+        return rankA !== rankB ? rankA - rankB : a.accountName.localeCompare(b.accountName);
+      })
+      .map((acc) => {
       const pid = DEMO_PROVIDER_IDS.find((id) => DEMO_PROVIDERS[id].account === acc.id);
       const facts = pid ? DEMO_PROVIDERS[pid] : undefined;
       const windows = quotaWindows(acc);
@@ -1403,6 +1459,9 @@ export function DesktopWorkspaceModal({
             ),
           })),
           ...(acc.balance ? [{ label: "Credits", value: <MonoValue>{acc.balance}</MonoValue> }] : []),
+          ...(pid === "claude-code"
+            ? [{ label: "Extra usage", value: <MonoValue>Enabled · $18.40 / $100.00 monthly cap</MonoValue> }]
+            : []),
           { label: "Account activity · 24 h", value: <MonoValue>{activity}</MonoValue> },
         ],
         children: [
@@ -1410,6 +1469,14 @@ export function DesktopWorkspaceModal({
             info(`${u}.w${String(i)}`, w.label, w.resetIn ? `Resets in ${w.resetIn}` : "No reset scheduled", <ScheduleOutlined sx={g14} />,
               <Meter label="left" value={w.remaining} tone={toneFor(w.remaining)} />),
           ),
+          ...(pid === "claude-code"
+            ? [
+                info(`${u}.extraUsage`, "Claude extra usage", "Pay-as-you-go overflow after 5h/weekly quota · OVH-only placement preserved", <PaymentsOutlined sx={g14} />,
+                  <MonoValue>$18.40 / $100</MonoValue>),
+                action(`${u}.queryReset`, "Query reset eligibility", "Check live reset availability without spending a reset", <ScheduleOutlined sx={g14} />,
+                  "Check", () => onNotify(`Checked reset eligibility for ${acc.accountName}`), { cardKey: "q" }),
+              ]
+            : []),
           ...(acc.balance
             ? [info(`${u}.credits`, "Credits", "Metered API balance", <PaymentsOutlined sx={g14} />, <MonoValue>{acc.balance}</MonoValue>)]
             : [
@@ -1444,23 +1511,24 @@ export function DesktopWorkspaceModal({
       usage: "Usage limits",
       machines: "Machines",
       cache: "Cache metrics",
-      runtime: "Runtime metrics",
       logs: "Usage history",
     };
     const usage: SettingDef[] = [
       ...accountRows,
+      info("usage.source", "Usage store", "Shared Controller-owned rate-limited snapshots · zero per-tab upstream polling", <CloudOutlined sx={g14} />,
+        <StatusGlyph status="done" label="Synced from Controller" size={13} />, { keywords: "service store rate limit polling" }),
       action("usage.refresh", "Refresh usage", "All accounts · updated 2 min ago", <RefreshOutlined sx={g14} />,
-        "Refresh", () => onNotify("Refreshed usage for all accounts")),
+        "Refresh", () => onNotify("Refreshed shared Controller usage for all accounts")),
       info("usage.cache", "Cache metrics", inputTokens ? `${(cacheTokens / 1000).toFixed(1)}k of ${(inputTokens / 1000).toFixed(1)}k input tokens served from cache` : "No observed turns", <CachedOutlined sx={g14} />,
         <Meter label="hit" value={cachePct} tone="success" />, { keywords: "prompt cache tokens" }),
       {
         id: "usage.layout",
         label: "Customize layout",
-        description: "Reorder or hide the Info cards (Shift-J/K moves)",
+        description: "Reorder or hide the Usage & Info cards (Shift-J/K moves)",
         glyph: <DashboardCustomizeOutlined sx={g14} />,
         kind: "panel",
         keywords: "about info cards order",
-        status: <MonoValue>{`${String(layoutOrder.filter((c) => local(`usage.layout.${c}`, true)).length)} shown`}</MonoValue>,
+        status: <MonoValue>{`${String(layoutOrder.filter((c) => c in cardLabel && local(`usage.layout.${c}`, true)).length)} shown`}</MonoValue>,
         onReorder: (childId, delta) =>
           setLayoutOrder((prev) => {
             const card = childId.replace("usage.layout.", "");
@@ -1472,23 +1540,11 @@ export function DesktopWorkspaceModal({
             next[j] = card;
             return next;
           }),
-        children: layoutOrder.map((card, i) =>
-          toggle(`usage.layout.${card}`, cardLabel[card] ?? card, `Position ${String(i + 1)}`, <ViewStreamOutlined sx={g14} />, true),
-        ),
-      },
-      {
-        id: "usage.runtime",
-        label: "Runtime metrics",
-        description: "Controller resources and maintenance",
-        glyph: <MemoryOutlined sx={g14} />,
-        kind: "panel",
-        status: <MonoValue>{`${String(activeSessions)} live`}</MonoValue>,
-        children: snapshot.machines.map((m) =>
-          info(`usage.runtime.${m.id}`, m.display_name,
-            m.resources ? `${String(m.resources.cpu_count)} CPU · load ${(m.resources.load_1m_milli / 1000).toFixed(2)} · up ${String(Math.round(m.resources.uptime_seconds / 86400))} d` : "No reading",
-            <MemoryOutlined sx={g14} />,
-            m.resources ? <Meter label="disk" value={Math.round(100 * (1 - m.resources.disk_available_bytes / m.resources.disk_total_bytes))} /> : null),
-        ),
+        children: layoutOrder
+          .filter((card) => card in cardLabel)
+          .map((card, i) =>
+            toggle(`usage.layout.${card}`, cardLabel[card] ?? card, `Position ${String(i + 1)}`, <ViewStreamOutlined sx={g14} />, true),
+          ),
       },
       {
         id: "usage.logs",
@@ -1519,7 +1575,7 @@ export function DesktopWorkspaceModal({
       },
     ];
 
-    // 7 Account & Security --------------------------------------------------
+    // 8 Account, Security & Diagnostics (L86) -------------------------------
     const devices = [
       { id: "mba", label: "MacBook Air · Chrome", detail: "This device · last used now" },
       { id: "iphone", label: "iPhone 16 Pro · Cowboy app", detail: "Native app · last used 14 min ago" },
@@ -1529,6 +1585,194 @@ export function DesktopWorkspaceModal({
       { id: "touchid", label: "MacBook Air · Touch ID", detail: "Last step-up 14 min ago" },
       { id: "faceid", label: "iPhone 16 Pro · Face ID", detail: "Added Nov 2" },
     ].filter((k) => !removed.has(`passkey.${k.id}`));
+    const diagnosticsCards: SettingDef[] = [
+      {
+        id: "account.diag.runtime",
+        label: "Runtime metrics & About",
+        description: "Controller version, build digest, CPU/load/disk per Machine",
+        glyph: <MemoryOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "runtime metrics about version uptime disk cpu load diagnostics",
+        status: <MonoValue>{`${String(activeSessions)} live`}</MonoValue>,
+        card: {
+          name: "Runtime metrics & About",
+          mark: cardMark(MemoryOutlined),
+          subtitle: "Controller v0.48.3 · hawk · schema-2",
+          version: "v0.48.3",
+          status: <StatusGlyph status="done" label="Healthy" size={13} />,
+          summary: [
+            { label: "Sessions", value: <MonoValue>{`${String(activeSessions)} / ${String(capacity)}`}</MonoValue> },
+            { label: "Machines", value: <MonoValue>{`${String(snapshot.machines.length)} online`}</MonoValue> },
+            { label: "Uptime", value: <MonoValue>19 d</MonoValue> },
+          ],
+        },
+        details: [
+          { label: "Controller build", value: <MonoValue>v0.48.3 · rev b93b76ed</MonoValue> },
+          ...snapshot.machines.map((m) => ({
+            label: m.display_name,
+            value: m.resources
+              ? `${String(m.resources.cpu_count)} CPU · load ${(m.resources.load_1m_milli / 1000).toFixed(2)} · disk ${String(Math.round(100 * (1 - m.resources.disk_available_bytes / m.resources.disk_total_bytes)))}% · up ${String(Math.round(m.resources.uptime_seconds / 86400))} d`
+              : "No reading",
+          })),
+        ],
+        children: [
+          action("account.diag.runtime.refresh", "Refresh runtime snapshot", "Query fresh CPU, memory and disk readings from every Machine", <RefreshOutlined sx={g14} />,
+            "Refresh", () => onNotify("Refreshed runtime metrics across hawk, falcon and OVH"), { cardKey: "f" }),
+          action("account.diag.runtime.copy", "Copy diagnostic summary", "Copies version, revision and Machine readings to clipboard", <DescriptionOutlined sx={g14} />,
+            "Copy", () => onNotify("Copied runtime summary to clipboard"), { cardKey: "c" }),
+        ],
+      },
+      {
+        id: "account.diag.maintenance",
+        label: "Session Maintenance",
+        description: "Idle worker sleep, memory reclaim, crashed workers and auto-update for sleeping sessions",
+        glyph: <BuildOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "session maintenance hibernate sleep worker reclaim crashed diagnostics",
+        status: <StatusGlyph status="done" label="0 crashed workers" size={13} />,
+        card: {
+          name: "Session Maintenance",
+          mark: cardMark(BuildOutlined),
+          subtitle: "Worker reclamation & sleeping-session policy",
+          status: <StatusGlyph status="done" label="0 crashed workers" size={13} />,
+          summary: [
+            { label: "Memory reclaim", value: local("account.diag.maint.mem", true) ? "On" : "Off" },
+            { label: "Queued", value: <MonoValue>0</MonoValue> },
+            { label: "Crashed", value: <MonoValue>0</MonoValue> },
+          ],
+        },
+        details: [
+          { label: "Policy", value: "Session history has no worker limit; sleeping sessions adopt updates without starting a worker" },
+          { label: "Active workers", value: <MonoValue>{`${String(activeSessions)} running across ${String(snapshot.machines.length)} machines`}</MonoValue> },
+        ],
+        children: [
+          toggle("account.diag.maint.mem", "Sleep idle sessions at low memory", "Reclaims idle workers before host memory pressure hits", <MemoryOutlined sx={g14} />, true, { cardKey: "m" }),
+          toggle("account.diag.maint.cap", "Free idle workers for queued messages", "Evicts idle workers when a Machine reaches session capacity", <GroupsOutlined sx={g14} />, true, { cardKey: "q" }),
+          toggle("account.diag.maint.autoUpdate", "Update idle Providers automatically", "Sleeping sessions adopt newly installed Provider generations", <SystemUpdateAltOutlined sx={g14} />, true, { cardKey: "u" }),
+          action("account.diag.maint.sweep", "Hibernate idle sessions now", "Stops idle worker processes while preserving history, queue and drafts", <PauseCircleOutlined sx={g14} />,
+            "Hibernate", () => onNotify("Hibernated idle sessions across enrolled Machines"), {
+              cardKey: "z",
+              confirm: {
+                title: "Hibernate all idle sessions?",
+                subject: "Idle workers on hawk, falcon and OVH",
+                stops: "Idle worker subprocesses with no running turn.",
+                lost: "Nothing; the next prompt transparently wakes the worker.",
+                keeps: "Active turns, transcripts, queues and drafts.",
+                confirmLabel: "Hibernate idle",
+              },
+            }),
+        ],
+      },
+      {
+        id: "account.diag.telemetry",
+        label: "Telemetry Binding",
+        description: "Local OTel collector binding, schema-2 audit reader and Service binding mutations",
+        glyph: <MonitorHeartOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "telemetry binding otel clio audit schema-2 observability diagnostics",
+        status: <StatusGlyph status="done" label="Bound · schema-2" size={13} />,
+        card: {
+          name: "Telemetry Binding",
+          mark: cardMark(MonitorHeartOutlined),
+          subtitle: "Host-local OTel collector · schema-2 audit reader",
+          status: <StatusGlyph status="done" label="Bound" size={13} />,
+          summary: [
+            { label: "Target", value: <MonoValue>clio-local (hawk)</MonoValue> },
+            { label: "Audit", value: <MonoValue>schema-2</MonoValue> },
+            { label: "Retention", value: <MonoValue>14 d</MonoValue> },
+          ],
+        },
+        details: [
+          { label: "Binding state", value: "Independently authorized Service binding · closed production admission" },
+          { label: "Audit reader", value: "schema-2 verified · zero pending mutations" },
+        ],
+        children: [
+          action("account.diag.telemetry.inspect", "Inspect binding choices", "Query live Service binding choices without mutating export state", <ManageSearchOutlined sx={g14} />,
+            "Inspect", () => onNotify("Loaded Telemetry Binding choices (read-only)"), { cardKey: "i" }),
+          action("account.diag.telemetry.verify", "Verify audit log", "Check schema-2 audit integrity on hawk", <TaskAltOutlined sx={g14} />,
+            "Verify", () => onNotify("Telemetry schema-2 audit verified ok"), { cardKey: "v" }),
+        ],
+      },
+      {
+        id: "account.diag.codeBuffers",
+        label: "Code Buffers",
+        description: "Hash-checked device splice sync and retained code resource cleanup",
+        glyph: <CleaningServicesOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "code buffers synchronization cleanup splice device diagnostics",
+        status: <MonoValue>1 awaiting cleanup</MonoValue>,
+        card: {
+          name: "Code Buffers",
+          mark: cardMark(CleaningServicesOutlined),
+          subtitle: "Device buffer synchronization & retained resource cleanup",
+          status: <ToneGlyph tone="warning" label="1 buffer awaiting cleanup" icon={ReportProblemOutlined} />,
+          summary: [
+            { label: "Sync", value: "Hash-checked splice" },
+            { label: "Pending cleanup", value: <MonoValue>1 handle</MonoValue> },
+            { label: "Exclusions", value: <MonoValue>4 globs</MonoValue> },
+          ],
+          notice: { tone: "warning", icon: <CleaningServicesOutlined />, text: "1 retained code buffer handle awaiting cleanup confirmation" },
+        },
+        details: [
+          { label: "Synchronization", value: "Active · verified Device copies with hash-checked splice writes" },
+          { label: "Retained handles", value: "1 handle · context_lost on hawk worktree" },
+        ],
+        children: [
+          action("account.diag.codeBuffers.inspect", "Inspect retained buffers", "Check current status of retained code buffer handles", <ManageSearchOutlined sx={g14} />,
+            "Inspect", () => onNotify("Inspected 1 retained code buffer handle"), { cardKey: "i" }),
+          action("account.diag.codeBuffers.clean", "Continue cleanup", "Release retained code buffers whose original access ended", <CleaningServicesOutlined sx={g14} />,
+            "Clean up", () => onNotify("Cleaned up retained code buffer handle"), {
+              cardKey: "c",
+              danger: true,
+              confirm: {
+                title: "Clean up retained code buffers?",
+                subject: "1 retained handle · context_lost",
+                stops: "Releases the orphaned temporary buffer snapshot on hawk.",
+                lost: "Unsaved buffer scratch state from the closed handle.",
+                keeps: "All git worktrees, committed files and active Review tabs.",
+                confirmLabel: "Clean up",
+              },
+            }),
+        ],
+      },
+      {
+        id: "account.diag.experiments",
+        label: "Experiments",
+        description: "Session A/B experiments, SRM checks, AI proposal policy and safety fencing",
+        glyph: <ScienceOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "experiments a/b srm policy proposals safety fence diagnostics",
+        status: <MonoValue>2 running</MonoValue>,
+        attention: true,
+        card: {
+          name: "Experiments",
+          mark: cardMark(ScienceOutlined),
+          subtitle: "Session-level A/B framework · decision_rule_insitu_v1",
+          status: <ToneGlyph tone="warning" label="1 proposal awaiting decision" icon={BiotechOutlined} />,
+          summary: [
+            { label: "Running", value: <MonoValue>2</MonoValue> },
+            { label: "Proposals", value: <MonoValue>1 waiting</MonoValue> },
+            { label: "AI policy", value: String(local("account.diag.exp.ai", "propose")) },
+          ],
+          notice: { tone: "warning", icon: <BiotechOutlined />, text: "Proposal awaiting your decision · recall-depth-v2 (Matrix)" },
+        },
+        details: [
+          { label: "prompt-cache-ttl-v3", value: "Running · 50/50 · 1,284 sessions · SRM ok" },
+          { label: "recall-depth-v2", value: "Awaiting human decision · proposed by Matrix" },
+        ],
+        children: [
+          toggle("account.diag.exp.enabled", "Run experiments", "Sessions may be assigned to active experiment arms", <ScienceOutlined sx={g14} />, true, { cardKey: "e", cacheImpact: "new" }),
+          choice("account.diag.exp.ai", "AI policy", "Who may propose new experiments", <AutoAwesomeOutlined sx={g14} />,
+            [{ id: "off", label: "Off" }, { id: "propose", label: "Propose only" }, { id: "auto", label: "Auto-start safe arms", short: "Auto" }],
+            "propose", { cardKey: "a" }),
+          action("account.diag.exp.inspect", "Inspect prompt-cache-ttl-v3", "Running · 50/50 · 1,284 sessions · SRM ok", <BiotechOutlined sx={g14} />,
+            "Inspect", () => onNotify("Opened experiment detail · prompt-cache-ttl-v3"), { cardKey: "i", opens: true }),
+          action("account.diag.exp.decide", "Decide recall-depth-v2", "Awaiting your decision · proposed by Matrix", <BiotechOutlined sx={g14} />,
+            "Decide", () => onNotify("Opened proposal · recall-depth-v2"), { cardKey: "d", attention: true, opens: true }),
+        ],
+      },
+    ];
+
     const account: SettingDef[] = [
       info("account.identity", "Signed in as draven", "Owner · Cardea passkey sign-in · session expires in 7 d", <PersonOutlineOutlined sx={g14} />,
         <StatusGlyph status="done" label="Signed in" size={13} />, { key: "i", keywords: "identity user product account" }),
@@ -1587,10 +1831,11 @@ export function DesktopWorkspaceModal({
       },
       {
         id: "account.devices",
-        label: "Devices",
-        description: "Authorized clients",
+        label: "CLI & ACP Devices",
+        description: "Authorized browser, mobile, CLI and ACP clients",
         glyph: <DevicesOutlined sx={g14} />,
         kind: "panel",
+        keywords: "devices clients cli acp revoke",
         status: <MonoValue>{devices.length}</MonoValue>,
         children: devices.map((d) =>
           action(`account.devices.${d.id}`, d.label, d.detail, <DevicesOutlined sx={g14} />, "Revoke", () => {
@@ -1610,21 +1855,59 @@ export function DesktopWorkspaceModal({
           }),
         ),
       },
-      action("account.signout", "Sign out", "Ends this session; other devices stay signed in", <LogoutOutlined sx={g14} />,
-        "Sign out", () => onNotify("Signed out (passkey confirmation required)"), {
-          danger: true,
-          confirm: {
-            title: "Sign out of Cowboy on this device?",
-            subject: "draven · this browser",
-            stops: "This browser's session; you sign in with a passkey to return.",
-            lost: "Nothing on the server; local unsynced drafts stay on this device.",
-            keeps: "Running sessions and every other signed-in device.",
-            confirmLabel: "Sign out",
-          },
-        }),
+      {
+        id: "account.signout",
+        label: "Sign out (3 scopes)",
+        description: "This device, other devices, or everywhere — all confirmed",
+        glyph: <LogoutOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "sign out logout revoke session scope",
+        status: <MonoValue>3 scopes</MonoValue>,
+        children: [
+          action("account.signout.this", "Sign out this device", "Ends this browser's session; other devices stay signed in", <LogoutOutlined sx={g14} />,
+            "Sign out", () => onNotify("Signed out of this device"), {
+              danger: true,
+              confirm: {
+                title: "Sign out of Cowboy on this device?",
+                subject: "draven · this browser",
+                stops: "This browser's session; you sign in with a passkey to return.",
+                lost: "Nothing on the server; local unsynced drafts stay on this device.",
+                keeps: "Running sessions and every other signed-in device.",
+                confirmLabel: "Sign out",
+              },
+            }),
+          action("account.signout.others", "Sign out other devices", "Revokes every other signed-in browser and app; keeps this device", <DevicesOutlined sx={g14} />,
+            "Sign out others", () => onNotify("Signed out all other devices"), {
+              danger: true,
+              confirm: {
+                title: "Sign out all other devices?",
+                subject: `${String(Math.max(0, devices.length - 1))} other signed-in clients`,
+                stops: "Every other browser, phone and CLI session for this account.",
+                lost: "Unsynced drafts held only on those devices.",
+                keeps: "This device's session and running background agents.",
+                confirmLabel: "Sign out others",
+              },
+            }),
+          action("account.signout.all", "Sign out everywhere", "Ends this device and revokes every other signed-in client", <SecurityOutlined sx={g14} />,
+            "Sign out all", () => onNotify("Signed out everywhere (SSO revocation issued)"), {
+              danger: true,
+              confirm: {
+                title: "Sign out everywhere?",
+                subject: "All browsers, native apps and CLI sessions",
+                stops: "Every active client session including this browser.",
+                lost: "Unsynced local drafts on revoked clients.",
+                keeps: "Server transcripts and running Machine agents.",
+                confirmLabel: "Sign out everywhere",
+              },
+            }),
+        ],
+      },
+      ...diagnosticsCards,
     ];
 
-    // 8 Agents & Tools ------------------------------------------------------
+    // 4 Agents & Skills (L86 / D-09) ----------------------------------------
+    // Removes standalone "Prefer Sol" toggle in favor of Cowboy Skills,
+    // ReviewSkillConfig and DelegationSkillConfig. Moves Experiments to §8.
     const k = agentKind;
     const scoped = (id: string): Pick<SettingDef, "storeKey"> => ({ storeKey: `${id}@${k}` });
     const callsOn = local(`agents.calls@${k}`, true) === true;
@@ -1639,62 +1922,179 @@ export function DesktopWorkspaceModal({
       icon: <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={12} scaleWithFont="ui" />,
     }));
     const agents: SettingDef[] = [
-      choice("agents.kind", "Agent kind", "Defaults for every session of this kind; a session can change them in its Tools", <SmartToyOutlined sx={g14} />,
-        agentKinds, "claude-code", {
-          read: () => agentKind,
-          write: (v) => setAgentKind(String(v) as DemoProviderId),
-          keywords: "provider select",
-        }),
-      action("agents.reset", "Reset to provider defaults", `Restores every row below for ${DEMO_PROVIDERS[k].manifest.display.name}`, <SettingsBackupRestoreOutlined sx={g14} />,
-        "Reset", () => {
-          setValues((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.endsWith(`@${k}`))));
-          onNotify(`Reset agent tools for ${DEMO_PROVIDERS[k].manifest.display.name}`);
-        }, {
-          cacheImpact: "live",
-          cacheScope: k,
-          cacheReason: "restores the tool set of running sessions",
-          // Throws away every customised row below (L65), cache warm or not.
-          confirm: {
-            title: `Reset ${DEMO_PROVIDERS[k].manifest.display.name} to provider defaults?`,
-            subject: "Agents & Tools",
-            stops: "Nothing running stops; new turns use the defaults.",
-            lost: "Every customised row below for this agent kind.",
-            keeps: "Other agent kinds and per-session overrides.",
-            confirmLabel: "Reset",
-          },
-        }),
-      toggle("agents.calls", "Allow calls", "Let this agent call other agents", <CallMadeOutlined sx={g14} />, true,
-        { ...scoped("agents.calls"), cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the Cowboy calls tools" }),
-      choice("agents.default", "Default agent", "Auto tries the allowed agents in order", <PersonOutlineOutlined sx={g14} />,
-        [
-          { id: "auto", label: "Auto" },
-          ...DEMO_PROVIDER_IDS.map((id) => ({
-            id,
-            label: `${DEMO_PROVIDERS[id].manifest.display.name} · ${presetModel(id)}`,
-            short: DEMO_PROVIDERS[id].manifest.display.name,
-          })),
-        ], "auto", { ...scoped("agents.default"), disabled: needsCalls }),
-      choice("agents.concurrent", "Concurrent calls", "Running at once from one session", <ViewStreamOutlined sx={g14} />,
-        opts("1", "2", "4", "8"), "2", { ...scoped("agents.concurrent"), ordered: true, disabled: needsCalls }),
-      choice("agents.perTurn", "Calls per turn", "Calls allowed after each of your prompts; notices do not reset it", <RepeatOutlined sx={g14} />,
-        opts("4", "8", "16", "32", "64", "128"), "16", { ...scoped("agents.perTurn"), ordered: true, disabled: needsCalls, key: "t" }),
-      toggle("agents.images", "Images", "Let agents generate or edit images through a call", <ImageOutlined sx={g14} />, false,
-        { ...scoped("agents.images"), disabled: needsCalls, cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the image tool" }),
-      toggle("agents.ownAccount", "Use this agent's own account", "Image calls may also run on this agent's family, which spends its quota", <AccountBalanceWalletOutlined sx={g14} />, false,
-        { ...scoped("agents.ownAccount"), disabled: needsCalls ?? (imagesOn ? undefined : "Turn on Images") }),
-      toggle("agents.memory", "Memory tools", "Search and record shared memory", <PsychologyOutlined sx={g14} />, true,
-        { ...scoped("agents.memory"), cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the memory tools" }),
-      toggle("agents.recall", "Automatic recall", "Relevant memory before each turn", <ManageSearchOutlined sx={g14} />, true,
-        { ...scoped("agents.recall"), disabled: memoryOn ? undefined : "Turn on Memory tools", cacheImpact: "live", cacheScope: k, cacheReason: "changes the memory injected before each turn" }),
-      toggle("agents.preferSol", "Prefer Sol for planning", "Delegated planning starts on 6.2 Sol unless a plan names another agent", <AccountTreeOutlined sx={g14} />, true,
-        { keywords: "delegation plan default" }),
+      {
+        id: "agents.skills",
+        label: "Cowboy Skills",
+        description: "Invoke explicitly with /cowboy:<skill> · explicit prompts always win over config defaults",
+        glyph: <AutoAwesomeOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "cowboy skills integration slash command sep-2640 mcp skill.md",
+        status: <MonoValue>3 skills · Skills config</MonoValue>,
+        children: [
+          info("agents.skills.review", "/cowboy:review", "Structured code & design review routing · uri://cowboy/skills/review · sha256:9d4f2c1a", <RateReviewOutlined sx={g14} />,
+            <MonoValue>Skills config</MonoValue>),
+          info("agents.skills.delegate", "/cowboy:delegate", "Orthogonal task planning & executor dispatch · uri://cowboy/skills/delegate · sha256:7a18e0b3", <AccountTreeOutlined sx={g14} />,
+            <MonoValue>Skills config</MonoValue>),
+          info("agents.skills.plan", "/cowboy:plan", "Decision-complete wave plans before execution · uri://cowboy/skills/plan · sha256:4c2e91f0", <DescriptionOutlined sx={g14} />,
+            <MonoValue>Skills config</MonoValue>),
+          action("agents.skills.reload", "Reload Cowboy Skills", "Re-fetch SEP-2640 skill directory and active routing source", <RefreshOutlined sx={g14} />,
+            "Reload", () => onNotify("Reloaded Cowboy Skills directory (rev 14)")),
+        ],
+      },
+      {
+        id: "agents.reviewConfig",
+        label: "Review Skill Config",
+        description: "Default reviewer tiers, quota conservation, explicit-only exclusions and round caps",
+        glyph: <RateReviewOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "review skill config routing tier routine high design analysis quota conserve rounds",
+        status: <MonoValue>Sol Max · Opus High</MonoValue>,
+        children: [
+          choice("agents.reviewConfig.routine", "Routine tier primary", "Default reviewer for routine code reviews", <AltRouteOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-max", label: "Codex · 6.2 Sol Max", short: "Sol Max" },
+              { id: "opus-high", label: "Claude · Opus High", short: "Opus High" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "sol-6-2-max"),
+          choice("agents.reviewConfig.high", "High-risk tier primary", "Default reviewer for durable storage, auth or billing changes", <SecurityOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-max", label: "Codex · 6.2 Sol Max", short: "Sol Max" },
+              { id: "opus-max", label: "Claude · Opus Max", short: "Opus Max" },
+            ], "sol-6-2-max"),
+          choice("agents.reviewConfig.design", "Design review tier", "Default reviewer for plan and architecture design reviews", <PaletteOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-max", label: "Codex · 6.2 Sol Max", short: "Sol Max" },
+              { id: "opus-max", label: "Claude · Opus Max", short: "Opus Max" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "opus-max"),
+          choice("agents.reviewConfig.analysis", "Analysis tier", "Default preset for read-only codebase and transcript analysis", <InsightsOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-medium", label: "Codex · 6.2 Sol Medium", short: "Sol Med" },
+              { id: "opus-high", label: "Claude · Opus High", short: "Opus High" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "sol-6-2-medium"),
+          choice("agents.reviewConfig.conserveThreshold", "Quota conserve threshold", "Switch routine reviews to economy list below this remaining %", <DataUsageOutlined sx={g14} />,
+            ["10", "20", "30", "40"].map((p) => ({ id: p, label: `${p}%` })), "20", { ordered: true }),
+          toggle("agents.reviewConfig.avoidSameFamily", "Avoid same model family", "Prefer a reviewer from a different model family than the author", <FilterListOutlined sx={g14} />, true),
+          choice("agents.reviewConfig.highMaxRounds", "High-risk max rounds", "Routine is always 1 round; stops on approval or zero high findings", <RepeatOutlined sx={g14} />,
+            opts("1", "2", "3"), "3", { ordered: true }),
+          info("agents.reviewConfig.explicitOnly", "Auto-routing explicit-only", "Never auto-selected unless explicitly requested or approved", <LockOutlined sx={g14} />,
+            <MonoValue>astra-max · fable-max</MonoValue>),
+          action("agents.reviewConfig.save", "Save review config", "Persist Review Skill Config to Controller skill dataset", <TaskAltOutlined sx={g14} />,
+            "Save review", () => onNotify("Saved Review Skill Config"), { actionVariant: "primary" }),
+        ],
+      },
+      {
+        id: "agents.delegationConfig",
+        label: "Delegation Skill Config",
+        description: "Executor tiers (simple / standard / complex), planner boundaries, parallelism and post-delivery review",
+        glyph: <AccountTreeOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "delegation skill config executor simple standard complex parallel fallback keep in planner",
+        status: <MonoValue>Max 3 parallel</MonoValue>,
+        children: [
+          choice("agents.delegationConfig.simple", "Simple executor tier", "Mechanical edits, docs, small tests and scoped refactors", <TuneOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-medium", label: "Codex · 6.2 Sol Medium", short: "Sol Med" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "sol-6-2-medium"),
+          choice("agents.delegationConfig.standard", "Standard executor tier", "Feature wiring, UI components and multi-file modules", <SmartToyOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-medium", label: "Codex · 6.2 Sol Medium", short: "Sol Med" },
+              { id: "sol-6-2-max", label: "Codex · 6.2 Sol Max", short: "Sol Max" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "sol-6-2-medium"),
+          choice("agents.delegationConfig.complex", "Complex executor tier", "Concurrency, state machines, storage and cross-service flows", <PsychologyOutlined sx={g14} />,
+            [
+              { id: "sol-6-2-max", label: "Codex · 6.2 Sol Max", short: "Sol Max" },
+              { id: "gemini-neon-high", label: "Antigravity · Neon High", short: "Neon High" },
+            ], "sol-6-2-max"),
+          choice("agents.delegationConfig.quotaMin", "Quota threshold for auto-selection", "Skip candidates whose tightest quota window is below this %", <DataUsageOutlined sx={g14} />,
+            ["10", "15", "20", "30"].map((p) => ({ id: p, label: `${p}%` })), "15", { ordered: true }),
+          choice("agents.delegationConfig.maxParallel", "Default max parallel tasks", "Concurrent delegated sessions per wave", <GroupsOutlined sx={g14} />,
+            opts("1", "2", "3", "4", "6", "8"), "3", { ordered: true }),
+          choice("agents.delegationConfig.fallback", "Availability fallback", "Behavior when primary tier preset is unavailable", <AltRouteOutlined sx={g14} />,
+            [
+              { id: "next_candidate", label: "Next candidate", short: "Next" },
+              { id: "keep_in_planner", label: "Keep in planner", short: "Planner" },
+              { id: "fail_closed", label: "Fail closed", short: "Fail" },
+            ], "next_candidate"),
+          choice("agents.delegationConfig.postReview", "Post-delivery review", "When delegated task commits trigger a managed review", <RateReviewOutlined sx={g14} />,
+            [
+              { id: "high_risk_only", label: "High risk only", short: "High risk" },
+              { id: "always", label: "Always", short: "Always" },
+              { id: "never", label: "Never", short: "Never" },
+            ], "high_risk_only"),
+          info("agents.delegationConfig.keepInPlanner", "Keep in planner", "Task shapes kept directly in the planner session", <LockOutlined sx={g14} />,
+            <MonoValue>wave integration · deploys · approvals</MonoValue>),
+          action("agents.delegationConfig.save", "Save delegation config", "Persist Delegation Skill Config to Controller skill dataset", <TaskAltOutlined sx={g14} />,
+            "Save delegation", () => onNotify("Saved Delegation Skill Config"), { actionVariant: "primary" }),
+        ],
+      },
+      {
+        id: "agents.tools",
+        label: "Agent Tools",
+        description: `Per-provider calls, images and shared memory defaults · editing ${DEMO_PROVIDERS[k].manifest.display.name}`,
+        glyph: <SmartToyOutlined sx={g14} />,
+        kind: "panel",
+        keywords: "agent tools calls memory recall images provider defaults",
+        status: <MonoValue>{DEMO_PROVIDERS[k].manifest.display.name}</MonoValue>,
+        children: [
+          choice("agents.kind", "Agent kind", "Defaults for every session of this kind; a session can change them in its Tools", <SmartToyOutlined sx={g14} />,
+            agentKinds, "claude-code", {
+              read: () => agentKind,
+              write: (v) => setAgentKind(String(v) as DemoProviderId),
+              keywords: "provider select",
+            }),
+          action("agents.reset", "Reset to provider defaults", `Restores every row below for ${DEMO_PROVIDERS[k].manifest.display.name}`, <SettingsBackupRestoreOutlined sx={g14} />,
+            "Reset", () => {
+              setValues((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.endsWith(`@${k}`))));
+              onNotify(`Reset agent tools for ${DEMO_PROVIDERS[k].manifest.display.name}`);
+            }, {
+              cacheImpact: "live",
+              cacheScope: k,
+              cacheReason: "restores the tool set of running sessions",
+              confirm: {
+                title: `Reset ${DEMO_PROVIDERS[k].manifest.display.name} to provider defaults?`,
+                subject: "Agent Tools",
+                stops: "Nothing running stops; new turns use the defaults.",
+                lost: "Every customised row below for this agent kind.",
+                keeps: "Other agent kinds and per-session overrides.",
+                confirmLabel: "Reset",
+              },
+            }),
+          toggle("agents.calls", "Allow calls", "Let this agent call other agents", <CallMadeOutlined sx={g14} />, true,
+            { ...scoped("agents.calls"), cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the Cowboy calls tools" }),
+          choice("agents.default", "Default agent", "Auto tries the allowed agents in order", <PersonOutlineOutlined sx={g14} />,
+            [
+              { id: "auto", label: "Auto" },
+              ...DEMO_PROVIDER_IDS.map((id) => ({
+                id,
+                label: `${DEMO_PROVIDERS[id].manifest.display.name} · ${presetModel(id)}`,
+                short: DEMO_PROVIDERS[id].manifest.display.name,
+              })),
+            ], "auto", { ...scoped("agents.default"), disabled: needsCalls }),
+          choice("agents.concurrent", "Concurrent calls", "Running at once from one session", <ViewStreamOutlined sx={g14} />,
+            opts("1", "2", "4", "8"), "2", { ...scoped("agents.concurrent"), ordered: true, disabled: needsCalls }),
+          choice("agents.perTurn", "Calls per turn", "Calls allowed after each of your prompts; notices do not reset it", <RepeatOutlined sx={g14} />,
+            opts("4", "8", "16", "32", "64", "128"), "16", { ...scoped("agents.perTurn"), ordered: true, disabled: needsCalls, key: "t" }),
+          toggle("agents.images", "Images", "Let agents generate or edit images through a call", <ImageOutlined sx={g14} />, false,
+            { ...scoped("agents.images"), disabled: needsCalls, cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the image tool" }),
+          toggle("agents.ownAccount", "Use this agent's own account", "Image calls may also run on this agent's family, which spends its quota", <AccountBalanceWalletOutlined sx={g14} />, false,
+            { ...scoped("agents.ownAccount"), disabled: needsCalls ?? (imagesOn ? undefined : "Turn on Images") }),
+          toggle("agents.memory", "Memory tools", "Search and record shared memory", <PsychologyOutlined sx={g14} />, true,
+            { ...scoped("agents.memory"), cacheImpact: "live", cacheScope: k, cacheReason: "adds or removes the memory tools" }),
+          toggle("agents.recall", "Automatic recall", "Relevant memory before each turn", <ManageSearchOutlined sx={g14} />, true,
+            { ...scoped("agents.recall"), disabled: memoryOn ? undefined : "Turn on Memory tools", cacheImpact: "live", cacheScope: k, cacheReason: "changes the memory injected before each turn" }),
+        ],
+      },
       {
         id: "agents.renewal",
-        label: "Context renewal",
+        label: "Context Rollover",
         description: "Fresh context after the prompt cache expires",
         glyph: <AutorenewOutlined sx={g14} />,
         kind: "panel",
-        keywords: "rollover keepalive cache expiry",
+        keywords: "rollover renewal keepalive cache expiry",
         status: renewOn ? <StatusGlyph status="done" label="On" size={13} /> : <StatusGlyph status="waiting" label="Off" size={13} />,
         children: [
           toggle("agents.renewal.enabled", "Fresh context after cache expiry", "Master switch for all eligible providers below", <AutorenewOutlined sx={g14} />, true,
@@ -1757,77 +2157,27 @@ export function DesktopWorkspaceModal({
           },
         ],
       },
-      {
-        id: "agents.experiments",
-        label: "Experiments",
-        description: "Session A/B experiments and proposals",
-        glyph: <ScienceOutlined sx={g14} />,
-        kind: "panel",
-        keywords: "a/b policy proposals",
-        status: <MonoValue>2 running</MonoValue>,
-        attention: true,
-        children: [
-          toggle("agents.experiments.enabled", "Run experiments", "Sessions may be assigned to experiment arms", <ScienceOutlined sx={g14} />, true, { cacheImpact: "new" }),
-          choice("agents.experiments.ai", "AI policy", "Who may propose new experiments", <AutoAwesomeOutlined sx={g14} />,
-            [{ id: "off", label: "Off" }, { id: "propose", label: "Propose only" }, { id: "auto", label: "Auto-start safe arms", short: "Auto" }],
-            "propose"),
-          action("agents.experiments.cache", "prompt-cache-ttl-v3", "Running · 50/50 · 1,284 sessions · SRM ok", <BiotechOutlined sx={g14} />,
-            "Inspect", () => onNotify("Opened prompt-cache-ttl-v3"), { opens: true }),
-          action("agents.experiments.proposal", "recall-depth-v2 proposal", "Awaiting your decision · proposed by Matrix", <BiotechOutlined sx={g14} />,
-            "Decide", () => onNotify("Opened proposal recall-depth-v2"), { attention: true, opens: true }),
-        ],
-      },
-    ];
-
-    // 9 Review ---------------------------------------------------------------
-    const review: SettingDef[] = [
-      {
-        id: "review.directory",
-        label: "Review directory",
-        description: "Inherited from folder Cockpit v4 · empty restores inheritance",
-        glyph: <FolderOpenOutlined sx={g14} />,
-        kind: "text",
-        defaultValue: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
-        keywords: "root path worktree",
-      },
-      {
-        id: "review.routing",
-        label: "Review routing",
-        description: "Who reviews each tier · read-only, from Cowboy review_routing",
-        glyph: <AltRouteOutlined sx={g14} />,
-        kind: "panel",
-        keywords: "reviewer preset sol opus",
-        children: [
-          info("review.routing.high", "High risk", "182k tokens, 14 min (n=41) · pilot 9/10", <AltRouteOutlined sx={g14} />, <MonoValue>6.2 Sol · max</MonoValue>),
-          info("review.routing.routine", "Routine", "96k tokens, 6 min (n=118) · pilot 8/10", <AltRouteOutlined sx={g14} />, <MonoValue>Opus · high</MonoValue>),
-          info("review.routing.economy", "Economy routine", "41k tokens, 3 min (n=27)", <AltRouteOutlined sx={g14} />, <MonoValue>Gemini Neon · high</MonoValue>),
-        ],
-      },
-      toggle("review.softWrap", "Soft wrap", "Wrap long code lines to the pane width", <WrapTextOutlined sx={g14} />, false),
-      toggle("review.wrapMarkdown", "Wrap Markdown preview", "Fit code blocks and tables instead of scrolling sideways", <NotesOutlined sx={g14} />, true),
-      choice("review.context", "Context", "Unchanged lines around each hunk", <UnfoldMoreOutlined sx={g14} />,
-        [{ id: "3", label: "3" }, { id: "6", label: "6" }, { id: "12", label: "12" }, { id: "all", label: "All" }], "3", { ordered: true, key: "x" }),
-      toggle("review.whitespace", "Whitespace changes", "Include whitespace-only edits in diffs", <SpaceBarOutlined sx={g14} />, false),
-      toggle("review.diagnostics", "Diagnostics", "Show LSP errors and warnings", <ReportProblemOutlined sx={g14} />, true),
-      toggle("review.inlay", "Inlay hints", "Show inferred types and parameter names", <LabelOutlined sx={g14} />, false),
-      toggle("review.semantic", "Semantic highlighting", "Overlay LSP semantic tokens on syntax colours", <ColorLensOutlined sx={g14} />, true),
     ];
 
     return [
-      { id: "appearance", title: "Appearance & Reading", shortTitle: "Appearance", caption: "Mode, themes, reading type, density and web updates", glyph: <PaletteOutlined sx={g14} />, rows: appearance },
-      { id: "editor", title: "Editor & Keys", shortTitle: "Editor", caption: "Vim, composer mode and the shortcut guide", glyph: <KeyboardOutlined sx={g14} />, rows: editor },
+      { id: "appearance", title: "Appearance & Reading", shortTitle: "Appearance", caption: "Mode, themes, reading type, code font, density and web updates", glyph: <PaletteOutlined sx={g14} />, rows: appearance },
+      { id: "editor", title: "Editor & Keys", shortTitle: "Editor", caption: "Vim, composer mode, shortcut guide and Code Review display", glyph: <KeyboardOutlined sx={g14} />, rows: editor },
       { id: "notifications", title: "Notifications", shortTitle: "Alerts", caption: "System alerts, categories and in-app delivery", glyph: <NotificationsOutlined sx={g14} />, rows: notifications },
-      { id: "providers", title: "Providers & Updates", shortTitle: "Providers", caption: "Installed providers, accounts, login and releases", glyph: <ExtensionOutlined sx={g14} />, rows: providers },
+      { id: "agents", title: "Agents & Skills", shortTitle: "Agents", caption: "Cowboy Skills, Review & Delegation routing, Agent Tools, Rollover and Super-agent", glyph: <SmartToyOutlined sx={g14} />, rows: agents },
+      { id: "providers", title: "Providers & Accounts", shortTitle: "Providers", caption: "Installed providers, accounts, OAuth/API sign-in, admission and releases", glyph: <ExtensionOutlined sx={g14} />, rows: providers },
       { id: "machines", title: "Machines & Placement", shortTitle: "Machines", caption: "Inventory, rollout, admission and default placement", glyph: <ComputerOutlined sx={g14} />, rows: machines },
-      { id: "usage", title: "Accounts & Usage", shortTitle: "Accounts", caption: "Accounts, quota windows, resets, credits, cache and logs", glyph: <DataUsageOutlined sx={g14} />, rows: usage },
-      { id: "account", title: "Account & Security", shortTitle: "Security", caption: "Identity, passkeys, devices and session protection", glyph: <SecurityOutlined sx={g14} />, rows: account },
-      { id: "agents", title: "Agents & Tools", shortTitle: "Agents", caption: `Call, memory and coordination defaults · editing ${DEMO_PROVIDERS[k].manifest.display.name}`, glyph: <SmartToyOutlined sx={g14} />, rows: agents },
-      { id: "review", title: "Review", shortTitle: "Review", caption: "Review directory, routing and diff display", glyph: <RateReviewOutlined sx={g14} />, rows: review },
+      { id: "usage", title: "Usage & Quotas", shortTitle: "Usage", caption: "Shared Service quota windows (Gemini → Claude → GPT), resets, credits, cache and logs", glyph: <DataUsageOutlined sx={g14} />, rows: usage },
+      { id: "account", title: "Account, Security & Diagnostics", shortTitle: "Account", caption: "Identity, passkeys, capacity, devices, 3-scope sign-out and diagnostics", glyph: <SecurityOutlined sx={g14} />, rows: account },
     ];
   }
 
   // ---- navigation state ---------------------------------------------------
-  const normalizedInitial: SettingsSectionId = initialSection === "themes" ? "appearance" : initialSection;
+  const normalizedInitial: SettingsSectionId =
+    initialSection === "themes"
+      ? "appearance"
+      : initialSection === "review"
+        ? "editor"
+        : initialSection;
   const [activeSectionId, setActiveSectionId] = useState<SettingsSectionId>(normalizedInitial);
   const [cursorId, setCursorId] = useState<string>("");
   const [query, setQuery] = useState("");
@@ -2968,7 +3318,7 @@ export function DesktopWorkspaceModal({
     : [
         { keys: "/", label: "Search", priority: 0 },
         ...(terms.length ? [{ keys: "n N", label: "Match", priority: 0 }] : []),
-        { keys: "1–9", label: "Section", priority: 1 },
+        { keys: "1–8", label: "Section", priority: 1 },
         { keys: "J K", label: "Row", priority: 0 },
         ...(sectionHasCards && !terms.length
           ? [{ keys: "' A–Z", label: labelsArmed ? "Press a letter" : "Open card", priority: 0 }]
@@ -3303,7 +3653,7 @@ const HELP_GROUPS: readonly { title: string; rows: readonly (readonly [string, s
   {
     title: "Move",
     rows: [
-      ["1–9", "Section"],
+      ["1–8", "Section"],
       ["[  ]", "Previous / next section"],
       ["J  K", "Next / previous row"],
       ["gg  G", "First / last row"],
@@ -3323,7 +3673,7 @@ const HELP_GROUPS: readonly { title: string; rows: readonly (readonly [string, s
     ],
   },
   {
-    title: "Cards (Providers, Machines, Accounts)",
+    title: "Cards (Providers, Machines, Usage, Diagnostics)",
     rows: [
       ["'  A–Z", "Label the cards, then open one by its letter"],
       ["↵  L", "Open the card under the cursor"],
