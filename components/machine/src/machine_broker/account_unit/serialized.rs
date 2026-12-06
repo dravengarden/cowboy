@@ -718,29 +718,33 @@ impl Broker {
     ) -> Result<SerializedCutover> {
         // Avoid bumping a live worker's fence before startup is complete,
         // or while it is busy or pinned. The atomic Stop guard rechecks this.
-        let workers = self.workers.lock();
-        let launching = self.launching.lock();
         ensure!(
-            !launching.contains(session),
+            !self.launching.lock().contains(session),
             "worker launch still in progress"
         );
         let admissions = &self.args.provider_store.admissions;
         let Some(holder) = admissions.worker_holder(session)? else {
             return Ok(SerializedCutover(None));
         };
-        let dispatched = self.dispatched_prompts.lock();
-        let ready = workers.get(session).is_some_and(|worker| {
-            let snap = &worker.snapshot;
-            !worker.crashed_drain_fenced
-                && !dispatched.has_unacked_for_epoch(session, &worker.epoch)
-                && !self.has_crashed_drain_for_epoch(session, &worker.epoch)
-                && snap.drain_requested
-                && snap.current_turn_id.is_none()
-                && snap.pending_prompt_count == 0
-                && snap.pending_permissions.is_empty()
-                && !snap.has_worker_pins()
-                && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
-        });
+        // Do not hold broker mutexes across admission journal I/O.
+        let ready = {
+            let workers = self.workers.lock();
+            let dispatched = self.dispatched_prompts.lock();
+            let launching = self.launching.lock();
+            !launching.contains(session)
+                && workers.get(session).is_some_and(|worker| {
+                    let snap = &worker.snapshot;
+                    !worker.crashed_drain_fenced
+                        && !dispatched.has_unacked_for_epoch(session, &worker.epoch)
+                        && !self.has_crashed_drain_for_epoch(session, &worker.epoch)
+                        && snap.drain_requested
+                        && snap.current_turn_id.is_none()
+                        && snap.pending_prompt_count == 0
+                        && snap.pending_permissions.is_empty()
+                        && !snap.has_worker_pins()
+                        && matches!(snap.state, WorkerState::Running | WorkerState::Draining)
+                })
+        };
         ensure!(
             ready && !self.replacing.lock().contains_key(session),
             "worker cutover not ready"
